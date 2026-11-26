@@ -1,7 +1,7 @@
 #pragma once
 
 #include "ui/panels/UIPanel.hpp"
-#include "editor/events/GraphDocumentEvents.hpp"
+#include "editor/events/GraphEvents.hpp"
 
 #include <optional>
 
@@ -26,7 +26,7 @@ public:
 
 signals:
 	void createRequested(const neurus::GraphDocumentCreateRequested& request);
-	void layoutRequested(const neurus::GraphDocumentLayoutRequested& request);
+	void nodeMoveRequested(const neurus::RenderGraphNodeMoveRequested& request);
 	void connectionRequested(const neurus::GraphDocumentConnectionRequested& request);
 
 private:

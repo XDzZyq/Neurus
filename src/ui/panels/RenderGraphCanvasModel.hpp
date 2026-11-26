@@ -1,6 +1,6 @@
 #pragma once
 
-#include "editor/events/GraphDocumentEvents.hpp"
+#include "asset/data/render_graph/GraphEndpoint.hpp"
 
 #include <QtNodes/AbstractGraphModel>
 #include <QPointF>
@@ -32,7 +32,6 @@ public:
 	const QString& Name(NodeId id) const { return m_nodes.at(id).name; }
 	bool IsActive(NodeId id) const { return m_nodes.at(id).active; }
 	GraphEndpoint Endpoint(NodeId id, PortType side, PortIndex index) const;
-	std::vector<GraphNodePosition> MovedLayout(NodeId id, QPointF position) const;
 
 	std::unordered_set<NodeId> allNodeIds() const override;
 	std::unordered_set<ConnectionId> allConnectionIds(NodeId id) const override;
@@ -68,13 +67,11 @@ private:
 		QString error;
 		std::vector<Port> inputs, outputs;
 		QPointF position;
-		QPointF savedPosition;
 		QSize size;
 		std::unordered_set<ConnectionId> links;
 		bool active = true;
 	};
 
-	void LayoutNodes();
 	void ReadLayout(const RenderGraphData& graph);
 	std::vector<Node> m_nodes;
 	QVariant m_style;

@@ -103,7 +103,8 @@ label is the same in the undo list, the redo list and after a save/reload. See a
   `o^-1 = f^-1 * g^-1 * h^-1`), so inversion is an involution. It serializes its
   contained ops polymorphically (same pattern as the manager stacks).
 - Render graph operations describe the affected node, connection, output tag or shader assignment. A connection identifies its source and destination sockets. Replacing a producer is a composite with two children in execution order, unlink the old producer and link the new one. Undo inverts these children in reverse order. That composite is one history entry for a standalone request and one child of a script's history entry when grouped.
-- Moving a render graph pass records its before and after coordinates. The first move in an automatically arranged graph records the displayed positions of the other passes in the same history entry. Applying or replaying a layout edit marks the project dirty and refreshes the editor canvas without recompiling the render graph.
+- Render graph events live in `GraphEvents.hpp`. Queued UI requests own their values and carry the displayed document's project epoch, graph UID and revision. Synchronous requests support borrowed reply slots. Mutation events provide the absolute values used by both controllers and history replay.
+- `RenderGraphNodeMoveRequested` identifies one graph and one node with destination coordinates. `SetGraphNodePositionOp` records that node's before and after position. Applying or replaying the edit marks the project dirty and refreshes the canvas without recompiling the render graph. Previously saved multi-node layout history remains readable.
 - `SceneObjectAddOp` (membership toggle) makes Add/Delete undoable. It stores the
   object UID plus an `add` flag (the `AddShaderFieldOp` convention): `Apply()`
   re-dispatches the originating events `SceneObjectAddRequested` /

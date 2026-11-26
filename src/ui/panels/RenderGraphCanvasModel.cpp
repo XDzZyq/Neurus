@@ -14,8 +14,6 @@
 
 #include <algorithm>
 #include <map>
-#include <queue>
-#include <span>
 
 namespace neurus {
 using namespace QtNodes;
@@ -116,76 +114,23 @@ void RenderGraphCanvasModel::ReadLayout(const RenderGraphData& graph)
 	for (NodeId id = 0; id < graph.nodes.size(); ++id)
 	{
 		const auto& pass = graph.nodes[id]->data;
-		m_nodes[id].savedPosition = m_nodes[id].position = {pass.x, pass.y};
+		m_nodes[id].position = {pass.x, pass.y};
 	}
-	LayoutNodes();
+	// Scene Outputs is a display-only card placed after the authored passes.
+	auto& sink = m_nodes.back();
+	qreal right = 0;
+	for (size_t id = 0; id < graph.nodes.size(); ++id)
+		right = std::max(right, m_nodes[id].position.x() + m_nodes[id].size.width());
+	sink.position = {right + 80, m_nodes.front().position.y()};
 }
 
 void RenderGraphCanvasModel::RefreshLayout(const RenderGraphData& graph)
 {
-	std::vector<QPointF> previous;
-	previous.reserve(m_nodes.size());
-	for (const auto& node : m_nodes)
-		previous.push_back(node.position);
 	ReadLayout(graph);
+	// A stale drop can leave a graphics preview even when its cached position
+	// already matches the document. Reconcile every card with the accepted state.
 	for (NodeId id = 0; id < m_nodes.size(); ++id)
-		if (m_nodes[id].position != previous[id])
-			emit nodePositionUpdated(id);
-}
-
-void RenderGraphCanvasModel::LayoutNodes()
-{
-	const auto passes = std::span(m_nodes).first(m_nodes.size() - 1);
-	auto& sink = m_nodes.back();
-	if (passes.size() == 1 || std::ranges::any_of(passes, [](const auto& n) {
-		return !n.position.isNull();
-	}))
-	{
-		// Saved positions are authoritative. Only the synthetic sink needs placement.
-		qreal right = m_nodes.front().position.x();
-		for (const auto& pass : passes)
-			right = std::max(right, pass.position.x() + pass.size.width());
-		sink.position = {right + 80, m_nodes.front().position.y()};
-		return;
-	}
-	// Legacy and built-in documents may put every pass at the origin. Layer the
-	// DAG by dependency, reserving enough space for the actual port captions.
-	std::vector<unsigned> incoming(m_nodes.size()), column(m_nodes.size());
-	std::queue<NodeId> ready;
-	for (NodeId id = 0; id < m_nodes.size(); ++id)
-	{
-		for (auto edge : m_nodes[id].links)
-			incoming[id] += edge.inNodeId == id;
-		if (!incoming[id])
-			ready.push(id);
-	}
-	while (!ready.empty())
-	{
-		const auto id = ready.front();
-		ready.pop();
-		for (auto edge : m_nodes[id].links)
-		{
-			if (edge.outNodeId != id)
-				continue;
-			auto next = edge.inNodeId;
-			column[next] = std::max(column[next], column[id] + 1);
-			if (!--incoming[next])
-				ready.push(next);
-		}
-	}
-	if (!passes.empty())
-		column.back() = 1 + *std::max_element(column.begin(), column.end() - 1);
-	std::vector<int> x(m_nodes.size() + 1), y(m_nodes.size());
-	for (size_t i = 0; i < m_nodes.size(); ++i)
-		x[column[i] + 1] = std::max(x[column[i] + 1], m_nodes[i].size.width() + 80);
-	for (size_t i = 1; i < x.size(); ++i)
-		x[i] += x[i - 1];
-	for (size_t i = 0; i < m_nodes.size(); ++i)
-	{
-		const auto col = column[i];
-		m_nodes[i].position = QPoint(x[col], y[col]);
-		y[col] += m_nodes[i].size.height() + 50;
-	}
+		emit nodePositionUpdated(id);
 }
 
 std::unordered_set<NodeId> RenderGraphCanvasModel::allNodeIds() const
@@ -227,21 +172,6 @@ GraphEndpoint RenderGraphCanvasModel::Endpoint(NodeId id, PortType side, PortInd
 NodeFlags RenderGraphCanvasModel::nodeFlags(NodeId id) const
 {
 	return nodeExists(id) && !Name(id).isEmpty() ? NodeFlag::NoFlags : NodeFlag::Locked;
-}
-
-std::vector<GraphNodePosition> RenderGraphCanvasModel::MovedLayout(NodeId id, QPointF position) const
-{
-	std::vector<GraphNodePosition> changes;
-	// The first drag also saves the other passes' automatic layout, so they
-	// keep their displayed positions when the document acquires coordinates.
-	for (NodeId i = 0; i < m_nodes.size(); ++i)
-	{
-		const auto& node = m_nodes[i];
-		const auto point = i == id ? position : node.position;
-		if (!node.name.isEmpty() && point != node.savedPosition)
-			changes.push_back({node.name.toStdString(), static_cast<float>(point.x()), static_cast<float>(point.y())});
-	}
-	return changes;
 }
 
 bool RenderGraphCanvasModel::connectionPossible(ConnectionId link) const

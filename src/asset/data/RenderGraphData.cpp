@@ -77,7 +77,7 @@ std::optional<GraphOutputTag> BuiltInOutputTag(std::string_view kind, std::strin
 RenderGraphData::RenderGraphData(const IPortSource& ports)
 {
 	const auto addNode = [this, &ports](
-		const std::string& name, const std::string& pass) -> NodeType*
+		const std::string& name, const std::string& pass, float x, float y) -> NodeType*
 	{
 		const CPUPorts* passPorts = ports.FindPassPorts(pass);
 		if (!passPorts)
@@ -88,6 +88,8 @@ RenderGraphData::RenderGraphData(const IPortSource& ports)
 
 		CPUNode data;
 		data.pass = pass;
+		data.x = x;
+		data.y = y;
 		NodeType* node = AddNode(name, data);
 
 		for (auto input : passPorts->Inputs())
@@ -118,13 +120,14 @@ RenderGraphData::RenderGraphData(const IPortSource& ports)
 		}
 	};
 
-	NodeType* geometry = addNode("geometry", "GeometryPass");
-	NodeType* shadowDepth = addNode("shadow_depth", "ShadowDepthPass");
-	NodeType* shadowIntensity = addNode("shadow_intensity", "ShadowIntensityPass");
-	NodeType* ssao = addNode("ssao", "SSAOPass");
-	NodeType* lighting = addNode("lighting", "LightingPass");
-	NodeType* compose = addNode("compose", "ComposePass");
-	NodeType* fxaa = addNode("fxaa", "FXAAPass");
+	// Document coordinates are saved with the graph and edited one node at a time.
+	NodeType* geometry = addNode("geometry", "GeometryPass", 0, 0);
+	NodeType* shadowDepth = addNode("shadow_depth", "ShadowDepthPass", 0, 300);
+	NodeType* shadowIntensity = addNode("shadow_intensity", "ShadowIntensityPass", 400, 0);
+	NodeType* ssao = addNode("ssao", "SSAOPass", 400, 260);
+	NodeType* lighting = addNode("lighting", "LightingPass", 820, 0);
+	NodeType* compose = addNode("compose", "ComposePass", 1240, 0);
+	NodeType* fxaa = addNode("fxaa", "FXAAPass", 1580, 0);
 
 	// Geometry fans out to SSAO, shadow intensity and lighting.
 	connect(*geometry, "gPosition", *ssao, "gPosition");

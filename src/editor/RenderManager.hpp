@@ -79,6 +79,9 @@ public:
 	 */
 	bool SetGraph(std::unique_ptr<RenderGraphData> graph);
 
+	/// Initializes all-zero legacy layouts when an archived graph is selected.
+	void InitializeGraphLayout();
+
 	const RenderConfig& Config() const { return m_config ? *m_config : DefaultRenderConfig(); }
 	RenderConfig& EditConfig();
 	std::shared_ptr<RenderConfig>& ConfigData() { return m_config; }

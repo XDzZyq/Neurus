@@ -9,8 +9,6 @@
 #include "editor/events/CameraEvents.hpp"
 #include "editor/events/EditorEvents.hpp"
 #include "editor/events/GizmoEvents.hpp"
-#include "editor/events/GraphDocumentEvents.hpp"
-#include "editor/events/GraphTopologyEvents.hpp"
 #include "editor/events/GraphEvents.hpp"
 #include "editor/events/ShaderEvents.hpp"
 #include "editor/events/SceneEvents.hpp"
@@ -314,12 +312,12 @@ void Editor::Initialize()
 		return view.graph && view.projectEpoch == target.projectEpoch && view.revision == target.revision
 		    && view.graph->GetObjectID() == target.graphUid;
 	};
-	ed_eventBus.Subscribe<GraphDocumentLayoutRequested>([this, matchesGraph](const auto& request) {
+	ed_eventBus.Subscribe<RenderGraphNodeMoveRequested>([this, matchesGraph](const auto& request) {
 		if (!matchesGraph(request.target))
 			return;
 		try
 		{
-			ed_eventBus.Emit(GraphLayoutChanged{request.target.graphUid, request.positions});
+			ed_eventBus.Emit(GraphNodePositionChanged{request.target.graphUid, request.node, request.x, request.y});
 			ed_renderManager->SetGraphEditError({});
 		}
 		catch (const std::exception& failure)
@@ -1087,6 +1085,7 @@ void Editor::FinishLoad()
 	UploadSceneResources(); // meshes, lights, debug meshes, IBL, light SSBO
 
 	// Publish once the project components have restored the graph and its shaders.
+	ed_renderManager->InitializeGraphLayout();
 	ed_renderManager->Publish();
 
 	// A loaded document is the saved baseline, not an unsaved edit.

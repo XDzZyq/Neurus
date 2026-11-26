@@ -58,6 +58,8 @@ and dispatch follow-up events synchronously. Renderer must never call back
 into Editor or retain a live Editor scene for later reads.
 
 UI and Script may include Editor's public input and typed event contracts.
+Render graph requests and replay payloads share `editor/events/GraphEvents.hpp`.
+Queued UI move requests identify one graph and one node, and own their payloads.
 UI also consumes the read-only `HistoryView` and `RenderGraphView`. Script uses `IEventQueue` for
 dispatch. Concrete headers such as `Editor.hpp`, `EventBus.hpp` and controller
 implementations stay behind that boundary. Application may include the concrete

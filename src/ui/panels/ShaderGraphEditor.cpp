@@ -50,7 +50,8 @@ ShaderGraphEditor::ShaderGraphEditor(QWidget* parent)
 			emit createRequested(GraphDocumentCreateRequested{*m_projectEpoch});
 	});
 	connect(m_canvas, &NodeEditor::nodeMoveRequested, this, [this](QtNodes::NodeId id, QPointF position) {
-		emit layoutRequested({DocumentTarget(), m_model->MovedLayout(id, position)});
+		emit nodeMoveRequested({DocumentTarget(), m_model->Name(id).toStdString(),
+		                      static_cast<float>(position.x()), static_cast<float>(position.y())});
 	});
 	connect(m_canvas, &NodeEditor::connectionRequested, this, [this](QtNodes::ConnectionId link) {
 		emit connectionRequested({DocumentTarget(),

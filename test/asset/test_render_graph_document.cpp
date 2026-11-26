@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -101,8 +102,10 @@ TEST(RenderGraphDocument, DefaultGraph)
 	for (size_t i = 0; i < expected.size(); ++i)
 		EXPECT_EQ(graph.nodes[i]->name, expected[i]);
 
+	std::set<std::pair<float, float>> positions;
 	for (const auto& node : graph.nodes)
 	{
+		EXPECT_TRUE(positions.emplace(node->data.x, node->data.y).second) << node->name;
 		EXPECT_EQ(node->data.shader.get(), nullptr);
 		for (const auto& output : node->outputs)
 		{
@@ -138,6 +141,7 @@ TEST(RenderGraphDocument, RoundTripPreservesTopology)
 	const auto copy = neurus::project::FromRecord(restored, problems);
 	EXPECT_TRUE(problems.empty());
 	EXPECT_EQ(neurus::project::ToRecord(*copy), original);
+	EXPECT_EQ(copy->Hash(), graph.Hash());
 
 	EXPECT_EQ(copy->nodes.size(), graph.nodes.size());
 	for (size_t i = 0; i < copy->nodes.size(); ++i)

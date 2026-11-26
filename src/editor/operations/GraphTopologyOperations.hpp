@@ -1,26 +1,60 @@
 #pragma once
 
 #include "asset/data/render_graph/RenderGraphRecord.hpp"
-#include "editor/events/GraphTopologyEvents.hpp"
+#include "editor/events/GraphEvents.hpp"
 #include "editor/operations/GraphOperation.hpp"
 
 namespace neurus {
 
-template<class Archive> void serialize(Archive& ar, GraphNodePosition& position)
+/// A completed drag records only the addressed graph and node.
+class SetGraphNodePositionOp : public Operation
 {
-	ar(cereal::make_nvp("node", position.node), cereal::make_nvp("x", position.x),
-	   cereal::make_nvp("y", position.y));
-}
+public:
+	SetGraphNodePositionOp() = default;
+	SetGraphNodePositionOp(int uid, std::string node, float oldX, float oldY, float x, float y)
+		: m_uid(uid), m_node(std::move(node)), m_oldX(oldX), m_oldY(oldY), m_x(x), m_y(y) {}
 
-/// Layout changes only affect the editor document and its history.
+	void Apply(OperationContext& ctx) override { ctx.events.Emit(GraphNodePositionChanged{m_uid, m_node, m_x, m_y}); }
+	std::unique_ptr<Operation> Inverse() const override
+	{
+		return std::make_unique<SetGraphNodePositionOp>(m_uid, m_node, m_x, m_y, m_oldX, m_oldY);
+	}
+	std::string Label() const override { return "Move Graph Node"; }
+	template<class Archive> void serialize(Archive& ar)
+	{
+		ar(CEREAL_NVP(m_uid), CEREAL_NVP(m_node), CEREAL_NVP(m_oldX), CEREAL_NVP(m_oldY),
+		   CEREAL_NVP(m_x), CEREAL_NVP(m_y));
+	}
+
+private:
+	int m_uid = 0;
+	std::string m_node;
+	float m_oldX = 0, m_oldY = 0, m_x = 0, m_y = 0;
+};
+
+/// Compatibility for project histories that stored multi-node layout entries.
 class SetGraphNodePositionsOp : public Operation
 {
 public:
+	struct Position
+	{
+		std::string node;
+		float x, y;
+		template<class Archive> void serialize(Archive& ar)
+		{
+			ar(CEREAL_NVP(node), CEREAL_NVP(x), CEREAL_NVP(y));
+		}
+	};
+	struct Restore
+	{
+		int graphUid;
+		const std::vector<Position>& positions;
+	};
 	SetGraphNodePositionsOp() = default;
-	SetGraphNodePositionsOp(int uid, std::vector<GraphNodePosition> before, std::vector<GraphNodePosition> after)
+	SetGraphNodePositionsOp(int uid, std::vector<Position> before, std::vector<Position> after)
 		: m_uid(uid), m_before(std::move(before)), m_after(std::move(after)) {}
 
-	void Apply(OperationContext& ctx) override { ctx.events.Emit(GraphLayoutChanged{m_uid, m_after}); }
+	void Apply(OperationContext& ctx) override { ctx.events.Emit(Restore{m_uid, m_after}); }
 	std::unique_ptr<Operation> Inverse() const override
 	{
 		return std::make_unique<SetGraphNodePositionsOp>(m_uid, m_after, m_before);
@@ -33,7 +67,7 @@ public:
 
 private:
 	int m_uid = 0;
-	std::vector<GraphNodePosition> m_before, m_after;
+	std::vector<Position> m_before, m_after;
 };
 
 /// Adds or removes a disconnected node at its original position in the document.

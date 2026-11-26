@@ -69,35 +69,48 @@ NodeType& FindNode(const RenderGraphData& graph, const std::string& name)
 	return **found;
 }
 
-void MoveNodes(const ControllerContext& ctx, const GraphLayoutChanged& change)
+void CheckPosition(float x, float y)
+{
+	if (!std::isfinite(x) || !std::isfinite(y))
+		throw std::invalid_argument("Graph layout coordinates must be finite");
+}
+
+void MoveNode(const ControllerContext& ctx, const GraphNodePositionChanged& change)
+{
+	auto& node = FindNode(Document(ctx, change.graphUid), change.node);
+	CheckPosition(change.x, change.y);
+	if (node.data.x == change.x && node.data.y == change.y)
+		return;
+	auto op = std::make_unique<SetGraphNodePositionOp>(change.graphUid, change.node, node.data.x, node.data.y,
+	                                                  change.x, change.y);
+	node.data.x = change.x;
+	node.data.y = change.y;
+	ctx.ops.Submit(std::move(op));
+	ctx.render->InvalidateGraphLayout();
+	ctx.events.Emit(SceneModified{});
+}
+
+void RestoreLegacyPositions(const ControllerContext& ctx, const SetGraphNodePositionsOp::Restore& change)
 {
 	const auto& graph = Document(ctx, change.graphUid);
 	std::set<std::string> names;
 	std::vector<NodeType*> nodes;
-	std::vector<GraphNodePosition> before, after;
-	// Resolve every node first so a failed drop or history replay cannot move a subset.
+	// An invalid legacy history entry must fail before changing any node.
 	for (const auto& position : change.positions)
 	{
-		if (!std::isfinite(position.x) || !std::isfinite(position.y))
-			throw std::invalid_argument("Graph layout coordinates must be finite");
+		CheckPosition(position.x, position.y);
 		if (!names.insert(position.node).second)
 			throw std::invalid_argument("Duplicate graph layout node '" + position.node + "'");
-		auto& node = FindNode(graph, position.node);
-		if (node.data.x == position.x && node.data.y == position.y)
-			continue;
-		nodes.push_back(&node);
-		before.push_back({node.name, node.data.x, node.data.y});
-		after.push_back(position);
+		nodes.push_back(&FindNode(graph, position.node));
 	}
 	if (nodes.empty())
 		return;
 
 	for (std::size_t i = 0; i < nodes.size(); ++i)
 	{
-		nodes[i]->data.x = after[i].x;
-		nodes[i]->data.y = after[i].y;
+		nodes[i]->data.x = change.positions[i].x;
+		nodes[i]->data.y = change.positions[i].y;
 	}
-	ctx.ops.Submit(std::make_unique<SetGraphNodePositionsOp>(change.graphUid, std::move(before), std::move(after)));
 	ctx.render->InvalidateGraphLayout();
 	ctx.events.Emit(SceneModified{});
 }
@@ -268,7 +281,8 @@ void ChangeNodeShader(const ControllerContext& ctx, const GraphNodeShaderChanged
 void RenderGraphController::Init(ControllerContext& ctx)
 {
 	// Live requests and history replay share these document mutation handlers.
-	ctx.events.Subscribe<GraphLayoutChanged>([&ctx](const auto& e) { MoveNodes(ctx, e); });
+	ctx.events.Subscribe<GraphNodePositionChanged>([&ctx](const auto& e) { MoveNode(ctx, e); });
+	ctx.events.Subscribe<SetGraphNodePositionsOp::Restore>([&ctx](const auto& e) { RestoreLegacyPositions(ctx, e); });
 	ctx.events.Subscribe<GraphProducerChanged>([&ctx](const auto& e) { ChangeProducer(ctx, e); });
 	ctx.events.Subscribe<GraphNodeMembershipChanged>([&ctx](const auto& e) { ChangeNodeMembership(ctx, e); });
 	ctx.events.Subscribe<GraphNodeShaderChanged>([&ctx](const auto& e) { ChangeNodeShader(ctx, e); });
@@ -381,6 +395,7 @@ void RenderGraphController::Init(ControllerContext& ctx)
 			if (!graph)
 				throw std::runtime_error("Graph creation history refers to a missing resource");
 			ctx.render->GraphData() = std::move(graph);
+			ctx.render->InitializeGraphLayout();
 		}
 		else
 		{

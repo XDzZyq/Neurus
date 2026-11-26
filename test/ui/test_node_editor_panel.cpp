@@ -2,7 +2,6 @@
 
 #include "asset/data/RenderGraphData.hpp"
 #include "editor/Editor.hpp"
-#include "editor/events/GraphDocumentEvents.hpp"
 #include "editor/events/GraphEvents.hpp"
 #include "ui/items/NodeEditor.hpp"
 
@@ -16,6 +15,7 @@
 #include <QGraphicsScene>
 #include <QGraphicsView>
 #include <QLineF>
+#include <QMap>
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPushButton>
@@ -48,7 +48,7 @@ protected:
 		editor.Initialize();
 		editor.NewScene();
 		editor.GetEventQueue().Emit(neurus::RenderGraphCreateRequested{});
-		QObject::connect(&panel, &neurus::ShaderGraphEditor::layoutRequested,
+		QObject::connect(&panel, &neurus::ShaderGraphEditor::nodeMoveRequested,
 		                 [&](const auto& request) { editor.OnUIEvent(request); });
 		QObject::connect(&panel, &neurus::ShaderGraphEditor::connectionRequested,
 		                 [&](const auto& request) { editor.OnUIEvent(request); });
@@ -177,6 +177,15 @@ TEST_F(GraphGestureTest, DragPassOutsideKeepsPreviewAndWiresThroughReleaseAndCom
 	const auto title = geometry.captionPosition(id) + geometry.captionRect(id).center();
 	const QPoint from = view->mapFromScene(compose->mapToScene(title));
 	const auto history = editor.GetHistory().undo.size();
+	QMap<QString, QPointF> stationaryPasses;
+	for (const auto& pass : editor.GetRenderGraph().nodes)
+	{
+		const auto name = QString::fromStdString(pass->name);
+		if (name == "compose")
+			continue;
+		ASSERT_NE(Node(name), nullptr);
+		stationaryPasses.insert(name, Node(name)->pos());
+	}
 	auto* viewport = view->viewport();
 	ASSERT_TRUE(viewport->rect().contains(from));
 	const QPoint outside(viewport->width() + 28, from.y() + 37);
@@ -218,6 +227,11 @@ TEST_F(GraphGestureTest, DragPassOutsideKeepsPreviewAndWiresThroughReleaseAndCom
 	ExpectWiresAtSockets(Node({})->nodeId());
 	const QPointF moved = Node("compose")->pos();
 	EXPECT_LT(QLineF(expectedDrop, moved).length(), 0.01);
+	for (auto it = stationaryPasses.cbegin(); it != stationaryPasses.cend(); ++it)
+	{
+		ASSERT_NE(Node(it.key()), nullptr);
+		EXPECT_EQ(Node(it.key())->pos(), it.value()) << it.key().toStdString();
+	}
 	ExpectWiresAtSockets(Node("compose")->nodeId());
 	auto pass = std::ranges::find_if(editor.GetRenderGraph().nodes, [](const auto& node) {
 		return node->name == "compose";
@@ -231,6 +245,60 @@ TEST_F(GraphGestureTest, DragPassOutsideKeepsPreviewAndWiresThroughReleaseAndCom
 	editor.GetOperations().Redo();
 	Refresh();
 	EXPECT_EQ(Node("compose")->pos(), moved);
+}
+
+TEST_F(GraphGestureTest, StaleDragPreviewReturnsToSavedPositionAfterAnotherPassMoves)
+{
+	auto* compose = Node("compose");
+	auto* fxaa = Node("fxaa");
+	ASSERT_NE(compose, nullptr);
+	ASSERT_NE(fxaa, nullptr);
+	const QPointF original = compose->pos();
+	const QPointF fxaaDrop = fxaa->pos() + QPointF(30, -25);
+	const auto displayed = editor.GetRenderGraphView();
+	const auto history = editor.GetHistory().undo.size();
+	editor.OnUIEvent(neurus::RenderGraphNodeMoveRequested{
+		{displayed.projectEpoch, displayed.graph->GetObjectID(), displayed.revision},
+		"fxaa", static_cast<float>(fxaaDrop.x()), static_cast<float>(fxaaDrop.y())});
+
+	const auto id = compose->nodeId();
+	const auto& geometry = view->Scene().nodeGeometry();
+	const auto title = geometry.captionPosition(id) + geometry.captionRect(id).center();
+	const auto from = view->mapFromScene(compose->mapToScene(title));
+	const auto to = from + QPoint(-25, 30);
+	auto* viewport = view->viewport();
+	ASSERT_TRUE(viewport->rect().contains(from));
+	ASSERT_TRUE(viewport->rect().contains(to));
+	int submitted = 0;
+	QObject::connect(&panel, &neurus::ShaderGraphEditor::nodeMoveRequested, [&](const auto& request) {
+		EXPECT_EQ(request.target.revision, displayed.revision);
+		EXPECT_EQ(request.node, "compose");
+		++submitted;
+	});
+	QTest::mousePress(viewport, Qt::LeftButton, {}, from);
+	QTest::mouseMove(viewport, to);
+	QTest::mouseRelease(viewport, Qt::LeftButton, {}, to);
+	ASSERT_EQ(submitted, 1);
+	EXPECT_NE(compose->pos(), original);
+	ExpectWiresAtSockets(id);
+	EXPECT_EQ(editor.GetHistory().undo.size(), history);
+
+	editor.Edit();
+	Refresh();
+	ASSERT_NE(Node("compose"), nullptr);
+	ASSERT_NE(Node("fxaa"), nullptr);
+	EXPECT_EQ(Node("compose")->pos(), original);
+	EXPECT_EQ(Node("fxaa")->pos(), fxaaDrop);
+	ExpectWiresAtSockets(Node("compose")->nodeId());
+	ExpectWiresAtSockets(Node("fxaa")->nodeId());
+	EXPECT_EQ(editor.GetHistory().undo.size(), history + 1);
+	for (const auto& pass : editor.GetRenderGraph().nodes)
+	{
+		if (pass->name == "compose")
+			EXPECT_EQ(QPointF(pass->data.x, pass->data.y), original);
+		if (pass->name == "fxaa")
+			EXPECT_EQ(QPointF(pass->data.x, pass->data.y), fxaaDrop);
+	}
 }
 
 TEST_F(GraphGestureTest, BypassesFxaaDisconnectsItsInputAndRestoresBothWires)
@@ -346,6 +414,8 @@ TEST(NodeEditorPanelTest, ShowsDocumentWiresAndSceneOutputsAndRefreshesOnEdit)
 	neurus::RenderGraphData graph;
 	auto* source = graph.AddNode("first", {"GeometryPass"});
 	auto* target = graph.AddNode("second", {"FXAAPass"});
+	target->data.x = 250.f;
+	target->data.y = -30.f;
 	auto* albedo = source->AddOutput("gAlbedo");
 	albedo->data = {albedo->name, neurus::PortDirection::Output, "vec4"};
 	auto* input = target->AddInput("gInput");
@@ -366,7 +436,8 @@ TEST(NodeEditorPanelTest, ShowsDocumentWiresAndSceneOutputsAndRefreshesOnEdit)
 	ASSERT_NE(first, nullptr);
 	auto* second = FindGraphNode(view->scene(), "second");
 	ASSERT_NE(second, nullptr);
-	EXPECT_NE(first->pos(), second->pos());
+	EXPECT_EQ(first->pos(), QPointF(0, 0));
+	EXPECT_EQ(second->pos(), QPointF(250, -30));
 	EXPECT_NE(FindGraphNode(view->scene(), QString()), nullptr);
 	const auto itemCount = view->scene()->items().size();
 
@@ -379,8 +450,12 @@ TEST(NodeEditorPanelTest, ShowsDocumentWiresAndSceneOutputsAndRefreshesOnEdit)
 	// A frame can replace both kinds of wire while retaining the same nodes.
 	graph.sceneOutputs.clear();
 	graph.Disconnect(albedo, input);
+	target->data.x = 0.f;
+	target->data.y = 0.f;
 	++ctx.renderGraph.revision;
 	panel.Refresh(ctx);
 	EXPECT_EQ(view->scene()->items().size(), itemCount - 2);
-	EXPECT_NE(FindGraphNode(view->scene(), "second"), nullptr);
+	second = FindGraphNode(view->scene(), "second");
+	ASSERT_NE(second, nullptr);
+	EXPECT_EQ(second->pos(), QPointF(0, 0));
 }

@@ -423,7 +423,7 @@ void Application::PanelSignals(neurus::UIEvents& uiEvents)
 	if (auto* graphPanel = app_mainWindow->GetPanel<neurus::ShaderGraphEditor>())
 	{
 		ConnectUIEvent(graphPanel, &neurus::ShaderGraphEditor::createRequested);
-		ConnectUIEvent(graphPanel, &neurus::ShaderGraphEditor::layoutRequested);
+		ConnectUIEvent(graphPanel, &neurus::ShaderGraphEditor::nodeMoveRequested);
 		ConnectUIEvent(graphPanel, &neurus::ShaderGraphEditor::connectionRequested);
 	}
 

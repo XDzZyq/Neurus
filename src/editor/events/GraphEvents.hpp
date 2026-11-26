@@ -3,14 +3,47 @@
 #include "asset/data/render_graph/GraphEndpoint.hpp"
 #include "asset/data/render_graph/GraphOutputTag.hpp"
 
+#include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <set>
 #include <string>
 #include <vector>
 
+namespace neurus::project { struct RenderGraphNodeRecord; }
+
 namespace neurus {
 
 struct CPUGraphDiagnostic;
+
+// UI requests are queued. They own their arguments and identify the document
+// the user saw, since a project can change before the Editor drains its queue.
+struct GraphDocumentCreateRequested
+{
+	std::uint64_t projectEpoch;
+};
+
+struct GraphDocumentTarget
+{
+	std::uint64_t projectEpoch;
+	int graphUid;
+	std::uint64_t revision;
+};
+
+struct RenderGraphNodeMoveRequested
+{
+	GraphDocumentTarget target;
+	std::string node;
+	float x, y;
+};
+
+/// An empty destination node names a scene output. A missing source disconnects it.
+struct GraphDocumentConnectionRequested
+{
+	GraphDocumentTarget target;
+	GraphEndpoint destination;
+	std::optional<GraphEndpoint> source;
+};
 
 /// Reply slots and edit payloads are borrowed for synchronous dispatch. A
 /// controller writes a failure to error when supplied and throws otherwise.
@@ -86,6 +119,51 @@ struct RenderGraphMembershipChanged
 {
 	int uid;
 	bool present;
+};
+
+// Absolute CPU mutations shared by live requests and history replay.
+// Reference fields are borrowed only for synchronous dispatch.
+struct GraphNodePositionChanged
+{
+	int graphUid;
+	std::string node;
+	float x, y;
+};
+
+struct GraphNodeMembershipChanged
+{
+	int graphUid;
+	const project::RenderGraphNodeRecord& node;
+	std::size_t index;
+	bool present;
+};
+
+struct GraphNodeRenamed
+{
+	int graphUid;
+	const std::string& from;
+	const std::string& to;
+};
+
+struct GraphProducerChanged
+{
+	int graphUid;
+	const GraphEndpoint& destination;
+	std::optional<GraphEndpoint> before, after;
+};
+
+struct GraphOutputTagChanged
+{
+	int graphUid;
+	const GraphEndpoint& output;
+	const std::optional<GraphOutputTag>& tag;
+};
+
+struct GraphNodeShaderChanged
+{
+	int graphUid;
+	const std::string& node;
+	int shaderUid;
 };
 
 } // namespace neurus
