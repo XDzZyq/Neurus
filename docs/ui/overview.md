@@ -62,6 +62,8 @@ Choose **View → Open Render Graph Editor**. A project using the built-in graph
 
 The authored graph opens in the panel's `NodeEditor` widget. Each pass shows its named sockets. Wires into the Scene Outputs card identify the producers of `color`, `depth`, and `object_id`. During refresh the panel reads the Editor-owned `RenderGraphData` through `UIContext`. A project epoch and change revision tell the canvas when to refresh its display items. Panning and zooming are local to the dock.
 
+The canvas uses white cards on a light dotted background, dark sockets and wires, and yellow highlights for the selected node and its connections. Each card shows the node name above its pass kind. The theme is configured by the `qproperty-*` declarations for `renderGraphCanvas` in `shader_editor.qss`. The canvas painters read those properties when drawing QtNodes items.
+
 Hold the middle mouse button and drag to pan. Scroll to zoom around the pointer. Left-drag a pass card to move it. The card and its wires follow the pointer past the panel edge. Release to place it, or press Escape to cancel. The project saves pass positions, and one undo restores the layout before the drag.
 
 The built-in graph defines initial coordinates alongside its pass declarations in `RenderGraphData.cpp`. Creating an authored graph copies those coordinates. Each drag changes one node, and the canvas displays the saved coordinates directly.

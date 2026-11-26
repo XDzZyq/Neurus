@@ -116,7 +116,7 @@ void ShaderGraphEditor::Refresh(const UIContext& context)
 		item->setSelected(selected.contains(name));
 		item->setToolTip(m_model->nodeData(id, QtNodes::NodeRole::Type).toString().toHtmlEscaped());
 		if (!m_model->IsActive(id))
-			item->setOpacity(0.55);
+			item->setOpacity(0.72);
 	}
 	m_diagnostics->setText(lines.join('\n'));
 	m_diagnostics->setVisible(!lines.isEmpty());

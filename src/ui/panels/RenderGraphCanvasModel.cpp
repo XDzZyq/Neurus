@@ -28,7 +28,10 @@ QStringList RenderGraphCanvasModel::Rebuild(const RenderGraphView& view, Abstrac
 	}
 	const auto& graph = *view.graph;
 	const auto active = graph.ActiveNodes();
-	m_style = NodeStyle().toJson().toVariantMap();
+	NodeStyle style;
+	style.ShadowEnabled = false; // The canvas painter supplies the QSS shadow.
+	style.Opacity = 1.0;
+	m_style = style.toJson().toVariantMap();
 	m_nodes.reserve(graph.nodes.size() + 1);
 	using Endpoint = std::pair<std::string, std::string>;
 	using Socket = std::pair<NodeId, PortIndex>;

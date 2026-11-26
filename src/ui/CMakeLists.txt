@@ -77,6 +77,8 @@ add_library(neurus_ui STATIC
 	panels/ShaderEditorPanel.cpp
 	items/NodeEditor.hpp
 	items/NodeEditor.cpp
+	items/NodeEditorStyle.hpp
+	items/NodeEditorStyle.cpp
 	panels/ShaderGraphEditor.hpp
 	panels/ShaderGraphEditor.cpp
 	panels/RenderGraphCanvasModel.cpp

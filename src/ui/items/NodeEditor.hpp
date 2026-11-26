@@ -14,6 +14,16 @@ namespace neurus {
 class NodeEditor final : public QtNodes::GraphicsView
 {
 	Q_OBJECT
+	Q_PROPERTY(QColor canvasBackground MEMBER m_canvasBackground)
+	Q_PROPERTY(QColor nodeBackground MEMBER m_nodeBackground)
+	Q_PROPERTY(QColor nodeHeader MEMBER m_nodeHeader)
+	Q_PROPERTY(QColor inkColor MEMBER m_inkColor)
+	Q_PROPERTY(QColor accentColor MEMBER m_accentColor)
+	Q_PROPERTY(QColor gridColor MEMBER m_gridColor)
+	Q_PROPERTY(QColor mutedText MEMBER m_mutedText)
+	Q_PROPERTY(QColor shadowColor MEMBER m_shadowColor)
+	Q_PROPERTY(qreal nodeRadius MEMBER m_nodeRadius)
+	Q_PROPERTY(qreal wireWidth MEMBER m_wireWidth)
 
 public:
 	explicit NodeEditor(std::unique_ptr<QtNodes::AbstractGraphModel> model, QWidget* parent = nullptr);
@@ -37,6 +47,7 @@ protected:
 	void keyPressEvent(QKeyEvent* event) override;
 	void keyReleaseEvent(QKeyEvent* event) override { QGraphicsView::keyReleaseEvent(event); }
 	void contextMenuEvent(QContextMenuEvent* event) override;
+	void drawBackground(QPainter* painter, const QRectF& rect) override;
 	void drawForeground(QPainter* painter, const QRectF& rect) override;
 
 private:
@@ -66,6 +77,17 @@ private:
 	QPointF m_nodeGrip;
 	std::optional<Socket> m_wire;
 	QPointF m_wireEnd;
+	// QSS supplies the canvas theme through qproperty-* declarations.
+	QColor m_canvasBackground = Qt::white;
+	QColor m_nodeBackground = Qt::white;
+	QColor m_nodeHeader = Qt::lightGray;
+	QColor m_inkColor = Qt::black;
+	QColor m_accentColor = Qt::yellow;
+	QColor m_gridColor = Qt::lightGray;
+	QColor m_mutedText = Qt::darkGray;
+	QColor m_shadowColor = Qt::transparent;
+	qreal m_nodeRadius = 6;
+	qreal m_wireWidth = 1.6;
 };
 
 } // namespace neurus

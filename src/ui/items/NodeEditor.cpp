@@ -1,4 +1,5 @@
 #include "ui/items/NodeEditor.hpp"
+#include "ui/items/NodeEditorStyle.hpp"
 #include "ui/utils/I18n.hpp"
 
 #include <QtNodes/BasicGraphicsScene>
@@ -33,6 +34,8 @@ NodeEditor::NodeEditor(std::unique_ptr<AbstractGraphModel> model, QWidget* paren
 	setDragMode(QGraphicsView::NoDrag);
 	viewport()->setCursor(Qt::ArrowCursor);
 	setTransformationAnchor(QGraphicsView::NoAnchor);
+	node_editor_style::InstallPainters(*m_scene, *this);
+	connect(m_scene.get(), &QGraphicsScene::selectionChanged, this, [this] { viewport()->update(); });
 	connect(m_model.get(), &AbstractGraphModel::modelReset, this, &NodeEditor::EndGesture);
 }
 
@@ -292,6 +295,25 @@ bool NodeEditor::viewportEvent(QEvent* event)
 	return GraphicsView::viewportEvent(event);
 }
 
+void NodeEditor::drawBackground(QPainter* painter, const QRectF& rect)
+{
+	painter->fillRect(rect, m_canvasBackground);
+	// Keep the dot grid quiet and evenly spaced on screen when zooming out.
+	qreal spacing = 24;
+	while (spacing * transform().m11() < 12)
+		spacing *= 2;
+	QPolygonF points;
+	for (qreal x = std::floor(rect.left() / spacing) * spacing; x <= rect.right(); x += spacing)
+		for (qreal y = std::floor(rect.top() / spacing) * spacing; y <= rect.bottom(); y += spacing)
+			points.append(QPointF(x, y));
+	painter->save();
+	QPen pen(m_gridColor, 1.5, Qt::SolidLine, Qt::RoundCap);
+	pen.setCosmetic(true);
+	painter->setPen(pen);
+	painter->drawPoints(points);
+	painter->restore();
+}
+
 void NodeEditor::drawForeground(QPainter* painter, const QRectF& rect)
 {
 	QGraphicsView::drawForeground(painter, rect);
@@ -302,9 +324,16 @@ void NodeEditor::drawForeground(QPainter* painter, const QRectF& rect)
 	const QPointF tangent(m_wire->side == PortType::Out ? bend : -bend, 0);
 	QPainterPath curve(start);
 	curve.cubicTo(start + tangent, m_wireEnd - tangent, m_wireEnd);
-	painter->setPen(QPen(palette().color(QPalette::Highlight), 2, Qt::DashLine));
+	painter->save();
 	painter->setBrush(Qt::NoBrush);
+	painter->setPen(QPen(m_accentColor, m_wireWidth + 4, Qt::SolidLine, Qt::RoundCap));
 	painter->drawPath(curve);
+	painter->setPen(QPen(m_inkColor, m_wireWidth, Qt::DashLine, Qt::RoundCap));
+	painter->drawPath(curve);
+	painter->setPen(QPen(m_inkColor, m_wireWidth));
+	painter->setBrush(m_accentColor);
+	painter->drawEllipse(m_wireEnd, 5, 5);
+	painter->restore();
 }
 
 void NodeEditor::contextMenuEvent(QContextMenuEvent* event)

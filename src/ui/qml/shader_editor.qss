@@ -1,11 +1,24 @@
 QGraphicsView#renderGraphCanvas {
-	border: 1px solid #313131;
-	border-radius: 3px;
+	qproperty-canvasBackground: #f6f5f0;
+	qproperty-nodeBackground: #ffffff;
+	qproperty-nodeHeader: #edede7;
+	qproperty-inkColor: #252521;
+	qproperty-accentColor: #f4cc38;
+	qproperty-gridColor: #d0cfc7;
+	qproperty-mutedText: #464740;
+	qproperty-shadowColor: rgba(35, 34, 27, 34);
+	qproperty-nodeRadius: 6;
+	qproperty-wireWidth: 1.6;
+	background: #f6f5f0;
+	border: 1px solid #d6d4ca;
+	border-radius: 4px;
 }
 
 QLabel#renderGraphDiagnostics {
-	border-left: 2px solid #ff6f00;
-	padding: 2px 4px;
+	background: #fff8d9;
+	color: #292823;
+	border-left: 3px solid #f4cc38;
+	padding: 5px 8px;
 }
 
 QTreeView {

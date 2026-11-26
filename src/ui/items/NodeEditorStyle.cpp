@@ -1,0 +1,157 @@
+#include "ui/items/NodeEditorStyle.hpp"
+
+#include <QtNodes/BasicGraphicsScene>
+#include <QtNodes/DefaultNodePainter>
+#include <QtNodes/NodeData>
+#include <QtNodes/internal/ConnectionGraphicsObject.hpp>
+#include <QtNodes/internal/DefaultConnectionPainter.hpp>
+#include <QtNodes/internal/NodeGraphicsObject.hpp>
+
+#include <QFontMetricsF>
+#include <QPainterPath>
+#include <QWidget>
+
+#include <algorithm>
+#include <memory>
+
+namespace neurus::node_editor_style {
+namespace {
+
+using namespace QtNodes;
+
+QColor themeColor(const QWidget& widget, const char* property)
+{
+	return widget.property(property).value<QColor>();
+}
+
+void drawHeading(QPainter& painter, QRectF area, QString text, bool title, const QColor& color)
+{
+	painter.save();
+	QFont font = painter.font();
+	font.setBold(title);
+	painter.setFont(font);
+	painter.setPen(color);
+	painter.drawText(area, Qt::AlignLeft | Qt::AlignVCenter | Qt::TextSingleLine,
+	                 QFontMetricsF(font).elidedText(text, Qt::ElideRight, area.width()));
+	painter.restore();
+}
+
+class CardPainter final : public DefaultNodePainter
+{
+public:
+	explicit CardPainter(const QWidget& theme) : m_theme(theme) {}
+
+	void paint(QPainter* painter, NodeGraphicsObject& item) const override
+	{
+		const auto id = item.nodeId();
+		const auto& model = item.graphModel();
+		auto& geometry = item.nodeScene()->nodeGeometry();
+		const QRectF body(QPointF{}, geometry.size(id));
+		const qreal spacing = geometry.getPortSpacing();
+		const bool hasTitle = model.nodeData(id, NodeRole::CaptionVisible).toBool();
+		const bool hasLabel = model.nodeData(id, NodeRole::LabelVisible).toBool();
+		const qreal headerHeight = std::min(body.height(), geometry.captionRect(id).height() +
+			geometry.labelRect(id).height() + spacing + (hasLabel ? spacing / 2 : 0));
+		const QRectF header(0, 0, body.width(), headerHeight);
+		const auto ink = themeColor(m_theme, "inkColor");
+		const auto accent = themeColor(m_theme, "accentColor");
+		const auto background = themeColor(m_theme, "nodeBackground");
+		const auto muted = themeColor(m_theme, "mutedText");
+		const qreal radius = m_theme.property("nodeRadius").toDouble();
+
+		painter->save();
+		painter->setRenderHint(QPainter::Antialiasing);
+		QPainterPath outline;
+		outline.addRoundedRect(body, radius, radius);
+		painter->fillPath(outline.translated(2, 3), themeColor(m_theme, "shadowColor"));
+		painter->fillPath(outline, background);
+		if (hasTitle || hasLabel)
+		{
+			painter->save();
+			painter->setClipPath(outline, Qt::IntersectClip);
+			painter->fillRect(header, item.isSelected() ? accent : themeColor(m_theme, "nodeHeader"));
+			painter->setPen(QPen(themeColor(m_theme, "gridColor"), 1));
+			painter->drawLine(header.bottomLeft(), header.bottomRight());
+			painter->restore();
+			QRectF row = header.adjusted(spacing, 0, -spacing, 0);
+			if (hasTitle && hasLabel)
+				row.setHeight(headerHeight / 2);
+			if (hasTitle)
+				drawHeading(*painter, row, model.nodeData(id, NodeRole::Caption).toString(), true, ink);
+			if (hasLabel)
+			{
+				if (hasTitle)
+					row.translate(0, row.height());
+				drawHeading(*painter, row, model.nodeData(id, NodeRole::Label).toString(), false, muted);
+			}
+		}
+		painter->strokePath(outline, QPen(ink, item.isSelected() ? 2.0 : 1.25));
+
+		for (auto side : {PortType::In, PortType::Out})
+		{
+			const auto countRole = side == PortType::In ? NodeRole::InPortCount : NodeRole::OutPortCount;
+			const auto count = model.nodeData(id, countRole).toUInt();
+			for (PortIndex i = 0; i < count; ++i)
+			{
+				const QPointF center = geometry.portPosition(id, side, i);
+				painter->setPen(QPen(ink, 1.4));
+				painter->setBrush(item.isSelected() ? accent : background);
+				painter->drawEllipse(center, 4.5, 4.5);
+				const bool connected = !model.connections(id, side, i).empty();
+				if (connected)
+				{
+					painter->setPen(Qt::NoPen);
+					painter->setBrush(ink);
+					painter->drawEllipse(center, 2.1, 2.1);
+				}
+				const auto caption = model.portData(id, side, i, PortRole::CaptionVisible).toBool()
+					? model.portData(id, side, i, PortRole::Caption).toString()
+					: model.portData(id, side, i, PortRole::DataType).value<NodeDataType>().name;
+				painter->setPen(connected ? ink : muted);
+				painter->drawText(geometry.portTextPosition(id, side, i), caption);
+			}
+		}
+		drawValidationIcon(painter, item);
+		painter->restore();
+	}
+
+private:
+	const QWidget& m_theme;
+};
+
+class WirePainter final : public DefaultConnectionPainter
+{
+public:
+	explicit WirePainter(const QWidget& theme) : m_theme(theme) {}
+
+	void paint(QPainter* painter, const ConnectionGraphicsObject& item) const override
+	{
+		const auto& id = item.connectionId();
+		auto* scene = item.nodeScene();
+		const auto* from = scene->nodeGraphicsObject(id.outNodeId);
+		const auto* to = scene->nodeGraphicsObject(id.inNodeId);
+		const auto [first, second] = item.pointsC1C2();
+		QPainterPath curve(item.out());
+		curve.cubicTo(first, second, item.in());
+		painter->save();
+		painter->setRenderHint(QPainter::Antialiasing);
+		const qreal width = m_theme.property("wireWidth").toDouble();
+		if (item.isSelected() || (from && from->isSelected()) || (to && to->isSelected()))
+			painter->strokePath(curve, QPen(themeColor(m_theme, "accentColor"), width + 3.4, Qt::SolidLine, Qt::RoundCap));
+		painter->strokePath(curve, QPen(themeColor(m_theme, "inkColor"), width, Qt::SolidLine, Qt::RoundCap));
+		painter->restore();
+	}
+
+private:
+	const QWidget& m_theme;
+};
+
+} // namespace
+
+void InstallPainters(QtNodes::BasicGraphicsScene& scene, const QWidget& theme)
+{
+	scene.setNodePainter(std::make_unique<CardPainter>(theme));
+	scene.setConnectionPainter(std::make_unique<WirePainter>(theme));
+}
+
+} // namespace neurus::node_editor_style
