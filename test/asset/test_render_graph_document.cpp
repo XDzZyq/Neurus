@@ -107,8 +107,14 @@ TEST(RenderGraphDocument, DefaultGraph)
 	{
 		EXPECT_TRUE(positions.emplace(node->data.x, node->data.y).second) << node->name;
 		EXPECT_EQ(node->data.shader.get(), nullptr);
+		EXPECT_FALSE(node->data.alias.empty());
+		EXPECT_EQ(node->data.inputAliases.size(), node->inputs.size());
+		EXPECT_EQ(node->data.outputAliases.size(), node->outputs.size());
+		for (const auto& input : node->inputs)
+			EXPECT_FALSE(node->data.inputAliases.at(input->name).empty());
 		for (const auto& output : node->outputs)
 		{
+			EXPECT_FALSE(node->data.outputAliases.at(output->name).empty());
 			EXPECT_TRUE(output->data.tag.has_value())
 				<< node->name << "." << output->name;
 		}
@@ -365,6 +371,9 @@ TEST(RenderGraphDocument, MissingCustomShaderPreservesSavedSocketsAndEdges)
 	RenderGraphData graph(ports);
 	auto* compose = FindNode(graph, "compose");
 	compose->data.shader = resources.Load<TestShader>();
+	compose->data.alias = "Final composition";
+	compose->data.inputAliases[compose->inputs.front()->name] = "Lighting";
+	compose->data.outputAliases[compose->outputs.front()->name] = "Composed color";
 	auto contract = *ports.FindPassPorts("ComposePass");
 	for (auto& port : contract.ports)
 		port.name = port.direction == neurus::PortDirection::Input ? "customInput" : "customOutput";
@@ -382,6 +391,9 @@ TEST(RenderGraphDocument, MissingCustomShaderPreservesSavedSocketsAndEdges)
 	ASSERT_TRUE(fxaa->inputs.front()->incoming.from);
 	EXPECT_EQ(fxaa->inputs.front()->incoming.from->name, "customOutput");
 	EXPECT_EQ(FindNode(*recovered, "compose")->data.shader.get(), nullptr);
+	EXPECT_EQ(FindNode(*recovered, "compose")->data.alias, "Final composition");
+	EXPECT_EQ(FindNode(*recovered, "compose")->data.inputAliases.at("customInput"), "Lighting");
+	EXPECT_EQ(FindNode(*recovered, "compose")->data.outputAliases.at("customOutput"), "Composed color");
 }
 
 TEST(CPUGraphValidation, EditingThePublicProducerChangesReachabilityAndHash)

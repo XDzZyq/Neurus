@@ -17,6 +17,7 @@
 #include <QLineF>
 #include <QMap>
 #include <QMenu>
+#include <QInputDialog>
 #include <QMouseEvent>
 #include <QPushButton>
 #include <QWheelEvent>
@@ -51,6 +52,8 @@ protected:
 		QObject::connect(&panel, &neurus::ShaderGraphEditor::nodeMoveRequested,
 		                 [&](const auto& request) { editor.OnUIEvent(request); });
 		QObject::connect(&panel, &neurus::ShaderGraphEditor::connectionRequested,
+		                 [&](const auto& request) { editor.OnUIEvent(request); });
+		QObject::connect(&panel, &neurus::ShaderGraphEditor::aliasRequested,
 		                 [&](const auto& request) { editor.OnUIEvent(request); });
 		panel.resize(1040, 560);
 		panel.show();
@@ -94,6 +97,20 @@ protected:
 		QTest::mouseRelease(viewport, Qt::LeftButton, {}, to);
 		editor.Edit();
 		Refresh();
+	}
+
+	void ChooseContextAction(QPoint position, const QString& name)
+	{
+		auto* viewport = view->viewport();
+		QContextMenuEvent context(QContextMenuEvent::Mouse, position, viewport->mapToGlobal(position));
+		QApplication::sendEvent(viewport, &context);
+		auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+		ASSERT_NE(menu, nullptr);
+		const auto actions = menu->actions();
+		const auto action = std::ranges::find_if(actions, [&](auto* item) { return item->objectName() == name; });
+		ASSERT_NE(action, actions.end());
+		QTest::mouseClick(menu, Qt::LeftButton, {}, menu->actionGeometry(*action).center());
+		QCoreApplication::processEvents();
 	}
 
 	void ExpectWiresAtSockets(QtNodes::NodeId id)
@@ -301,6 +318,73 @@ TEST_F(GraphGestureTest, StaleDragPreviewReturnsToSavedPositionAfterAnotherPassM
 	}
 }
 
+TEST_F(GraphGestureTest, ContextMenuRenamesNodeAndSocketLabelsWithoutChangingEndpoints)
+{
+	using QtNodes::PortType;
+	const auto hash = editor.GetRenderGraph().Hash();
+	const auto transform = view->transform();
+	const auto position = Node("fxaa")->pos();
+	const auto history = editor.GetHistory().undo.size();
+	for (const auto side : {PortType::None, PortType::In, PortType::Out})
+	{
+		auto* node = Node("fxaa");
+		const auto point = side == PortType::None ? view->mapFromScene(node->mapToScene(QPointF(25, 12)))
+		                                         : Socket("fxaa", side, true);
+		ChooseContextAction(point, "renameGraphLabel");
+		auto* dialog = panel.findChild<QInputDialog*>();
+		ASSERT_NE(dialog, nullptr);
+		ASSERT_TRUE(dialog->isVisible());
+		dialog->setTextValue("Friendly name");
+		dialog->accept();
+		editor.Edit();
+		Refresh();
+		QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+		node = Node("fxaa");
+		ASSERT_NE(node, nullptr);
+		const auto& model = view->Scene().graphModel();
+		const auto caption = side == PortType::None ? model.nodeData(node->nodeId(), QtNodes::NodeRole::Caption)
+			: model.portData(node->nodeId(), side, 0, QtNodes::PortRole::Caption);
+		EXPECT_EQ(caption.toString(), "Friendly name");
+		EXPECT_EQ(node->pos(), position);
+		ExpectWiresAtSockets(node->nodeId());
+	}
+	EXPECT_EQ(editor.GetHistory().undo.size(), history + 3);
+	EXPECT_EQ(editor.GetRenderGraph().Hash(), hash);
+	EXPECT_EQ(view->transform(), transform);
+	ChooseContextAction(Socket("fxaa", PortType::Out, true), "resetGraphLabel");
+	editor.Edit();
+	Refresh();
+	EXPECT_TRUE(editor.GetRenderGraph().nodes.back()->data.outputAliases.empty());
+	editor.GetOperations().Undo();
+	Refresh();
+	EXPECT_EQ(editor.GetRenderGraph().nodes.back()->data.outputAliases.begin()->second, "Friendly name");
+	Drag(Socket("compose", PortType::Out), Socket({}, PortType::In));
+	EXPECT_EQ(editor.GetRenderGraph().sceneOutputs.at("color").node, "compose");
+	Drag(Socket("fxaa", PortType::Out), Socket({}, PortType::In));
+	EXPECT_EQ(editor.GetRenderGraph().sceneOutputs.at("color").node, "fxaa");
+}
+
+TEST_F(GraphGestureTest, CancelledOrStaleRenameDialogDoesNotEditTheGraph)
+{
+	const auto history = editor.GetHistory().undo.size();
+	ChooseContextAction(Socket("fxaa", QtNodes::PortType::In, true), "renameGraphLabel");
+	auto* dialog = panel.findChild<QInputDialog*>();
+	ASSERT_NE(dialog, nullptr);
+	dialog->setTextValue("Cancelled label");
+	dialog->reject();
+	editor.Edit();
+	EXPECT_EQ(editor.GetHistory().undo.size(), history);
+	QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+	ChooseContextAction(Socket("fxaa", QtNodes::PortType::In), "renameGraphLabel");
+	dialog = panel.findChild<QInputDialog*>();
+	ASSERT_NE(dialog, nullptr);
+	editor.NewScene();
+	Refresh();
+	EXPECT_FALSE(dialog->isVisible());
+	editor.Edit();
+	EXPECT_FALSE(editor.GetRenderGraphView().graph);
+}
+
 TEST_F(GraphGestureTest, BypassesFxaaDisconnectsItsInputAndRestoresBothWires)
 {
 	using QtNodes::PortType;
@@ -321,7 +405,7 @@ TEST_F(GraphGestureTest, BypassesFxaaDisconnectsItsInputAndRestoresBothWires)
 	ASSERT_NE(menu, nullptr);
 	const auto actions = menu->actions();
 	const auto disconnect = std::ranges::find_if(actions, [](auto* action) {
-		return action->isEnabled() && !action->isSeparator();
+		return action->isEnabled() && action->objectName() == "disconnectGraphSocket";
 	});
 	ASSERT_NE(disconnect, actions.end());
 	QTest::mouseClick(menu, Qt::LeftButton, {}, menu->actionGeometry(*disconnect).center());

@@ -32,6 +32,7 @@ public:
 	const QString& Name(NodeId id) const { return m_nodes.at(id).name; }
 	bool IsActive(NodeId id) const { return m_nodes.at(id).active; }
 	GraphEndpoint Endpoint(NodeId id, PortType side, PortIndex index) const;
+	const QString& Alias(NodeId id, PortType side, PortIndex index) const;
 
 	std::unordered_set<NodeId> allNodeIds() const override;
 	std::unordered_set<ConnectionId> allConnectionIds(NodeId id) const override;
@@ -59,11 +60,13 @@ private:
 		QString caption;
 		QString type;
 		bool external = false;
+		QString alias;
 	};
 	struct Node
 	{
 		QString name;
 		QString pass;
+		QString alias;
 		QString error;
 		std::vector<Port> inputs, outputs;
 		QPointF position;

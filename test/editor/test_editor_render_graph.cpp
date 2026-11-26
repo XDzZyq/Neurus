@@ -219,6 +219,115 @@ TEST(EditorRenderGraph, LayoutGestureIsOneUndoableDocumentChangeWithoutGraphComp
 	EXPECT_EQ(neurus::project::ToRecord(reopened.GetRenderGraph()), after);
 }
 
+TEST(EditorRenderGraph, DisplayAliasesPersistAndUndoWithoutChangingBindingsOrCompiling)
+{
+	RecordingSink sink;
+	neurus::Editor editor(&sink);
+	editor.Initialize();
+	editor.NewScene();
+	editor.GetEventQueue().Emit(neurus::RenderGraphCreateRequested{});
+	const auto& graph = editor.GetRenderGraph();
+	const auto before = neurus::project::ToRecord(graph);
+	const auto hash = graph.Hash();
+	const auto history = editor.GetHistory().undo.size();
+	sink.posted.clear();
+	editor.ClearDirty();
+	auto rename = [&](neurus::GraphAliasTarget item, std::string alias) {
+		const auto view = editor.GetRenderGraphView();
+		editor.OnUIEvent(neurus::GraphDocumentAliasRequested{
+			{view.projectEpoch, graph.GetObjectID(), view.revision}, item, alias});
+		editor.Edit();
+	};
+	const auto& fxaa = *graph.nodes.back();
+	const auto input = fxaa.inputs.front()->name;
+	const auto output = fxaa.outputs.front()->name;
+	rename({"fxaa", {}, {}}, "Final antialiasing");
+	rename({"fxaa", neurus::PortDirection::Input, input}, "Scene color");
+	rename({"fxaa", neurus::PortDirection::Output, output}, "Scene color");
+	EXPECT_EQ(editor.GetHistory().undo.size(), history + 3);
+	EXPECT_TRUE(editor.IsDirty());
+	EXPECT_EQ(fxaa.name, "fxaa");
+	EXPECT_EQ(fxaa.data.alias, "Final antialiasing");
+	EXPECT_EQ(fxaa.data.inputAliases.at(input), "Scene color");
+	EXPECT_EQ(fxaa.data.outputAliases.at(output), "Scene color");
+	EXPECT_EQ(fxaa.inputs.front()->name, input);
+	EXPECT_EQ(fxaa.outputs.front()->name, output);
+	const auto after = neurus::project::ToRecord(graph);
+	EXPECT_EQ(after.edges, before.edges);
+	EXPECT_EQ(after.outputs, before.outputs);
+	EXPECT_EQ(graph.Hash(), hash);
+	EXPECT_EQ(neurus::project::ToRecord(*graph.Clone()), after);
+	rename({"fxaa", neurus::PortDirection::Output, output}, "Scene color");
+	EXPECT_EQ(editor.GetHistory().undo.size(), history + 3); // Same label is a no-op.
+	rename({"fxaa", neurus::PortDirection::Output, output}, "");
+	EXPECT_TRUE(fxaa.data.outputAliases.empty());
+	editor.GetOperations().Undo();
+	EXPECT_EQ(neurus::project::ToRecord(graph), after);
+	std::ostringstream savedHistory;
+	{
+		cereal::JSONOutputArchive archive(savedHistory);
+		neurus::project::HistoryComponent(editor.GetOperations()).Save(archive);
+	}
+	neurus::Editor reopened(nullptr);
+	reopened.Initialize();
+	LoadOptionalRenderState(reopened, SaveOptionalRenderState(editor));
+	neurus::project::HistoryComponent(reopened.GetOperations()).LoadJson(savedHistory.str());
+	EXPECT_EQ(neurus::project::ToRecord(reopened.GetRenderGraph()), after);
+	for (int i = 0; i < 3; ++i)
+	{
+		editor.GetOperations().Undo();
+		reopened.GetOperations().Undo();
+	}
+	EXPECT_EQ(neurus::project::ToRecord(graph), before);
+	EXPECT_EQ(neurus::project::ToRecord(reopened.GetRenderGraph()), before);
+	for (int i = 0; i < 3; ++i)
+	{
+		editor.GetOperations().Redo();
+		reopened.GetOperations().Redo();
+	}
+	EXPECT_EQ(neurus::project::ToRecord(graph), after);
+	EXPECT_EQ(neurus::project::ToRecord(reopened.GetRenderGraph()), after);
+	EXPECT_TRUE(std::ranges::none_of(sink.posted, [](const auto& request) {
+		return std::holds_alternative<neurus::CompileRenderGraphRequest>(request)
+		    || std::holds_alternative<neurus::UploadShaderRequest>(request);
+	}));
+}
+
+TEST(EditorRenderGraph, DisplayAliasesRejectStaleDocumentsAndUnknownTargets)
+{
+	neurus::Editor editor(nullptr);
+	editor.Initialize();
+	editor.NewScene();
+	editor.GetEventQueue().Emit(neurus::RenderGraphCreateRequested{});
+	const auto& graph = editor.GetRenderGraph();
+	const auto before = neurus::project::ToRecord(graph);
+	const auto history = editor.GetHistory().undo.size();
+	editor.ClearDirty();
+	auto target = [&] {
+		const auto view = editor.GetRenderGraphView();
+		return neurus::GraphDocumentTarget{view.projectEpoch, graph.GetObjectID(), view.revision};
+	};
+	auto reject = [&](neurus::GraphDocumentTarget document, neurus::GraphAliasTarget item) {
+		editor.OnUIEvent(neurus::GraphDocumentAliasRequested{document, item, "New label"});
+		editor.Edit();
+		EXPECT_EQ(neurus::project::ToRecord(graph), before);
+		EXPECT_EQ(editor.GetHistory().undo.size(), history);
+		EXPECT_FALSE(editor.IsDirty());
+	};
+	auto stale = target();
+	++stale.revision;
+	reject(stale, {"fxaa", {}, {}});
+	stale = target();
+	++stale.projectEpoch;
+	reject(stale, {"fxaa", {}, {}});
+	stale = target();
+	++stale.graphUid;
+	reject(stale, {"fxaa", {}, {}});
+	reject(target(), {"missing", {}, {}});
+	reject(target(), {"fxaa", neurus::PortDirection::Input, "missing"});
+	reject(target(), {"fxaa", neurus::PortDirection::Output, "missing"});
+}
+
 TEST(EditorRenderGraph, NodeMoveRejectsStaleTargetsUnknownNamesAndNonfinitePositions)
 {
 	neurus::Editor editor(nullptr);

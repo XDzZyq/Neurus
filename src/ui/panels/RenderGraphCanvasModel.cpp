@@ -41,6 +41,7 @@ QStringList RenderGraphCanvasModel::Rebuild(const RenderGraphView& view, Abstrac
 		const auto id = static_cast<NodeId>(m_nodes.size());
 		auto& node = m_nodes.emplace_back();
 		node.name = QString::fromStdString(pass->name);
+		node.alias = QString::fromStdString(pass->data.alias);
 		node.pass = QString::fromStdString(pass->data.pass);
 		node.active = active.contains(pass->name);
 		const auto* ports = view.catalog ? &view.catalog->Ports() : nullptr;
@@ -51,14 +52,19 @@ QStringList RenderGraphCanvasModel::Rebuild(const RenderGraphView& view, Abstrac
 			const auto name = QString::fromStdString(input->name);
 			const auto* role = builtin ? builtin->FindRole(input->data) : nullptr;
 			const bool isExternal = role && std::ranges::find(external, role->name) != external.end();
-			const auto caption = isExternal ? I18n::instance().translate("%1 (external)").arg(name) : name;
-			node.inputs.push_back({name, caption, QString::fromStdString(input->data.type), isExternal});
+			const auto found = pass->data.inputAliases.find(input->name);
+			const auto alias = found == pass->data.inputAliases.end() ? QString{} : QString::fromStdString(found->second);
+			const auto display = alias.isEmpty() ? name : alias;
+			const auto caption = isExternal ? I18n::instance().translate("%1 (external)").arg(display) : display;
+			node.inputs.push_back({name, caption, QString::fromStdString(input->data.type), isExternal, alias});
 		}
 		for (const auto& output : pass->outputs)
 		{
 			outputs.emplace(Endpoint{pass->name, output->name}, Socket{id, static_cast<PortIndex>(node.outputs.size())});
 			const auto name = QString::fromStdString(output->name);
-			node.outputs.push_back({name, name, QString::fromStdString(output->data.type)});
+			const auto found = pass->data.outputAliases.find(output->name);
+			const auto alias = found == pass->data.outputAliases.end() ? QString{} : QString::fromStdString(found->second);
+			node.outputs.push_back({name, alias.isEmpty() ? name : alias, QString::fromStdString(output->data.type), false, alias});
 		}
 	}
 	auto connect = [&](const Endpoint& source, Socket destination) {
@@ -172,6 +178,14 @@ GraphEndpoint RenderGraphCanvasModel::Endpoint(NodeId id, PortType side, PortInd
 	return {node.name.toStdString(), port.name.toStdString()};
 }
 
+const QString& RenderGraphCanvasModel::Alias(NodeId id, PortType side, PortIndex index) const
+{
+	const auto& node = m_nodes.at(id);
+	if (side == PortType::None)
+		return node.alias;
+	return (side == PortType::In ? node.inputs : node.outputs).at(index).alias;
+}
+
 NodeFlags RenderGraphCanvasModel::nodeFlags(NodeId id) const
 {
 	return nodeExists(id) && !Name(id).isEmpty() ? NodeFlag::NoFlags : NodeFlag::Locked;
@@ -200,7 +214,8 @@ QVariant RenderGraphCanvasModel::nodeData(NodeId id, NodeRole role) const
 	const auto& node = m_nodes[id];
 	switch (role)
 	{
-	case NodeRole::Caption: return &node == &m_nodes.back() ? I18n::instance().translate("Scene Outputs") : node.name;
+	case NodeRole::Caption: return &node == &m_nodes.back() ? I18n::instance().translate("Scene Outputs")
+	                                                     : (node.alias.isEmpty() ? node.name : node.alias);
 	case NodeRole::CaptionVisible: return true;
 	case NodeRole::Label:
 	case NodeRole::Type: return node.pass;

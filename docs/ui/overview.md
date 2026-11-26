@@ -64,9 +64,13 @@ The authored graph opens in the panel's `NodeEditor` widget. Each pass shows its
 
 The canvas uses white cards on a light dotted background, dark sockets and wires, and yellow highlights for the selected node and its connections. Each card shows the node name above its pass kind. The theme is configured by the `qproperty-*` declarations for `renderGraphCanvas` in `shader_editor.qss`. The canvas painters read those properties when drawing QtNodes items.
 
+Right-click a pass card, socket or socket label and choose **Rename…** to set its display alias. **Reset Name**, or an empty name, restores the original label. Aliases are saved per node, with separate input and output maps keyed by the original socket names. They support undo/redo and follow socket roles when a custom shader changes its port names. Connections, property editing and diagnostics continue to use the original identifiers. Display aliases do not change the graph topology hash or trigger GPU compilation. The synthetic Scene Outputs card keeps its fixed names.
+
 Hold the middle mouse button and drag to pan. Scroll to zoom around the pointer. Left-drag a pass card to move it. The card and its wires follow the pointer past the panel edge. Release to place it, or press Escape to cancel. The project saves pass positions, and one undo restores the layout before the drag.
 
 The built-in graph defines initial coordinates alongside its pass declarations in `RenderGraphData.cpp`. Creating an authored graph copies those coordinates. Each drag changes one node, and the canvas displays the saved coordinates directly.
+
+The same declarations provide the initial display aliases: Geometry, Shadow Maps, Shadow Resolve, Ambient Occlusion, Lighting, Composition and Anti-aliasing (FXAA). Socket aliases describe the data, such as Base Color, Metallic / Roughness, Occlusion and HDR Color. Creating an authored graph copies these editable names; saved aliases are never overwritten by the defaults.
 
 Drag between an output and an input in either direction to connect them. Dropping onto an occupied input replaces its producer in one undo step. Right-click a socket or its label to disconnect a wire. Active pass inputs and scene color require a producer, so drag a replacement wire onto them. External inputs are supplied by the renderer.
 

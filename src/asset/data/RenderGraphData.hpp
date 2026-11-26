@@ -43,6 +43,9 @@ struct CPUNode
 	PassShaderRef shader;
 	float       x = 0.0f;
 	float       y = 0.0f;
+	// Display aliases never replace graph identifiers or shader port names.
+	std::string alias;
+	std::map<std::string, std::string> inputAliases, outputAliases;
 
 	bool operator==(const CPUNode&) const = default;
 };
@@ -75,7 +78,7 @@ public:
 	 * @brief Stable hash of the topology-affecting content.
 	 *
 	 * Covers node names, pass kinds, shader identities, output tags and every
-	 * connection. Editor layout (`x`, `y`) is excluded: moving a node must not
+	 * connection. Editor aliases and layout (`x`, `y`) are excluded: editing them must not
 	 * recompile the graph.
 	 */
 	std::uint64_t Hash() const;

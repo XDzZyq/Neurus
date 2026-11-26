@@ -163,6 +163,9 @@ msgstr "断开连接"
 msgid "Dispatches"
 msgstr "调度"
 
+msgid "Display name (original: %1)"
+msgstr "显示名称（原名：%1）"
+
 msgid "Draws"
 msgstr "绘制"
 
@@ -354,6 +357,15 @@ msgstr "读取根目录"
 
 msgid "Remove"
 msgstr "移除"
+
+msgid "Rename Display Label"
+msgstr "重命名显示标签"
+
+msgid "Rename…"
+msgstr "重命名…"
+
+msgid "Reset Name"
+msgstr "重置名称"
 
 msgid "Reset Transform"
 msgstr "重置变换"

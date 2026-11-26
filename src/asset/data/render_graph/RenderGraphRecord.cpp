@@ -58,6 +58,9 @@ RenderGraphNodeRecord ToRecord(const NodeType& node)
 	saved.shaderUid = node.data.shader.identity();
 	saved.x         = node.data.x;
 	saved.y         = node.data.y;
+	saved.alias = node.data.alias;
+	saved.inputAliases = node.data.inputAliases;
+	saved.outputAliases = node.data.outputAliases;
 
 	saved.inputs.reserve(node.inputs.size());
 	for (const auto& input : node.inputs)
@@ -102,6 +105,9 @@ std::unique_ptr<NodeType> RestoreNode(const RenderGraphNodeRecord& saved, const 
 	node->data.pass = saved.pass;
 	node->data.x = saved.x;
 	node->data.y = saved.y;
+	node->data.alias = saved.alias;
+	node->data.inputAliases = saved.inputAliases;
+	node->data.outputAliases = saved.outputAliases;
 	if (pool && saved.shaderUid)
 	{
 		auto shader = pool->Get<const ShaderData>(*saved.shaderUid);

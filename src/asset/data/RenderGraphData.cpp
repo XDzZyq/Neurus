@@ -120,14 +120,45 @@ RenderGraphData::RenderGraphData(const IPortSource& ports)
 		}
 	};
 
-	// Document coordinates are saved with the graph and edited one node at a time.
+	// Layout and display aliases belong to the default document, alongside its topology.
 	NodeType* geometry = addNode("geometry", "GeometryPass", 0, 0);
+	geometry->data.alias = "Geometry";
+	geometry->data.outputAliases = {
+		{"gPosition", "Position"}, {"gNormal", "Normal"}, {"gAlbedo", "Base Color"},
+		{"gMetallicRoughness", "Metallic / Roughness"}, {"gObjectID", "Object ID"}, {"depth", "Depth"}};
+
 	NodeType* shadowDepth = addNode("shadow_depth", "ShadowDepthPass", 0, 300);
+	shadowDepth->data.alias = "Shadow Maps";
+	shadowDepth->data.outputAliases = {{"shadow_depth", "Shadow Maps"}};
+
 	NodeType* shadowIntensity = addNode("shadow_intensity", "ShadowIntensityPass", 400, 0);
+	shadowIntensity->data.alias = "Shadow Resolve";
+	shadowIntensity->data.inputAliases = {
+		{"gPosition", "Position"}, {"u_ShadowCube", "Point Shadows"}, {"u_SunShadowMap", "Sun Shadows"}};
+	shadowIntensity->data.outputAliases = {{"outputShadow", "Shadows"}};
+
 	NodeType* ssao = addNode("ssao", "SSAOPass", 400, 260);
+	ssao->data.alias = "Ambient Occlusion";
+	ssao->data.inputAliases = {{"gPosition", "Position"}, {"gNormal", "Normal"}, {"gAlpha", "Opacity"}};
+	ssao->data.outputAliases = {{"outputSSAO", "Occlusion"}};
+
 	NodeType* lighting = addNode("lighting", "LightingPass", 820, 0);
+	lighting->data.alias = "Lighting";
+	lighting->data.inputAliases = {
+		{"gPosition", "Position"}, {"gNormal", "Normal"}, {"gAlbedo", "Base Color"},
+		{"gMetallicRoughness", "Metallic / Roughness"}, {"U_AO", "Occlusion"},
+		{"U_Irradiance", "Diffuse IBL"}, {"U_Prefiltered", "Specular IBL"}, {"U_ShadowArray", "Shadows"}};
+	lighting->data.outputAliases = {{"outputImage", "HDR Color"}};
+
 	NodeType* compose = addNode("compose", "ComposePass", 1240, 0);
+	compose->data.alias = "Composition";
+	compose->data.inputAliases = {{"gHDRColor", "HDR Color"}};
+	compose->data.outputAliases = {{"outputComposed", "Color"}};
+
 	NodeType* fxaa = addNode("fxaa", "FXAAPass", 1580, 0);
+	fxaa->data.alias = "Anti-aliasing (FXAA)";
+	fxaa->data.inputAliases = {{"gInput", "Color"}};
+	fxaa->data.outputAliases = {{"outputFXAA", "Color"}};
 
 	// Geometry fans out to SSAO, shadow intensity and lighting.
 	connect(*geometry, "gPosition", *ssao, "gPosition");
@@ -333,11 +364,14 @@ void ReconcilePassPorts(RenderGraphData& graph, RenderGraphData::NodeType& node,
 	validate(node.outputs);
 
 	const auto oldOutputs = graph.sceneOutputs;
-	const auto reconcile = [&](auto& sockets)
+	const auto reconcile = [&](auto& sockets, auto& aliases)
 	{
+		std::map<std::string, std::string> renamedAliases;
 		for (auto& socket : sockets)
 		{
 			const auto* port = roleFor(socket);
+			if (const auto alias = aliases.find(socket->name); alias != aliases.end())
+				renamedAliases.emplace(port->name, alias->second);
 			if (port->direction == PortDirection::Output)
 			{
 				for (auto& [name, endpoint] : graph.sceneOutputs)
@@ -346,9 +380,10 @@ void ReconcilePassPorts(RenderGraphData& graph, RenderGraphData::NodeType& node,
 			}
 			socket->name = socket->data.name = port->name;
 		}
+		aliases = std::move(renamedAliases);
 	};
-	reconcile(node.inputs);
-	reconcile(node.outputs);
+	reconcile(node.inputs, node.data.inputAliases);
+	reconcile(node.outputs, node.data.outputAliases);
 }
 
 } // namespace neurus

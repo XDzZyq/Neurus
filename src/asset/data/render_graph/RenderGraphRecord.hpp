@@ -10,6 +10,7 @@
 
 #include <cereal/archives/json.hpp>
 #include <cereal/types/optional.hpp>
+#include <cereal/types/map.hpp>
 #include <cereal/types/string.hpp>
 #include <cereal/types/vector.hpp>
 
@@ -85,6 +86,8 @@ struct RenderGraphNodeRecord
 	std::optional<int>                 shaderUid;
 	float                              x = 0.0f;
 	float                              y = 0.0f;
+	std::string                        alias;
+	std::map<std::string, std::string>   inputAliases, outputAliases;
 	std::vector<CPUPort>               inputs;
 	std::vector<CPUPort>               outputs;
 
@@ -115,6 +118,9 @@ struct RenderGraphNodeRecord
 			ar(cereal::make_nvp("shader", *shaderUid));
 		ar(cereal::make_nvp("x", x),
 		   cereal::make_nvp("y", y),
+		   cereal::make_nvp("alias", alias),
+		   cereal::make_nvp("inputAliases", inputAliases),
+		   cereal::make_nvp("outputAliases", outputAliases),
 		   cereal::make_nvp("inputs", inputs),
 		   cereal::make_nvp("outputs", outputs));
 		if constexpr (Archive::is_loading::value)

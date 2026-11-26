@@ -35,6 +35,7 @@ signals:
 	void nodeMoveRequested(QtNodes::NodeId id, QPointF position);
 	void connectionRequested(QtNodes::ConnectionId link);
 	void disconnectRequested(QtNodes::ConnectionId link);
+	void renameRequested(QtNodes::NodeId id, QtNodes::PortType side, QtNodes::PortIndex index, bool reset);
 
 protected:
 	void showEvent(QShowEvent* event) override;

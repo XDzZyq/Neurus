@@ -13,7 +13,6 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QScrollBar>
-#include <QToolTip>
 #include <QWheelEvent>
 
 #include <algorithm>
@@ -339,24 +338,33 @@ void NodeEditor::drawForeground(QPainter* painter, const QRectF& rect)
 void NodeEditor::contextMenuEvent(QContextMenuEvent* event)
 {
 	const auto socket = SocketAt(event->pos());
-	if (!socket)
+	const auto* node = NodeAt(event->pos());
+	if (!node)
 		return;
-	const QString caption = SocketCaption(*socket);
-	const auto type = m_model->portData(socket->node, socket->side, socket->index, PortRole::DataType).value<NodeDataType>();
-	QString info = caption;
-	if (!type.name.isEmpty() && type.name != caption)
-		info += "  (" + type.name + ")";
-	const auto links = m_model->connections(socket->node, socket->side, socket->index);
+	const auto id = node->nodeId();
 	event->accept();
-	if (links.empty())
-	{
-		QToolTip::showText(event->globalPos(), info.toHtmlEscaped(), this);
-		return;
-	}
-
 	auto* menu = new QMenu(this);
 	menu->setAttribute(Qt::WA_DeleteOnClose);
-	menu->addSection(info);
+	menu->addSection(socket ? SocketCaption(*socket) : m_model->nodeData(id, NodeRole::Caption).toString());
+	if (!m_model->nodeFlags(id).testFlag(NodeFlag::Locked))
+	{
+		const auto side = socket ? socket->side : PortType::None;
+		const auto index = socket ? socket->index : InvalidPortIndex;
+		auto* rename = menu->addAction(I18n::instance().translate("Rename…"));
+		rename->setObjectName("renameGraphLabel");
+		connect(rename, &QAction::triggered, menu, [this, id, side, index] {
+			emit renameRequested(id, side, index, false);
+		});
+		auto* reset = menu->addAction(I18n::instance().translate("Reset Name"));
+		reset->setObjectName("resetGraphLabel");
+		connect(reset, &QAction::triggered, menu, [this, id, side, index] {
+			emit renameRequested(id, side, index, true);
+		});
+	}
+	const auto links = socket ? m_model->connections(socket->node, socket->side, socket->index)
+	                          : std::unordered_set<ConnectionId>{};
+	if (!links.empty())
+		menu->addSeparator();
 	const QString disconnect = I18n::instance().translate("Disconnect");
 	QMenu* choices = links.size() > 1 ? menu->addMenu(disconnect) : menu;
 	std::vector<ConnectionId> destinations(links.begin(), links.end());
@@ -367,6 +375,7 @@ void NodeEditor::contextMenuEvent(QContextMenuEvent* event)
 			: m_model->nodeData(link.inNodeId, NodeRole::Caption).toString() + "."
 			  + SocketCaption({link.inNodeId, PortType::In, link.inPortIndex});
 		auto* action = choices->addAction(label);
+		action->setObjectName("disconnectGraphSocket");
 		action->setEnabled(m_model->detachPossible(link));
 		connect(action, &QAction::triggered, menu, [this, link] {
 			emit disconnectRequested(link);

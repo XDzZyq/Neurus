@@ -2,6 +2,7 @@
 
 #include "asset/data/render_graph/GraphEndpoint.hpp"
 #include "asset/data/render_graph/GraphOutputTag.hpp"
+#include "asset/data/render_graph/CPUPorts.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -35,6 +36,30 @@ struct RenderGraphNodeMoveRequested
 	GraphDocumentTarget target;
 	std::string node;
 	float x, y;
+};
+
+/// No direction addresses the node caption; otherwise port names a socket.
+struct GraphAliasTarget
+{
+	std::string node;
+	std::optional<PortDirection> direction;
+	std::string port;
+
+	template<class Archive> void serialize(Archive& ar) { ar(node, direction, port); }
+};
+
+struct GraphDocumentAliasRequested
+{
+	GraphDocumentTarget target;
+	GraphAliasTarget item;
+	std::string alias; // Empty restores the original name.
+};
+
+struct GraphAliasChanged
+{
+	int graphUid;
+	GraphAliasTarget item;
+	std::string alias;
 };
 
 /// An empty destination node names a scene output. A missing source disconnects it.

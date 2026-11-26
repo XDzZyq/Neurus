@@ -335,6 +335,19 @@ void Editor::Initialize()
 			ed_eventBus.Emit(RenderGraphDisconnectRequested{request.destination, &error});
 		ed_renderManager->SetGraphEditError(std::move(error));
 	});
+	ed_eventBus.Subscribe<GraphDocumentAliasRequested>([this, matchesGraph](const auto& request) {
+		if (!matchesGraph(request.target))
+			return;
+		try
+		{
+			ed_eventBus.Emit(GraphAliasChanged{request.target.graphUid, request.item, request.alias});
+			ed_renderManager->SetGraphEditError({});
+		}
+		catch (const std::exception& failure)
+		{
+			ed_renderManager->SetGraphEditError(failure.what());
+		}
+	});
 	ed_eventBus.Subscribe<RenderGraphFlushRequested>([this](const RenderGraphFlushRequested& request) {
 		try
 		{

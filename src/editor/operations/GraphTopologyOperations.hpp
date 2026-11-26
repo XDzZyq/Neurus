@@ -6,6 +6,31 @@
 
 namespace neurus {
 
+/// A display-only edit does not participate in graph compilation batches.
+class SetGraphAliasOp : public Operation
+{
+public:
+	SetGraphAliasOp() = default;
+	SetGraphAliasOp(int uid, GraphAliasTarget item, std::string before, std::string after)
+		: m_uid(uid), m_item(std::move(item)), m_before(std::move(before)), m_after(std::move(after)) {}
+
+	void Apply(OperationContext& ctx) override { ctx.events.Emit(GraphAliasChanged{m_uid, m_item, m_after}); }
+	std::unique_ptr<Operation> Inverse() const override
+	{
+		return std::make_unique<SetGraphAliasOp>(m_uid, m_item, m_after, m_before);
+	}
+	std::string Label() const override { return "Rename Graph Display Label"; }
+	template<class Archive> void serialize(Archive& ar)
+	{
+		ar(CEREAL_NVP(m_uid), CEREAL_NVP(m_item), CEREAL_NVP(m_before), CEREAL_NVP(m_after));
+	}
+
+private:
+	int m_uid = 0;
+	GraphAliasTarget m_item;
+	std::string m_before, m_after;
+};
+
 /// A completed drag records only the addressed graph and node.
 class SetGraphNodePositionOp : public Operation
 {

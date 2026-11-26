@@ -11,6 +11,7 @@
 
 #include <QFile>
 #include <QLabel>
+#include <QInputDialog>
 #include <QPushButton>
 #include <QSet>
 #include <QVBoxLayout>
@@ -61,6 +62,34 @@ ShaderGraphEditor::ShaderGraphEditor(QWidget* parent)
 	connect(m_canvas, &NodeEditor::disconnectRequested, this, [this](QtNodes::ConnectionId link) {
 		emit connectionRequested({DocumentTarget(),
 		    m_model->Endpoint(link.inNodeId, QtNodes::PortType::In, link.inPortIndex), std::nullopt});
+	});
+	connect(m_canvas, &NodeEditor::renameRequested, this,
+	        [this](QtNodes::NodeId id, QtNodes::PortType side, QtNodes::PortIndex index, bool reset) {
+		const auto target = DocumentTarget();
+		GraphAliasTarget item{m_model->Name(id).toStdString(), std::nullopt, {}};
+		if (side != QtNodes::PortType::None)
+		{
+			item.direction = side == QtNodes::PortType::In ? PortDirection::Input : PortDirection::Output;
+			item.port = m_model->Endpoint(id, side, index).port;
+		}
+		if (reset)
+		{
+			emit aliasRequested({target, item, {}});
+			return;
+		}
+		const auto original = QString::fromStdString(item.direction ? item.port : item.node);
+		const auto& alias = m_model->Alias(id, side, index);
+		auto* dialog = new QInputDialog(this);
+		dialog->setAttribute(Qt::WA_DeleteOnClose);
+		dialog->setWindowTitle(I18n::instance().translate("Rename Display Label"));
+		dialog->setLabelText(I18n::instance().translate("Display name (original: %1)").arg(original));
+		dialog->setTextValue(alias.isEmpty() ? original : alias);
+		connect(dialog, &QInputDialog::textValueSelected, this, [this, target, item, original](const QString& value) {
+			const auto alias = value.trimmed();
+			emit aliasRequested({target, item, alias == original ? std::string{} : alias.toStdString()});
+		});
+		connect(m_model, &QtNodes::AbstractGraphModel::modelReset, dialog, &QDialog::reject);
+		dialog->open();
 	});
 	Retranslate();
 }

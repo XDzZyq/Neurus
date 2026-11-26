@@ -116,6 +116,40 @@ auto& Input(const RenderGraphData& graph, const GraphEndpoint& endpoint)
 	return FindSocket(FindNode(graph, endpoint.node).inputs, endpoint);
 }
 
+void SetAlias(const ControllerContext& ctx, const GraphAliasChanged& change)
+{
+	auto& node = FindNode(Document(ctx, change.graphUid), change.item.node);
+	std::string before = node.data.alias;
+	std::map<std::string, std::string>* aliases = nullptr;
+	if (change.item.direction)
+	{
+		const GraphEndpoint endpoint{change.item.node, change.item.port};
+		if (*change.item.direction == PortDirection::Input)
+			FindSocket(node.inputs, endpoint);
+		else if (*change.item.direction == PortDirection::Output)
+			FindSocket(node.outputs, endpoint);
+		else
+			throw std::invalid_argument("Invalid graph socket direction");
+		aliases = *change.item.direction == PortDirection::Input ? &node.data.inputAliases : &node.data.outputAliases;
+		const auto found = aliases->find(change.item.port);
+		before = found == aliases->end() ? std::string{} : found->second;
+	}
+	else if (!change.item.port.empty())
+		throw std::invalid_argument("A node alias cannot address a socket");
+	if (before == change.alias)
+		return;
+	auto op = std::make_unique<SetGraphAliasOp>(change.graphUid, change.item, before, change.alias);
+	if (!aliases)
+		node.data.alias = change.alias;
+	else if (change.alias.empty())
+		aliases->erase(change.item.port);
+	else
+		(*aliases)[change.item.port] = change.alias;
+	ctx.ops.Submit(std::move(op));
+	ctx.render->InvalidateGraphView();
+	ctx.events.Emit(SceneModified{});
+}
+
 template<class Socket>
 GraphEndpoint Endpoint(const Socket& socket)
 {
@@ -256,6 +290,7 @@ void RenderGraphController::Init(ControllerContext& ctx)
 {
 	// Live requests and history replay share these document mutation handlers.
 	ctx.events.Subscribe<GraphNodePositionChanged>([&ctx](const auto& e) { MoveNode(ctx, e); });
+	ctx.events.Subscribe<GraphAliasChanged>([&ctx](const auto& e) { SetAlias(ctx, e); });
 	ctx.events.Subscribe<GraphProducerChanged>([&ctx](const auto& e) { ChangeProducer(ctx, e); });
 	ctx.events.Subscribe<GraphNodeMembershipChanged>([&ctx](const auto& e) { ChangeNodeMembership(ctx, e); });
 	ctx.events.Subscribe<GraphNodeShaderChanged>([&ctx](const auto& e) { ChangeNodeShader(ctx, e); });
