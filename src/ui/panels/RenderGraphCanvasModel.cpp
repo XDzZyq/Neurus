@@ -41,23 +41,23 @@ QStringList RenderGraphCanvasModel::Rebuild(const RenderGraphView& view, Abstrac
 		auto& node = m_nodes.emplace_back();
 		node.name = QString::fromStdString(pass->name);
 		node.pass = QString::fromStdString(pass->data.pass);
-		node.position = {pass->data.x, pass->data.y};
 		node.active = active.contains(pass->name);
 		const auto* ports = view.catalog ? &view.catalog->Ports() : nullptr;
 		const auto* builtin = ports ? ports->FindPassPorts(pass->data.pass) : nullptr;
 		const auto external = ports ? ports->ExternalInputs(pass->data.pass) : std::vector<std::string>{};
 		for (const auto& input : pass->inputs)
 		{
-			auto caption = QString::fromStdString(input->name);
+			const auto name = QString::fromStdString(input->name);
 			const auto* role = builtin ? builtin->FindRole(input->data) : nullptr;
-			if (role && std::ranges::find(external, role->name) != external.end())
-				caption = I18n::instance().translate("%1 (external)").arg(caption);
-			node.inputs.push_back({caption, QString::fromStdString(input->data.type)});
+			const bool isExternal = role && std::ranges::find(external, role->name) != external.end();
+			const auto caption = isExternal ? I18n::instance().translate("%1 (external)").arg(name) : name;
+			node.inputs.push_back({name, caption, QString::fromStdString(input->data.type), isExternal});
 		}
 		for (const auto& output : pass->outputs)
 		{
 			outputs.emplace(Endpoint{pass->name, output->name}, Socket{id, static_cast<PortIndex>(node.outputs.size())});
-			node.outputs.push_back({QString::fromStdString(output->name), QString::fromStdString(output->data.type)});
+			const auto name = QString::fromStdString(output->name);
+			node.outputs.push_back({name, name, QString::fromStdString(output->data.type)});
 		}
 	}
 	auto connect = [&](const Endpoint& source, Socket destination) {
@@ -83,7 +83,8 @@ QStringList RenderGraphCanvasModel::Rebuild(const RenderGraphView& view, Abstrac
 		const auto binding = graph.sceneOutputs.find(name);
 		if (binding != graph.sceneOutputs.end())
 			connect({binding->second.node, binding->second.port}, {sinkId, static_cast<PortIndex>(sink.inputs.size())});
-		sink.inputs.push_back({QString::fromStdString(name), {}});
+		const auto caption = QString::fromStdString(name);
+		sink.inputs.push_back({caption, caption, {}});
 	}
 
 	QStringList messages;
@@ -105,17 +106,39 @@ QStringList RenderGraphCanvasModel::Rebuild(const RenderGraphView& view, Abstrac
 
 	for (NodeId id = 0; id < m_nodes.size(); ++id)
 		geometry.recomputeSize(id);
-	LayoutNodes();
+	ReadLayout(graph);
 	emit modelReset();
 	return messages;
+}
+
+void RenderGraphCanvasModel::ReadLayout(const RenderGraphData& graph)
+{
+	for (NodeId id = 0; id < graph.nodes.size(); ++id)
+	{
+		const auto& pass = graph.nodes[id]->data;
+		m_nodes[id].savedPosition = m_nodes[id].position = {pass.x, pass.y};
+	}
+	LayoutNodes();
+}
+
+void RenderGraphCanvasModel::RefreshLayout(const RenderGraphData& graph)
+{
+	std::vector<QPointF> previous;
+	previous.reserve(m_nodes.size());
+	for (const auto& node : m_nodes)
+		previous.push_back(node.position);
+	ReadLayout(graph);
+	for (NodeId id = 0; id < m_nodes.size(); ++id)
+		if (m_nodes[id].position != previous[id])
+			emit nodePositionUpdated(id);
 }
 
 void RenderGraphCanvasModel::LayoutNodes()
 {
 	const auto passes = std::span(m_nodes).first(m_nodes.size() - 1);
 	auto& sink = m_nodes.back();
-	if (passes.size() == 1 || std::ranges::any_of(passes, [&](const auto& n) {
-		return n.position != passes.front().position;
+	if (passes.size() == 1 || std::ranges::any_of(passes, [](const auto& n) {
+		return !n.position.isNull();
 	}))
 	{
 		// Saved positions are authoritative. Only the synthetic sink needs placement.
@@ -192,6 +215,49 @@ std::unordered_set<ConnectionId> RenderGraphCanvasModel::connections(NodeId id, 
 bool RenderGraphCanvasModel::connectionExists(ConnectionId link) const
 {
 	return nodeExists(link.outNodeId) && m_nodes[link.outNodeId].links.contains(link);
+}
+
+GraphEndpoint RenderGraphCanvasModel::Endpoint(NodeId id, PortType side, PortIndex index) const
+{
+	const auto& node = m_nodes.at(id);
+	const auto& port = (side == PortType::In ? node.inputs : node.outputs).at(index);
+	return {node.name.toStdString(), port.name.toStdString()};
+}
+
+NodeFlags RenderGraphCanvasModel::nodeFlags(NodeId id) const
+{
+	return nodeExists(id) && !Name(id).isEmpty() ? NodeFlag::NoFlags : NodeFlag::Locked;
+}
+
+std::vector<GraphNodePosition> RenderGraphCanvasModel::MovedLayout(NodeId id, QPointF position) const
+{
+	std::vector<GraphNodePosition> changes;
+	// The first drag also saves the other passes' automatic layout, so they
+	// keep their displayed positions when the document acquires coordinates.
+	for (NodeId i = 0; i < m_nodes.size(); ++i)
+	{
+		const auto& node = m_nodes[i];
+		const auto point = i == id ? position : node.position;
+		if (!node.name.isEmpty() && point != node.savedPosition)
+			changes.push_back({node.name.toStdString(), static_cast<float>(point.x()), static_cast<float>(point.y())});
+	}
+	return changes;
+}
+
+bool RenderGraphCanvasModel::connectionPossible(ConnectionId link) const
+{
+	return nodeExists(link.outNodeId) && nodeExists(link.inNodeId) && link.outNodeId != link.inNodeId
+	    && link.outPortIndex < m_nodes[link.outNodeId].outputs.size()
+	    && link.inPortIndex < m_nodes[link.inNodeId].inputs.size()
+	    && !m_nodes[link.inNodeId].inputs[link.inPortIndex].external && !connectionExists(link);
+}
+
+bool RenderGraphCanvasModel::detachPossible(ConnectionId link) const
+{
+	if (!connectionExists(link))
+		return false;
+	const auto& destination = m_nodes[link.inNodeId];
+	return destination.name.isEmpty() ? destination.inputs[link.inPortIndex].name != "color" : !destination.active;
 }
 
 QVariant RenderGraphCanvasModel::nodeData(NodeId id, NodeRole role) const

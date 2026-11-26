@@ -152,6 +152,51 @@ TEST(EditorRenderGraph, GraphViewTracksAuthoringUndoAndProjectReplacement)
 	EXPECT_NE(next.projectEpoch, builtin.projectEpoch);
 }
 
+TEST(EditorRenderGraph, LayoutGestureIsOneUndoableDocumentChangeWithoutGraphCompilation)
+{
+	RecordingSink sink;
+	neurus::Editor editor(&sink);
+	editor.Initialize();
+	editor.NewScene();
+	editor.GetEventQueue().Emit(neurus::RenderGraphCreateRequested{});
+	const auto& graph = editor.GetRenderGraph();
+	const auto before = neurus::project::ToRecord(graph);
+	const auto view = editor.GetRenderGraphView();
+	const neurus::GraphDocumentTarget target{view.projectEpoch, graph.GetObjectID(), view.revision};
+	const auto history = editor.GetHistory().undo.size();
+	const auto hash = graph.Hash();
+	sink.posted.clear();
+	editor.ClearDirty();
+
+	const neurus::GraphDocumentLayoutRequested move{target, {{"geometry", 40.f, 90.f}, {"fxaa", 210.f, 35.f}}};
+	editor.OnUIEvent(move);
+	editor.Edit();
+	const auto after = neurus::project::ToRecord(graph);
+	ASSERT_EQ(after.nodes.size(), before.nodes.size());
+	EXPECT_EQ(after.nodes.front().x, 40.f);
+	EXPECT_EQ(after.nodes.front().y, 90.f);
+	EXPECT_EQ(after.nodes.back().x, 210.f);
+	EXPECT_EQ(after.nodes.back().y, 35.f);
+	EXPECT_TRUE(editor.IsDirty());
+	EXPECT_EQ(editor.GetHistory().undo.size(), history + 1);
+	EXPECT_NE(editor.GetRenderGraphView().revision, view.revision);
+	EXPECT_EQ(graph.Hash(), hash);
+
+	editor.GetOperations().Undo();
+	EXPECT_EQ(neurus::project::ToRecord(graph), before);
+	editor.GetOperations().Redo();
+	EXPECT_EQ(neurus::project::ToRecord(graph), after);
+	EXPECT_TRUE(std::ranges::none_of(sink.posted, [](const auto& request) {
+		return std::holds_alternative<neurus::CompileRenderGraphRequest>(request);
+	}));
+
+	// A delayed drop from the old canvas must not overwrite newer coordinates.
+	editor.OnUIEvent(neurus::GraphDocumentLayoutRequested{target, {{"fxaa", 999.f, 999.f}}});
+	editor.Edit();
+	EXPECT_EQ(neurus::project::ToRecord(graph), after);
+	EXPECT_EQ(editor.GetHistory().undo.size(), history + 1);
+}
+
 TEST(EditorRenderGraph, GraphComponentResolvesBeforeFinishLoadPublishes)
 {
 	RecordingSink sink;

@@ -2,6 +2,7 @@
 
 #include "asset/data/ShaderData.hpp"
 #include "editor/RenderManager.hpp"
+#include "editor/events/EditorEvents.hpp"
 #include "editor/events/OperationEvents.hpp"
 #include "editor/events/GraphEvents.hpp"
 #include "editor/operations/GraphOperations.hpp"
@@ -10,6 +11,8 @@
 #include "shader/BuiltInRenderData.hpp"
 
 #include <algorithm>
+#include <cmath>
+#include <set>
 #include <stdexcept>
 
 namespace neurus {
@@ -64,6 +67,39 @@ NodeType& FindNode(const RenderGraphData& graph, const std::string& name)
 	if (found == graph.nodes.end())
 		throw std::invalid_argument("Unknown graph node '" + name + "'");
 	return **found;
+}
+
+void MoveNodes(const ControllerContext& ctx, const GraphLayoutChanged& change)
+{
+	const auto& graph = Document(ctx, change.graphUid);
+	std::set<std::string> names;
+	std::vector<NodeType*> nodes;
+	std::vector<GraphNodePosition> before, after;
+	// Resolve every node first so a failed drop or history replay cannot move a subset.
+	for (const auto& position : change.positions)
+	{
+		if (!std::isfinite(position.x) || !std::isfinite(position.y))
+			throw std::invalid_argument("Graph layout coordinates must be finite");
+		if (!names.insert(position.node).second)
+			throw std::invalid_argument("Duplicate graph layout node '" + position.node + "'");
+		auto& node = FindNode(graph, position.node);
+		if (node.data.x == position.x && node.data.y == position.y)
+			continue;
+		nodes.push_back(&node);
+		before.push_back({node.name, node.data.x, node.data.y});
+		after.push_back(position);
+	}
+	if (nodes.empty())
+		return;
+
+	for (std::size_t i = 0; i < nodes.size(); ++i)
+	{
+		nodes[i]->data.x = after[i].x;
+		nodes[i]->data.y = after[i].y;
+	}
+	ctx.ops.Submit(std::make_unique<SetGraphNodePositionsOp>(change.graphUid, std::move(before), std::move(after)));
+	ctx.render->InvalidateGraphLayout();
+	ctx.events.Emit(SceneModified{});
 }
 
 void CheckNewName(const RenderGraphData& graph, const std::string& name)
@@ -232,6 +268,7 @@ void ChangeNodeShader(const ControllerContext& ctx, const GraphNodeShaderChanged
 void RenderGraphController::Init(ControllerContext& ctx)
 {
 	// Live requests and history replay share these document mutation handlers.
+	ctx.events.Subscribe<GraphLayoutChanged>([&ctx](const auto& e) { MoveNodes(ctx, e); });
 	ctx.events.Subscribe<GraphProducerChanged>([&ctx](const auto& e) { ChangeProducer(ctx, e); });
 	ctx.events.Subscribe<GraphNodeMembershipChanged>([&ctx](const auto& e) { ChangeNodeMembership(ctx, e); });
 	ctx.events.Subscribe<GraphNodeShaderChanged>([&ctx](const auto& e) { ChangeNodeShader(ctx, e); });

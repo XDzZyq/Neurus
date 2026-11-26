@@ -87,7 +87,9 @@ public:
 	/// @brief Effective read-only graph; reading a default never materializes project data.
 	const RenderGraphData& Graph() const;
 	RenderGraphView GraphView(std::uint64_t projectEpoch) const;
-	void InvalidateGraphView() { ++m_graphRevision; }
+	void InvalidateGraphView();
+	void InvalidateGraphLayout();
+	void SetGraphEditError(std::string message);
 	ResourceRef<RenderGraphData>& GraphData() { return m_graph; }
 	const ResourceRef<RenderGraphData>& GraphData() const { return m_graph; }
 
@@ -119,6 +121,8 @@ private:
 	std::shared_ptr<RenderConfig> m_config;
 	ResourceRef<RenderGraphData> m_graph;
 	std::uint64_t m_graphRevision = 0;
+	std::string m_graphEditError;
+	bool m_graphLayoutOnly = false;
 	std::vector<std::string> m_problems;
 };
 

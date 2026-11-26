@@ -1,12 +1,24 @@
 #include "ui/items/NodeEditor.hpp"
+#include "ui/utils/I18n.hpp"
 
 #include <QtNodes/BasicGraphicsScene>
 #include <QtNodes/NodeData>
 #include <QtNodes/internal/NodeGraphicsObject.hpp>
 
+#include <QApplication>
 #include <QContextMenuEvent>
+#include <QMenu>
 #include <QMouseEvent>
+#include <QPainter>
+#include <QPainterPath>
+#include <QScrollBar>
 #include <QToolTip>
+#include <QWheelEvent>
+
+#include <algorithm>
+#include <cmath>
+#include <utility>
+#include <vector>
 
 namespace neurus {
 
@@ -15,9 +27,13 @@ using namespace QtNodes;
 NodeEditor::NodeEditor(std::unique_ptr<AbstractGraphModel> model, QWidget* parent)
 	: GraphicsView(parent), m_model(std::move(model)), m_scene(std::make_unique<BasicGraphicsScene>(*m_model))
 {
-	// Inspection uses the host's project shortcuts and a scene without local edit actions.
+	// The host owns history. QtNodes' scene-local edit actions would apply gestures twice.
 	QGraphicsView::setScene(m_scene.get());
 	setInteractive(false);
+	setDragMode(QGraphicsView::NoDrag);
+	viewport()->setCursor(Qt::ArrowCursor);
+	setTransformationAnchor(QGraphicsView::NoAnchor);
+	connect(m_model.get(), &AbstractGraphModel::modelReset, this, &NodeEditor::EndGesture);
 }
 
 NodeEditor::~NodeEditor() = default;
@@ -36,46 +52,299 @@ void NodeEditor::showEvent(QShowEvent* event)
 		FitDocument();
 }
 
-void NodeEditor::mousePressEvent(QMouseEvent* event)
+void NodeEditor::wheelEvent(QWheelEvent* event)
 {
-	if (event->button() == Qt::LeftButton)
+	const int delta = event->angleDelta().y() ? event->angleDelta().y() : event->pixelDelta().y();
+	if (delta == 0)
 	{
-		m_scene->clearSelection();
-		if (auto* item = qgraphicsitem_cast<NodeGraphicsObject*>(itemAt(event->pos())))
-			item->setSelected(true);
+		event->ignore();
+		return;
 	}
-	QGraphicsView::mousePressEvent(event);
+	const QPoint cursor = event->position().toPoint();
+	const QPointF anchor = mapToScene(cursor);
+	const qreal current = transform().m11();
+	const qreal next = std::clamp(current * std::pow(1.2, delta / 120.0),
+	                              std::min(0.05, current), std::max(4.0, current));
+	if (next != current)
+	{
+		scale(next / current, next / current);
+		const QPoint drift = mapFromScene(anchor) - cursor;
+		horizontalScrollBar()->setValue(horizontalScrollBar()->value() + drift.x());
+		verticalScrollBar()->setValue(verticalScrollBar()->value() + drift.y());
+		emit scaleChanged(next);
+	}
+	event->accept();
 }
 
-void NodeEditor::contextMenuEvent(QContextMenuEvent* event)
+NodeGraphicsObject* NodeEditor::NodeAt(QPoint pos) const
 {
-	const auto* node = qgraphicsitem_cast<NodeGraphicsObject*>(itemAt(event->pos()));
+	for (auto* item : items(pos))
+		if (auto* node = qgraphicsitem_cast<NodeGraphicsObject*>(item))
+			return node;
+	return nullptr;
+}
+
+QString NodeEditor::SocketCaption(Socket socket) const
+{
+	if (m_model->portData(socket.node, socket.side, socket.index, PortRole::CaptionVisible).toBool())
+		return m_model->portData(socket.node, socket.side, socket.index, PortRole::Caption).toString();
+	return m_model->portData(socket.node, socket.side, socket.index, PortRole::DataType).value<NodeDataType>().name;
+}
+
+std::optional<NodeEditor::Socket> NodeEditor::SocketAt(QPoint viewportPos) const
+{
+	const auto* node = NodeAt(viewportPos);
 	if (!node)
-		return;
+		return {};
 	const auto id = node->nodeId();
-	const auto pos = node->mapFromScene(mapToScene(event->pos()));
+	const auto pos = node->mapFromScene(mapToScene(viewportPos));
 	const auto& geometry = m_scene->nodeGeometry();
 	for (auto side : {PortType::In, PortType::Out})
 	{
 		const auto count = m_model->nodeData(id, side == PortType::In ? NodeRole::InPortCount : NodeRole::OutPortCount);
 		const auto hit = geometry.checkPortHit(id, side, pos);
+		if (hit != InvalidPortIndex)
+			return Socket{id, side, hit};
 		for (PortIndex i = 0; i < count.toUInt(); ++i)
 		{
-			const auto type = m_model->portData(id, side, i, PortRole::DataType).value<NodeDataType>();
-			const QString caption = m_model->portData(id, side, i, PortRole::CaptionVisible).toBool()
-				? m_model->portData(id, side, i, PortRole::Caption).toString() : type.name;
-			const auto bounds = fontMetrics().boundingRect(caption)
+			const Socket socket{id, side, i};
+			const auto bounds = fontMetrics().boundingRect(SocketCaption(socket))
 			                        .translated(geometry.portTextPosition(id, side, i).toPoint());
-			if (hit != i && !bounds.contains(pos.toPoint()))
-				continue;
-			QString info = caption;
-			if (!type.name.isEmpty() && type.name != caption)
-				info += "  (" + type.name + ")";
-			QToolTip::showText(event->globalPos(), info.toHtmlEscaped(), this);
-			event->accept();
-			return;
+			if (bounds.contains(pos.toPoint()))
+				return socket;
 		}
 	}
+	return {};
+}
+
+QPointF NodeEditor::SocketPosition(Socket s) const
+{
+	const auto* node = m_scene->nodeGraphicsObject(s.node);
+	return node->mapToScene(m_scene->nodeGeometry().portPosition(s.node, s.side, s.index));
+}
+
+std::optional<ConnectionId> NodeEditor::DropConnection(QPoint pos) const
+{
+	const auto target = SocketAt(pos);
+	if (!target || target->side == m_wire->side)
+		return {};
+	const auto& out = m_wire->side == PortType::Out ? *m_wire : *target;
+	const auto& in = m_wire->side == PortType::In ? *m_wire : *target;
+	const ConnectionId link{out.node, out.index, in.node, in.index};
+	if (m_model->connectionExists(link) || !m_model->connectionPossible(link))
+		return {};
+	return link;
+}
+
+void NodeEditor::mousePressEvent(QMouseEvent* event)
+{
+	if (m_moving || m_wire || m_panning)
+	{
+		event->accept();
+		return;
+	}
+	if (event->button() == Qt::MiddleButton)
+	{
+		m_panning = true;
+		m_lastPanPosition = event->pos();
+		viewport()->setCursor(Qt::ClosedHandCursor);
+		CapturePointer();
+		event->accept();
+		return;
+	}
+	if (event->button() == Qt::LeftButton)
+	{
+		m_pressPosition = event->pos();
+		m_scene->clearSelection();
+		if (auto* node = NodeAt(event->pos()))
+		{
+			node->setSelected(true);
+			m_wire = SocketAt(event->pos());
+			if (m_wire)
+				m_wireEnd = SocketPosition(*m_wire);
+			else if (!m_model->nodeFlags(node->nodeId()).testFlag(NodeFlag::Locked))
+			{
+				m_moving = node;
+				m_moveOrigin = node->pos();
+				m_nodeGrip = mapToScene(event->pos()) - m_moveOrigin;
+			}
+			if (m_moving || m_wire)
+				CapturePointer();
+		}
+		event->accept();
+		return;
+	}
+	QGraphicsView::mousePressEvent(event);
+}
+
+void NodeEditor::mouseMoveEvent(QMouseEvent* event)
+{
+	if (m_panning)
+	{
+		const QPoint delta = event->pos() - m_lastPanPosition;
+		m_lastPanPosition = event->pos();
+		horizontalScrollBar()->setValue(horizontalScrollBar()->value() - delta.x());
+		verticalScrollBar()->setValue(verticalScrollBar()->value() - delta.y());
+	}
+	else if (m_wire)
+	{
+		const auto target = SocketAt(event->pos());
+		m_wireEnd = target && target->side != m_wire->side ? SocketPosition(*target) : mapToScene(event->pos());
+		viewport()->update();
+	}
+	else if (m_moving)
+	{
+		m_moving->setPos(mapToScene(event->pos()) - m_nodeGrip);
+	}
+	else
+	{
+		QGraphicsView::mouseMoveEvent(event);
+		return;
+	}
+	event->accept();
+}
+
+void NodeEditor::mouseReleaseEvent(QMouseEvent* event)
+{
+	if (event->button() == Qt::MiddleButton && m_panning)
+	{
+		EndGesture();
+	}
+	else if (event->button() == Qt::LeftButton && m_wire)
+	{
+		const auto link = viewport()->rect().contains(event->pos()) ? DropConnection(event->pos()) : std::nullopt;
+		EndGesture();
+		if (link)
+			emit connectionRequested(*link);
+	}
+	else if (event->button() == Qt::LeftButton && m_moving)
+	{
+		const auto id = m_moving->nodeId();
+		const auto position = mapToScene(event->pos()) - m_nodeGrip;
+		if ((event->pos() - m_pressPosition).manhattanLength() >= QApplication::startDragDistance())
+		{
+			// Keep the drop visible until the Editor publishes its coordinates.
+			m_moving->setPos(position);
+			EndGesture();
+			emit nodeMoveRequested(id, position);
+		}
+		else
+		{
+			CancelGesture();
+		}
+	}
+	else
+	{
+		QGraphicsView::mouseReleaseEvent(event);
+		return;
+	}
+	event->accept();
+}
+
+void NodeEditor::CapturePointer()
+{
+	setFocus(Qt::MouseFocusReason);
+	if (viewport()->isVisible())
+		viewport()->grabMouse();
+}
+
+void NodeEditor::CancelGesture()
+{
+	if (m_moving)
+		m_moving->setPos(m_moveOrigin);
+	EndGesture();
+}
+
+void NodeEditor::EndGesture()
+{
+	m_moving.clear();
+	m_wire.reset();
+	m_panning = false;
+	viewport()->setCursor(Qt::ArrowCursor);
+	if (QWidget::mouseGrabber() == viewport())
+		viewport()->releaseMouse();
+	viewport()->update();
+}
+
+void NodeEditor::keyPressEvent(QKeyEvent* event)
+{
+	if (event->key() == Qt::Key_Escape && (m_wire || m_moving || m_panning))
+	{
+		CancelGesture();
+		event->accept();
+		return;
+	}
+	QGraphicsView::keyPressEvent(event);
+}
+
+void NodeEditor::hideEvent(QHideEvent* event)
+{
+	CancelGesture();
+	QGraphicsView::hideEvent(event);
+}
+
+bool NodeEditor::viewportEvent(QEvent* event)
+{
+	// Crossing the canvas boundary retains capture. A real grab loss (such as
+	// another window taking the pointer) ends a gesture that can no longer finish.
+	if (event->type() == QEvent::UngrabMouse && (m_moving || m_wire || m_panning))
+		CancelGesture();
+	return GraphicsView::viewportEvent(event);
+}
+
+void NodeEditor::drawForeground(QPainter* painter, const QRectF& rect)
+{
+	QGraphicsView::drawForeground(painter, rect);
+	if (!m_wire)
+		return;
+	const QPointF start = SocketPosition(*m_wire);
+	const qreal bend = std::max(40.0, std::abs(m_wireEnd.x() - start.x()) / 2);
+	const QPointF tangent(m_wire->side == PortType::Out ? bend : -bend, 0);
+	QPainterPath curve(start);
+	curve.cubicTo(start + tangent, m_wireEnd - tangent, m_wireEnd);
+	painter->setPen(QPen(palette().color(QPalette::Highlight), 2, Qt::DashLine));
+	painter->setBrush(Qt::NoBrush);
+	painter->drawPath(curve);
+}
+
+void NodeEditor::contextMenuEvent(QContextMenuEvent* event)
+{
+	const auto socket = SocketAt(event->pos());
+	if (!socket)
+		return;
+	const QString caption = SocketCaption(*socket);
+	const auto type = m_model->portData(socket->node, socket->side, socket->index, PortRole::DataType).value<NodeDataType>();
+	QString info = caption;
+	if (!type.name.isEmpty() && type.name != caption)
+		info += "  (" + type.name + ")";
+	const auto links = m_model->connections(socket->node, socket->side, socket->index);
+	event->accept();
+	if (links.empty())
+	{
+		QToolTip::showText(event->globalPos(), info.toHtmlEscaped(), this);
+		return;
+	}
+
+	auto* menu = new QMenu(this);
+	menu->setAttribute(Qt::WA_DeleteOnClose);
+	menu->addSection(info);
+	const QString disconnect = I18n::instance().translate("Disconnect");
+	QMenu* choices = links.size() > 1 ? menu->addMenu(disconnect) : menu;
+	std::vector<ConnectionId> destinations(links.begin(), links.end());
+	std::ranges::sort(destinations, {}, [](auto link) { return std::pair(link.inNodeId, link.inPortIndex); });
+	for (auto link : destinations)
+	{
+		const QString label = choices == menu ? disconnect
+			: m_model->nodeData(link.inNodeId, NodeRole::Caption).toString() + "."
+			  + SocketCaption({link.inNodeId, PortType::In, link.inPortIndex});
+		auto* action = choices->addAction(label);
+		action->setEnabled(m_model->detachPossible(link));
+		connect(action, &QAction::triggered, menu, [this, link] {
+			emit disconnectRequested(link);
+		});
+	}
+	connect(m_model.get(), &AbstractGraphModel::modelReset, menu, &QMenu::close);
+	menu->popup(event->globalPos());
 }
 
 } // namespace neurus

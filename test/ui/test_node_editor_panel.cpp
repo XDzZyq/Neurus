@@ -1,12 +1,25 @@
 #include "ui/panels/ShaderGraphEditor.hpp"
 
 #include "asset/data/RenderGraphData.hpp"
+#include "editor/Editor.hpp"
 #include "editor/events/GraphDocumentEvents.hpp"
+#include "editor/events/GraphEvents.hpp"
+#include "ui/items/NodeEditor.hpp"
 
+#include <QtNodes/BasicGraphicsScene>
+#include <QtNodes/internal/ConnectionGraphicsObject.hpp>
+#include <QtNodes/internal/NodeGraphicsObject.hpp>
+
+#include <QApplication>
+#include <QContextMenuEvent>
 #include <QGraphicsItem>
 #include <QGraphicsScene>
 #include <QGraphicsView>
+#include <QLineF>
+#include <QMenu>
+#include <QMouseEvent>
 #include <QPushButton>
+#include <QWheelEvent>
 #include <QtTest/QTest>
 #include <gtest/gtest.h>
 
@@ -21,6 +34,277 @@ QGraphicsItem* FindGraphNode(QGraphicsScene* scene, const QString& name)
 			return item;
 	}
 	return nullptr;
+}
+
+} // namespace
+
+namespace {
+
+class GraphGestureTest : public ::testing::Test
+{
+protected:
+	void SetUp() override
+	{
+		editor.Initialize();
+		editor.NewScene();
+		editor.GetEventQueue().Emit(neurus::RenderGraphCreateRequested{});
+		QObject::connect(&panel, &neurus::ShaderGraphEditor::layoutRequested,
+		                 [&](const auto& request) { editor.OnUIEvent(request); });
+		QObject::connect(&panel, &neurus::ShaderGraphEditor::connectionRequested,
+		                 [&](const auto& request) { editor.OnUIEvent(request); });
+		panel.resize(1040, 560);
+		panel.show();
+		view = panel.findChild<neurus::NodeEditor*>("renderGraphCanvas");
+		ASSERT_NE(view, nullptr);
+		Refresh();
+		QCoreApplication::processEvents();
+	}
+
+	void Refresh()
+	{
+		neurus::UIContext context;
+		context.renderGraph = editor.GetRenderGraphView();
+		panel.Refresh(context);
+	}
+
+	QtNodes::NodeGraphicsObject* Node(const QString& name)
+	{
+		return qgraphicsitem_cast<QtNodes::NodeGraphicsObject*>(FindGraphNode(view->scene(), name));
+	}
+
+	QPoint Socket(const QString& name, QtNodes::PortType side, bool label = false)
+	{
+		auto* node = Node(name);
+		if (!node)
+			return {-1, -1};
+		const auto& geometry = view->Scene().nodeGeometry();
+		const auto local = label ? geometry.portTextPosition(node->nodeId(), side, 0) + QPointF(5, -2)
+		                         : geometry.portPosition(node->nodeId(), side, 0);
+		return view->mapFromScene(node->mapToScene(local));
+	}
+
+	void Drag(QPoint from, QPoint to)
+	{
+		auto* viewport = view->viewport();
+		ASSERT_TRUE(viewport->rect().contains(from));
+		ASSERT_TRUE(viewport->rect().contains(to));
+		QTest::mousePress(viewport, Qt::LeftButton, {}, from);
+		QTest::mouseMove(viewport, (from + to) / 2);
+		QTest::mouseMove(viewport, to);
+		QTest::mouseRelease(viewport, Qt::LeftButton, {}, to);
+		editor.Edit();
+		Refresh();
+	}
+
+	void ExpectWiresAtSockets(QtNodes::NodeId id)
+	{
+		auto& scene = view->Scene();
+		const auto edges = scene.graphModel().allConnectionIds(id);
+		ASSERT_FALSE(edges.empty());
+		for (const auto edge : edges)
+		{
+			auto* wire = scene.connectionGraphicsObject(edge);
+			ASSERT_NE(wire, nullptr);
+			for (const auto side : {QtNodes::PortType::In, QtNodes::PortType::Out})
+			{
+				const bool input = side == QtNodes::PortType::In;
+				const auto nodeId = input ? edge.inNodeId : edge.outNodeId;
+				const auto port = input ? edge.inPortIndex : edge.outPortIndex;
+				const auto* node = scene.nodeGraphicsObject(nodeId);
+				ASSERT_NE(node, nullptr);
+				const auto socket = scene.nodeGeometry().portScenePosition(nodeId, side, port, node->sceneTransform());
+				const auto end = wire->mapToScene(wire->endPoint(side));
+				EXPECT_LT(QLineF(socket, end).length(), 0.01);
+			}
+		}
+	}
+
+	neurus::Editor editor{nullptr};
+	neurus::ShaderGraphEditor panel;
+	neurus::NodeEditor* view = nullptr;
+};
+
+TEST_F(GraphGestureTest, WheelAndBackgroundDragNavigateWithoutEditing)
+{
+	const auto history = editor.GetHistory().undo.size();
+	const auto revision = editor.GetRenderGraphView().revision;
+	auto* viewport = view->viewport();
+	const QPoint empty(10, 10);
+	ASSERT_EQ(view->itemAt(empty), nullptr);
+	const auto oldOrigin = view->mapToScene(empty);
+	EXPECT_EQ(viewport->cursor().shape(), Qt::ArrowCursor);
+	Drag(empty, empty + QPoint(55, 35));
+	EXPECT_EQ(view->mapToScene(empty), oldOrigin);
+	EXPECT_EQ(viewport->cursor().shape(), Qt::ArrowCursor);
+	QTest::mousePress(viewport, Qt::MiddleButton, {}, empty);
+	EXPECT_EQ(viewport->cursor().shape(), Qt::ClosedHandCursor);
+	QTest::mouseMove(viewport, empty + QPoint(55, 35));
+	EXPECT_EQ(viewport->cursor().shape(), Qt::ClosedHandCursor);
+	QTest::mouseRelease(viewport, Qt::MiddleButton, {}, empty + QPoint(55, 35));
+	EXPECT_EQ(viewport->cursor().shape(), Qt::ArrowCursor);
+	EXPECT_NE(view->mapToScene(empty), oldOrigin);
+	const QPoint cursor(viewport->width() / 4, viewport->height() / 3);
+	const QPointF anchor = view->mapToScene(cursor);
+	for (const int delta : {120, -120})
+	{
+		const auto scale = view->transform().m11();
+		QWheelEvent wheel(cursor, viewport->mapToGlobal(cursor), {}, QPoint(0, delta),
+		                  Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+		QApplication::sendEvent(viewport, &wheel);
+		if (delta > 0)
+			EXPECT_GT(view->transform().m11(), scale);
+		else
+			EXPECT_LT(view->transform().m11(), scale);
+		EXPECT_LE(QLineF(view->mapFromScene(anchor), cursor).length(), 2.);
+	}
+	EXPECT_EQ(editor.GetHistory().undo.size(), history);
+	EXPECT_EQ(editor.GetRenderGraphView().revision, revision);
+
+	editor.GetEventQueue().Emit(neurus::RenderGraphRenameRequested{"compose", "final_compose"});
+	Refresh();
+	EXPECT_NE(Node("final_compose"), nullptr);
+	EXPECT_LE(QLineF(view->mapFromScene(anchor), cursor).length(), 2.);
+}
+
+TEST_F(GraphGestureTest, DragPassOutsideKeepsPreviewAndWiresThroughReleaseAndCommit)
+{
+	auto* compose = Node("compose");
+	ASSERT_NE(compose, nullptr);
+	const QPointer<QtNodes::NodeGraphicsObject> originalCard(compose);
+	const QPointF start = compose->pos();
+	const auto& geometry = view->Scene().nodeGeometry();
+	const auto id = compose->nodeId();
+	const auto title = geometry.captionPosition(id) + geometry.captionRect(id).center();
+	const QPoint from = view->mapFromScene(compose->mapToScene(title));
+	const auto history = editor.GetHistory().undo.size();
+	auto* viewport = view->viewport();
+	ASSERT_TRUE(viewport->rect().contains(from));
+	const QPoint outside(viewport->width() + 28, from.y() + 37);
+	const QPoint inside(from.x() - 19, from.y() + 17);
+	ASSERT_TRUE(viewport->rect().contains(inside));
+	const auto anchor = view->mapToScene(from);
+	// Deliver coordinates as they arrive at a viewport that holds the mouse
+	// grab. This also works on offscreen platforms without a native pointer.
+	auto sendMouse = [&](QEvent::Type type, QPoint pos, Qt::MouseButton button, Qt::MouseButtons buttons) {
+		QMouseEvent event(type, pos, viewport->mapToGlobal(pos), button, buttons, Qt::NoModifier);
+		QApplication::sendEvent(viewport, &event);
+	};
+	sendMouse(QEvent::MouseButtonPress, from, Qt::LeftButton, Qt::LeftButton);
+	QEvent leave(QEvent::Leave);
+	QApplication::sendEvent(viewport, &leave);
+	for (const auto pos : {outside, inside, outside})
+	{
+		sendMouse(QEvent::MouseMove, pos, Qt::NoButton, Qt::LeftButton);
+		const auto expected = start + view->mapToScene(pos) - anchor;
+		EXPECT_LT(QLineF(expected, compose->pos()).length(), 0.01);
+		ExpectWiresAtSockets(id);
+	}
+	const auto expectedDrop = start + view->mapToScene(outside) - anchor;
+	sendMouse(QEvent::MouseButtonRelease, outside, Qt::LeftButton, Qt::NoButton);
+	EXPECT_EQ(editor.GetHistory().undo.size(), history);
+	EXPECT_LT(QLineF(expectedDrop, compose->pos()).length(), 0.01);
+	ExpectWiresAtSockets(id);
+	// An ordinary frame can still carry the old revision before the Editor
+	// accepts the posted request. It must not flash the card back to its origin.
+	Refresh();
+	ASSERT_NE(Node("compose"), nullptr);
+	EXPECT_LT(QLineF(expectedDrop, Node("compose")->pos()).length(), 0.01);
+	ExpectWiresAtSockets(id);
+	editor.Edit();
+	Refresh();
+	ASSERT_EQ(editor.GetHistory().undo.size(), history + 1);
+	ASSERT_NE(Node("compose"), nullptr);
+	EXPECT_EQ(Node("compose"), originalCard.data());
+	ExpectWiresAtSockets(Node({})->nodeId());
+	const QPointF moved = Node("compose")->pos();
+	EXPECT_LT(QLineF(expectedDrop, moved).length(), 0.01);
+	ExpectWiresAtSockets(Node("compose")->nodeId());
+	auto pass = std::ranges::find_if(editor.GetRenderGraph().nodes, [](const auto& node) {
+		return node->name == "compose";
+	});
+	ASSERT_NE(pass, editor.GetRenderGraph().nodes.end());
+	EXPECT_FLOAT_EQ((*pass)->data.x, moved.x());
+	EXPECT_FLOAT_EQ((*pass)->data.y, moved.y());
+	editor.GetOperations().Undo();
+	Refresh();
+	EXPECT_EQ(Node("compose")->pos(), start);
+	editor.GetOperations().Redo();
+	Refresh();
+	EXPECT_EQ(Node("compose")->pos(), moved);
+}
+
+TEST_F(GraphGestureTest, BypassesFxaaDisconnectsItsInputAndRestoresBothWires)
+{
+	using QtNodes::PortType;
+	const auto history = editor.GetHistory().undo.size();
+	Drag(Socket("compose", PortType::Out), Socket({}, PortType::In));
+	const auto& graph = editor.GetRenderGraph();
+	ASSERT_EQ(graph.sceneOutputs.at("color").node, "compose");
+	EXPECT_FALSE(graph.ActiveNodes().contains("fxaa"));
+	EXPECT_EQ(editor.GetHistory().undo.size(), history + 1);
+
+	// Open the input label's context menu, then choose its disconnect action.
+	const auto label = Socket("fxaa", PortType::In, true);
+	auto* viewport = view->viewport();
+	ASSERT_TRUE(viewport->rect().contains(label));
+	QContextMenuEvent context(QContextMenuEvent::Mouse, label, viewport->mapToGlobal(label));
+	QApplication::sendEvent(viewport, &context);
+	auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+	ASSERT_NE(menu, nullptr);
+	const auto actions = menu->actions();
+	const auto disconnect = std::ranges::find_if(actions, [](auto* action) {
+		return action->isEnabled() && !action->isSeparator();
+	});
+	ASSERT_NE(disconnect, actions.end());
+	QTest::mouseClick(menu, Qt::LeftButton, {}, menu->actionGeometry(*disconnect).center());
+	editor.Edit();
+	Refresh();
+	ASSERT_FALSE(graph.nodes.back()->inputs.front()->IsConnected());
+	EXPECT_EQ(editor.GetHistory().undo.size(), history + 2);
+
+	Drag(Socket("fxaa", PortType::In), Socket("compose", PortType::Out));
+	ASSERT_TRUE(graph.nodes.back()->inputs.front()->IsConnected());
+	Drag(Socket("fxaa", PortType::Out), Socket({}, PortType::In));
+	EXPECT_EQ(graph.sceneOutputs.at("color").node, "fxaa");
+	EXPECT_TRUE(graph.ActiveNodes().contains("fxaa"));
+	EXPECT_EQ(editor.GetHistory().undo.size(), history + 4);
+
+	editor.GetOperations().Undo();
+	Refresh();
+	EXPECT_EQ(graph.sceneOutputs.at("color").node, "compose");
+	editor.GetOperations().Redo();
+	Refresh();
+	EXPECT_EQ(graph.sceneOutputs.at("color").node, "fxaa");
+}
+
+TEST_F(GraphGestureTest, CancelledAndIncompatibleDropsKeepTheCommittedColorWire)
+{
+	using QtNodes::PortType;
+	const auto history = editor.GetHistory().undo.size();
+	auto* viewport = view->viewport();
+	const auto from = Socket("compose", PortType::Out);
+	const auto color = Socket({}, PortType::In);
+	QTest::mousePress(viewport, Qt::LeftButton, {}, from);
+	QTest::mouseMove(viewport, color);
+	QTest::keyClick(view, Qt::Key_Escape);
+	QTest::mouseRelease(viewport, Qt::LeftButton, {}, color);
+	editor.Edit();
+	Refresh();
+	EXPECT_EQ(editor.GetHistory().undo.size(), history);
+	EXPECT_TRUE(editor.GetRenderGraphView().editError.empty());
+	EXPECT_EQ(editor.GetRenderGraph().sceneOutputs.at("color").node, "fxaa");
+
+	// The shadow depth bundle is an ordering token; the scene needs a color image.
+	Drag(Socket("shadow_depth", PortType::Out), Socket({}, PortType::In));
+	EXPECT_FALSE(editor.GetRenderGraphView().editError.empty());
+	EXPECT_EQ(editor.GetHistory().undo.size(), history);
+	EXPECT_EQ(editor.GetRenderGraph().sceneOutputs.at("color").node, "fxaa");
+	ASSERT_NE(Node("fxaa"), nullptr);
+	ASSERT_NE(Node({}), nullptr);
+	EXPECT_TRUE(view->Scene().graphModel().connectionExists({Node("fxaa")->nodeId(), 0, Node({})->nodeId(), 0}));
+	Drag(Socket("compose", PortType::Out), Socket({}, PortType::In));
+	EXPECT_TRUE(editor.GetRenderGraphView().editError.empty());
+	EXPECT_EQ(editor.GetRenderGraph().sceneOutputs.at("color").node, "compose");
 }
 
 } // namespace

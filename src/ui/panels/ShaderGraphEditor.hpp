@@ -26,8 +26,11 @@ public:
 
 signals:
 	void createRequested(const neurus::GraphDocumentCreateRequested& request);
+	void layoutRequested(const neurus::GraphDocumentLayoutRequested& request);
+	void connectionRequested(const neurus::GraphDocumentConnectionRequested& request);
 
 private:
+	GraphDocumentTarget DocumentTarget() const;
 	std::optional<std::uint64_t> m_projectEpoch;
 	std::optional<int> m_graphUid;
 	std::uint64_t m_revision = 0;

@@ -157,6 +157,9 @@ msgstr "调试"
 msgid "Deferred"
 msgstr "延迟"
 
+msgid "Disconnect"
+msgstr "断开连接"
+
 msgid "Dispatches"
 msgstr "调度"
 

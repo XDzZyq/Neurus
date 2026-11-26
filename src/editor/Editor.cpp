@@ -10,6 +10,7 @@
 #include "editor/events/EditorEvents.hpp"
 #include "editor/events/GizmoEvents.hpp"
 #include "editor/events/GraphDocumentEvents.hpp"
+#include "editor/events/GraphTopologyEvents.hpp"
 #include "editor/events/GraphEvents.hpp"
 #include "editor/events/ShaderEvents.hpp"
 #include "editor/events/SceneEvents.hpp"
@@ -307,6 +308,34 @@ void Editor::Initialize()
 		ed_eventBus.Emit(RenderGraphCreateRequested{&error});
 		if (!error.empty())
 			NEURUS_ERR("[Editor] Could not create project render graph: " << error);
+	});
+	const auto matchesGraph = [this](const GraphDocumentTarget& target) {
+		const auto view = GetRenderGraphView();
+		return view.graph && view.projectEpoch == target.projectEpoch && view.revision == target.revision
+		    && view.graph->GetObjectID() == target.graphUid;
+	};
+	ed_eventBus.Subscribe<GraphDocumentLayoutRequested>([this, matchesGraph](const auto& request) {
+		if (!matchesGraph(request.target))
+			return;
+		try
+		{
+			ed_eventBus.Emit(GraphLayoutChanged{request.target.graphUid, request.positions});
+			ed_renderManager->SetGraphEditError({});
+		}
+		catch (const std::exception& failure)
+		{
+			ed_renderManager->SetGraphEditError(failure.what());
+		}
+	});
+	ed_eventBus.Subscribe<GraphDocumentConnectionRequested>([this, matchesGraph](const auto& request) {
+		if (!matchesGraph(request.target))
+			return;
+		std::string error;
+		if (request.source)
+			ed_eventBus.Emit(RenderGraphConnectRequested{*request.source, request.destination, &error});
+		else
+			ed_eventBus.Emit(RenderGraphDisconnectRequested{request.destination, &error});
+		ed_renderManager->SetGraphEditError(std::move(error));
 	});
 	ed_eventBus.Subscribe<RenderGraphFlushRequested>([this](const RenderGraphFlushRequested& request) {
 		try

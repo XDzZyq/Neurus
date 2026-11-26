@@ -6,6 +6,36 @@
 
 namespace neurus {
 
+template<class Archive> void serialize(Archive& ar, GraphNodePosition& position)
+{
+	ar(cereal::make_nvp("node", position.node), cereal::make_nvp("x", position.x),
+	   cereal::make_nvp("y", position.y));
+}
+
+/// Layout changes only affect the editor document and its history.
+class SetGraphNodePositionsOp : public Operation
+{
+public:
+	SetGraphNodePositionsOp() = default;
+	SetGraphNodePositionsOp(int uid, std::vector<GraphNodePosition> before, std::vector<GraphNodePosition> after)
+		: m_uid(uid), m_before(std::move(before)), m_after(std::move(after)) {}
+
+	void Apply(OperationContext& ctx) override { ctx.events.Emit(GraphLayoutChanged{m_uid, m_after}); }
+	std::unique_ptr<Operation> Inverse() const override
+	{
+		return std::make_unique<SetGraphNodePositionsOp>(m_uid, m_after, m_before);
+	}
+	std::string Label() const override { return "Move Graph Nodes"; }
+	template<class Archive> void serialize(Archive& ar)
+	{
+		ar(CEREAL_NVP(m_uid), CEREAL_NVP(m_before), CEREAL_NVP(m_after));
+	}
+
+private:
+	int m_uid = 0;
+	std::vector<GraphNodePosition> m_before, m_after;
+};
+
 /// Adds or removes a disconnected node at its original position in the document.
 class GraphNodeOp : public GraphOperation
 {

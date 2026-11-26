@@ -62,6 +62,12 @@ Choose **View → Open Render Graph Editor**. A project using the built-in graph
 
 The authored graph opens in the panel's `NodeEditor` widget. Each pass shows its named sockets. Wires into the Scene Outputs card identify the producers of `color`, `depth`, and `object_id`. During refresh the panel reads the Editor-owned `RenderGraphData` through `UIContext`. A project epoch and change revision tell the canvas when to refresh its display items. Panning and zooming are local to the dock.
 
+Hold the middle mouse button and drag to pan. Scroll to zoom around the pointer. Left-drag a pass card to move it. The card and its wires follow the pointer past the panel edge. Release to place it, or press Escape to cancel. The project saves pass positions, and one undo restores the layout before the drag.
+
+Drag between an output and an input in either direction to connect them. Dropping onto an occupied input replaces its producer in one undo step. Right-click a socket or its label to disconnect a wire. Active pass inputs and scene color require a producer, so drag a replacement wire onto them. External inputs are supplied by the renderer.
+
+To bypass FXAA, drag `compose.outputComposed` onto **Scene Outputs → color**. The FXAA card dims when it leaves the active graph. Drag `fxaa.outputFXAA` back onto **color** to restore it.
+
 ## Viewport embedding
 
 The `Viewport` is a native `QWidget` that gives the Application a window handle for Vulkan presentation. It bypasses Qt's raster backing store and emits `exposed()` from `paintEvent()` so the renderer can redraw a converged frame. Its `resized(width, height, mouseDrag)` signal carries logical dimensions and drag state. The widget emits `resizeSettled()` when the gesture ends. `UIManager::getViewportHwnd()`, `getViewportWidth()` and `getViewportHeight()` expose the handle and dimensions to the Application.

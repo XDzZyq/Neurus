@@ -41,7 +41,30 @@ const RenderGraphData& RenderManager::Graph() const
 
 RenderGraphView RenderManager::GraphView(std::uint64_t projectEpoch) const
 {
-	return {m_graph.get(), projectEpoch, m_graphRevision, m_renderDefaults.get()};
+	return {m_graph.get(), projectEpoch, m_graphRevision, m_renderDefaults.get(), m_graphEditError, m_graphLayoutOnly};
+}
+
+void RenderManager::InvalidateGraphView()
+{
+	m_graphLayoutOnly = false;
+	m_graphEditError.clear();
+	++m_graphRevision;
+}
+
+void RenderManager::InvalidateGraphLayout()
+{
+	m_graphLayoutOnly = m_graphEditError.empty();
+	m_graphEditError.clear();
+	++m_graphRevision;
+}
+
+void RenderManager::SetGraphEditError(std::string message)
+{
+	if (message.empty() && m_graphEditError.empty())
+		return;
+	m_graphLayoutOnly = false;
+	m_graphEditError = std::move(message);
+	++m_graphRevision;
 }
 
 void RenderManager::ResetConfig()

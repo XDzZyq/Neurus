@@ -49,7 +49,24 @@ ShaderGraphEditor::ShaderGraphEditor(QWidget* parent)
 		if (m_projectEpoch && !m_graphUid)
 			emit createRequested(GraphDocumentCreateRequested{*m_projectEpoch});
 	});
+	connect(m_canvas, &NodeEditor::nodeMoveRequested, this, [this](QtNodes::NodeId id, QPointF position) {
+		emit layoutRequested({DocumentTarget(), m_model->MovedLayout(id, position)});
+	});
+	connect(m_canvas, &NodeEditor::connectionRequested, this, [this](QtNodes::ConnectionId link) {
+		emit connectionRequested({DocumentTarget(),
+		    m_model->Endpoint(link.inNodeId, QtNodes::PortType::In, link.inPortIndex),
+		    m_model->Endpoint(link.outNodeId, QtNodes::PortType::Out, link.outPortIndex)});
+	});
+	connect(m_canvas, &NodeEditor::disconnectRequested, this, [this](QtNodes::ConnectionId link) {
+		emit connectionRequested({DocumentTarget(),
+		    m_model->Endpoint(link.inNodeId, QtNodes::PortType::In, link.inPortIndex), std::nullopt});
+	});
 	Retranslate();
+}
+
+GraphDocumentTarget ShaderGraphEditor::DocumentTarget() const
+{
+	return {m_projectEpoch.value(), m_graphUid.value(), m_revision};
 }
 
 void ShaderGraphEditor::Refresh(const UIContext& context)
@@ -59,6 +76,14 @@ void ShaderGraphEditor::Refresh(const UIContext& context)
 	const bool sameDocument = m_projectEpoch == view.projectEpoch && m_graphUid == uid;
 	if (sameDocument && m_revision == view.revision && !m_retranslate)
 		return;
+	// A consecutive layout edit preserves card identities, selection and wire
+	// graphics, including the preview already shown at the drop position.
+	if (sameDocument && view.graph && view.layoutOnly && view.revision == m_revision + 1 && !m_retranslate)
+	{
+		m_revision = view.revision;
+		m_model->RefreshLayout(*view.graph);
+		return;
+	}
 	m_projectEpoch = view.projectEpoch;
 	m_graphUid = uid;
 	m_revision = view.revision;
@@ -75,16 +100,19 @@ void ShaderGraphEditor::Refresh(const UIContext& context)
 	if (sameDocument)
 		for (auto* item : scene.selectedItems())
 			selected.insert(item->data(0).toString());
-	const auto lines = m_model->Rebuild(view, scene.nodeGeometry());
+	auto lines = m_model->Rebuild(view, scene.nodeGeometry());
+	if (!view.editError.empty())
+		lines.prepend(QString::fromUtf8(view.editError.data(), static_cast<qsizetype>(view.editError.size())));
 	if (!authored)
 		return;
 	for (auto id : m_model->allNodeIds())
 	{
 		auto* item = scene.nodeGraphicsObject(id);
+		// The locked Scene Outputs card also moves when the diagram's bounds change.
+		item->setFlag(QGraphicsItem::ItemSendsScenePositionChanges, true);
 		const auto& name = m_model->Name(id);
 		item->setData(0, name);
 		item->setSelected(selected.contains(name));
-		item->setFlag(QGraphicsItem::ItemIsMovable, false);
 		item->setToolTip(m_model->nodeData(id, QtNodes::NodeRole::Type).toString().toHtmlEscaped());
 		if (!m_model->IsActive(id))
 			item->setOpacity(0.55);

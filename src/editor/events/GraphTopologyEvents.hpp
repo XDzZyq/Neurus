@@ -1,5 +1,6 @@
 #pragma once
 
+#include "editor/events/GraphDocumentEvents.hpp"
 #include "asset/data/render_graph/GraphEndpoint.hpp"
 #include "asset/data/render_graph/GraphOutputTag.hpp"
 
@@ -11,6 +12,12 @@ namespace neurus::project { struct RenderGraphNodeRecord; }
 namespace neurus {
 
 // CPU document mutations shared by live requests and history replay. References are borrowed during Emit.
+struct GraphLayoutChanged
+{
+	int graphUid;
+	const std::vector<GraphNodePosition>& positions;
+};
+
 struct GraphNodeMembershipChanged
 {
 	int graphUid;
