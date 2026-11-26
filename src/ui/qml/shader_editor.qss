@@ -7,6 +7,14 @@ QGraphicsView#renderGraphCanvas {
 	qproperty-gridColor: #d0cfc7;
 	qproperty-mutedText: #464740;
 	qproperty-shadowColor: rgba(35, 34, 27, 34);
+	qproperty-imageColor: #25857d;
+	qproperty-arrayColor: #3b75ba;
+	qproperty-cubeColor: #865bb5;
+	qproperty-vectorColor: #c16c36;
+	qproperty-scalarColor: #638535;
+	qproperty-integerColor: #bc4d78;
+	qproperty-depthColor: #526782;
+	qproperty-logicalColor: #756b5c;
 	qproperty-nodeRadius: 6;
 	qproperty-wireWidth: 1.6;
 	background: #f6f5f0;

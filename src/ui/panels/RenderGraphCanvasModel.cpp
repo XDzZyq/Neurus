@@ -91,7 +91,11 @@ QStringList RenderGraphCanvasModel::Rebuild(const RenderGraphView& view, Abstrac
 		if (binding != graph.sceneOutputs.end())
 			connect({binding->second.node, binding->second.port}, {sinkId, static_cast<PortIndex>(sink.inputs.size())});
 		const auto caption = QString::fromStdString(name);
-		sink.inputs.push_back({caption, caption, {}});
+		QString type;
+		if (binding != graph.sceneOutputs.end())
+			if (const auto source = outputs.find({binding->second.node, binding->second.port}); source != outputs.end())
+				type = m_nodes[source->second.first].outputs[source->second.second].type;
+		sink.inputs.push_back({caption, caption, type});
 	}
 
 	QStringList messages;

@@ -94,14 +94,21 @@ public:
 			for (PortIndex i = 0; i < count; ++i)
 			{
 				const QPointF center = geometry.portPosition(id, side, i);
+				const auto type = model.portData(id, side, i, PortRole::DataType).value<NodeDataType>();
+				if (item.isSelected())
+				{
+					painter->setPen(Qt::NoPen);
+					painter->setBrush(accent);
+					painter->drawEllipse(center, 7, 7);
+				}
 				painter->setPen(QPen(ink, 1.4));
-				painter->setBrush(item.isSelected() ? accent : background);
+				painter->setBrush(DataTypeColor(m_theme, type.id));
 				painter->drawEllipse(center, 4.5, 4.5);
 				const bool connected = !model.connections(id, side, i).empty();
 				if (connected)
 				{
 					painter->setPen(Qt::NoPen);
-					painter->setBrush(ink);
+					painter->setBrush(background);
 					painter->drawEllipse(center, 2.1, 2.1);
 				}
 				const auto caption = model.portData(id, side, i, PortRole::CaptionVisible).toBool()
@@ -136,9 +143,11 @@ public:
 		painter->save();
 		painter->setRenderHint(QPainter::Antialiasing);
 		const qreal width = m_theme.property("wireWidth").toDouble();
+		const auto type = scene->graphModel().portData(id.outNodeId, PortType::Out, id.outPortIndex,
+		                                             PortRole::DataType).value<NodeDataType>();
 		if (item.isSelected() || (from && from->isSelected()) || (to && to->isSelected()))
 			painter->strokePath(curve, QPen(themeColor(m_theme, "accentColor"), width + 3.4, Qt::SolidLine, Qt::RoundCap));
-		painter->strokePath(curve, QPen(themeColor(m_theme, "inkColor"), width, Qt::SolidLine, Qt::RoundCap));
+		painter->strokePath(curve, QPen(DataTypeColor(m_theme, type.id), width, Qt::SolidLine, Qt::RoundCap));
 		painter->restore();
 	}
 
@@ -147,6 +156,26 @@ private:
 };
 
 } // namespace
+
+QColor DataTypeColor(const QWidget& theme, const QString& type)
+{
+	const auto name = type.toLower();
+	const char* property = "inkColor";
+	if (name == "logical" || name == "bool" || name.startsWith("bvec"))
+		property = "logicalColor";
+	else if (name.startsWith("d16_") || name.startsWith("d24_") || name.startsWith("d32_")
+	         || name.contains("shadow"))
+		property = "depthColor";
+	else if (name.contains("sampler") || name.contains("image"))
+		property = name.contains("cube") ? "cubeColor" : name.contains("array") ? "arrayColor" : "imageColor";
+	else if (name == "int" || name == "uint" || name.startsWith("ivec") || name.startsWith("uvec"))
+		property = "integerColor";
+	else if (name.startsWith("vec") || name.startsWith("dvec"))
+		property = "vectorColor";
+	else if (name == "float" || name == "double")
+		property = "scalarColor";
+	return themeColor(theme, property);
+}
 
 void InstallPainters(QtNodes::BasicGraphicsScene& scene, const QWidget& theme)
 {

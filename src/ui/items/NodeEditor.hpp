@@ -22,6 +22,14 @@ class NodeEditor final : public QtNodes::GraphicsView
 	Q_PROPERTY(QColor gridColor MEMBER m_gridColor)
 	Q_PROPERTY(QColor mutedText MEMBER m_mutedText)
 	Q_PROPERTY(QColor shadowColor MEMBER m_shadowColor)
+	Q_PROPERTY(QColor imageColor MEMBER m_imageColor)
+	Q_PROPERTY(QColor arrayColor MEMBER m_arrayColor)
+	Q_PROPERTY(QColor cubeColor MEMBER m_cubeColor)
+	Q_PROPERTY(QColor vectorColor MEMBER m_vectorColor)
+	Q_PROPERTY(QColor scalarColor MEMBER m_scalarColor)
+	Q_PROPERTY(QColor integerColor MEMBER m_integerColor)
+	Q_PROPERTY(QColor depthColor MEMBER m_depthColor)
+	Q_PROPERTY(QColor logicalColor MEMBER m_logicalColor)
 	Q_PROPERTY(qreal nodeRadius MEMBER m_nodeRadius)
 	Q_PROPERTY(qreal wireWidth MEMBER m_wireWidth)
 
@@ -87,6 +95,14 @@ private:
 	QColor m_gridColor = Qt::lightGray;
 	QColor m_mutedText = Qt::darkGray;
 	QColor m_shadowColor = Qt::transparent;
+	QColor m_imageColor = Qt::darkCyan;
+	QColor m_arrayColor = Qt::blue;
+	QColor m_cubeColor = Qt::darkMagenta;
+	QColor m_vectorColor = Qt::darkYellow;
+	QColor m_scalarColor = Qt::darkGreen;
+	QColor m_integerColor = Qt::darkRed;
+	QColor m_depthColor = Qt::darkBlue;
+	QColor m_logicalColor = Qt::darkGray;
 	qreal m_nodeRadius = 6;
 	qreal m_wireWidth = 1.6;
 };

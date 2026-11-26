@@ -323,14 +323,17 @@ void NodeEditor::drawForeground(QPainter* painter, const QRectF& rect)
 	const QPointF tangent(m_wire->side == PortType::Out ? bend : -bend, 0);
 	QPainterPath curve(start);
 	curve.cubicTo(start + tangent, m_wireEnd - tangent, m_wireEnd);
+	const auto type = m_model->portData(m_wire->node, m_wire->side, m_wire->index,
+	                                  PortRole::DataType).value<NodeDataType>();
+	const auto color = node_editor_style::DataTypeColor(*this, type.id);
 	painter->save();
 	painter->setBrush(Qt::NoBrush);
 	painter->setPen(QPen(m_accentColor, m_wireWidth + 4, Qt::SolidLine, Qt::RoundCap));
 	painter->drawPath(curve);
-	painter->setPen(QPen(m_inkColor, m_wireWidth, Qt::DashLine, Qt::RoundCap));
+	painter->setPen(QPen(color, m_wireWidth, Qt::DashLine, Qt::RoundCap));
 	painter->drawPath(curve);
 	painter->setPen(QPen(m_inkColor, m_wireWidth));
-	painter->setBrush(m_accentColor);
+	painter->setBrush(color);
 	painter->drawEllipse(m_wireEnd, 5, 5);
 	painter->restore();
 }
@@ -345,7 +348,14 @@ void NodeEditor::contextMenuEvent(QContextMenuEvent* event)
 	event->accept();
 	auto* menu = new QMenu(this);
 	menu->setAttribute(Qt::WA_DeleteOnClose);
-	menu->addSection(socket ? SocketCaption(*socket) : m_model->nodeData(id, NodeRole::Caption).toString());
+	QString info = socket ? SocketCaption(*socket) : m_model->nodeData(id, NodeRole::Caption).toString();
+	if (socket)
+	{
+		const auto type = m_model->portData(id, socket->side, socket->index, PortRole::DataType).value<NodeDataType>();
+		if (!type.name.isEmpty())
+			info += "  (" + type.name + ")";
+	}
+	menu->addSection(info);
 	if (!m_model->nodeFlags(id).testFlag(NodeFlag::Locked))
 	{
 		const auto side = socket ? socket->side : PortType::None;
