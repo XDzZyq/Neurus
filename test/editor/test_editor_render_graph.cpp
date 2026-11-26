@@ -256,44 +256,6 @@ TEST(EditorRenderGraph, NodeMoveRejectsStaleTargetsUnknownNamesAndNonfinitePosit
 	expectRejected({currentTarget(), "fxaa", 10.f, std::numeric_limits<float>::infinity()});
 }
 
-TEST(EditorRenderGraph, RestoresLegacyMultiNodeLayoutHistory)
-{
-	neurus::Editor editor(nullptr);
-	editor.Initialize();
-	editor.NewScene();
-	auto graph = editor.GetRenderGraph().Clone();
-	graph->nodes.front()->data.x = 40.f;
-	graph->nodes.front()->data.y = 90.f;
-	graph->nodes.back()->data.x = 210.f;
-	graph->nodes.back()->data.y = 35.f;
-	editor.SetRenderGraph(std::move(graph));
-	const auto& document = editor.GetRenderGraph();
-
-	// The original operation serialized two arrays of positions. Keep the
-	// historical type name and payload literal so a format change breaks the test.
-	std::ostringstream saved;
-	saved << R"({"m_history":{"undo":[{
-		"polymorphic_id":2147483649, "polymorphic_name":"neurus::SetGraphNodePositionsOp",
-		"ptr_wrapper":{"valid":1,"data":{"m_uid":)" << document.GetObjectID() << R"(,
-		"m_before":[{"node":"geometry","x":1,"y":2},{"node":"fxaa","x":3,"y":4}],
-		"m_after":[{"node":"geometry","x":40,"y":90},{"node":"fxaa","x":210,"y":35}]
-		}}}],"redo":[]}})";
-	auto& ops = editor.GetOperations();
-	neurus::project::HistoryComponent(ops).LoadJson(saved.str());
-	ASSERT_EQ(ops.GetUndoStack().size(), 1u);
-	ops.Undo();
-	ASSERT_TRUE(ops.CanRedo());
-	EXPECT_EQ(document.nodes.front()->data.x, 1.f);
-	EXPECT_EQ(document.nodes.front()->data.y, 2.f);
-	EXPECT_EQ(document.nodes.back()->data.x, 3.f);
-	EXPECT_EQ(document.nodes.back()->data.y, 4.f);
-	ops.Redo();
-	EXPECT_EQ(document.nodes.front()->data.x, 40.f);
-	EXPECT_EQ(document.nodes.front()->data.y, 90.f);
-	EXPECT_EQ(document.nodes.back()->data.x, 210.f);
-	EXPECT_EQ(document.nodes.back()->data.y, 35.f);
-}
-
 TEST(EditorRenderGraph, GraphComponentResolvesBeforeFinishLoadPublishes)
 {
 	RecordingSink sink;
@@ -453,87 +415,6 @@ void LoadOptionalRenderState(neurus::Editor& editor, const std::string& text)
 }
 
 } // anonymous namespace
-
-TEST(EditorRenderGraph, RedoRestoresLayoutOfUnselectedLegacyGraphAfterLoad)
-{
-	neurus::Editor source(nullptr);
-	source.Initialize();
-	source.NewScene();
-	const auto defaults = neurus::project::ToRecord(source.GetRenderGraph());
-	source.GetEventQueue().Emit(neurus::RenderGraphCreateRequested{});
-	const auto& authored = source.GetRenderManager().GraphData();
-	ASSERT_TRUE(authored);
-	const int uid = authored.id();
-	for (const auto& pass : authored->nodes)
-		pass->data.x = pass->data.y = 0.f;
-	source.GetOperations().Undo();
-	ASSERT_FALSE(source.GetRenderManager().GraphData());
-
-	std::ostringstream history;
-	{
-		cereal::JSONOutputArchive archive(history);
-		neurus::project::HistoryComponent(source.GetOperations()).Save(archive);
-	}
-	RecordingSink sink;
-	neurus::Editor reopened(&sink);
-	reopened.Initialize();
-	LoadOptionalRenderState(reopened, SaveOptionalRenderState(source));
-	neurus::project::HistoryComponent(reopened.GetOperations()).LoadJson(history.str());
-	ASSERT_FALSE(reopened.GetRenderManager().GraphData());
-	sink.posted.clear();
-	reopened.GetOperations().Redo();
-	ASSERT_EQ(reopened.GetRenderManager().GraphData().identity(), uid);
-	EXPECT_EQ(neurus::project::ToRecord(reopened.GetRenderGraph()), defaults);
-	EXPECT_EQ(std::ranges::count_if(sink.posted, [](const auto& request) {
-		return std::holds_alternative<neurus::CompileRenderGraphRequest>(request);
-	}), 1);
-}
-
-TEST(EditorRenderGraph, LegacyPassesAtOriginRecoverTheirLayoutOnAssignmentAndProjectLoad)
-{
-	neurus::Editor editor(nullptr);
-	editor.Initialize();
-	editor.NewScene();
-	const auto defaults = neurus::project::ToRecord(editor.GetRenderGraph());
-	auto legacy = editor.GetRenderGraph().Clone();
-	float defaultBottom = 0.f;
-	for (const auto& pass : legacy->nodes)
-	{
-		defaultBottom = std::max(defaultBottom, pass->data.y);
-		pass->data.x = pass->data.y = 0.f;
-		if (pass->name == "ssao")
-			pass->name = "custom_ao";
-	}
-	const auto hash = legacy->Hash();
-	editor.SetRenderGraph(std::move(legacy));
-	const auto& graph = editor.GetRenderManager().GraphData();
-	ASSERT_TRUE(graph);
-	const auto migrated = neurus::project::ToRecord(*graph);
-	ASSERT_EQ(migrated.nodes.size(), defaults.nodes.size());
-	for (size_t i = 0; i < migrated.nodes.size(); ++i)
-	{
-		const auto& pass = migrated.nodes[i];
-		if (pass.name == "custom_ao")
-			EXPECT_GT(pass.y, defaultBottom);
-		else
-		{
-			EXPECT_EQ(pass.x, defaults.nodes[i].x) << pass.name;
-			EXPECT_EQ(pass.y, defaults.nodes[i].y) << pass.name;
-		}
-	}
-	EXPECT_EQ(graph->Hash(), hash);
-
-	// Recreate an old file so restoration exercises the project load path.
-	for (const auto& pass : graph->nodes)
-		pass->data.x = pass->data.y = 0.f;
-	neurus::Editor reopened(nullptr);
-	reopened.Initialize();
-	LoadOptionalRenderState(reopened, SaveOptionalRenderState(editor));
-	ASSERT_TRUE(reopened.GetRenderManager().GraphData());
-	EXPECT_EQ(neurus::project::ToRecord(reopened.GetRenderGraph()), migrated);
-	EXPECT_FALSE(reopened.IsDirty());
-	EXPECT_TRUE(reopened.GetHistory().undo.empty());
-}
 
 TEST(EditorRenderGraph, DefaultReadsSnapshotsAndPublishDoNotMaterializeProjectData)
 {

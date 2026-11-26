@@ -12,7 +12,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <set>
 #include <stdexcept>
 
 namespace neurus {
@@ -86,31 +85,6 @@ void MoveNode(const ControllerContext& ctx, const GraphNodePositionChanged& chan
 	node.data.x = change.x;
 	node.data.y = change.y;
 	ctx.ops.Submit(std::move(op));
-	ctx.render->InvalidateGraphLayout();
-	ctx.events.Emit(SceneModified{});
-}
-
-void RestoreLegacyPositions(const ControllerContext& ctx, const SetGraphNodePositionsOp::Restore& change)
-{
-	const auto& graph = Document(ctx, change.graphUid);
-	std::set<std::string> names;
-	std::vector<NodeType*> nodes;
-	// An invalid legacy history entry must fail before changing any node.
-	for (const auto& position : change.positions)
-	{
-		CheckPosition(position.x, position.y);
-		if (!names.insert(position.node).second)
-			throw std::invalid_argument("Duplicate graph layout node '" + position.node + "'");
-		nodes.push_back(&FindNode(graph, position.node));
-	}
-	if (nodes.empty())
-		return;
-
-	for (std::size_t i = 0; i < nodes.size(); ++i)
-	{
-		nodes[i]->data.x = change.positions[i].x;
-		nodes[i]->data.y = change.positions[i].y;
-	}
 	ctx.render->InvalidateGraphLayout();
 	ctx.events.Emit(SceneModified{});
 }
@@ -282,7 +256,6 @@ void RenderGraphController::Init(ControllerContext& ctx)
 {
 	// Live requests and history replay share these document mutation handlers.
 	ctx.events.Subscribe<GraphNodePositionChanged>([&ctx](const auto& e) { MoveNode(ctx, e); });
-	ctx.events.Subscribe<SetGraphNodePositionsOp::Restore>([&ctx](const auto& e) { RestoreLegacyPositions(ctx, e); });
 	ctx.events.Subscribe<GraphProducerChanged>([&ctx](const auto& e) { ChangeProducer(ctx, e); });
 	ctx.events.Subscribe<GraphNodeMembershipChanged>([&ctx](const auto& e) { ChangeNodeMembership(ctx, e); });
 	ctx.events.Subscribe<GraphNodeShaderChanged>([&ctx](const auto& e) { ChangeNodeShader(ctx, e); });
@@ -395,7 +368,6 @@ void RenderGraphController::Init(ControllerContext& ctx)
 			if (!graph)
 				throw std::runtime_error("Graph creation history refers to a missing resource");
 			ctx.render->GraphData() = std::move(graph);
-			ctx.render->InitializeGraphLayout();
 		}
 		else
 		{

@@ -32,44 +32,6 @@ private:
 	float m_oldX = 0, m_oldY = 0, m_x = 0, m_y = 0;
 };
 
-/// Compatibility for project histories that stored multi-node layout entries.
-class SetGraphNodePositionsOp : public Operation
-{
-public:
-	struct Position
-	{
-		std::string node;
-		float x, y;
-		template<class Archive> void serialize(Archive& ar)
-		{
-			ar(CEREAL_NVP(node), CEREAL_NVP(x), CEREAL_NVP(y));
-		}
-	};
-	struct Restore
-	{
-		int graphUid;
-		const std::vector<Position>& positions;
-	};
-	SetGraphNodePositionsOp() = default;
-	SetGraphNodePositionsOp(int uid, std::vector<Position> before, std::vector<Position> after)
-		: m_uid(uid), m_before(std::move(before)), m_after(std::move(after)) {}
-
-	void Apply(OperationContext& ctx) override { ctx.events.Emit(Restore{m_uid, m_after}); }
-	std::unique_ptr<Operation> Inverse() const override
-	{
-		return std::make_unique<SetGraphNodePositionsOp>(m_uid, m_after, m_before);
-	}
-	std::string Label() const override { return "Move Graph Nodes"; }
-	template<class Archive> void serialize(Archive& ar)
-	{
-		ar(CEREAL_NVP(m_uid), CEREAL_NVP(m_before), CEREAL_NVP(m_after));
-	}
-
-private:
-	int m_uid = 0;
-	std::vector<Position> m_before, m_after;
-};
-
 /// Adds or removes a disconnected node at its original position in the document.
 class GraphNodeOp : public GraphOperation
 {

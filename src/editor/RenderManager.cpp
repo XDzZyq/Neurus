@@ -11,7 +11,6 @@
 #include "render_api/RenderRequestSink.hpp"
 #include "render_api/RenderRequests.hpp"
 
-#include <algorithm>
 #include <exception>
 #include <stdexcept>
 #include <unordered_set>
@@ -129,40 +128,8 @@ bool RenderManager::SetGraph(std::unique_ptr<RenderGraphData> graph)
 		m_resources.Register(pooled);
 		m_graph = std::move(pooled);
 	}
-	InitializeGraphLayout();
 	Publish();
 	return true;
-}
-
-void RenderManager::InitializeGraphLayout()
-{
-	// Older documents left every pass at the origin. A single positioned node
-	// identifies an authored layout, including any other nodes placed at (0, 0).
-	const auto atOrigin = [](const auto& node) { return node->data.x == 0.0f && node->data.y == 0.0f; };
-	if (m_graph && m_graph->nodes.size() > 1 && std::ranges::all_of(m_graph->nodes, atOrigin))
-	{
-		const auto& defaults = m_renderDefaults->Graph()->nodes;
-		float bottom = 0.0f;
-		for (const auto& node : defaults)
-			bottom = std::max(bottom, node->data.y);
-		for (auto& node : m_graph->nodes)
-		{
-			const auto match = std::ranges::find_if(defaults, [&](const auto& candidate) {
-				return candidate->name == node->name && candidate->data.pass == node->data.pass;
-			});
-			if (match != defaults.end())
-			{
-				node->data.x = (*match)->data.x;
-				node->data.y = (*match)->data.y;
-			}
-			else
-			{
-				constexpr float rowSpacing = 320.0f;
-				bottom += rowSpacing;
-				node->data.y = bottom;
-			}
-		}
-	}
 }
 
 void RenderManager::RegisterShader(const std::shared_ptr<ShaderData>& shader)

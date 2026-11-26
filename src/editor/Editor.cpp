@@ -1085,7 +1085,6 @@ void Editor::FinishLoad()
 	UploadSceneResources(); // meshes, lights, debug meshes, IBL, light SSBO
 
 	// Publish once the project components have restored the graph and its shaders.
-	ed_renderManager->InitializeGraphLayout();
 	ed_renderManager->Publish();
 
 	// A loaded document is the saved baseline, not an unsaved edit.
