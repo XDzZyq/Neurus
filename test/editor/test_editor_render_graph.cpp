@@ -8,9 +8,11 @@
 #include <cereal/archives/json.hpp>
 
 #include "editor/Editor.hpp"
+#include "editor/RenderGraphView.hpp"
 #include "editor/RenderManager.hpp"
 #include "editor/components/HistoryComponent.hpp"
 #include "editor/events/ConfigEvents.hpp"
+#include "editor/events/GraphDocumentEvents.hpp"
 #include "editor/events/GraphEvents.hpp"
 #include "editor/events/GraphTopologyEvents.hpp"
 #include "editor/events/ScriptEvents.hpp"
@@ -103,6 +105,51 @@ TEST(EditorRenderGraph, NewScenePublishesNullWithoutPoolingDefaults)
 	const auto* request = sink.LastGraphRequest();
 	ASSERT_NE(request, nullptr);
 	EXPECT_FALSE(request->graph);
+}
+
+TEST(EditorRenderGraph, GraphViewTracksAuthoringUndoAndProjectReplacement)
+{
+	RecordingSink sink;
+	neurus::Editor editor(&sink);
+	editor.Initialize();
+	editor.NewScene();
+	sink.posted.clear();
+
+	const auto builtin = editor.GetRenderGraphView();
+	EXPECT_EQ(builtin.graph, nullptr);
+	EXPECT_EQ(editor.GetRenderGraphView().revision, builtin.revision);
+	EXPECT_FALSE(editor.GetRenderManager().GraphData());
+	EXPECT_FALSE(editor.IsDirty());
+	EXPECT_TRUE(sink.posted.empty());
+
+	auto& events = editor.GetEventQueue();
+	events.Emit(neurus::RenderGraphCreateRequested{});
+	const auto authored = editor.GetRenderGraphView();
+	ASSERT_EQ(authored.graph, &editor.GetRenderGraph());
+	EXPECT_EQ(authored.catalog, &editor.GetRenderManager().Defaults());
+	EXPECT_EQ(editor.GetRenderGraphView().revision, authored.revision);
+	EXPECT_TRUE(authored.graph->ActiveNodes().contains("fxaa"));
+	events.Emit(neurus::RenderGraphConnectRequested{{"compose", "outputComposed"}, {"", "color"}});
+	const auto bypass = editor.GetRenderGraphView();
+	ASSERT_EQ(bypass.graph, &editor.GetRenderGraph());
+	EXPECT_NE(bypass.revision, authored.revision);
+	EXPECT_FALSE(bypass.graph->ActiveNodes().contains("fxaa"));
+	EXPECT_EQ(bypass.graph->sceneOutputs.at("color").node, "compose");
+
+	editor.GetOperations().Undo();
+	const auto undone = editor.GetRenderGraphView();
+	ASSERT_EQ(undone.graph, &editor.GetRenderGraph());
+	EXPECT_NE(undone.revision, bypass.revision);
+	EXPECT_EQ(undone.graph->sceneOutputs.at("color").node, "fxaa");
+	editor.GetOperations().Redo();
+	const auto redone = editor.GetRenderGraphView();
+	ASSERT_EQ(redone.graph, &editor.GetRenderGraph());
+	EXPECT_NE(redone.revision, undone.revision);
+	EXPECT_EQ(redone.graph->sceneOutputs.at("color").node, "compose");
+	editor.NewScene();
+	const auto next = editor.GetRenderGraphView();
+	EXPECT_EQ(next.graph, nullptr);
+	EXPECT_NE(next.projectEpoch, builtin.projectEpoch);
 }
 
 TEST(EditorRenderGraph, GraphComponentResolvesBeforeFinishLoadPublishes)
@@ -1122,4 +1169,28 @@ TEST(EditorRenderGraph, CommandScopeCanStageAndRejectEditsWithoutAScript)
 
 	ops.Undo();
 	EXPECT_EQ(editor.GetRenderGraph().sceneOutputs.at("color").node, "fxaa");
+}
+
+TEST(EditorRenderGraph, QueuedCreateUsesDisplayedProjectAndRecordsOneUndoEntry)
+{
+	neurus::Editor editor(nullptr);
+	editor.Initialize();
+	editor.NewScene();
+	editor.OnUIEvent(neurus::GraphDocumentCreateRequested{editor.GetRenderGraphView().projectEpoch});
+	editor.NewScene();
+	editor.Edit();
+	EXPECT_EQ(editor.GetRenderGraphView().graph, nullptr);
+	EXPECT_TRUE(editor.GetOperations().GetUndoStack().empty());
+
+	const auto builtin = editor.GetRenderGraphView();
+	const neurus::GraphDocumentCreateRequested create{builtin.projectEpoch};
+	editor.OnUIEvent(create);
+	editor.OnUIEvent(create);
+	editor.Edit();
+	const auto authored = editor.GetRenderGraphView();
+	ASSERT_EQ(authored.graph, &editor.GetRenderGraph());
+	EXPECT_EQ(authored.graph->nodes.size(), 7u);
+	ASSERT_EQ(editor.GetOperations().GetUndoStack().size(), 1u);
+	editor.GetOperations().Undo();
+	EXPECT_EQ(editor.GetRenderGraphView().graph, nullptr);
 }

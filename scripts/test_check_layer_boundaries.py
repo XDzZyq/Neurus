@@ -108,6 +108,8 @@ class LayerBoundariesTest(unittest.TestCase):
     def test_ui_and_script_can_use_their_editor_contracts(self):
         self.write("editor/events/SceneEvents.hpp", "// event values\n")
         for layer, extra in [("ui", "editor/operations/HistoryView.hpp"),
+                             ("ui", "editor/RenderGraphView.hpp"),
+                             ("ui", "editor/events/GraphDocumentEvents.hpp"),
                              ("script", "editor/events/IEventQueue.hpp")]:
             with self.subTest(layer=layer):
                 self.write(extra, "// public contract\n")

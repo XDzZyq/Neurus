@@ -64,7 +64,7 @@ neurus_test_labels(Shader Medium ShaderParserTest ShaderPorts ShaderUnitImport)
 neurus_test_labels(Shader High BuiltInRenderDataTest)
 neurus_test_labels(UI Low CodeHighlighterPython I18nTest LogFilterProxyTest LogModelTest
 	POCatalogTest ScalarSliderModel)
-neurus_test_labels(UI Medium DebugPropertiesTest DockIdentityTest FloatingWindowTest
+neurus_test_labels(UI Medium DebugPropertiesTest DockIdentityTest FloatingWindowTest NodeEditorPanelTest
 	PreferencesDialogTest RenderConfigPanelModel RunScriptMenu ScriptConsolePanelTest
 	UIContextSettings UIContextShape UIEventsScript UIEventsTest ViewportTest)
 neurus_test_labels(UI High LayoutRestoreTest ShaderEditorPanelTest)

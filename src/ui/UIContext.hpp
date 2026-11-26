@@ -3,22 +3,23 @@
  * @brief Cross-panel UI refresh context carrying Editor/Profiler state.
  *
  * UIContext is a lightweight data struct assembled each frame and consumed by
- * UIPanel subclasses via their Refresh() method. It carries the two pieces of
- * Editor state a panel may see (the scene and the render settings) plus the
- * per-frame render profile. Qt-free by construction.
+ * UIPanel subclasses via their Refresh() method. It carries the scene, render
+ * settings, authored graph view and per-frame render profile. Qt-free by construction.
  *
  * Application assembles this view from the Editor's scene/config getters and
  * frame-scoped services (profile, log, history, console). The Editor does not
  * include this UI-owned type or depend on the UI library.
  *
  * Null policy: `scene` must be checked (HasScene()), `config` must not be read
- * directly - go through Settings(), which never returns null. The four
+ * directly - go through Settings(), which never returns null. The
  * Application-filled pointers are set every frame in production, but a
  * default-constructed UIContext leaves them null, so a panel must check before
  * dereferencing.
  */
 
 #pragma once
+
+#include "editor/RenderGraphView.hpp"
 
 #include <vector>
 
@@ -53,6 +54,9 @@ struct UIContext
 	 * gives a UI reader the same fallback a render pass applies.
 	 */
 	const RenderConfig* config = nullptr;
+
+	/// Frame-scoped access to the authored CPU graph and its display revision.
+	RenderGraphView renderGraph;
 
 	// --- Application half - frame-scoped and service-backed ---
 

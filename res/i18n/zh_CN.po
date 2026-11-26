@@ -7,6 +7,9 @@ msgstr ""
 "X-Language-Name: 简体中文\n"
 "Plural-Forms: nplurals=1; plural=0;\n"
 
+msgid "%1 (external)"
+msgstr "%1（外部）"
+
 msgid "&About Neurus"
 msgstr "关于 Neurus(&A)"
 
@@ -138,6 +141,9 @@ msgstr "颜色"
 
 msgid "Compile"
 msgstr "编译"
+
+msgid "Create Render Graph"
+msgstr "创建渲染图"
 
 msgid "Create Shader"
 msgstr "创建着色器"
@@ -283,6 +289,9 @@ msgstr "无"
 msgid "Opacity"
 msgstr "不透明度"
 
+msgid "Open Render Graph Editor"
+msgstr "打开渲染图编辑器"
+
 msgid "Outer Cone"
 msgstr "外锥角"
 
@@ -405,6 +414,9 @@ msgstr "缩放"
 
 msgid "Scene"
 msgstr "场景"
+
+msgid "Scene Outputs"
+msgstr "场景输出"
 
 msgid "Screen Space (px)"
 msgstr "屏幕空间 (像素)"
@@ -597,6 +609,10 @@ msgstr "属性面板"
 msgctxt "Dock"
 msgid "Render Config"
 msgstr "渲染配置"
+
+msgctxt "Dock"
+msgid "Render Graph Editor"
+msgstr "渲染图编辑器"
 
 msgctxt "Dock"
 msgid "Script Console"

@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "controllers/Controllers.hpp"
+#include "editor/RenderGraphView.hpp"
 #include "editor/viewport/EditorViewport.hpp"
 #include "editor/events/EventBus.hpp"
 #include "editor/operations/HistoryView.hpp"
@@ -108,6 +109,9 @@ public:	/**
 
 	/// @brief The scene render graph document.
 	const RenderGraphData& GetRenderGraph() const;
+
+	/// Borrows the project graph and its pass catalog for this main-thread refresh.
+	RenderGraphView GetRenderGraphView() const;
 
 	/// @brief The Editor's render state service (document, shaders, config).
 	RenderManager& GetRenderManager();

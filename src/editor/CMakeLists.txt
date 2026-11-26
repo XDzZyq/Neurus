@@ -6,6 +6,8 @@ add_library(neurus_editor STATIC
 	components/HistoryComponent.cpp
 	components/EditorComponent.cpp
 	Editor.hpp
+	RenderGraphView.hpp
+	events/GraphDocumentEvents.hpp
 	Editor.cpp
 	RenderManager.hpp
 	RenderManager.cpp

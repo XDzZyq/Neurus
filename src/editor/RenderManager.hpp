@@ -31,6 +31,7 @@ class RenderRequestSink;
 class ResourceManager;
 class ShaderData;
 struct CPUGraphDiagnostic;
+struct RenderGraphView;
 
 /**
  * @brief Owns optional project render data and publishes topology plus owned GPU uploads.
@@ -85,6 +86,8 @@ public:
 
 	/// @brief Effective read-only graph; reading a default never materializes project data.
 	const RenderGraphData& Graph() const;
+	RenderGraphView GraphView(std::uint64_t projectEpoch) const;
+	void InvalidateGraphView() { ++m_graphRevision; }
 	ResourceRef<RenderGraphData>& GraphData() { return m_graph; }
 	const ResourceRef<RenderGraphData>& GraphData() const { return m_graph; }
 
@@ -115,6 +118,7 @@ private:
 	std::shared_ptr<const BuiltInRenderData> m_renderDefaults;
 	std::shared_ptr<RenderConfig> m_config;
 	ResourceRef<RenderGraphData> m_graph;
+	std::uint64_t m_graphRevision = 0;
 	std::vector<std::string> m_problems;
 };
 

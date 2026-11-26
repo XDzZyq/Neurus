@@ -103,6 +103,7 @@ set(NEURUS_TEST_SOURCES
 	ui/test_i18n.cpp
 	ui/test_po_catalog.cpp
 	ui/test_dock_identity.cpp
+	ui/test_node_editor_panel.cpp
 	ui/test_floating_window.cpp
 	ui/test_layout_restore.cpp
 	ui/test_viewport.cpp

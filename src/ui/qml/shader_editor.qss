@@ -1,3 +1,13 @@
+QGraphicsView#renderGraphCanvas {
+	border: 1px solid #313131;
+	border-radius: 3px;
+}
+
+QLabel#renderGraphDiagnostics {
+	border-left: 2px solid #ff6f00;
+	padding: 2px 4px;
+}
+
 QTreeView {
 	background: transparent;
 }

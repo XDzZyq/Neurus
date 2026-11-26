@@ -27,6 +27,7 @@
 #include "ui/panels/RenderConfigPanel.hpp"
 #include "ui/panels/ScriptConsolePanel.hpp"
 #include "ui/panels/ShaderEditorPanel.hpp"
+#include "ui/panels/ShaderGraphEditor.hpp"
 #include "ui/panels/Viewport.hpp"
 #include "ui/utils/I18n.hpp"
 
@@ -250,6 +251,7 @@ void Application::NewFrameSignals(neurus::UIEvents& uiEvents)
 	                     neurus::UIContext ctx;
 	                     ctx.scene = &app_editor->GetScene();
 	                     ctx.config = &app_editor->GetRenderConfig();
+	                     ctx.renderGraph = app_editor->GetRenderGraphView();
 	                     // The profile belongs to the last frame the thread drew,
 	                     // typically one tick behind: fine for a stats panel.
 	                     ctx.profile = &status.profile;
@@ -417,6 +419,9 @@ void Application::PanelSignals(neurus::UIEvents& uiEvents)
 		                                                   static_cast<int>(e.modifiers)};
 		                 });
 	}
+
+	if (auto* graphPanel = app_mainWindow->GetPanel<neurus::ShaderGraphEditor>())
+		ConnectUIEvent(graphPanel, &neurus::ShaderGraphEditor::createRequested);
 
 	// RenderConfig changes -> Editor (via ConnectUIEvent).
 	if (auto* cfgPanel = app_mainWindow->GetPanel<neurus::RenderConfigPanel>())

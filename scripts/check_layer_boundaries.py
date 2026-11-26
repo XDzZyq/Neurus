@@ -41,9 +41,11 @@ SHARED_EDITOR_HEADERS = {
 EDITOR_CONTRACTS = {
     "ui": SHARED_EDITOR_HEADERS | {
         "editor/events/InputEvents.hpp",
+        "editor/events/GraphDocumentEvents.hpp",
         "editor/events/OperationEvents.hpp",
         "editor/events/ProjectEvents.hpp",
         "editor/operations/HistoryView.hpp",
+        "editor/RenderGraphView.hpp",
     },
     "script": SHARED_EDITOR_HEADERS | {
         "editor/events/GraphEvents.hpp",

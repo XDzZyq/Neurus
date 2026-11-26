@@ -9,6 +9,7 @@
 #include "editor/events/CameraEvents.hpp"
 #include "editor/events/EditorEvents.hpp"
 #include "editor/events/GizmoEvents.hpp"
+#include "editor/events/GraphDocumentEvents.hpp"
 #include "editor/events/GraphEvents.hpp"
 #include "editor/events/ShaderEvents.hpp"
 #include "editor/events/SceneEvents.hpp"
@@ -299,6 +300,14 @@ void Editor::Initialize()
 	ed_eventBus.Subscribe<OperationRejected>([this](const OperationRejected& request) {
 		ed_operations.RejectScope(request.error);
 	});
+	ed_eventBus.Subscribe<GraphDocumentCreateRequested>([this](const auto& request) {
+		if (request.projectEpoch != ed_projectEpoch || ed_renderManager->GraphData())
+			return;
+		std::string error;
+		ed_eventBus.Emit(RenderGraphCreateRequested{&error});
+		if (!error.empty())
+			NEURUS_ERR("[Editor] Could not create project render graph: " << error);
+	});
 	ed_eventBus.Subscribe<RenderGraphFlushRequested>([this](const RenderGraphFlushRequested& request) {
 		try
 		{
@@ -481,6 +490,7 @@ void Editor::Initialize()
 	});
 
 	ed_eventBus.Subscribe<RenderGraphCommitRequested>([this](const RenderGraphCommitRequested& change) {
+		ed_renderManager->InvalidateGraphView();
 		const auto diagnostics = ed_renderManager->Diagnostics();
 		if (!diagnostics.empty())
 		{
@@ -511,6 +521,9 @@ void Editor::Initialize()
 	// already posted when the compile returns - before the frame is handed off -
 	// and no frame draws with the pass default. Keyed on the shader's object id.
 	ed_eventBus.Subscribe<ShaderCompiled>([this](const ShaderCompiled& e) {
+		const bool usedByGraph = ed_renderManager->ReferencesShader(e.shaderObjectId);
+		if (usedByGraph)
+			ed_renderManager->InvalidateGraphView();
 		if (!ed_renderer) return;
 		auto shader = ed_resources->Get<ShaderData>(e.shaderObjectId);
 		if (!shader) return;
@@ -523,7 +536,6 @@ void Editor::Initialize()
 			if (mesh && mesh->o_shader && mesh->o_shader->GetObjectID() == e.shaderObjectId)
 				usedByMesh = true;
 		});
-		const bool usedByGraph = ed_renderManager->ReferencesShader(e.shaderObjectId);
 		if (usedByGraph && !e.uploaded)
 			ed_renderManager->Publish();
 		if (usedByMesh && shader->GetType() == ShaderType::VERTEX)
@@ -616,6 +628,11 @@ const RenderConfig& Editor::GetRenderConfig() const
 const RenderGraphData& Editor::GetRenderGraph() const
 {
 	return ed_renderManager->Graph();
+}
+
+RenderGraphView Editor::GetRenderGraphView() const
+{
+	return ed_renderManager->GraphView(ed_projectEpoch);
 }
 
 RenderManager& Editor::GetRenderManager()

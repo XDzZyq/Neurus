@@ -1,4 +1,5 @@
 #include "editor/RenderManager.hpp"
+#include "editor/RenderGraphView.hpp"
 
 #include "shader/BuiltInRenderData.hpp"
 #include "asset/data/ShaderData.hpp"
@@ -38,6 +39,11 @@ const RenderGraphData& RenderManager::Graph() const
 	return m_graph ? *m_graph : *m_renderDefaults->Graph();
 }
 
+RenderGraphView RenderManager::GraphView(std::uint64_t projectEpoch) const
+{
+	return {m_graph.get(), projectEpoch, m_graphRevision, m_renderDefaults.get()};
+}
+
 void RenderManager::ResetConfig()
 {
 	m_config.reset();
@@ -45,6 +51,7 @@ void RenderManager::ResetConfig()
 
 void RenderManager::ResetGraph(bool publish)
 {
+	InvalidateGraphView();
 	m_graph.reset();
 	m_problems.clear();
 	if (publish)
@@ -64,6 +71,7 @@ std::shared_ptr<RenderGraphData> RenderManager::CreateGraph(bool publish)
 		auto pooled = std::shared_ptr<RenderGraphData>(std::move(graph));
 		m_resources.Register(pooled);
 		m_graph = pooled;
+		InvalidateGraphView();
 		m_problems.clear();
 		if (publish)
 			Publish();
@@ -73,6 +81,7 @@ std::shared_ptr<RenderGraphData> RenderManager::CreateGraph(bool publish)
 
 bool RenderManager::SetGraph(std::unique_ptr<RenderGraphData> graph)
 {
+	InvalidateGraphView();
 	if (!graph)
 	{
 		ResetGraph();
@@ -140,6 +149,7 @@ void RenderManager::UploadShader(const ShaderData& shader)
 
 void RenderManager::Publish()
 {
+	InvalidateGraphView();
 	if (!m_sink)
 		return;
 

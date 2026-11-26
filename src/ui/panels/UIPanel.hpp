@@ -33,6 +33,7 @@ enum class PanelType : uint8_t
 	Profiling,
 	Log,
 	ScriptConsole,
+	NodeEditor,
 	Count
 };
 
@@ -82,6 +83,7 @@ public:
 		case PanelType::Profiling:     return "dock.profiling";
 		case PanelType::Log:           return "dock.log";
 		case PanelType::ScriptConsole: return "dock.scriptConsole";
+		case PanelType::NodeEditor:    return "dock.nodeEditor";
 		case PanelType::Count:         break;
 		}
 		return "dock.unknown";
@@ -118,6 +120,7 @@ private:
 		case PanelType::Profiling:      return "Profiling";
 		case PanelType::Log:            return "Log";
 		case PanelType::ScriptConsole:  return "Script Console";
+		case PanelType::NodeEditor:     return "Render Graph Editor";
 		case PanelType::Count:          break;
 		}
 		// Unreachable: Count is the enumerator bound, never a panel's type.

@@ -45,7 +45,7 @@ The Application seeds it with plain values (`UIManager(language, targetFps, scri
 Panels are created in `CreateDocks()` and placed in dock areas:
 
 ```
-Left:   Viewport | Shader Editor | Outliner
+Left:   Viewport (tabbed with Render Graph Editor) | Shader Editor | Outliner
 Right:  Property Panel | Render Config
 Bottom: Profiling | Texture Viewer | Log
 ```
@@ -55,6 +55,12 @@ Bottom: Profiling | Texture Viewer | Log
 - Panels use `ads::CDockWidget::ForceNoScrollArea` where a scroll area would fight the hosted content.
 
 Docks that host a `UIPanel` are created through `UIManager::MakeDock()`, which titles them with the translated `PanelName()` and then overwrites `objectName` with the stable `PanelId()`. Non-`UIPanel` docks (the Texture Viewer) set their own `dock.*` objectName explicitly.
+
+### Render Graph Editor
+
+Choose **View → Open Render Graph Editor**. A project using the built-in graph shows a single **Create Render Graph** button. Clicking it creates a project copy of the built-in passes through Editor history. Undoing creation returns to the button.
+
+The authored graph opens in the panel's `NodeEditor` widget. Each pass shows its named sockets. Wires into the Scene Outputs card identify the producers of `color`, `depth`, and `object_id`. During refresh the panel reads the Editor-owned `RenderGraphData` through `UIContext`. A project epoch and change revision tell the canvas when to refresh its display items. Panning and zooming are local to the dock.
 
 ## Viewport embedding
 

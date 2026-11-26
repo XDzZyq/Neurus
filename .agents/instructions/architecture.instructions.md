@@ -58,7 +58,7 @@ and dispatch follow-up events synchronously. Renderer must never call back
 into Editor or retain a live Editor scene for later reads.
 
 UI and Script may include Editor's public input and typed event contracts.
-UI also consumes the read-only `HistoryView`; Script uses `IEventQueue` for
+UI also consumes the read-only `HistoryView` and `RenderGraphView`. Script uses `IEventQueue` for
 dispatch. Concrete headers such as `Editor.hpp`, `EventBus.hpp` and controller
 implementations stay behind that boundary. Application may include the concrete
 components it wires. Component libraries must never include Application headers.

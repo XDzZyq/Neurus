@@ -67,7 +67,7 @@ uses stable shader UIDs to resolve the uploaded GPU resources.
   undo and redo re-emit the inverse event synchronously, and a script run or a
   command is buffered into one history entry
 - Produces the renderer's owned `RenderFrameSnapshot` via `BuildSnapshot()`.
-  Application queries the scene and config to assemble the UI-owned `UIContext`.
+  Application queries the scene, config and a frame-scoped `RenderGraphView` to assemble the UI-owned `UIContext`. The view borrows the Editor's authored `RenderGraphData` and carries the project epoch and change revision.
 - Owns `RenderManager`. Its active graph pointer selects a pooled `RenderGraphData`.
   Null graph and config pointers select built-in defaults and omit their respective
   project keys on save. Reads preserve this state
