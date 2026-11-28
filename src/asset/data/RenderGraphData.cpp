@@ -285,6 +285,7 @@ std::unique_ptr<RenderGraphData> RenderGraphData::Clone() const
 	auto copy = std::make_unique<RenderGraphData>();
 	copy->nodes = CloneGraph<GraphT>(*this).nodes;
 	copy->sceneOutputs = sceneOutputs;
+	copy->selections.RestoreState(selections.GetSelectedList(), selections.GetActiveObject());
 	return copy;
 }
 
@@ -292,6 +293,7 @@ void RenderGraphData::SwapContents(RenderGraphData& other) noexcept
 {
 	nodes.swap(other.nodes);
 	sceneOutputs.swap(other.sceneOutputs);
+	std::swap(selections, other.selections);
 }
 
 std::set<std::string> RenderGraphData::ActiveNodes() const

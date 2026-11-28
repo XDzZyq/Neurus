@@ -95,9 +95,10 @@ touches a mesh. Remove is a SceneController unlink. `ShaderController` owns
 content edits and compilation. Create and compile bump the version, while code
 and struct edits wait for an explicit Compile.
 
-The panel path is mesh-keyed: the ShaderEditorPanel emits `ShaderEvents`
-(`ShaderCodeEdited`, `ShaderStructEdited`, `ShaderFieldAdded`), and
-`ShaderController` mutates the mesh's shader data.
+The panel receives an active shader view resolved from the selected mesh or graph node.
+Its `ShaderEditor*` events capture the owner and shader identity. `ShaderController`
+edits passive draft buffers keyed by shader UID and stage; explicit Compile commits
+the candidate through the transactional stage operation and publishes the new version.
 
 The script path is shader-keyed, so it also reaches a pooled `ComputeShader`:
 

@@ -8,6 +8,9 @@
 #include "shared/TestVulkanShared.hpp"
 
 #include "core/RenderConfig.hpp"
+#include "editor/Editor.hpp"
+#include "editor/events/GraphEvents.hpp"
+#include "editor/events/ShaderEvents.hpp"
 #include "asset/data/RenderGraphData.hpp"
 #include "asset/data/ImageData.hpp"
 #include "shader/BuiltInRenderData.hpp"
@@ -363,4 +366,67 @@ TEST_F(RenderGraphPipelineTest, UploadedCustomComposeShaderChangesPixelsAndRetai
 	compileColor("1.0, 0.0, 0.0");
 	postUploadAndRequest();
 	drawColor(0x3c00, 0);
+}
+
+TEST_F(RenderGraphPipelineTest, ActiveShaderCompilationUpdatesPixelsAndFailureKeepsPipeline)
+{
+	if (!HasVulkan())
+		GTEST_SKIP() << "No Vulkan-capable GPU found.";
+	ASSERT_NO_FATAL_FAILURE(CreateRenderer());
+	neurus::Editor editor(m_renderer.get(), m_defaults);
+	editor.Initialize();
+	editor.NewScene();
+	editor.GetEventQueue().Emit(neurus::RenderGraphCreateRequested{});
+	const auto graph = editor.GetRenderGraphView();
+	editor.OnUIEvent(neurus::GraphDocumentSelectionRequested{
+		{graph.projectEpoch, graph.graph->GetObjectID(), graph.revision}, "compose"});
+	editor.Edit();
+	editor.OnUIEvent(neurus::ShaderEditorCreateRequested{editor.GetActiveShaderView().target});
+	editor.Edit();
+	const auto view = editor.GetActiveShaderView();
+	ASSERT_FALSE(view.readOnly);
+	ASSERT_EQ(view.stages.size(), 1u);
+	const auto target = view.target;
+	const auto stage = neurus::ShaderType::COMPUTE;
+	const auto source = view.stages.front().unit->code;
+	const auto declarations = source.substr(0, source.find("void main("));
+	const auto editAndCompile = [&](const std::string& code) {
+		editor.OnUIEvent(neurus::ShaderEditorEditBegin{target, stage});
+		editor.OnUIEvent(neurus::ShaderEditorCodeEdited{target, stage, code});
+		editor.OnUIEvent(neurus::ShaderEditorEditEnd{target, stage});
+		editor.OnUIEvent(neurus::ShaderEditorCompileRequested{target, stage, false});
+		editor.Edit();
+	};
+	const auto colorSource = [&](const char* color) {
+		return declarations + "void main() {\n"
+			"ivec2 p = ivec2(gl_GlobalInvocationID.xy);\n"
+			"if (any(greaterThanEqual(p, imageSize(outputComposed)))) return;\n"
+			"imageStore(outputComposed, p, vec4(" + color + ", 1.0));\n}\n";
+	};
+	const auto drawColor = [&](uint16_t red, uint16_t green) {
+		DrawOneFrame();
+		ASSERT_TRUE(m_renderer->LastGraphReport().compiled);
+		auto& output = m_renderer->GetRenderCache().GetAttachment(neurus::AttachmentName::ComposedOutput,
+			vk::Extent2D{kWidth, kHeight});
+		const auto image = output.ReadImageData(*m_device, PhysicalDevice(), *m_queue, m_graphicsQueueFamily);
+		ASSERT_NE(image, nullptr);
+		const auto* pixel = reinterpret_cast<const uint16_t*>(image->GetPixelData().data());
+		EXPECT_EQ(pixel[0], red);
+		EXPECT_EQ(pixel[1], green);
+		EXPECT_EQ(pixel[2], 0u);
+	};
+
+	editAndCompile(colorSource("1.0, 0.0, 0.0"));
+	ASSERT_TRUE(editor.GetActiveShaderView().error.empty()) << editor.GetActiveShaderView().error;
+	drawColor(0x3c00, 0);
+	editAndCompile("#version 450\nvoid main() { invalid; }");
+	EXPECT_FALSE(editor.GetActiveShaderView().error.empty());
+	drawColor(0x3c00, 0);
+	editAndCompile(colorSource("0.0, 1.0, 0.0"));
+	ASSERT_TRUE(editor.GetActiveShaderView().error.empty()) << editor.GetActiveShaderView().error;
+	drawColor(0, 0x3c00);
+	editor.GetOperations().Undo();
+	drawColor(0x3c00, 0);
+	editor.GetOperations().Redo();
+	drawColor(0, 0x3c00);
 }

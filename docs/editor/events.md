@@ -402,49 +402,34 @@ enum class ShaderSection : int {
 struct ShaderCreateRequested  { int objectUid;
                                 std::string vertexPath, fragmentPath;      // empty = default G-buffer source
                                 int vertexSourceUid, fragmentSourceUid; };  // 0 = use the path
-struct ShaderCompileRequested { int objectUid; int stage; int unitType; };  // 0=Code path, 1=Struct path
-struct ShaderCodeEdited       { int objectUid; int stage; std::string code; };
-struct ShaderStructEdited     { int objectUid; int stage; ShaderSection section;
-                                int fieldIndex; int subFieldIndex; std::string field; std::string value; };
-struct ShaderFieldAdded       { int objectUid; int stage; ShaderSection section; int subFieldIndex; };
+// Panel requests share a captured owner + shader target for mesh and graph editing.
+struct ShaderEditorCreateRequested { ShaderEditorTarget target; };
+struct ShaderEditorCodeEdited { ShaderEditorTarget target; ShaderType stage; std::string code; };
+struct ShaderEditorStructEdited { ShaderEditorTarget target; ShaderType stage; ShaderSection section;
+                                  int fieldIndex, subFieldIndex; std::string field, value; };
+struct ShaderEditorFieldAdded { ShaderEditorTarget target; ShaderType stage; ShaderSection section;
+                                int subFieldIndex; };
+struct ShaderEditorEditBegin { ShaderEditorTarget target; ShaderType stage; };
+struct ShaderEditorEditEnd { ShaderEditorTarget target; ShaderType stage; };
+struct ShaderEditorCompileRequested { ShaderEditorTarget target; ShaderType stage; bool fromStructure; };
 
-// Undo/redo wiring (content edits only - see Operations)
-struct ShaderEditBegin        { int objectUid; int stage; };  // gesture start: snapshot "before" code
-struct ShaderEditEnd          { int objectUid; int stage; };  // gesture end: record one SetShaderCodeOp if changed
-// Replayed restore events (mirror the forward edit events 1:1, but bump version)
-struct ShaderCodeRestored     { int objectUid; int stage; std::string code; };
-struct ShaderFieldRestored    { int objectUid; int stage; ShaderSection section;
-                                int fieldIndex; ShaderFieldValue value; };  // whole element to assign back
-struct ShaderFieldAddRestored { int objectUid; int stage; ShaderSection section; int subFieldIndex; };  // redo of an add
-struct ShaderFieldRemoved     { int objectUid; int stage; ShaderSection section; int subFieldIndex; };  // undo of an add
-// Undo/redo of Create Shader (replayed by ShaderReplaceOp; Editor-handled)
-struct ShaderLinkRestored   { int objectUid; int shaderId; };  // redo: relink pooled shader
-struct ShaderUnlinkRestored { int objectUid; };                // undo: drop the reference
+// Synchronous draft replay; the operation owns the borrowed unit.
+struct ShaderDraftChanged { int shaderUid; ShaderType stage; const ShaderUnit& unit; };
+struct ShaderCompiled { int shaderObjectId; bool uploaded; };
+struct ShaderLinkRestored { int objectUid; int shaderId; };
+struct ShaderUnlinkRestored { int objectUid; };
 ```
 
-Version flow: only `ShaderCreateRequested` and `ShaderCompileRequested` bump
-`ShaderData::sh_version` (and only on successful compile). The other events mutate
-data without recompiling; the user must press Compile to apply changes to the GPU
-pipeline. Because create/compile rebuild the pipeline, `ShaderController`
-emits `RenderResetEvent` after both, so temporal accumulation resets.
+`ShaderController` handles both panel and pooled scripting requests. Panel edits operate on
+passive Editor-owned draft buffers keyed by shader UID and stage. The shared target resolver
+validates project epoch and owner assignment, so queued edits cannot follow a later selection
+or edit a replacement project. Creation uses the existing mesh or graph creation request.
 
-Undo/redo flow: content edits are recorded as delta-only ops matching each edit
-event: `SetShaderCodeOp` (before/after code), `SetShaderFieldOp` (before/after of
-one whole IR element, a `ShaderFieldValue` variant over
-`S_IO`/`S_Uniform`/`S_Func`/`S_PushConstant`/`S_StructDef`) and
-`AddShaderFieldOp` (append vs remove one default entry). The forward
-`ShaderStructEdited` still delivers a single `{subFieldIndex, field, value}`; the
-controller applies it onto the live element and snapshots the element before/after
-for the op. Code edits are bracketed by `ShaderEditBegin`/`ShaderEditEnd` so a
-keystroke burst collapses to one undo entry on focus-out; discrete struct/field
-edits record one op each. Undo/redo replays a dedicated restore event
-(`ShaderCodeRestored`/`ShaderFieldRestored`/`ShaderFieldAddRestored`/
-`ShaderFieldRemoved`) that re-applies one edit dimension and bumps
-`ShaderUnit::m_version` (panel refresh), CPU-only, no recompile to SPIR-V. Create
-Shader is undoable via `ShaderReplaceOp` (pool-preserving membership toggle: undo
-drops the reference, redo relinks the pooled shader by UID, via
-`ShaderLinkRestored`/`ShaderUnlinkRestored`); Compile stays non-undoable. See
-[Operations](operations.md).
+A bounded code gesture records one `SetShaderDraftOp`; discrete structure edits each record
+one operation. Replay restores editable content without compiling. Explicit Compile uses the
+existing transactional stage operation, publishing only on success and preserving the last
+working shader on failure. Successful compilation supports undo/redo. Synchronous pooled
+`ShaderUnit*` requests retain their existing scripting semantics. See [Operations](operations.md).
 
 ### GizmoEvents.hpp
 

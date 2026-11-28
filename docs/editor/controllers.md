@@ -327,17 +327,32 @@ Design:
 
 ## ShaderController
 
-`ShaderEvents.hpp` defines two ways to address a stage. The mesh panel sends a mesh UID. Pooled shader requests carry the shader UID directly, including when a script obtains the shader through a pass node.
+`ShaderController` owns both mesh and graph shader editing. The shared panel emits
+`ShaderEditor*` requests with the captured project epoch, owner and shader UID. The
+`ShaderTarget` resolver checks those identities independently of current selection and
+resolves the active default/custom shader for `ShaderEditorView`. Application supplies
+that view through `UIContext`; the panel does not resolve scene ownership itself.
 
 | Request | Operation and compile behavior |
 | --- | --- |
-| Mesh panel text edit | `ShaderEditBegin` captures the initial text. `ShaderCodeEdited` updates the draft. `ShaderEditEnd` records one `SetShaderCodeOp` if the text changed. The panel's Compile action compiles the draft. |
-| Mesh panel structure edit | Changing an element records `SetShaderFieldOp`. Adding an element records `AddShaderFieldOp`. Both use the panel's explicit Compile action. |
-| Pooled stage code or structure edit | `ShaderUnitCodeSet` and `ShaderUnitStructSet` resolve the shader UID and stage. A pass-referenced shader records `SetPassShaderStageOp` and compiles automatically at the next graph read or when the request or group completes. Other pooled shaders record their code or structure operation and compile on request. |
+| Panel code edit | Begin/end captures one typing gesture and records `SetShaderDraftOp` keyed by shader UID and stage. |
+| Panel structure edit | Each field edit or addition records its draft before/after immediately. |
+| Panel Compile | Submits `SetPassShaderStageOp` through transactional compilation. Only success updates the compiled resource and publishes to consumers. |
+| Synchronous pooled edit | Existing `ShaderUnitCodeSet` / `ShaderUnitStructSet` contracts retain their scripting behavior: graph shaders compile at the next graph read or group commit; other pooled shaders compile on request. |
 
-Only the mesh text gesture needs controller state between events. On history replay, a pass-stage operation restores the stage and reconciles renamed sockets before the next connection operation runs. A saved project rebuilds the stage bytecode from the stored source.
+`ShaderEditingState` is passive Editor-owned storage passed through `ControllerContext`.
+It contains draft buffers, one pending gesture, display revisions and diagnostics. It has
+no event subscriptions or compilation service. Handler functions in `ShaderController`
+mutate it and submit operations through `IOperationSink`. Selection changes finish the
+current gesture before recording their own history; New/Open clears the buffers.
 
-Mesh shader creation goes through the Editor's `ShaderCreateRequested` handler. It compiles and pools the shader, then sends `ObjectShaderAddRequested` to `SceneController`, which assigns the mesh reference and records `ShaderReplaceOp`. Synchronous creation and compile requests can return diagnostics through their caller-owned result slots.
+Draft changes do not affect the compiled resource. Invalid source remains editable while
+the last working pipeline continues rendering. History replay restores editable drafts
+without compilation, or restores a successfully compiled stage and reconciles its ports.
+
+The controller routes Create Shader to the existing mesh/graph creation requests.
+Editor retains resource pooling and renderer publication. The graph assignment overrides
+only a pass's primary shader when that pass owns several recipes.
 
 ## RenderConfigController
 

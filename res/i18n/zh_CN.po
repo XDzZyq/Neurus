@@ -289,6 +289,9 @@ msgstr "未选中对象"
 msgid "No profiling data yet"
 msgstr "暂无性能数据"
 
+msgid "No shader target selected"
+msgstr "未选择着色器编辑目标"
+
 msgid "None"
 msgstr "无"
 

@@ -7,6 +7,12 @@ add_library(neurus_editor STATIC
 	components/EditorComponent.cpp
 	Editor.hpp
 	RenderGraphView.hpp
+	ShaderEditorView.hpp
+	ShaderEditingState.hpp
+	controllers/ShaderTarget.hpp
+	controllers/ShaderTarget.cpp
+	controllers/ShaderStructEditing.hpp
+	operations/ShaderDraftOperations.hpp
 	Editor.cpp
 	RenderManager.hpp
 	RenderManager.cpp

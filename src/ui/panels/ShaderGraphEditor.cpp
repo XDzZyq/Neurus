@@ -13,7 +13,6 @@
 #include <QLabel>
 #include <QInputDialog>
 #include <QPushButton>
-#include <QSet>
 #include <QVBoxLayout>
 
 namespace neurus {
@@ -49,6 +48,10 @@ ShaderGraphEditor::ShaderGraphEditor(QWidget* parent)
 	connect(m_create, &QPushButton::clicked, this, [this] {
 		if (m_projectEpoch && !m_graphUid)
 			emit createRequested(GraphDocumentCreateRequested{*m_projectEpoch});
+	});
+	connect(m_canvas, &NodeEditor::nodeSelected, this, [this](QtNodes::NodeId id) {
+		const auto name = id == QtNodes::InvalidNodeId ? QString{} : m_model->Name(id);
+		emit selectionRequested({DocumentTarget(), name.toStdString()});
 	});
 	connect(m_canvas, &NodeEditor::nodeMoveRequested, this, [this](QtNodes::NodeId id, QPointF position) {
 		emit nodeMoveRequested({DocumentTarget(), m_model->Name(id).toStdString(),
@@ -104,6 +107,10 @@ void ShaderGraphEditor::Refresh(const UIContext& context)
 	const auto& view = context.renderGraph;
 	const auto uid = view.graph ? std::optional(view.graph->GetObjectID()) : std::nullopt;
 	const bool sameDocument = m_projectEpoch == view.projectEpoch && m_graphUid == uid;
+	if (sameDocument && view.graph)
+		for (auto id : m_model->allNodeIds())
+			m_canvas->Scene().nodeGraphicsObject(id)->setSelected(
+				view.graph->selections.IsSelected(m_model->Name(id).toStdString()));
 	if (sameDocument && m_revision == view.revision && !m_retranslate)
 		return;
 	// A consecutive layout edit preserves card identities, selection and wire
@@ -126,10 +133,6 @@ void ShaderGraphEditor::Refresh(const UIContext& context)
 	m_diagnostics->hide();
 
 	auto& scene = m_canvas->Scene();
-	QSet<QString> selected;
-	if (sameDocument)
-		for (auto* item : scene.selectedItems())
-			selected.insert(item->data(0).toString());
 	auto lines = m_model->Rebuild(view, scene.nodeGeometry());
 	if (!view.editError.empty())
 		lines.prepend(QString::fromUtf8(view.editError.data(), static_cast<qsizetype>(view.editError.size())));
@@ -142,7 +145,7 @@ void ShaderGraphEditor::Refresh(const UIContext& context)
 		item->setFlag(QGraphicsItem::ItemSendsScenePositionChanges, true);
 		const auto& name = m_model->Name(id);
 		item->setData(0, name);
-		item->setSelected(selected.contains(name));
+		item->setSelected(view.graph->selections.IsSelected(name.toStdString()));
 		item->setToolTip(m_model->nodeData(id, QtNodes::NodeRole::Type).toString().toHtmlEscaped());
 		if (!m_model->IsActive(id))
 			item->setOpacity(0.72);

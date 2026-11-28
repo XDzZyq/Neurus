@@ -8,6 +8,7 @@
 
 #include "controllers/Controllers.hpp"
 #include "editor/RenderGraphView.hpp"
+#include "editor/ShaderEditorView.hpp"
 #include "editor/viewport/EditorViewport.hpp"
 #include "editor/events/EventBus.hpp"
 #include "editor/operations/HistoryView.hpp"
@@ -28,6 +29,7 @@ class Mesh;
 class MeshData;
 class RenderGraphData;
 class RenderManager;
+struct ShaderEditingState;
 class BuiltInRenderData;
 class RenderRequestSink;
 class Scene;
@@ -112,6 +114,7 @@ public:	/**
 
 	/// Borrows the project graph and its pass catalog for this main-thread refresh.
 	RenderGraphView GetRenderGraphView() const;
+	ShaderEditorView GetActiveShaderView();
 
 	/// @brief The Editor's render state service (document, shaders, config).
 	RenderManager& GetRenderManager();
@@ -397,6 +400,7 @@ private:
 	 * context so its config exists before any controller can ask for it.
 	 */
 	std::unique_ptr<RenderManager> ed_renderManager;
+	std::unique_ptr<ShaderEditingState> ed_shaderEditing;
 
 	bool                  ed_dirty = false;
 	std::uint64_t         ed_projectEpoch = 0;

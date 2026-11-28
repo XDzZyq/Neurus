@@ -46,6 +46,7 @@ EDITOR_CONTRACTS = {
         "editor/events/ProjectEvents.hpp",
         "editor/operations/HistoryView.hpp",
         "editor/RenderGraphView.hpp",
+        "editor/ShaderEditorView.hpp",
     },
     "script": SHARED_EDITOR_HEADERS | {
         "editor/events/IEventQueue.hpp",

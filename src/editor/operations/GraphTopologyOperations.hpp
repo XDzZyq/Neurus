@@ -62,21 +62,23 @@ class GraphNodeOp : public GraphOperation
 {
 public:
 	GraphNodeOp() = default;
-	GraphNodeOp(int uid, project::RenderGraphNodeRecord node, size_t index, bool present)
-		: m_uid(uid), m_node(std::move(node)), m_index(index), m_present(present) {}
+	GraphNodeOp(int uid, project::RenderGraphNodeRecord node, size_t index, bool present, bool selected = false, bool active = false)
+		: m_uid(uid), m_node(std::move(node)), m_index(index), m_present(present),
+		  m_selected(selected), m_active(active) {}
 
 	void Apply(OperationContext& ctx) override
 	{
-		ctx.events.Emit(GraphNodeMembershipChanged{m_uid, m_node, m_index, m_present});
+		ctx.events.Emit(GraphNodeMembershipChanged{m_uid, m_node, m_index, m_present, m_selected, m_active});
 	}
 	std::unique_ptr<Operation> Inverse() const override
 	{
-		return std::make_unique<GraphNodeOp>(m_uid, m_node, m_index, !m_present);
+		return std::make_unique<GraphNodeOp>(m_uid, m_node, m_index, !m_present, m_selected, m_active);
 	}
 	std::string Label() const override { return m_present ? "Add Graph Node" : "Remove Graph Node"; }
 	template<class Archive> void serialize(Archive& ar)
 	{
-		ar(CEREAL_NVP(m_uid), CEREAL_NVP(m_node), CEREAL_NVP(m_index), CEREAL_NVP(m_present));
+		ar(CEREAL_NVP(m_uid), CEREAL_NVP(m_node), CEREAL_NVP(m_index), CEREAL_NVP(m_present),
+		   CEREAL_NVP(m_selected), CEREAL_NVP(m_active));
 	}
 
 private:
@@ -84,6 +86,7 @@ private:
 	project::RenderGraphNodeRecord m_node;
 	size_t m_index = 0;
 	bool m_present = true;
+	bool m_selected = false, m_active = false;
 };
 
 class RenameGraphNodeOp : public GraphOperation

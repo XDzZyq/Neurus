@@ -62,6 +62,8 @@ Choose **View → Open Render Graph Editor**. A project using the built-in graph
 
 The authored graph opens in the panel's `NodeEditor` widget. Each pass shows its named sockets. Wires into the Scene Outputs card identify the producers of `color`, `depth`, and `object_id`. During refresh the panel reads the Editor-owned `RenderGraphData` through `UIContext`. A project epoch and change revision tell the canvas when to refresh its display items. Panning and zooming are local to the dock.
 
+Selecting a pass shows its shader in the Shader Editor and clears scene-object selection. Selecting an object clears graph-node selection. Graph selection is saved with the document and supports undo/redo; switching between the two domains restores both selections in one history step. Selection refreshes do not rebuild the graph or interrupt a node drag.
+
 The canvas uses white cards on a light dotted background, dark outlines, and yellow highlights for the selected node and its connections. Socket fills and wires are colored by data type: teal for 2D images/samplers, blue for image arrays, violet for cubemaps, orange for floating-point vectors, green for floating-point scalars, rose for integers, slate for depth, and taupe for logical resources. Unknown types use the ink color. Each wire follows its source socket's type; the Scene Outputs sockets inherit their producer's type. A connected socket has a white center, and selection adds a yellow halo without hiding the type color. Each card shows the node name above its pass kind. The theme, including the type palette, is configured by the `qproperty-*` declarations for `renderGraphCanvas` in `shader_editor.qss`. The canvas painters read those properties when drawing QtNodes items.
 
 Right-click a pass card, socket or socket label and choose **Rename…** to set its display alias. **Reset Name**, or an empty name, restores the original label. Aliases are saved per node, with separate input and output maps keyed by the original socket names. They support undo/redo and follow socket roles when a custom shader changes its port names. Connections, property editing and diagnostics continue to use the original identifiers. Display aliases do not change the graph topology hash or trigger GPU compilation. The synthetic Scene Outputs card keeps its fixed names.
@@ -75,6 +77,14 @@ The same declarations provide the initial display aliases: Geometry, Shadow Maps
 Drag between an output and an input in either direction to connect them. Dropping onto an occupied input replaces its producer in one undo step. Right-click a socket or its label to disconnect a wire. Active pass inputs and scene color require a producer, so drag a replacement wire onto them. External inputs are supplied by the renderer.
 
 To bypass FXAA, drag `compose.outputComposed` onto **Scene Outputs → color**. The FXAA card dims when it leaves the active graph. Drag `fxaa.outputFXAA` back onto **color** to restore it.
+
+### Shader Editor
+
+The Shader Editor consumes `UIContext::activeShader`, which Editor resolves from the active mesh or graph node. The panel does not independently inspect scene selection. Built-in shader source is shown read-only; **Create Shader** copies the owner's default into an editable project resource. The stage selector lists the stages actually present, including COMPUTE for compute passes. For passes with multiple built-in shaders, the editor exposes the primary shader, matching the graph's single custom-shader assignment.
+
+Code and Structure requests go through `ShaderController` and edit drafts in the passive Editor-owned `ShaderEditingState`. Drafts remain available when switching nodes, meshes or shader stages. A code gesture records one undo step, while a structure field change or addition records one discrete step. **Compile** validates the chosen draft and publishes a successful stage through the existing shader upload and pipeline update path. On failure, the editor displays diagnostics and retains both the draft and the last working pipeline. Undo/redo of a successful compilation restores the corresponding compiled stage.
+
+Uncompiled drafts are transient editing buffers, separate from the project shader resource. Saving and reopening restores the successfully compiled source; compile changes before relying on project save to preserve them. New/Open clears transient drafts. Draft history operations can restore their recorded editable content without triggering compilation.
 
 ## Viewport embedding
 

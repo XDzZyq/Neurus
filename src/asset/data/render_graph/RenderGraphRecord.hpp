@@ -178,6 +178,8 @@ struct RenderGraphRecord
 	std::vector<RenderGraphNodeRecord> nodes;
 	std::vector<RenderGraphEdgeRecord> edges;
 	std::vector<SceneOutputRecord> outputs;
+	std::vector<std::string> selectedNodes;
+	std::string activeNode;
 
 	bool operator==(const RenderGraphRecord&) const = default;
 
@@ -191,7 +193,9 @@ struct RenderGraphRecord
 	{
 		ar(cereal::make_nvp("nodes", nodes),
 		   cereal::make_nvp("edges", edges),
-		   cereal::make_nvp("outputs", outputs));
+		   cereal::make_nvp("outputs", outputs),
+		   cereal::make_nvp("selectedNodes", selectedNodes),
+		   cereal::make_nvp("activeNode", activeNode));
 	}
 };
 

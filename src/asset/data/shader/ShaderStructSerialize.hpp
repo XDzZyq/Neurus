@@ -9,7 +9,7 @@
  * cereal is already an asset dependency (RenderConfig.hpp serializes through it),
  * so no new dependency is introduced.
  *
- * They exist so the shader stage map and SetShaderFieldOp can round-trip the IA
+ * They let the shader stage map and editing operations round-trip the IR
  * element types through project history.
  *
  * @note enum members (ParaType, Interp) serialize natively via cereal's built-in

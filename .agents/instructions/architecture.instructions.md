@@ -60,7 +60,15 @@ into Editor or retain a live Editor scene for later reads.
 UI and Script may include Editor's public input and typed event contracts.
 Render graph requests and replay payloads share `editor/events/GraphEvents.hpp`.
 Queued UI move requests identify one graph and one node, and own their payloads.
-UI also consumes the read-only `HistoryView` and `RenderGraphView`. Script uses `IEventQueue` for
+UI also consumes the read-only `HistoryView`, `RenderGraphView` and `ShaderEditorView`. Application
+sets `UIContext::activeShader` from Editor's resolved target; the shader panel must not choose
+its own owner from scene or graph selection. Queued shader editor requests capture the project
+epoch, owner identity and shader UID. ShaderController owns the editing event path;
+ShaderEditingState is passive Editor-owned data supplied through ControllerContext.
+The shared shader target resolver handles mesh and graph ownership. Draft buffers remain separate from compiled
+shader resources until explicit Compile succeeds. Scene and graph selection are mutually exclusive;
+one selection operation records both domains, and selection alone never requests compilation.
+Script uses `IEventQueue` for
 dispatch. Concrete headers such as `Editor.hpp`, `EventBus.hpp` and controller
 implementations stay behind that boundary. Application may include the concrete
 components it wires. Component libraries must never include Application headers.

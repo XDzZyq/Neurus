@@ -28,6 +28,8 @@
 #include "editor/operations/SceneOperations.hpp"
 #include "editor/operations/ShaderOperations.hpp"
 #include "editor/Input.hpp"
+#include "editor/RenderManager.hpp"
+#include "editor/events/GraphEvents.hpp"
 
 #include "scene/Camera.hpp"
 #include "scene/Environment.hpp"
@@ -43,20 +45,27 @@ namespace {
 // ---------------------------------------------------------------------------
 
 /** @brief Captures the current selection set as an absolute UID endpoint. */
-neurus::SelectionState SnapshotSelection(const neurus::Scene& scene)
+neurus::SelectionState SnapshotSelection(const neurus::Scene& scene, const neurus::ControllerContext& ctx)
 {
 	neurus::SelectionState state;
 	neurus::SnapshotSelectionUids(scene.selections, state.selectedUids, state.activeUid);
+	if (ctx.render && ctx.render->GraphData())
+	{
+		const auto& graph = *ctx.render->GraphData();
+		state.graphUid = graph.GetObjectID();
+		state.selectedNodes = graph.selections.GetSelectedList();
+		state.activeNode = graph.selections.GetActiveObject();
+	}
 	return state;
 }
 
 /** @brief Records a selection edit if it changed the set (keeps redo intact). */
-void RecordSelection(neurus::Scene& scene, neurus::SelectionState before, neurus::IOperationSink& ops)
+void RecordSelection(neurus::Scene& scene, neurus::SelectionState before, const neurus::ControllerContext& ctx)
 {
-	neurus::SelectionState after = SnapshotSelection(scene);
-	if (before.selectedUids == after.selectedUids && before.activeUid == after.activeUid)
+	neurus::SelectionState after = SnapshotSelection(scene, ctx);
+	if (before == after)
 		return; // No-op edit (e.g. re-select active object): nothing to record.
-	ops.Submit(std::make_unique<neurus::SetSelectionOp>(std::move(before), std::move(after)));
+	ctx.ops.Submit(std::make_unique<neurus::SetSelectionOp>(std::move(before), std::move(after)));
 }
 
 void OnObjectSelected(const neurus::ObjectSelected& e, const neurus::ControllerContext& ctx)
@@ -66,7 +75,7 @@ void OnObjectSelected(const neurus::ObjectSelected& e, const neurus::ControllerC
 
 	const bool increment = (e.modifiers & (neurus::Input::Mod_Shift | neurus::Input::Mod_Ctrl)) != 0;
 
-	neurus::SelectionState before = SnapshotSelection(*scene);
+	neurus::SelectionState before = SnapshotSelection(*scene, ctx);
 
 	if (e.objectUid == 0)
 	{
@@ -76,9 +85,11 @@ void OnObjectSelected(const neurus::ObjectSelected& e, const neurus::ControllerC
 	else if (neurus::ObjectID* obj = scene->GetObjectID(e.objectUid))
 	{
 		scene->selections.Select(obj, increment);
+		if (ctx.render && ctx.render->GraphData())
+			ctx.render->GraphData()->selections.ClearSelection();
 	}
 
-	RecordSelection(*scene, std::move(before), ctx.ops);
+	RecordSelection(*scene, std::move(before), ctx);
 }
 
 void OnObjectDeselected(const neurus::ObjectDeselected& e, const neurus::ControllerContext& ctx)
@@ -88,9 +99,9 @@ void OnObjectDeselected(const neurus::ObjectDeselected& e, const neurus::Control
 	neurus::ObjectID* obj = scene->GetObjectID(e.objectUid);
 	if (!obj) return;
 
-	neurus::SelectionState before = SnapshotSelection(*scene);
+	neurus::SelectionState before = SnapshotSelection(*scene, ctx);
 	scene->selections.Deselect(obj, false);
-	RecordSelection(*scene, std::move(before), ctx.ops);
+	RecordSelection(*scene, std::move(before), ctx);
 }
 
 void OnSelectionChanged(const neurus::SelectionChanged& e, const neurus::ControllerContext& ctx)
@@ -101,6 +112,18 @@ void OnSelectionChanged(const neurus::SelectionChanged& e, const neurus::Control
 	// Replay path for SetSelectionOp: resolve stored UIDs to live objects and
 	// restore the whole set at once. Skip stale UIDs (object gone).
 	neurus::RestoreSelectionUids(*scene, e.selectedUids, e.activeUid);
+	if (ctx.render && ctx.render->GraphData())
+	{
+		auto& graph = *ctx.render->GraphData();
+		std::vector<std::string> nodes;
+		if (e.graphUid == graph.GetObjectID() && scene->selections.GetSelectionCount() == 0)
+			for (const auto& name : e.selectedNodes)
+				if (std::ranges::any_of(graph.nodes, [&](const auto& node) { return node->name == name; }))
+					nodes.push_back(name);
+		const auto active = std::ranges::find(nodes, e.activeNode) != nodes.end() ? e.activeNode
+		                    : nodes.empty() ? std::string{} : nodes.back();
+		graph.selections.RestoreState(std::move(nodes), active);
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -184,7 +207,7 @@ void OnSceneObjectAddRequested(const neurus::SceneObjectAddRequested& e,
 	auto obj = ctx.resources.Get<neurus::ObjectID>(e.objectUid);
 	if (!obj) return; // stale UID: resource no longer pooled
 
-	const neurus::SelectionState before = SnapshotSelection(*scene);
+	const neurus::SelectionState before = SnapshotSelection(*scene, ctx);
 	UsePooledObject(*scene, ctx.resources, e.objectUid);
 
 	// GPU caches are scene-scoped, so an object entering the scene - live add or
@@ -200,6 +223,8 @@ void OnSceneObjectAddRequested(const neurus::SceneObjectAddRequested& e,
 
 	// Select the added object (set, non-incremental).
 	scene->selections.Select(obj.get(), false);
+	if (ctx.render && ctx.render->GraphData())
+		ctx.render->GraphData()->selections.ClearSelection();
 
 	// Light SSBO mirrors scene->light_list: rebuild after the light is in.
 	neurus::notify::ObjectMutated(*obj, ctx.events);
@@ -208,7 +233,7 @@ void OnSceneObjectAddRequested(const neurus::SceneObjectAddRequested& e,
 	std::vector<std::unique_ptr<neurus::Operation>> seq;
 	seq.push_back(std::make_unique<neurus::SceneObjectAddOp>(
 		std::vector<int>{e.objectUid}, true));
-	const neurus::SelectionState after = SnapshotSelection(*scene);
+	const neurus::SelectionState after = SnapshotSelection(*scene, ctx);
 	seq.push_back(std::make_unique<neurus::SetSelectionOp>(before, after));
 	ctx.ops.Submit(std::make_unique<neurus::CompositeOp>(std::move(seq)));
 }
@@ -277,13 +302,14 @@ void OnDeleteObjectsRequested(const neurus::DeleteObjectsRequested& e,
 	}
 	if (removed.empty()) return;
 
-	const neurus::SelectionState before = SnapshotSelection(*scene);
+	const neurus::SelectionState before = SnapshotSelection(*scene, ctx);
 	ctx.events.Emit(neurus::SceneObjectDeleteRequested{removed});
-	const neurus::SelectionState after = SnapshotSelection(*scene);
+	const neurus::SelectionState after = SnapshotSelection(*scene, ctx);
 
 	std::vector<std::unique_ptr<neurus::Operation>> seq;
-	if (before.selectedUids != after.selectedUids || before.activeUid != after.activeUid)
-		seq.push_back(std::make_unique<neurus::SetSelectionOp>(before, after));
+	// Undo re-adds and selects objects even when deleting them did not alter selection.
+	// Always restore both selection domains after membership has been restored.
+	seq.push_back(std::make_unique<neurus::SetSelectionOp>(before, after));
 	seq.push_back(std::make_unique<neurus::SceneObjectAddOp>(removed, false));
 	ctx.ops.Submit(std::make_unique<neurus::CompositeOp>(std::move(seq)));
 }
@@ -330,6 +356,22 @@ void SceneController::Init(ControllerContext& ctx)
 {
 	// The context is captured BY VALUE so the stored handler lambdas are fully
 	// self-contained.
+	ctx.events.Subscribe<GraphNodeSelected>([ctx](const GraphNodeSelected& e) {
+		auto* scene = ctx.scene();
+		if (!scene || !ctx.render || !ctx.render->GraphData()) return;
+		auto& graph = *ctx.render->GraphData();
+		if (graph.GetObjectID() != e.graphUid) return;
+		if (!e.node.empty() && !std::ranges::any_of(graph.nodes, [&](const auto& node) { return node->name == e.node; }))
+			return;
+		auto before = SnapshotSelection(*scene, ctx);
+		if (e.node.empty()) graph.selections.ClearSelection();
+		else
+		{
+			graph.selections.Select(e.node, false);
+			scene->selections.ClearSelection();
+		}
+		RecordSelection(*scene, std::move(before), ctx);
+	});
 	ctx.events.Subscribe<ObjectSelected>([ctx](const ObjectSelected& e) { OnObjectSelected(e, ctx); });
 	ctx.events.Subscribe<ObjectDeselected>([ctx](const ObjectDeselected& e) { OnObjectDeselected(e, ctx); });
 	ctx.events.Subscribe<SelectionChanged>([ctx](const SelectionChanged& e) { OnSelectionChanged(e, ctx); });

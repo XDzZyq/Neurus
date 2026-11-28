@@ -2,34 +2,25 @@
  * @file ShaderEvents.hpp
  * @brief Event structs for the shader editor pipeline (UI -> Editor -> ShaderController).
  *
- * Mesh-panel events address a mesh UID. Pooled unit events address the shader
- * UID directly. Pass shader edits compile when their request or group commits.
- * Mesh-only drafts compile on an explicit request.
+ * Panel events capture their owner and shader identity. Panel drafts compile
+ * only on an explicit request. Synchronous mesh and pooled-unit contracts
+ * remain available to scripts and other Editor handlers.
  */
 
 #pragma once
 
 #include <string>
-#include <variant>
 #include <vector>
 
 #include "asset/data/shader/ShaderStruct.hpp"
 #include "editor/events/AssetEvents.hpp"
+#include "editor/ShaderEditorView.hpp"
 
 namespace neurus {
 
 struct CPUGraphDiagnostic;
 struct ShaderUnit;
 enum class ShaderType;
-
-/**
- * @brief One ShaderStruct element payload (the granularity of an undoable edit).
- *
- * An edit captures the whole addressed element before and after, so undo/redo
- * restores it by plain assignment. The ShaderSection still discriminates which
- * container the element belongs to (multiple sections share an element type).
- */
-using ShaderFieldValue = std::variant<S_IO, S_Uniform, S_Func, S_PushConstant, S_StructDef>;
 
 /**
  * @brief Identifies which ShaderStruct container is being edited.
@@ -47,6 +38,31 @@ enum class ShaderSection : int
 	Functions     = 6,  ///< func_list        (S_Func)        - user-defined functions
 	PushConstants = 7,  ///< push_constants   (S_PushConstant)- push-constant members
 };
+
+// Queued panel requests own their values; pooled script requests below remain synchronous.
+struct ShaderEditorCreateRequested { ShaderEditorTarget target; };
+struct ShaderEditorCodeEdited { ShaderEditorTarget target; ShaderType stage; std::string code; };
+struct ShaderEditorStructEdited
+{
+	ShaderEditorTarget target;
+	ShaderType stage;
+	ShaderSection section;
+	int fieldIndex = 0, subFieldIndex = -1;
+	std::string field, value;
+};
+struct ShaderEditorFieldAdded
+{
+	ShaderEditorTarget target;
+	ShaderType stage;
+	ShaderSection section;
+	int subFieldIndex = -1;
+};
+struct ShaderEditorEditBegin { ShaderEditorTarget target; ShaderType stage; };
+struct ShaderEditorEditEnd { ShaderEditorTarget target; ShaderType stage; };
+struct ShaderEditorCompileRequested { ShaderEditorTarget target; ShaderType stage; bool fromStructure = false; };
+
+/// Synchronous history replay of an editor draft; never uploads or compiles it.
+struct ShaderDraftChanged { int shaderUid; ShaderType stage; const ShaderUnit& unit; };
 
 /**
  * @brief Requests creation (or replacement) of a mesh's shader.
@@ -88,165 +104,17 @@ struct ObjectShaderAddRequested
 };
 
 /**
- * @brief Emitted when the user edits the GLSL code text for a stage.
- *
- * Updates the unit's code in-place and does NOT bump the version.
- */
-struct ShaderCodeEdited
-{
-	int objectUid = 0;
-	int stage = 0;            ///< ShaderType as int (0=VERTEX, 1=FRAGMENT)
-	std::string code;         ///< New GLSL source text
-};
-
-/**
- * @brief Emitted when the user edits a single field in a ShaderStruct container.
- *
- * Identifies the section, the entry index, the property name and the new value.
- * For StructDefs, subFieldIndex identifies the member field (-1 = the struct
- * definition itself). Does NOT bump the version.
- */
-struct ShaderStructEdited
-{
-	int objectUid = 0;
-	int stage = 0;            ///< ShaderType as int
-	ShaderSection section;    ///< Which ShaderStruct container
-	int fieldIndex = 0;       ///< Index into the section's vector
-	int subFieldIndex = -1;   ///< For StructDefs: which member field (-1 = struct itself)
-	std::string field;        ///< Property name ("type", "name", "value", "body", ...)
-	std::string value;        ///< New value as string
-};
-
-/**
- * @brief Emitted when the user clicks the "+" add button on a struct section.
- *
- * Appends a new default entry to the specified container; subFieldIndex
- * identifies which struct definition to add a member to (-1 = a new struct
- * definition). Does NOT bump the version.
- */
-struct ShaderFieldAdded
-{
-	int objectUid = 0;
-	int stage = 0;            ///< ShaderType as int
-	ShaderSection section;    ///< Which ShaderStruct container to append to
-	int subFieldIndex = -1;   ///< For StructDefs: which struct def to add a member to
-};
-
-/**
- * @brief Emitted when the user clicks "Compile" to compile GLSL -> SPIR-V.
- *
- * Compiles the specified stage and bumps the shader version on success, so the
- * pipeline rebuilds on the next frame. unitType: 0 = compile from code
- * (re-parse then generate), 1 = compile from struct IR.
- */
-struct ShaderCompileRequested
-{
-	int objectUid = 0;
-	int stage = 0;            ///< ShaderType as int
-	int unitType = 0;         ///< 0 = Code path, 1 = Struct path
-};
-
-/**
  * @brief Emitted when a shader compiled successfully (the compile RESULT).
  *
  * Carries the shader's object id. The Editor republishes graphs referencing
  * that shader and warms a mesh pipeline when a mesh uses the vertex shader.
- * Non-undoable, like the compile that produces it.
+ * Notification only; compilation history is recorded by the originating operation.
  */
 struct ShaderCompiled
 {
 	int shaderObjectId = 0;
 	/// True when the publisher has already queued the GPU upload.
 	bool uploaded = false;
-};
-
-/**
- * @brief Emitted when a bounded shader code-edit gesture begins (editor focus-in).
- *
- * The controller captures the "before" source for the (object, stage) and
- * applies live keystrokes without recording, so the whole burst collapses to
- * one undo entry committed on ShaderEditEnd.
- */
-struct ShaderEditBegin
-{
-	int objectUid = 0;
-	int stage = 0;            ///< ShaderType as int
-};
-
-/**
- * @brief Emitted when a bounded shader code-edit gesture ends (editor focus-out).
- *
- * The controller records a single SetShaderCodeOp spanning the code captured at
- * ShaderEditBegin through the current code, if it changed.
- */
-struct ShaderEditEnd
-{
-	int objectUid = 0;
-	int stage = 0;            ///< ShaderType as int
-};
-
-// ---------------------------------------------------------------------------
-// Undo/redo restore events (replayed by the shader operations)
-//
-// These mirror the forward edit events 1:1, but are distinct types so replay can
-// bump the unit version (refreshing the panel) while forward live edits
-// deliberately do not. All are CPU-only: they restore editable source without
-// recompiling.
-// ---------------------------------------------------------------------------
-
-/**
- * @brief Restores a stage's GLSL code text (replayed by SetShaderCodeOp).
- *
- * Overwrites the unit's code and bumps the version so the editor refreshes.
- */
-struct ShaderCodeRestored
-{
-	int objectUid = 0;
-	int stage = 0;            ///< ShaderType as int
-	std::string code;         ///< Absolute GLSL text to restore
-};
-
-/**
- * @brief Restores one ShaderStruct element (replayed by SetShaderFieldOp).
- *
- * Carries the whole addressed element; the controller assigns it into the
- * section's vector and bumps the version. Whole-element assignment makes both
- * undo and redo a plain copy.
- */
-struct ShaderFieldRestored
-{
-	int objectUid = 0;
-	int stage = 0;            ///< ShaderType as int
-	ShaderSection section;    ///< Which ShaderStruct container
-	int fieldIndex = 0;       ///< Index into the section's vector
-	ShaderFieldValue value;   ///< Whole element to assign back
-};
-
-/**
- * @brief Re-appends a default entry to a ShaderStruct container (redo of an add).
- *
- * The controller appends the same default entry and bumps the version.
- */
-struct ShaderFieldAddRestored
-{
-	int objectUid = 0;
-	int stage = 0;            ///< ShaderType as int
-	ShaderSection section;    ///< Which ShaderStruct container to append to
-	int subFieldIndex = -1;   ///< For StructDefs: which struct def to add a member to
-};
-
-/**
- * @brief Removes the last entry from a ShaderStruct container (undo of an add).
- *
- * Because undo/redo is strictly LIFO, the added entry is always the last one,
- * so dropping the last element is safe.
- */
-struct ShaderFieldRemoved
-{
-	int objectUid = 0;
-	int stage = 0;            ///< ShaderType as int
-	ShaderSection section;    ///< Which ShaderStruct container to remove from
-	int subFieldIndex = -1;   ///< For StructDefs: which struct def to remove a member from
 };
 
 /**

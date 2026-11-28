@@ -29,6 +29,7 @@ signals:
 	void nodeMoveRequested(const neurus::RenderGraphNodeMoveRequested& request);
 	void connectionRequested(const neurus::GraphDocumentConnectionRequested& request);
 	void aliasRequested(const neurus::GraphDocumentAliasRequested& request);
+	void selectionRequested(const neurus::GraphDocumentSelectionRequested& request);
 
 private:
 	GraphDocumentTarget DocumentTarget() const;

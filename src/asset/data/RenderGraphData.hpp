@@ -8,6 +8,7 @@
 #include "asset/data/render_graph/CPUPorts.hpp"
 #include "asset/data/render_graph/RenderGraphRecord.hpp"
 #include "core/Graph.hpp"
+#include "core/Selections.hpp"
 #include "core/UID.hpp"
 
 #include <cereal/types/base_class.hpp>
@@ -72,6 +73,7 @@ public:
 	void SwapContents(RenderGraphData& other) noexcept;
 
 	std::map<std::string, GraphEndpoint> sceneOutputs;
+	Selections<std::string> selections;
 	std::set<std::string> ActiveNodes() const;
 
 	/**

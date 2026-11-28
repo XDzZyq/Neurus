@@ -9,6 +9,7 @@
 #include "editor/operations/GraphTopologyOperations.hpp"
 #include "asset/data/render_graph/CPUGraphValidation.hpp"
 #include "shader/BuiltInRenderData.hpp"
+#include "scene/Scene.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -226,6 +227,7 @@ void ChangeNodeMembership(const ControllerContext& ctx, const GraphNodeMembershi
 	auto& graph = Document(ctx, e.graphUid);
 	if (!e.present)
 	{
+		graph.selections.Deselect(e.node.name, false);
 		graph.RemoveNode(&FindNode(graph, e.node.name));
 		std::erase_if(graph.sceneOutputs, [&](const auto& item) { return item.second.node == e.node.name; });
 		return;
@@ -239,6 +241,14 @@ void ChangeNodeMembership(const ControllerContext& ctx, const GraphNodeMembershi
 	if (node->data.shader)
 		ValidatePassShader(node->data.pass, *node->data.shader, ctx.render->Defaults());
 	graph.nodes.insert(graph.nodes.begin() + e.index, std::move(node));
+	if (e.selected)
+	{
+		const auto active = graph.selections.GetActiveObject();
+		graph.selections.Select(e.node.name, true);
+		if (!e.active && !active.empty())
+			graph.selections.RestoreState(graph.selections.GetSelectedList(), active);
+		if (auto* scene = ctx.scene()) scene->selections.ClearSelection();
+	}
 }
 
 void RemoveNode(const ControllerContext& ctx, const std::string& name)
@@ -260,7 +270,8 @@ void RemoveNode(const ControllerContext& ctx, const std::string& name)
 
 	const auto index = static_cast<size_t>(NodePosition(graph, name) - graph.nodes.begin());
 	const auto record = project::ToRecord(node);
-	ops.push_back(std::make_unique<GraphNodeOp>(uid, record, index, false));
+	ops.push_back(std::make_unique<GraphNodeOp>(uid, record, index, false,
+	                                            graph.selections.IsSelected(name), graph.selections.IsActive(name)));
 	auto history = ComposeEdits(std::move(ops), "Remove Graph Node");
 	ctx.events.Emit(GraphNodeMembershipChanged{uid, record, index, false});
 	ctx.ops.Submit(std::move(history));
@@ -299,6 +310,10 @@ void RenderGraphController::Init(ControllerContext& ctx)
 		auto& node = FindNode(graph, e.from);
 		CheckNewName(graph, e.to);
 		node.name = e.to;
+		auto selected = graph.selections.GetSelectedList();
+		for (auto& name : selected) if (name == e.from) name = e.to;
+		const auto active = graph.selections.GetActiveObject();
+		graph.selections.RestoreState(std::move(selected), active == e.from ? e.to : active);
 		for (auto& [name, source] : graph.sceneOutputs)
 			if (source.node == e.from)
 				source.node = e.to;

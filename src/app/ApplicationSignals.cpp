@@ -252,6 +252,7 @@ void Application::NewFrameSignals(neurus::UIEvents& uiEvents)
 	                     ctx.scene = &app_editor->GetScene();
 	                     ctx.config = &app_editor->GetRenderConfig();
 	                     ctx.renderGraph = app_editor->GetRenderGraphView();
+	                     ctx.activeShader = app_editor->GetActiveShaderView();
 	                     // The profile belongs to the last frame the thread drew,
 	                     // typically one tick behind: fine for a stats panel.
 	                     ctx.profile = &status.profile;
@@ -424,6 +425,7 @@ void Application::PanelSignals(neurus::UIEvents& uiEvents)
 	{
 		ConnectUIEvent(graphPanel, &neurus::ShaderGraphEditor::createRequested);
 		ConnectUIEvent(graphPanel, &neurus::ShaderGraphEditor::nodeMoveRequested);
+		ConnectUIEvent(graphPanel, &neurus::ShaderGraphEditor::selectionRequested);
 		ConnectUIEvent(graphPanel, &neurus::ShaderGraphEditor::aliasRequested);
 		ConnectUIEvent(graphPanel, &neurus::ShaderGraphEditor::connectionRequested);
 	}
@@ -439,8 +441,7 @@ void Application::PanelSignals(neurus::UIEvents& uiEvents)
 	// --- Shader Editor signals → Editor ---
 	if (auto* shaderPanel = app_mainWindow->GetPanel<neurus::ShaderEditorPanel>())
 	{
-		QObject::connect(shaderPanel, &neurus::ShaderEditorPanel::shaderCreateRequested,
-		                 &uiEvents, &neurus::UIEvents::shaderCreateRequested);
+		ConnectUIEvent(shaderPanel, &neurus::ShaderEditorPanel::shaderCreateRequested);
 		ConnectUIEvent(shaderPanel, &neurus::ShaderEditorPanel::compileRequested);
 		ConnectUIEvent(shaderPanel, &neurus::ShaderEditorPanel::codeEdited);
 		ConnectUIEvent(shaderPanel, &neurus::ShaderEditorPanel::structEdited);

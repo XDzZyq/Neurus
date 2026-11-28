@@ -325,6 +325,7 @@ add_executable(neurus_cpu_test
 	render/test_shader_parser.cpp
 	render/test_shader_ports.cpp
 	editor/test_editor_render_graph.cpp
+	editor/test_active_shader.cpp
 	editor/test_editor_scene_lifecycle.cpp
 	editor/test_shader_controller.cpp
 	editor/test_render_config_controller.cpp

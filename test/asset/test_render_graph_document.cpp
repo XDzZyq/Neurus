@@ -422,3 +422,20 @@ TEST(CPUGraphValidation, PhysicalImageMustMatchItsPassAttachment)
 	compose->outputs.front()->data.tag->format = neurus::GraphFormat::R32Uint;
 	EXPECT_TRUE(HasDiagnostic(neurus::ValidateCPUGraph(graph, ports), "compose", "incompatible"));
 }
+
+TEST(RenderGraphDocument, SelectionRoundTripAndClonePreserveExplicitActiveNodeWithoutChangingHash)
+{
+	const auto ports = neurus::test::MakeRealPortSource();
+	RenderGraphData graph(ports);
+	const auto hash = graph.Hash();
+	graph.selections.RestoreState({"compose", "fxaa"}, "compose");
+	EXPECT_EQ(graph.Hash(), hash);
+	const auto clone = graph.Clone();
+	EXPECT_EQ(clone->selections.GetActiveObject(), "compose");
+	std::vector<std::string> problems;
+	const auto restored = neurus::project::FromRecord(Deserialize(Serialize(neurus::project::ToRecord(graph))), problems);
+	ASSERT_TRUE(problems.empty());
+	EXPECT_EQ(restored->selections.GetSelectedList(), graph.selections.GetSelectedList());
+	EXPECT_EQ(restored->selections.GetActiveObject(), "compose");
+	EXPECT_EQ(restored->Hash(), hash);
+}

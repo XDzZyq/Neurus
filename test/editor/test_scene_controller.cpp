@@ -12,6 +12,9 @@
 #include <string>
 
 #include "editor/controllers/SceneController.hpp"
+#include "editor/Editor.hpp"
+#include "editor/RenderManager.hpp"
+#include "editor/events/GraphEvents.hpp"
 #include "editor/events/EventBus.hpp"
 #include "editor/events/SceneEvents.hpp"
 #include "editor/events/EditorEvents.hpp"
@@ -248,4 +251,81 @@ TEST_F(SceneControllerTest, SceneAddRequestsUploadsOnlyForGpuBackedObjectTypes)
 		EXPECT_EQ(uploadedUid, uid == camera->GetObjectID() ? 0 : uid);
 		EXPECT_NE(m_scene.GetObjectID(uid), nullptr);
 	}
+}
+
+TEST_F(SceneControllerTest, GraphAndObjectSelectionSwitchAtomicallyAndPreserveGraphRevision)
+{
+	Editor editor(nullptr);
+	editor.Initialize();
+	editor.NewScene();
+	auto mesh = editor.GetResourceManager().Load<Mesh>();
+	editor.GetScene().UseMesh(mesh);
+	auto& events = editor.GetEventQueue();
+	events.Emit(RenderGraphCreateRequested{});
+	auto& graph = *editor.GetRenderManager().GraphData();
+	events.Emit(ObjectSelected{mesh->GetObjectID(), 0});
+	const auto revision = editor.GetRenderGraphView().revision;
+	const auto hash = graph.Hash();
+	const auto view = editor.GetRenderGraphView();
+	editor.OnUIEvent(GraphDocumentSelectionRequested{{view.projectEpoch, graph.GetObjectID(), view.revision}, "fxaa"});
+	editor.Edit();
+	EXPECT_EQ(graph.selections.GetActiveObject(), "fxaa");
+	EXPECT_EQ(editor.GetScene().selections.GetSelectionCount(), 0u);
+	EXPECT_EQ(editor.GetRenderGraphView().revision, revision);
+	EXPECT_EQ(graph.Hash(), hash);
+	editor.GetOperations().Undo();
+	EXPECT_EQ(editor.GetScene().selections.GetActiveObject(), mesh.get());
+	EXPECT_EQ(graph.selections.GetSelectionCount(), 0u);
+	editor.GetOperations().Redo();
+	EXPECT_EQ(graph.selections.GetActiveObject(), "fxaa");
+	events.Emit(ObjectSelected{mesh->GetObjectID(), 0});
+	EXPECT_EQ(graph.selections.GetSelectionCount(), 0u);
+	editor.GetOperations().Undo();
+	EXPECT_EQ(graph.selections.GetActiveObject(), "fxaa");
+	EXPECT_EQ(editor.GetScene().selections.GetSelectionCount(), 0u);
+}
+
+TEST_F(SceneControllerTest, GraphSelectionFollowsRealRenameAndRemovalUndo)
+{
+	Editor editor(nullptr);
+	editor.Initialize();
+	editor.NewScene();
+	auto& events = editor.GetEventQueue();
+	events.Emit(RenderGraphCreateRequested{});
+	auto& graph = *editor.GetRenderManager().GraphData();
+	events.Emit(GraphNodeSelected{graph.GetObjectID(), "fxaa"});
+	events.Emit(RenderGraphRenameRequested{"fxaa", "antialias"});
+	EXPECT_EQ(graph.selections.GetActiveObject(), "antialias");
+	editor.GetOperations().Undo();
+	EXPECT_EQ(graph.selections.GetActiveObject(), "fxaa");
+	events.Emit(RenderGraphConnectRequested{{"compose", "outputComposed"}, {"", "color"}});
+	events.Emit(RenderGraphRemoveRequested{"fxaa"});
+	EXPECT_EQ(graph.selections.GetSelectionCount(), 0u);
+	editor.GetOperations().Undo();
+	EXPECT_EQ(graph.selections.GetActiveObject(), "fxaa");
+}
+
+TEST_F(SceneControllerTest, UndoDeletingAnUnselectedMeshRestoresTheGraphSelection)
+{
+	Editor editor(nullptr);
+	editor.Initialize();
+	editor.NewScene();
+	auto mesh = editor.GetResourceManager().Load<Mesh>();
+	editor.GetScene().UseMesh(mesh);
+	auto& events = editor.GetEventQueue();
+	events.Emit(RenderGraphCreateRequested{});
+	auto& graph = *editor.GetRenderManager().GraphData();
+	events.Emit(GraphNodeSelected{graph.GetObjectID(), "compose"});
+	ASSERT_EQ(editor.GetScene().selections.GetSelectionCount(), 0u);
+	events.Emit(DeleteObjectsRequested{{mesh->GetObjectID()}});
+	EXPECT_EQ(editor.GetScene().GetObjectID(mesh->GetObjectID()), nullptr);
+	EXPECT_EQ(graph.selections.GetActiveObject(), "compose");
+	editor.GetOperations().Undo();
+	EXPECT_EQ(editor.GetScene().GetObjectID(mesh->GetObjectID()), mesh.get());
+	EXPECT_EQ(editor.GetScene().selections.GetSelectionCount(), 0u);
+	EXPECT_EQ(graph.selections.GetActiveObject(), "compose");
+	editor.GetOperations().Redo();
+	EXPECT_EQ(editor.GetScene().GetObjectID(mesh->GetObjectID()), nullptr);
+	EXPECT_EQ(editor.GetScene().selections.GetSelectionCount(), 0u);
+	EXPECT_EQ(graph.selections.GetActiveObject(), "compose");
 }

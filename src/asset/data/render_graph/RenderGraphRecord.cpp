@@ -82,6 +82,8 @@ RenderGraphNodeRecord ToRecord(const NodeType& node)
 RenderGraphRecord ToRecord(const RenderGraphData& graph)
 {
 	RenderGraphRecord record;
+	record.selectedNodes = graph.selections.GetSelectedList();
+	record.activeNode = graph.selections.GetActiveObject();
 	record.nodes.reserve(graph.nodes.size());
 
 	for (const auto& node : graph.nodes)
@@ -133,6 +135,13 @@ void RestoreTopology(RenderGraphData& graph, const RenderGraphRecord& record,
 		graph.AddNode(RestoreNode(saved, pool));
 	}
 
+	std::vector<std::string> selected;
+	for (const auto& name : record.selectedNodes)
+		if (FindNode(graph, name) && std::ranges::find(selected, name) == selected.end())
+			selected.push_back(name);
+	const auto active = std::ranges::find(selected, record.activeNode) != selected.end() ? record.activeNode
+	                    : selected.empty() ? std::string{} : selected.back();
+	graph.selections.RestoreState(std::move(selected), active);
 	for (const RenderGraphEdgeRecord& edge : record.edges)
 	{
 		NodeType* from = FindNode(graph, edge.from);

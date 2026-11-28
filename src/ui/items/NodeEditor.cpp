@@ -161,6 +161,7 @@ void NodeEditor::mousePressEvent(QMouseEvent* event)
 		if (auto* node = NodeAt(event->pos()))
 		{
 			node->setSelected(true);
+			emit nodeSelected(node->nodeId());
 			m_wire = SocketAt(event->pos());
 			if (m_wire)
 				m_wireEnd = SocketPosition(*m_wire);
@@ -173,6 +174,8 @@ void NodeEditor::mousePressEvent(QMouseEvent* event)
 			if (m_moving || m_wire)
 				CapturePointer();
 		}
+		else
+			emit nodeSelected(InvalidNodeId);
 		event->accept();
 		return;
 	}

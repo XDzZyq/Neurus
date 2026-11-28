@@ -3,6 +3,10 @@
 #include "asset/data/RenderGraphData.hpp"
 #include "editor/Editor.hpp"
 #include "editor/events/GraphEvents.hpp"
+#include "editor/events/SceneEvents.hpp"
+#include "asset/ResourceManager.hpp"
+#include "scene/Mesh.hpp"
+#include "scene/Scene.hpp"
 #include "ui/items/NodeEditor.hpp"
 
 #include <QtNodes/BasicGraphicsScene>
@@ -53,6 +57,8 @@ protected:
 		                 [&](const auto& request) { editor.OnUIEvent(request); });
 		QObject::connect(&panel, &neurus::ShaderGraphEditor::connectionRequested,
 		                 [&](const auto& request) { editor.OnUIEvent(request); });
+		QObject::connect(&panel, &neurus::ShaderGraphEditor::selectionRequested,
+		                 [&](const auto& request) { editor.OnUIEvent(request); });
 		QObject::connect(&panel, &neurus::ShaderGraphEditor::aliasRequested,
 		                 [&](const auto& request) { editor.OnUIEvent(request); });
 		panel.resize(1040, 560);
@@ -61,6 +67,12 @@ protected:
 		ASSERT_NE(view, nullptr);
 		Refresh();
 		QCoreApplication::processEvents();
+	}
+
+	void Select(const std::string& node)
+	{
+		editor.GetEventQueue().Emit(neurus::GraphNodeSelected{editor.GetRenderGraph().GetObjectID(), node});
+		Refresh();
 	}
 
 	void Refresh()
@@ -141,6 +153,43 @@ protected:
 	neurus::NodeEditor* view = nullptr;
 };
 
+TEST_F(GraphGestureTest, NodeClickSwitchesSelectionWithoutRebuildingTheCanvasAndUndoRestoresObject)
+{
+	auto mesh = editor.GetResourceManager().Load<neurus::Mesh>();
+	editor.GetScene().UseMesh(mesh);
+	editor.GetEventQueue().Emit(neurus::ObjectSelected{mesh->GetObjectID(), 0});
+	Refresh();
+	auto* card = Node("compose");
+	ASSERT_NE(card, nullptr);
+	const QPointer<QtNodes::NodeGraphicsObject> original(card);
+	const auto transform = view->transform();
+	const auto revision = editor.GetRenderGraphView().revision;
+	const auto history = editor.GetHistory().undo.size();
+	const auto pos = view->mapFromScene(card->mapToScene(QPointF(25, 12)));
+	ASSERT_TRUE(view->viewport()->rect().contains(pos));
+	QTest::mouseClick(view->viewport(), Qt::LeftButton, {}, pos);
+	editor.Edit();
+	Refresh();
+	EXPECT_EQ(Node("compose"), original.data());
+	EXPECT_TRUE(Node("compose")->isSelected());
+	EXPECT_EQ(view->transform(), transform);
+	EXPECT_EQ(editor.GetRenderGraphView().revision, revision);
+	EXPECT_EQ(editor.GetRenderGraph().selections.GetActiveObject(), "compose");
+	EXPECT_EQ(editor.GetScene().selections.GetSelectionCount(), 0u);
+	EXPECT_EQ(editor.GetHistory().undo.size(), history + 1);
+	editor.GetOperations().Undo();
+	Refresh();
+	EXPECT_EQ(editor.GetScene().selections.GetActiveObject(), mesh.get());
+	EXPECT_EQ(editor.GetRenderGraph().selections.GetSelectionCount(), 0u);
+	EXPECT_EQ(Node("compose"), original.data());
+	EXPECT_FALSE(Node("compose")->isSelected());
+	EXPECT_EQ(view->transform(), transform);
+	editor.GetOperations().Redo();
+	Refresh();
+	EXPECT_TRUE(Node("compose")->isSelected());
+	EXPECT_EQ(editor.GetScene().selections.GetSelectionCount(), 0u);
+}
+
 TEST_F(GraphGestureTest, WheelAndBackgroundDragNavigateWithoutEditing)
 {
 	const auto history = editor.GetHistory().undo.size();
@@ -185,6 +234,7 @@ TEST_F(GraphGestureTest, WheelAndBackgroundDragNavigateWithoutEditing)
 
 TEST_F(GraphGestureTest, DragPassOutsideKeepsPreviewAndWiresThroughReleaseAndCommit)
 {
+	Select("compose");
 	auto* compose = Node("compose");
 	ASSERT_NE(compose, nullptr);
 	const QPointer<QtNodes::NodeGraphicsObject> originalCard(compose);
@@ -266,6 +316,7 @@ TEST_F(GraphGestureTest, DragPassOutsideKeepsPreviewAndWiresThroughReleaseAndCom
 
 TEST_F(GraphGestureTest, StaleDragPreviewReturnsToSavedPositionAfterAnotherPassMoves)
 {
+	Select("compose");
 	auto* compose = Node("compose");
 	auto* fxaa = Node("fxaa");
 	ASSERT_NE(compose, nullptr);
@@ -387,6 +438,7 @@ TEST_F(GraphGestureTest, CancelledOrStaleRenameDialogDoesNotEditTheGraph)
 
 TEST_F(GraphGestureTest, BypassesFxaaDisconnectsItsInputAndRestoresBothWires)
 {
+	Select("compose");
 	using QtNodes::PortType;
 	const auto history = editor.GetHistory().undo.size();
 	Drag(Socket("compose", PortType::Out), Socket({}, PortType::In));
@@ -419,7 +471,7 @@ TEST_F(GraphGestureTest, BypassesFxaaDisconnectsItsInputAndRestoresBothWires)
 	Drag(Socket("fxaa", PortType::Out), Socket({}, PortType::In));
 	EXPECT_EQ(graph.sceneOutputs.at("color").node, "fxaa");
 	EXPECT_TRUE(graph.ActiveNodes().contains("fxaa"));
-	EXPECT_EQ(editor.GetHistory().undo.size(), history + 4);
+	EXPECT_EQ(editor.GetHistory().undo.size(), history + 5); // Selecting FXAA is one additional undo step.
 
 	editor.GetOperations().Undo();
 	Refresh();
@@ -431,6 +483,7 @@ TEST_F(GraphGestureTest, BypassesFxaaDisconnectsItsInputAndRestoresBothWires)
 
 TEST_F(GraphGestureTest, CancelledAndIncompatibleDropsKeepTheCommittedColorWire)
 {
+	Select("compose");
 	using QtNodes::PortType;
 	const auto history = editor.GetHistory().undo.size();
 	auto* viewport = view->viewport();
@@ -449,7 +502,7 @@ TEST_F(GraphGestureTest, CancelledAndIncompatibleDropsKeepTheCommittedColorWire)
 	// The shadow depth bundle is an ordering token; the scene needs a color image.
 	Drag(Socket("shadow_depth", PortType::Out), Socket({}, PortType::In));
 	EXPECT_FALSE(editor.GetRenderGraphView().editError.empty());
-	EXPECT_EQ(editor.GetHistory().undo.size(), history);
+	EXPECT_EQ(editor.GetHistory().undo.size(), history + 1); // The attempted wire selected Shadow Maps.
 	EXPECT_EQ(editor.GetRenderGraph().sceneOutputs.at("color").node, "fxaa");
 	ASSERT_NE(Node("fxaa"), nullptr);
 	ASSERT_NE(Node({}), nullptr);

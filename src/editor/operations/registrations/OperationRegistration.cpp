@@ -19,6 +19,7 @@
 #include "editor/operations/SceneOperations.hpp"
 #include "editor/operations/ScriptOperations.hpp"
 #include "editor/operations/ShaderOperations.hpp"
+#include "editor/operations/ShaderDraftOperations.hpp"
 
 // --- Concrete type registration (stable, stringized token names) ---
 CEREAL_REGISTER_TYPE(neurus::SetLightPowerOp)
@@ -64,9 +65,6 @@ CEREAL_REGISTER_TYPE(neurus::GraphConnectionOp)
 CEREAL_REGISTER_TYPE(neurus::SetGraphOutputTagOp)
 CEREAL_REGISTER_TYPE(neurus::SetGraphShaderOp)
 CEREAL_REGISTER_TYPE(neurus::SetPassShaderStageOp)
-CEREAL_REGISTER_TYPE(neurus::SetShaderCodeOp)
-CEREAL_REGISTER_TYPE(neurus::SetShaderFieldOp)
-CEREAL_REGISTER_TYPE(neurus::AddShaderFieldOp)
 CEREAL_REGISTER_TYPE(neurus::SetShaderUnitCodeOp)
 CEREAL_REGISTER_TYPE(neurus::SetShaderUnitStructOp)
 CEREAL_REGISTER_TYPE(neurus::ShaderReplaceOp)
@@ -116,9 +114,6 @@ CEREAL_REGISTER_POLYMORPHIC_RELATION(neurus::Operation, neurus::GraphConnectionO
 CEREAL_REGISTER_POLYMORPHIC_RELATION(neurus::Operation, neurus::SetGraphOutputTagOp)
 CEREAL_REGISTER_POLYMORPHIC_RELATION(neurus::Operation, neurus::SetGraphShaderOp)
 CEREAL_REGISTER_POLYMORPHIC_RELATION(neurus::Operation, neurus::SetPassShaderStageOp)
-CEREAL_REGISTER_POLYMORPHIC_RELATION(neurus::Operation, neurus::SetShaderCodeOp)
-CEREAL_REGISTER_POLYMORPHIC_RELATION(neurus::Operation, neurus::SetShaderFieldOp)
-CEREAL_REGISTER_POLYMORPHIC_RELATION(neurus::Operation, neurus::AddShaderFieldOp)
 CEREAL_REGISTER_POLYMORPHIC_RELATION(neurus::Operation, neurus::SetShaderUnitCodeOp)
 CEREAL_REGISTER_POLYMORPHIC_RELATION(neurus::Operation, neurus::SetShaderUnitStructOp)
 CEREAL_REGISTER_POLYMORPHIC_RELATION(neurus::Operation, neurus::ShaderReplaceOp)
@@ -128,3 +123,6 @@ CEREAL_REGISTER_POLYMORPHIC_RELATION(neurus::Operation, neurus::ShaderLinkOp)
 // Serialization sites include OperationRegistration.hpp (CEREAL_FORCE_DYNAMIC_INIT)
 // to odr-use this symbol so the registrations above are never dead-stripped.
 CEREAL_REGISTER_DYNAMIC_INIT(neurus_operations)
+
+CEREAL_REGISTER_TYPE(neurus::SetShaderDraftOp)
+CEREAL_REGISTER_POLYMORPHIC_RELATION(neurus::Operation, neurus::SetShaderDraftOp)

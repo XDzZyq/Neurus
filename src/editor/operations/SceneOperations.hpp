@@ -465,12 +465,17 @@ struct SelectionState
 {
 	std::vector<int> selectedUids; ///< Ordered selected object UIDs.
 	int activeUid = 0;             ///< Active object UID (0 = none).
+	int graphUid = 0;
+	std::vector<std::string> selectedNodes;
+	std::string activeNode;
+	bool operator==(const SelectionState&) const = default;
 
 	template<class Archive>
 	void serialize(Archive& ar)
 	{
 		ar(cereal::make_nvp("selectedUids", selectedUids),
-		   cereal::make_nvp("activeUid", activeUid));
+		   cereal::make_nvp("activeUid", activeUid), CEREAL_NVP(graphUid),
+		   CEREAL_NVP(selectedNodes), CEREAL_NVP(activeNode));
 	}
 };
 
@@ -494,7 +499,8 @@ public:
 
 	void Apply(OperationContext& ctx) override
 	{
-		ctx.events.Emit(SelectionChanged{ m_after.selectedUids, m_after.activeUid });
+		ctx.events.Emit(SelectionChanged{m_after.selectedUids, m_after.activeUid, m_after.graphUid,
+		                                 m_after.selectedNodes, m_after.activeNode});
 	}
 
 	std::unique_ptr<Operation> Inverse() const override

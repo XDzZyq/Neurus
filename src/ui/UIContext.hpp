@@ -20,6 +20,7 @@
 #pragma once
 
 #include "editor/RenderGraphView.hpp"
+#include "editor/ShaderEditorView.hpp"
 
 #include <vector>
 
@@ -57,6 +58,9 @@ struct UIContext
 
 	/// Frame-scoped access to the authored CPU graph and its display revision.
 	RenderGraphView renderGraph;
+
+	/// Editor-resolved shader owner, stages, draft and diagnostics.
+	ShaderEditorView activeShader;
 
 	// --- Application half - frame-scoped and service-backed ---
 

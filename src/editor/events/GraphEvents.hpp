@@ -31,6 +31,18 @@ struct GraphDocumentTarget
 	std::uint64_t revision;
 };
 
+struct GraphDocumentSelectionRequested
+{
+	GraphDocumentTarget target;
+	std::string node; // Empty clears graph selection.
+};
+
+struct GraphNodeSelected
+{
+	int graphUid;
+	std::string node;
+};
+
 struct RenderGraphNodeMoveRequested
 {
 	GraphDocumentTarget target;
@@ -161,6 +173,8 @@ struct GraphNodeMembershipChanged
 	const project::RenderGraphNodeRecord& node;
 	std::size_t index;
 	bool present;
+	bool selected = false;
+	bool active = false;
 };
 
 struct GraphNodeRenamed

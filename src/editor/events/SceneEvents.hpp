@@ -47,6 +47,9 @@ struct SelectionChanged
 {
 	std::vector<int> selectedUids; ///< Ordered selected object UIDs.
 	int activeUid = 0;             ///< Active object UID (0 = none).
+	int graphUid = 0;
+	std::vector<std::string> selectedNodes;
+	std::string activeNode;
 };
 
 // ---------------------------------------------------------------------------

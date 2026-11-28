@@ -1,5 +1,6 @@
 #include "Editor.hpp"
 #include "RenderManager.hpp"
+#include "editor/ShaderEditingState.hpp"
 #include "asset/data/render_graph/CPUGraphValidation.hpp"
 
 #include "editor/events/InputEvents.hpp"
@@ -20,6 +21,7 @@
 #include "editor/controllers/RenderGraphController.hpp"
 #include "editor/controllers/ScriptController.hpp"
 #include "editor/controllers/ShaderController.hpp"
+#include "editor/controllers/ShaderTarget.hpp"
 #include "editor/controllers/SceneController.hpp"
 #include "editor/controllers/TransformGizmoController.hpp"
 #include "editor/events/EventBus.hpp"
@@ -205,6 +207,9 @@ Editor::Editor(RenderRequestSink* renderer, std::shared_ptr<const BuiltInRenderD
 {
 	ed_renderManager = std::make_unique<RenderManager>(*ed_resources, renderer, std::move(renderDefaults));
 	ed_ctx.render = ed_renderManager.get();
+	ed_shaderEditing = std::make_unique<ShaderEditingState>();
+	ed_ctx.shaderEditing = ed_shaderEditing.get();
+	ed_ctx.projectEpoch = [this] { return ed_projectEpoch; };
 }
 
 Editor::~Editor()
@@ -325,6 +330,10 @@ void Editor::Initialize()
 			ed_renderManager->SetGraphEditError(failure.what());
 		}
 	});
+	ed_eventBus.Subscribe<GraphDocumentSelectionRequested>([this, matchesGraph](const auto& request) {
+		if (matchesGraph(request.target))
+			ed_eventBus.Emit(GraphNodeSelected{request.target.graphUid, request.node});
+	});
 	ed_eventBus.Subscribe<GraphDocumentConnectionRequested>([this, matchesGraph](const auto& request) {
 		if (!matchesGraph(request.target))
 			return;
@@ -362,9 +371,11 @@ void Editor::Initialize()
 		}
 	});
 	ed_eventBus.Subscribe<UndoRequested>([this](const UndoRequested&) {
+		FinishShaderEditing(ed_ctx);
 		ed_operations.Undo();
 	});
 	ed_eventBus.Subscribe<RedoRequested>([this](const RedoRequested&) {
+		FinishShaderEditing(ed_ctx);
 		ed_operations.Redo();
 	});
 
@@ -542,12 +553,16 @@ void Editor::Initialize()
 		for (int uid : change.shaderUids)
 			if (const auto shader = ed_resources->Get<ShaderData>(uid))
 				shader->BumpVersion();
-		if (change.topologyChanged)
+		// A graph snapshot names shader versions as well as topology. Publish the
+		// updated identity together with its upload, even when sockets did not change.
+		const bool publishGraph = change.topologyChanged || std::ranges::any_of(change.shaderUids,
+			[this](int uid) { return ed_renderManager->ReferencesShader(uid); });
+		if (publishGraph)
 			ed_renderManager->Publish();
 		for (int uid : change.shaderUids)
 			if (const auto shader = ed_resources->Get<ShaderData>(uid))
 			{
-				if (!change.topologyChanged || !ed_renderManager->ReferencesShader(uid))
+				if (!publishGraph || !ed_renderManager->ReferencesShader(uid))
 					ed_renderManager->UploadShader(*shader);
 				ed_eventBus.Emit(ShaderCompiled{uid, true});
 			}
@@ -600,6 +615,9 @@ void Editor::Initialize()
 		ed_viewport.MarkGizmoDirty();
 	});
 	ed_eventBus.Subscribe<SelectionChanged>([this](const SelectionChanged&) {
+		ed_viewport.MarkGizmoDirty();
+	});
+	ed_eventBus.Subscribe<GraphNodeSelected>([this](const GraphNodeSelected&) {
 		ed_viewport.MarkGizmoDirty();
 	});
 
@@ -673,6 +691,11 @@ const RenderGraphData& Editor::GetRenderGraph() const
 RenderGraphView Editor::GetRenderGraphView() const
 {
 	return ed_renderManager->GraphView(ed_projectEpoch);
+}
+
+ShaderEditorView Editor::GetActiveShaderView()
+{
+	return ResolveActiveShaderTarget(ed_ctx, ed_projectEpoch);
 }
 
 RenderManager& Editor::GetRenderManager()
@@ -919,6 +942,7 @@ void Editor::NewScene()
 		// The outgoing scene's GPU resources go with it (this drains the device
 		// first). Nothing is uploaded in return: the new scene is empty.
 		ed_operations.Clear(); // Finish any pending edits against the outgoing resources.
+		*ed_shaderEditing = {};
 		DropSceneGpuResources();
 
 		ed_scene = std::make_unique<Scene>();
@@ -1069,6 +1093,7 @@ void Editor::BeginLoad()
 	// The outgoing scene's GPU resources go with it (this drains the device
 	// first); the project's own objects are uploaded by FinishLoad().
 	ed_operations.Clear(); // Finish any pending edits against the outgoing resources.
+	*ed_shaderEditing = {};
 	DropSceneGpuResources();
 
 	ed_scene = std::make_unique<Scene>();
