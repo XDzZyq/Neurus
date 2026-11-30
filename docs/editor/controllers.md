@@ -327,7 +327,8 @@ Design:
 
 ## ShaderController
 
-`ShaderController` owns both mesh and graph shader editing. The shared panel emits
+`ShaderController` owns both mesh and graph shader editing. Structure-edit helpers
+are private to `ShaderController.cpp`. The shared panel emits
 `ShaderEditor*` requests with the captured project epoch, owner and shader UID. The
 `ShaderTarget` resolver checks those identities independently of current selection and
 resolves the active default/custom shader for `ShaderEditorView`. Application supplies
@@ -335,8 +336,8 @@ that view through `UIContext`; the panel does not resolve scene ownership itself
 
 | Request | Operation and compile behavior |
 | --- | --- |
-| Panel code edit | Begin/end captures one typing gesture and records `SetShaderDraftOp` keyed by shader UID and stage. |
-| Panel structure edit | Each field edit or addition records its draft before/after immediately. |
+| Panel code edit | Begin/end captures one typing gesture and records `SetShaderDraftCodeOp` with only before/after source text, keyed by shader UID and stage. |
+| Panel structure edit | `SetShaderDraftFieldOp` records one addressed property; `InsertShaderDraftElementOp` records one element and its index. |
 | Panel Compile | Submits `SetPassShaderStageOp` through transactional compilation. Only success updates the compiled resource and publishes to consumers. |
 | Synchronous pooled edit | Existing `ShaderUnitCodeSet` / `ShaderUnitStructSet` contracts retain their scripting behavior: graph shaders compile at the next graph read or group commit; other pooled shaders compile on request. |
 
@@ -425,7 +426,7 @@ a begin event, mutate live without recording, record one op on the end event):
   boundary vs. burst coalescing are distinct behaviors that belong to distinct
   ops.
 - `RenderConfigController`: described above.
-- `ShaderController` uses the mesh panel's gesture and element operations and the
+- `ShaderController` uses the shared panel's code, property and element operations and the
   pooled stage operations described [above](#shadercontroller).
 
 Every controller records through `ctx.ops.Submit`, whether the edit came from a

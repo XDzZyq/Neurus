@@ -11,7 +11,6 @@ add_library(neurus_editor STATIC
 	ShaderEditingState.hpp
 	controllers/ShaderTarget.hpp
 	controllers/ShaderTarget.cpp
-	controllers/ShaderStructEditing.hpp
 	operations/ShaderDraftOperations.hpp
 	Editor.cpp
 	RenderManager.hpp

@@ -16,7 +16,7 @@ struct ShaderEditingState
 {
 	using Key = std::pair<int, ShaderType>;
 	struct Draft { ShaderUnit unit; int compiledVersion = -1; };
-	struct Gesture { Key key; ShaderUnit before; };
+	struct Gesture { Key key; std::string before; };
 	std::map<Key, Draft> drafts;
 	std::optional<Gesture> gesture;
 	int revision = 0;

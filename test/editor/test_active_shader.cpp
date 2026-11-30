@@ -144,6 +144,37 @@ TEST_F(ActiveShaderTest, DraftsSurviveSelectionAndCompileOnlyOnRequest)
 	EXPECT_EQ(shader->GetStage(stage).spv, compiled);
 }
 
+TEST_F(ActiveShaderTest, GranularDraftHistoryDoesNotPublishOrCompile)
+{
+	const auto view = Create();
+	const auto target = view.target;
+	const auto stage = neurus::ShaderType::COMPUTE;
+	const auto shader = editor.GetResourceManager().Get<neurus::ShaderData>(target.shaderUid);
+	const auto before = shader->GetStage(stage);
+	const auto count = view.stages.front().unit->parsed.uniform_list.size();
+	const auto history = editor.GetHistory().undo.size();
+	sink.requests.clear();
+	editor.OnUIEvent(neurus::ShaderEditorFieldAdded{target, stage, neurus::ShaderSection::Uniforms, -1});
+	editor.OnUIEvent(neurus::ShaderEditorStructEdited{
+		target, stage, neurus::ShaderSection::Uniforms, static_cast<int>(count), -1, "name", "draftUniform"});
+	Code(target, stage, "incomplete source");
+	EXPECT_EQ(editor.GetHistory().undo.size(), history + 3);
+	for (int i = 0; i < 3; ++i)
+		editor.GetOperations().Undo();
+	EXPECT_EQ(editor.GetActiveShaderView().stages.front().unit->code, before.code);
+	EXPECT_EQ(editor.GetActiveShaderView().stages.front().unit->parsed.uniform_list.size(), count);
+	for (int i = 0; i < 3; ++i)
+		editor.GetOperations().Redo();
+	const auto* draft = editor.GetActiveShaderView().stages.front().unit;
+	EXPECT_EQ(draft->code, "incomplete source");
+	ASSERT_EQ(draft->parsed.uniform_list.size(), count + 1);
+	EXPECT_EQ(draft->parsed.uniform_list.back().name, "draftUniform");
+	EXPECT_EQ(shader->GetStage(stage).code, before.code);
+	EXPECT_EQ(shader->GetStage(stage).spv, before.spv);
+	EXPECT_EQ(shader->GetStage(stage).parsed.uniform_list, before.parsed.uniform_list);
+	EXPECT_TRUE(sink.requests.empty());
+}
+
 TEST_F(ActiveShaderTest, StaleProjectAndReplacedShaderRequestsAreIgnored)
 {
 	const auto target = Create().target;

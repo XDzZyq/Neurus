@@ -166,12 +166,10 @@ TEST_F(ShaderControllerTest, ShaderFieldRenameRecordsOnlyValidTargets)
 // Draft history preserves code, field edits and additions through serialization.
 TEST_F(ShaderControllerTest, ShaderDraftCode_Serialize_RoundTrip)
 {
-	auto before = VertexUnit(), after = before;
-	before.code = "CODE_BEFORE";
-	after.code = "CODE_AFTER";
-	std::unique_ptr<Operation> op = std::make_unique<SetShaderDraftOp>(ShaderUid(), kStage, before, after);
+	std::unique_ptr<Operation> op = std::make_unique<SetShaderDraftCodeOp>(
+		ShaderUid(), kStage, "CODE_BEFORE", "CODE_AFTER");
 	auto restored = RoundTrip(op);
-	ASSERT_NE(dynamic_cast<SetShaderDraftOp*>(restored.get()), nullptr);
+	ASSERT_NE(dynamic_cast<SetShaderDraftCodeOp*>(restored.get()), nullptr);
 	auto ctx = OperationTestAccess::Context(m_eventBus);
 	restored->Apply(ctx);
 	EXPECT_EQ(VertexUnit().code, "CODE_AFTER");
@@ -181,13 +179,12 @@ TEST_F(ShaderControllerTest, ShaderDraftCode_Serialize_RoundTrip)
 
 TEST_F(ShaderControllerTest, ShaderDraftField_Serialize_RoundTrip)
 {
-	auto before = VertexUnit(), after = before;
-	before.parsed.AB_list.push_back(S_IO{0, "orig", ParaType::FLOAT, "", Interp::Smooth});
-	after = before;
-	after.parsed.AB_list[0].name = "renamed";
-	std::unique_ptr<Operation> op = std::make_unique<SetShaderDraftOp>(ShaderUid(), kStage, before, after);
+	VertexUnit().parsed.AB_list.push_back(S_IO{0, "orig", ParaType::FLOAT, "", Interp::Smooth});
+	std::unique_ptr<Operation> op = std::make_unique<SetShaderDraftFieldOp>(
+		ShaderUid(), kStage, ShaderSection::Attributes, 0, -1, "name",
+		std::string("orig"), std::string("renamed"));
 	auto restored = RoundTrip(op);
-	ASSERT_NE(dynamic_cast<SetShaderDraftOp*>(restored.get()), nullptr);
+	ASSERT_NE(dynamic_cast<SetShaderDraftFieldOp*>(restored.get()), nullptr);
 	auto ctx = OperationTestAccess::Context(m_eventBus);
 	restored->Apply(ctx);
 	EXPECT_EQ(VertexUnit().parsed.AB_list[0].name, "renamed");
@@ -197,11 +194,11 @@ TEST_F(ShaderControllerTest, ShaderDraftField_Serialize_RoundTrip)
 
 TEST_F(ShaderControllerTest, ShaderDraftAddition_Serialize_RoundTrip)
 {
-	auto before = VertexUnit(), after = before;
-	after.parsed.AB_list.push_back(S_IO{0, "new_attr", ParaType::FLOAT, "", Interp::Smooth});
-	std::unique_ptr<Operation> op = std::make_unique<SetShaderDraftOp>(ShaderUid(), kStage, before, after);
+	std::unique_ptr<Operation> op = std::make_unique<InsertShaderDraftElementOp>(
+		ShaderUid(), kStage, ShaderSection::Attributes, -1, 0,
+		S_IO{0, "new_attr", ParaType::FLOAT, "", Interp::Smooth});
 	auto restored = RoundTrip(op);
-	ASSERT_NE(dynamic_cast<SetShaderDraftOp*>(restored.get()), nullptr);
+	ASSERT_NE(dynamic_cast<InsertShaderDraftElementOp*>(restored.get()), nullptr);
 	auto ctx = OperationTestAccess::Context(m_eventBus);
 	restored->Apply(ctx);
 	EXPECT_EQ(VertexUnit().parsed.AB_list.size(), 1u);
@@ -234,6 +231,143 @@ void SeedRealisticIR(neurus::ShaderStruct& parsed)
 			S_IO{ 0, "albedo", ParaType::VEC3, "vec3", Interp::Smooth },
 			S_IO{ 1, "roughness", ParaType::FLOAT, "float", Interp::Smooth },
 		}, "mat" });
+}
+
+TEST_F(ShaderControllerTest, FieldReplayPreservesOtherPropertiesAndDraftCode)
+{
+	SeedRealisticIR(VertexUnit().parsed);
+	m_eventBus.Emit(ShaderEditorStructEdited{
+		Target(), kStage, ShaderSection::Attributes, 0, -1, "name", "renamed"});
+	// Change unrelated state after capture to detect an accidental element/stage snapshot.
+	VertexUnit().parsed.AB_list[0].location = 7;
+	VertexUnit().parsed.AB_list[0].interpolation = Interp::Flat;
+	VertexUnit().parsed.uniform_list[0].binding = 8;
+	VertexUnit().code = "independent source";
+	m_operations.Undo();
+	EXPECT_EQ(VertexUnit().parsed.AB_list[0].name, "aPosition");
+	m_operations.Redo();
+	EXPECT_EQ(VertexUnit().parsed.AB_list[0].name, "renamed");
+	EXPECT_EQ(VertexUnit().parsed.AB_list[0].location, 7);
+	EXPECT_EQ(VertexUnit().parsed.AB_list[0].interpolation, Interp::Flat);
+	EXPECT_EQ(VertexUnit().parsed.uniform_list[0].binding, 8);
+	EXPECT_EQ(VertexUnit().code, "independent source");
+	EXPECT_EQ(LiveVertexUnit().code, "VERT_V0");
+}
+
+TEST_F(ShaderControllerTest, CodeGestureReplayPreservesUnrelatedStructure)
+{
+	SeedRealisticIR(VertexUnit().parsed);
+	m_eventBus.Emit(ShaderEditorEditBegin{Target(), kStage});
+	m_eventBus.Emit(ShaderEditorCodeEdited{Target(), kStage, "first edit"});
+	m_eventBus.Emit(ShaderEditorCodeEdited{Target(), kStage, "final edit"});
+	m_eventBus.Emit(ShaderEditorEditEnd{Target(), kStage});
+	VertexUnit().parsed.AB_list[0].name = "independent attribute";
+	VertexUnit().parsed.Main = "independent main";
+	m_operations.Undo();
+	EXPECT_EQ(VertexUnit().code, "VERT_V0");
+	EXPECT_FALSE(m_operations.CanUndo());
+	m_operations.Redo();
+	EXPECT_EQ(VertexUnit().code, "final edit");
+	EXPECT_EQ(VertexUnit().parsed.AB_list[0].name, "independent attribute");
+	EXPECT_EQ(VertexUnit().parsed.Main, "independent main");
+}
+
+TEST_F(ShaderControllerTest, TypeReplayRestoresEmptySpellingAndPairedEnum)
+{
+	SeedRealisticIR(VertexUnit().parsed);
+	VertexUnit().parsed.AB_list[0].typeName.clear();
+	VertexUnit().parsed.uniform_list[0].actualType.clear();
+	for (const auto section : {ShaderSection::Attributes, ShaderSection::Uniforms})
+	{
+		SCOPED_TRACE(static_cast<int>(section));
+		m_eventBus.Emit(ShaderEditorStructEdited{Target(), kStage, section, 0, -1, "type", "vec4"});
+		m_operations.Undo();
+		EXPECT_TRUE(VertexUnit().parsed.AB_list[0].typeName.empty());
+		EXPECT_EQ(VertexUnit().parsed.AB_list[0].type, ParaType::VEC3);
+		EXPECT_TRUE(VertexUnit().parsed.uniform_list[0].actualType.empty());
+		EXPECT_EQ(VertexUnit().parsed.uniform_list[0].type, ParaType::FLOAT);
+		m_operations.Redo();
+		if (section == ShaderSection::Attributes)
+		{
+			EXPECT_EQ(VertexUnit().parsed.AB_list[0].type, ParaType::VEC4);
+			EXPECT_EQ(VertexUnit().parsed.AB_list[0].typeName, "vec4");
+		}
+		else
+		{
+			EXPECT_EQ(VertexUnit().parsed.uniform_list[0].type, ParaType::VEC4);
+			EXPECT_EQ(VertexUnit().parsed.uniform_list[0].actualType, "vec4");
+		}
+		m_operations.Undo();
+	}
+}
+
+TEST_F(ShaderControllerTest, TypePairSurvivesSerializedHistory)
+{
+	SeedRealisticIR(VertexUnit().parsed);
+	std::unique_ptr<Operation> op = std::make_unique<SetShaderDraftFieldOp>(
+		ShaderUid(), kStage, ShaderSection::StructDefs, 1, 0, "type",
+		std::pair{ParaType::VEC3, std::string{}}, std::pair{ParaType::CUSTOM, std::string("CustomType")});
+	auto restored = RoundTrip(op);
+	auto ctx = OperationTestAccess::Context(m_eventBus);
+	restored->Apply(ctx);
+	EXPECT_EQ(VertexUnit().parsed.struct_def_list[1].fields[0].type, ParaType::CUSTOM);
+	EXPECT_EQ(VertexUnit().parsed.struct_def_list[1].fields[0].typeName, "CustomType");
+	restored->Inverse()->Apply(ctx);
+	EXPECT_EQ(VertexUnit().parsed.struct_def_list[1].fields[0].type, ParaType::VEC3);
+	EXPECT_TRUE(VertexUnit().parsed.struct_def_list[1].fields[0].typeName.empty());
+}
+
+TEST_F(ShaderControllerTest, NestedInsertionReplayPreservesIndexValueAndNeighbors)
+{
+	SeedRealisticIR(VertexUnit().parsed);
+	const S_IO inserted{4, "saved_member", ParaType::VEC4, "vec4", Interp::Flat};
+	std::unique_ptr<Operation> op = std::make_unique<InsertShaderDraftElementOp>(
+		ShaderUid(), kStage, ShaderSection::StructDefs, 1, 1, inserted);
+	auto restored = RoundTrip(op);
+	auto ctx = OperationTestAccess::Context(m_eventBus);
+	restored->Apply(ctx);
+	auto& fields = VertexUnit().parsed.struct_def_list[1].fields;
+	ASSERT_EQ(fields.size(), 3u);
+	EXPECT_EQ(fields[1], inserted);
+	EXPECT_EQ(fields[2].name, "roughness");
+	fields[0].name = "independent neighbor";
+	VertexUnit().parsed.struct_def_list[1].binding = 9;
+	restored->Inverse()->Apply(ctx);
+	ASSERT_EQ(fields.size(), 2u);
+	EXPECT_EQ(fields[1].name, "roughness");
+	restored->Apply(ctx);
+	ASSERT_EQ(fields.size(), 3u);
+	EXPECT_EQ(fields[1], inserted);
+	EXPECT_EQ(fields[0].name, "independent neighbor");
+	EXPECT_EQ(VertexUnit().parsed.struct_def_list[1].binding, 9);
+}
+
+TEST_F(ShaderControllerTest, NestedAdditionRedoUsesCapturedValue)
+{
+	SeedRealisticIR(VertexUnit().parsed);
+	m_eventBus.Emit(ShaderEditorFieldAdded{Target(), kStage, ShaderSection::StructDefs, 1});
+	const auto added = VertexUnit().parsed.struct_def_list[1].fields.back();
+	m_operations.Undo();
+	// A regenerated default would now choose a suffixed name instead of the saved one.
+	VertexUnit().parsed.struct_def_list[1].fields[0].name = added.name;
+	m_operations.Redo();
+	ASSERT_EQ(VertexUnit().parsed.struct_def_list[1].fields.size(), 3u);
+	EXPECT_EQ(VertexUnit().parsed.struct_def_list[1].fields[2], added);
+}
+
+TEST_F(ShaderControllerTest, NoOpAndInvalidFieldRequestsDoNotRecordHistory)
+{
+	SeedRealisticIR(VertexUnit().parsed);
+	for (const auto& event : {
+		ShaderEditorStructEdited{Target(), kStage, ShaderSection::Attributes, 0, -1, "name", "aPosition"},
+		ShaderEditorStructEdited{Target(), kStage, ShaderSection::Attributes, 0, -1, "unknown", "value"},
+		ShaderEditorStructEdited{Target(), kStage, ShaderSection::Attributes, -1, -1, "name", "value"},
+		ShaderEditorStructEdited{Target(), kStage, ShaderSection::StructDefs, 0, 99, "name", "value"}})
+		m_eventBus.Emit(event);
+	m_eventBus.Emit(ShaderEditorFieldAdded{Target(), kStage, ShaderSection::StructDefs, 99});
+	EXPECT_FALSE(m_operations.CanUndo());
+	EXPECT_EQ(VertexUnit().parsed.AB_list[0].name, "aPosition");
+	EXPECT_EQ(VertexUnit().parsed.struct_def_list[0].fields.size(), 2u);
 }
 
 TEST_F(ShaderControllerTest, FieldAdd_TwoDifferentStructDefs_UndoRestoresBoth)

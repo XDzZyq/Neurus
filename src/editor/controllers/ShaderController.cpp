@@ -12,7 +12,6 @@
 #include "editor/controllers/ShaderTarget.hpp"
 #include "editor/operations/ShaderDraftOperations.hpp"
 #include "editor/events/SceneEvents.hpp"
-#include "editor/controllers/ShaderStructEditing.hpp"
 #include "editor/RenderManager.hpp"
 #include "editor/controllers/MutationNotify.hpp"
 #include "editor/events/ShaderEvents.hpp"
@@ -37,9 +36,184 @@
 #include <memory>
 #include <string>
 #include <variant>
+#include <type_traits>
 
 namespace {
-using namespace neurus::shader_edit;
+// The same container addressing is used for initial edits and history replay.
+template<class Fn>
+bool visitDraftList(neurus::ShaderStruct& parsed, neurus::ShaderSection section, int parentIndex, Fn&& fn)
+{
+	if (parentIndex >= 0)
+	{
+		if (section != neurus::ShaderSection::StructDefs
+		    || parentIndex >= static_cast<int>(parsed.struct_def_list.size()))
+			return false;
+		return fn(parsed.struct_def_list[parentIndex].fields);
+	}
+	switch (section)
+	{
+	case neurus::ShaderSection::Attributes:    return fn(parsed.AB_list);
+	case neurus::ShaderSection::PassOutputs:   return fn(parsed.pass_list);
+	case neurus::ShaderSection::Inputs:        return fn(parsed.input_list);
+	case neurus::ShaderSection::Outputs:       return fn(parsed.output_list);
+	case neurus::ShaderSection::Uniforms:      return fn(parsed.uniform_list);
+	case neurus::ShaderSection::Functions:     return fn(parsed.func_list);
+	case neurus::ShaderSection::PushConstants: return fn(parsed.push_constants);
+	case neurus::ShaderSection::StructDefs:    return fn(parsed.struct_def_list);
+	}
+	return false;
+}
+
+template<class Fn>
+bool visitDraftProperty(neurus::ShaderStruct& parsed, neurus::ShaderSection section,
+                        int index, int subIndex, const std::string& field, Fn&& fn)
+{
+	const bool member = section == neurus::ShaderSection::StructDefs && subIndex >= 0;
+	return visitDraftList(parsed, section, member ? index : -1, [&](auto& list) {
+		const int elementIndex = member ? subIndex : index;
+		if (elementIndex < 0 || elementIndex >= static_cast<int>(list.size()))
+			return false;
+		auto& element = list[elementIndex];
+		using T = std::decay_t<decltype(element)>;
+		if (field == "name")
+			return fn(element.name);
+		if (field != "type")
+			return false;
+		if constexpr (std::is_same_v<T, neurus::S_IO> || std::is_same_v<T, neurus::S_Uniform>)
+		{
+			auto& spelling = [&]() -> std::string& {
+				if constexpr (std::is_same_v<T, neurus::S_IO>) return element.typeName;
+				else return element.actualType;
+			}();
+			// Preserve empty/custom spellings exactly instead of round-tripping through the parser.
+			auto value = std::pair{element.type, spelling};
+			if (!fn(value)) return false;
+			element.type = value.first;
+			spelling = std::move(value.second);
+			return true;
+		}
+		else if constexpr (std::is_same_v<T, neurus::S_Func>) return fn(element.returnType);
+		else if constexpr (std::is_same_v<T, neurus::S_PushConstant>) return fn(element.typeName);
+		else return fn(element.varName);
+	});
+}
+
+
+std::string UniqueName(const std::string& base, const std::vector<std::string>& existing)
+{
+	auto exists = [&](const std::string& n) {
+		return std::find(existing.begin(), existing.end(), n) != existing.end();
+	};
+	if (!exists(base)) return base;
+	for (int i = 2; ; ++i)
+	{
+		std::string candidate = base + "_" + std::to_string(i);
+		if (!exists(candidate)) return candidate;
+	}
+}
+
+/**
+ * @brief Appends a new default entry to a ShaderStruct container.
+ *
+ * Dispatches on ShaderSection to append a default-constructed entry to the
+ * correct vector; StructDefs with subFieldIndex >= 0 appends a member field.
+ * Generated GLSL is refreshed only on the next compile.
+ *
+ * @return true if an entry was actually appended, false otherwise.
+ */
+bool AppendDefault(neurus::ShaderStruct& parsed, neurus::ShaderSection section, int subFieldIndex)
+{
+	bool changed = false;
+
+	switch (section)
+	{
+	case neurus::ShaderSection::Attributes:
+	{
+		std::vector<std::string> names;
+		for (const auto& io : parsed.AB_list) names.push_back(io.name);
+		parsed.AB_list.push_back({static_cast<int>(parsed.AB_list.size()),
+		                          UniqueName("new_attr", names), neurus::ParaType::FLOAT, "", neurus::Interp::Smooth});
+		changed = true;
+		break;
+	}
+	case neurus::ShaderSection::PassOutputs:
+	{
+		std::vector<std::string> names;
+		for (const auto& io : parsed.pass_list) names.push_back(io.name);
+		parsed.pass_list.push_back({static_cast<int>(parsed.pass_list.size()),
+		                            UniqueName("new_output", names), neurus::ParaType::FLOAT, "", neurus::Interp::Smooth});
+		changed = true;
+		break;
+	}
+	case neurus::ShaderSection::Inputs:
+	{
+		std::vector<std::string> names;
+		for (const auto& u : parsed.input_list) names.push_back(u.name);
+		parsed.input_list.push_back({UniqueName("new_input", names), neurus::ParaType::FLOAT, 1, -1, "", ""});
+		changed = true;
+		break;
+	}
+	case neurus::ShaderSection::Outputs:
+	{
+		std::vector<std::string> names;
+		for (const auto& u : parsed.output_list) names.push_back(u.name);
+		parsed.output_list.push_back({UniqueName("new_output", names), neurus::ParaType::FLOAT, 1, -1, "", ""});
+		changed = true;
+		break;
+	}
+	case neurus::ShaderSection::Uniforms:
+	{
+		std::vector<std::string> names;
+		for (const auto& u : parsed.uniform_list) names.push_back(u.name);
+		parsed.uniform_list.push_back({UniqueName("new_uniform", names), neurus::ParaType::FLOAT, 1, -1, "", ""});
+		changed = true;
+		break;
+	}
+	case neurus::ShaderSection::Functions:
+	{
+		std::vector<std::string> names;
+		for (const auto& f : parsed.func_list) names.push_back(f.name);
+		parsed.func_list.push_back({neurus::ParaType::FLOAT, UniqueName("new_func", names), "", {}});
+		changed = true;
+		break;
+	}
+	case neurus::ShaderSection::PushConstants:
+	{
+		std::vector<std::string> names;
+		for (const auto& pc : parsed.push_constants) names.push_back(pc.name);
+		parsed.push_constants.push_back({UniqueName("new_pc", names), 0, 0, "float"});
+		changed = true;
+		break;
+	}
+	case neurus::ShaderSection::StructDefs:
+		if (subFieldIndex < 0)
+		{
+			// Add a new struct definition
+			std::vector<std::string> names;
+			for (const auto& sd : parsed.struct_def_list) names.push_back(sd.name);
+			parsed.struct_def_list.push_back({0, UniqueName("NewStruct", names), {}, ""});
+			changed = true;
+		}
+		else if (subFieldIndex < static_cast<int>(parsed.struct_def_list.size()))
+		{
+			// Add a member field to the specified struct definition
+			auto& fields = parsed.struct_def_list[subFieldIndex].fields;
+			std::vector<std::string> names;
+			for (const auto& mf : fields) names.push_back(mf.name);
+			fields.push_back({0, UniqueName("new_field", names), neurus::ParaType::FLOAT, "", neurus::Interp::Smooth});
+			changed = true;
+		}
+		break;
+	}
+
+	if (changed)
+	{
+		NEURUS_LOG("[ShaderController] Field added: section=" << static_cast<int>(section)
+		           << " subIdx=" << subFieldIndex);
+	}
+
+	return changed;
+}
 
 // ---------------------------------------------------------------------------
 // Shared helpers
@@ -257,18 +431,28 @@ ShaderUnit* ResolveEditorDraft(const ControllerContext& ctx, const ShaderEditorT
 	return shader && shader->HasStage(stage) ? &GetShaderEditorDraft(*ctx.shaderEditing, *shader, stage) : nullptr;
 }
 
-void RecordShaderDraft(const ControllerContext& ctx, ShaderEditingState::Key key, ShaderUnit before)
+void recordDraftCode(const ControllerContext& ctx, ShaderEditingState::Key key, std::string before)
 {
-	auto& draft = ctx.shaderEditing->drafts.at(key);
-	const auto& old = before.parsed;
-	const auto& next = draft.unit.parsed;
-	// These are the sections editable through the panel's field events.
-	if (before.code == draft.unit.code && old.AB_list == next.AB_list && old.pass_list == next.pass_list
-	    && old.input_list == next.input_list && old.output_list == next.output_list
-	    && old.uniform_list == next.uniform_list && old.func_list == next.func_list
-	    && old.push_constants == next.push_constants && old.struct_def_list == next.struct_def_list)
+	const auto& code = ctx.shaderEditing->drafts.at(key).unit.code;
+	if (before != code)
+		ctx.ops.Submit(std::make_unique<SetShaderDraftCodeOp>(key.first, key.second, std::move(before), code));
+}
+
+// Replay resolves only the pooled shader identity, independently of current selection.
+template<class Write>
+void restoreDraft(const ControllerContext& ctx, int uid, ShaderType stage, Write&& write)
+{
+	if (!ctx.shaderEditing)
 		return;
-	ctx.ops.Submit(std::make_unique<SetShaderDraftOp>(key.first, key.second, std::move(before), draft.unit));
+	const auto shader = ctx.resources.Get<ShaderData>(uid);
+	if (!shader || !shader->HasStage(stage))
+		return;
+	auto& draft = GetShaderEditorDraft(*ctx.shaderEditing, *shader, stage);
+	if (write(draft))
+	{
+		draft.m_version = ++ctx.shaderEditing->revision;
+		ctx.shaderEditing->gesture.reset();
+	}
 }
 
 void CompileEditorDraft(const ControllerContext& ctx, const ShaderEditorTarget& target, ShaderType stage, bool fromStructure)
@@ -460,7 +644,7 @@ void FinishShaderEditing(const ControllerContext& ctx)
 		return;
 	auto gesture = std::move(*ctx.shaderEditing->gesture);
 	ctx.shaderEditing->gesture.reset();
-	RecordShaderDraft(ctx, gesture.key, std::move(gesture.before));
+	recordDraftCode(ctx, gesture.key, std::move(gesture.before));
 }
 
 // ---------------------------------------------------------------------------
@@ -501,7 +685,7 @@ void ShaderController::Init(ControllerContext& ctx)
 			if (ctx.shaderEditing->gesture && ctx.shaderEditing->gesture->key == key)
 				return;
 			FinishShaderEditing(ctx);
-			ctx.shaderEditing->gesture = ShaderEditingState::Gesture{key, *draft};
+			ctx.shaderEditing->gesture = ShaderEditingState::Gesture{key, draft->code};
 		}
 	});
 	ctx.events.Subscribe<ShaderEditorEditEnd>([ctx](const auto& e) {
@@ -515,49 +699,90 @@ void ShaderController::Init(ControllerContext& ctx)
 				FinishShaderEditing(ctx);
 			if (draft->code == e.code)
 				return;
-			auto before = *draft;
+			auto before = draft->code;
 			draft->code = e.code;
 			draft->m_version = ++ctx.shaderEditing->revision;
 			if (!ctx.shaderEditing->gesture || ctx.shaderEditing->gesture->key != ShaderEditingState::Key{e.target.shaderUid, e.stage})
-				RecordShaderDraft(ctx, {e.target.shaderUid, e.stage}, std::move(before));
+				recordDraftCode(ctx, {e.target.shaderUid, e.stage}, std::move(before));
 		}
 	});
 	ctx.events.Subscribe<ShaderEditorStructEdited>([ctx](const auto& e) {
 		if (auto* draft = ResolveEditorDraft(ctx, e.target, e.stage))
 		{
 			FinishShaderEditing(ctx);
-			auto before = *draft;
-			shader_edit::VisitElement(draft->parsed, e.section, e.fieldIndex, [&](auto& field) {
-				shader_edit::ApplyFieldEdit(field, e.subFieldIndex, e.field, e.value);
+			ShaderDraftFieldValue before, after;
+			const bool changed = visitDraftProperty(
+				draft->parsed, e.section, e.fieldIndex, e.subFieldIndex, e.field, [&](auto& value) {
+				using T = std::decay_t<decltype(value)>;
+				T next;
+				if constexpr (std::is_same_v<T, std::string>) next = e.value;
+				else if constexpr (std::is_same_v<T, ParaType>) next = ShaderStruct::ParseType(e.value);
+				else next = {ShaderStruct::ParseType(e.value), e.value};
+				if (value == next) return false;
+				before = value;
+				value = std::move(next);
+				after = value;
+				return true;
 			});
-			draft->m_version = ++ctx.shaderEditing->revision;
-			RecordShaderDraft(ctx, {e.target.shaderUid, e.stage}, std::move(before));
+			if (changed)
+			{
+				draft->m_version = ++ctx.shaderEditing->revision;
+				ctx.ops.Submit(std::make_unique<SetShaderDraftFieldOp>(e.target.shaderUid, e.stage,
+					e.section, e.fieldIndex, e.subFieldIndex, e.field, std::move(before), std::move(after)));
+			}
 		}
 	});
 	ctx.events.Subscribe<ShaderEditorFieldAdded>([ctx](const auto& e) {
 		if (auto* draft = ResolveEditorDraft(ctx, e.target, e.stage))
 		{
 			FinishShaderEditing(ctx);
-			auto before = *draft;
-			shader_edit::AppendDefault(draft->parsed, e.section, e.subFieldIndex);
-			draft->m_version = ++ctx.shaderEditing->revision;
-			RecordShaderDraft(ctx, {e.target.shaderUid, e.stage}, std::move(before));
+			if (!AppendDefault(draft->parsed, e.section, e.subFieldIndex))
+				return;
+			const int parentIndex = e.section == ShaderSection::StructDefs ? e.subFieldIndex : -1;
+			visitDraftList(draft->parsed, e.section, parentIndex, [&](auto& list) {
+				draft->m_version = ++ctx.shaderEditing->revision;
+				ctx.ops.Submit(std::make_unique<InsertShaderDraftElementOp>(e.target.shaderUid, e.stage,
+					e.section, parentIndex, static_cast<int>(list.size()) - 1, list.back()));
+				return true;
+			});
 		}
 	});
 	ctx.events.Subscribe<ShaderEditorCompileRequested>([ctx](const auto& e) {
 		CompileEditorDraft(ctx, e.target, e.stage, e.fromStructure);
 	});
-	ctx.events.Subscribe<ShaderDraftChanged>([ctx](const auto& e) {
-		if (!ctx.shaderEditing)
-			return;
-		const auto shader = ctx.resources.Get<ShaderData>(e.shaderUid);
-		if (!shader || !shader->HasStage(e.stage))
-			return;
-		auto& draft = GetShaderEditorDraft(*ctx.shaderEditing, *shader, e.stage);
-		draft = e.unit;
-		draft.spv.clear();
-		draft.m_version = ++ctx.shaderEditing->revision;
-		ctx.shaderEditing->gesture.reset();
+	ctx.events.Subscribe<ShaderDraftCodeRestored>([ctx](const auto& e) {
+		restoreDraft(ctx, e.shaderUid, e.stage, [&](auto& draft) {
+			draft.code = e.code;
+			return true;
+		});
+	});
+	ctx.events.Subscribe<ShaderDraftFieldRestored>([ctx](const auto& e) {
+		restoreDraft(ctx, e.shaderUid, e.stage, [&](auto& draft) {
+			return visitDraftProperty(draft.parsed, e.section, e.fieldIndex, e.subFieldIndex, e.field, [&](auto& value) {
+				const auto* restored = std::get_if<std::decay_t<decltype(value)>>(&e.value);
+				if (!restored) return false;
+				value = *restored;
+				return true;
+			});
+		});
+	});
+	ctx.events.Subscribe<ShaderDraftElementRestored>([ctx](const auto& e) {
+		restoreDraft(ctx, e.shaderUid, e.stage, [&](auto& draft) {
+			return visitDraftList(draft.parsed, e.section, e.parentIndex, [&](auto& list) {
+				using T = typename std::decay_t<decltype(list)>::value_type;
+				const auto* element = std::get_if<T>(&e.element);
+				if (!element || e.index < 0 || e.index > static_cast<int>(list.size()))
+					return false;
+				if (e.insert)
+					list.insert(list.begin() + e.index, *element);
+				else
+				{
+					if (e.index == static_cast<int>(list.size())) return false;
+					list.erase(list.begin() + e.index);
+				}
+				return true;
+			});
+		});
 	});
 
 	// A pooled shader can be shared by meshes and graph passes.

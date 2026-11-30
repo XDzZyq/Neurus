@@ -413,8 +413,13 @@ struct ShaderEditorEditBegin { ShaderEditorTarget target; ShaderType stage; };
 struct ShaderEditorEditEnd { ShaderEditorTarget target; ShaderType stage; };
 struct ShaderEditorCompileRequested { ShaderEditorTarget target; ShaderType stage; bool fromStructure; };
 
-// Synchronous draft replay; the operation owns the borrowed unit.
-struct ShaderDraftChanged { int shaderUid; ShaderType stage; const ShaderUnit& unit; };
+// Synchronous draft replay, addressed by pooled shader UID and stage.
+struct ShaderDraftCodeRestored { int shaderUid; ShaderType stage; std::string code; };
+struct ShaderDraftFieldRestored { int shaderUid; ShaderType stage; ShaderSection section;
+                                  int fieldIndex, subFieldIndex; std::string field;
+                                  ShaderDraftFieldValue value; };
+struct ShaderDraftElementRestored { int shaderUid; ShaderType stage; ShaderSection section;
+                                    int parentIndex, index; ShaderDraftElement element; bool insert; };
 struct ShaderCompiled { int shaderObjectId; bool uploaded; };
 struct ShaderLinkRestored { int objectUid; int shaderId; };
 struct ShaderUnlinkRestored { int objectUid; };
@@ -425,8 +430,10 @@ passive Editor-owned draft buffers keyed by shader UID and stage. The shared tar
 validates project epoch and owner assignment, so queued edits cannot follow a later selection
 or edit a replacement project. Creation uses the existing mesh or graph creation request.
 
-A bounded code gesture records one `SetShaderDraftOp`; discrete structure edits each record
-one operation. Replay restores editable content without compiling. Explicit Compile uses the
+A bounded code gesture records one `SetShaderDraftCodeOp`. Property changes record
+`SetShaderDraftFieldOp`, preserving only the addressed value (including paired type metadata).
+Additions record `InsertShaderDraftElementOp`, preserving the exact element and insertion index;
+`parentIndex` is -1 for a top-level list or the struct index for a member list. Replay restores editable content without compiling. Explicit Compile uses the
 existing transactional stage operation, publishing only on success and preserving the last
 working shader on failure. Successful compilation supports undo/redo. Synchronous pooled
 `ShaderUnit*` requests retain their existing scripting semantics. See [Operations](operations.md).

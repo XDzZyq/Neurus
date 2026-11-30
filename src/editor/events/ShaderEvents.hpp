@@ -11,6 +11,7 @@
 
 #include <string>
 #include <vector>
+#include <variant>
 
 #include "asset/data/shader/ShaderStruct.hpp"
 #include "editor/events/AssetEvents.hpp"
@@ -61,8 +62,31 @@ struct ShaderEditorEditBegin { ShaderEditorTarget target; ShaderType stage; };
 struct ShaderEditorEditEnd { ShaderEditorTarget target; ShaderType stage; };
 struct ShaderEditorCompileRequested { ShaderEditorTarget target; ShaderType stage; bool fromStructure = false; };
 
-/// Synchronous history replay of an editor draft; never uploads or compiles it.
-struct ShaderDraftChanged { int shaderUid; ShaderType stage; const ShaderUnit& unit; };
+/// Exact editable property value, including the enum and spelling of a type.
+using ShaderDraftFieldValue = std::variant<std::string, ParaType, std::pair<ParaType, std::string>>;
+using ShaderDraftElement = std::variant<S_IO, S_Uniform, S_Func, S_PushConstant, S_StructDef>;
+
+/// Synchronous draft replay events; these never upload or compile.
+struct ShaderDraftCodeRestored { int shaderUid; ShaderType stage; std::string code; };
+struct ShaderDraftFieldRestored
+{
+	int shaderUid;
+	ShaderType stage;
+	ShaderSection section;
+	int fieldIndex, subFieldIndex;
+	std::string field;
+	ShaderDraftFieldValue value;
+};
+struct ShaderDraftElementRestored
+{
+	int shaderUid;
+	ShaderType stage;
+	ShaderSection section;
+	int parentIndex; ///< -1 for a top-level list; otherwise the struct containing the member.
+	int index;
+	ShaderDraftElement element;
+	bool insert;
+};
 
 /**
  * @brief Requests creation (or replacement) of a mesh's shader.

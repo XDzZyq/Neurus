@@ -121,7 +121,7 @@ label is the same in the undo list, the redo list and after a save/reload. See a
   - Design note: replay re-enters the forward handler (harmless, since `Submit` is
     muted). If a handler carries gesture side effects (selection, gesture state)
     that must not re-run on replay, give it a dedicated restore event (the
-    `ShaderDraftChanged` convention) instead of the forward event, but keep ops
+    `ShaderDraftCodeRestored` convention) instead of the forward event, but keep ops
     minimal by default.
 - Debug object ops (`SceneOperations.hpp`): nine `TransitionOp`s covering the debug
   property events: `SetDebugColorOp` (`glm::vec4`), `SetDebugOpacityOp`,
@@ -191,9 +191,19 @@ graph assignment operation. Panel compilation is undoable through `SetPassShader
 
 The shared Shader Editor panel uses `ShaderController` for both meshes and graph nodes.
 Editor owns passive `ShaderEditingState`; handlers access it through `ControllerContext`.
-Its `SetShaderDraftOp` stores one stage's editable before/after draft and replays
-`ShaderDraftChanged` without compiling or publishing. Focus-bounded code edits coalesce into
-one operation; discrete structure edits record immediately. Drafts are retained by shader UID
+Draft history records only the edited content, keyed by pooled shader UID and stage:
+
+- `SetShaderDraftCodeOp` stores before/after source text. A focus-bounded typing gesture
+  stores only its starting text and records one operation when it finishes.
+- `SetShaderDraftFieldOp` stores a section, element/member indices, property name and
+  before/after property values. Type edits retain the enum and original spelling together,
+  including an empty spelling, without capturing the enclosing declaration or structure.
+- `InsertShaderDraftElementOp` stores a container address, insertion index and exact element.
+  Its inverse removes that element; redo reinserts the saved value without generating defaults.
+
+Dedicated `ShaderDraft*Restored` events replay those edits through the controller without
+compiling or publishing. Unchanged edits and invalid field addresses produce no operation.
+Discrete structure edits record immediately. Drafts are retained by shader UID
 and stage while selection changes, and are cleared on project replacement. They are not the
 persisted shader resource. Explicit Compile submits a `SetPassShaderStageOp` through the existing
 transactional stage compilation path. Failure restores the last successfully compiled stage
