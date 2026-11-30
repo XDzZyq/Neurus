@@ -193,7 +193,6 @@ void ShaderLibrary::CompileEditedUnit(ShaderUnit& candidate, ShaderType stage, c
 		throw std::invalid_argument(name + " " + ShaderData::TypeToString(stage) + ": " + error);
 	if (!fromStruct)
 		candidate.parsed = ShaderParser::ParseShaderCode(candidate.code, stage);
-	candidate.compiledStructure.reset();
 	candidate.compileError.clear();
 }
 

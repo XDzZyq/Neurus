@@ -612,7 +612,7 @@ TEST(ShaderDataPersistence, IncompatibleCompiledStagesAreDiscardedOnLoad)
 	EXPECT_EQ(saved.str().find("o_shaderId"), std::string::npos);
 }
 
-TEST(ShaderDataPersistence, ReopenPairsRenderArtifactWithSourceWhileKeepingIndependentIrEdits)
+TEST(ShaderDataPersistence, ReopenPreservesIndependentEditableSourceAndStructure)
 {
 	for (const bool editStructure : {false, true})
 	{
@@ -644,12 +644,10 @@ TEST(ShaderDataPersistence, ReopenPairsRenderArtifactWithSourceWhileKeepingIndep
 		EXPECT_EQ(loaded.code, fragment.code);
 		ASSERT_EQ(loaded.parsed.pass_list.size(), 1u);
 		EXPECT_EQ(loaded.parsed.pass_list.front().name, editStructure ? "pendingOutput" : "o");
-		ASSERT_EQ(loaded.CompiledStructure().pass_list.size(), 1u);
-		EXPECT_EQ(loaded.CompiledStructure().pass_list.front().name, editStructure ? "o" : "compiledOutput");
 	}
 }
 
-TEST(ShaderDataPersistence, ReopenComputeDispatchUsesCompiledSourceAndPreservesEditedIr)
+TEST(ShaderDataPersistence, ReopenComputeDispatchUsesCurrentEditableStructure)
 {
 	neurus::ComputeShader source("IndependentCompute");
 	auto& unit = source.GetStage(neurus::ShaderType::COMPUTE);
@@ -671,7 +669,7 @@ TEST(ShaderDataPersistence, ReopenComputeDispatchUsesCompiledSourceAndPreservesE
 	EXPECT_EQ(restored.GetStage(neurus::ShaderType::COMPUTE).parsed.local_size_x, 32u);
 	uint32_t x = 0, y = 0, z = 0;
 	restored.GetWorkgroupSize(x, y, z);
-	EXPECT_EQ(x, 8u);
+	EXPECT_EQ(x, 32u);
 	EXPECT_EQ(y, 4u);
 	EXPECT_EQ(z, 1u);
 }

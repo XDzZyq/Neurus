@@ -437,8 +437,11 @@ A bounded code gesture records one `SetShaderCodeOp`. Property changes record
 `SetShaderFieldOp`, preserving only the addressed value (including paired type metadata).
 Additions record `InsertShaderElementOp`, preserving the exact element and insertion index;
 `parentIndex` is -1 for a top-level list or the struct index for a member list. Forward editing
-and history use the same concrete mutation handlers without compiling;
-only the operation system distinguishes replay to suppress duplicate history. Explicit Compile uses the
+and history use the same concrete mutation handlers without compiling. Structure edits
+refresh CPU graph feedback immediately: compatible socket renames retain connections, while
+unsupported interfaces appear as diagnostics. Ports and metadata read the current CPU
+structure even after a failed compile. Only the operation system distinguishes replay to
+suppress duplicate history. Explicit Compile uses the
 existing transactional stage operation, publishing only on success and preserving the last
 working GPU shader on failure while retaining the edited CPU source and structure. Successful compilation supports undo/redo. Synchronous pooled
 `ShaderUnit*` requests retain their existing scripting semantics. See [Operations](operations.md).

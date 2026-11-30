@@ -294,7 +294,6 @@ void applyUnitEdit(const neurus::ControllerContext& ctx, int uid, int stage, Pas
 		return;
 	if (!ctx.render || !ctx.render->ReferencesShader(uid))
 	{
-		if (source == PassShaderEditSource::Structure) live->PreserveCompiledStructure();
 		write(*live);
 		live->BumpVersion();
 		neurus::notify::Mutated(ctx.events);
@@ -365,8 +364,7 @@ bool ReconcileStagePorts(const ControllerContext& ctx, const ShaderData& shader)
 		if (node->data.shader.get() != &shader)
 			continue;
 		const auto& catalog = ctx.render->Defaults().Ports();
-		auto ports = shader.IsValid() ? EffectivePassPorts(node->data, catalog)
-		                              : *catalog.FindPassPorts(node->data.pass);
+		auto ports = EffectivePassPorts(node->data, catalog);
 		if (!ports.problems.empty())
 			throw std::invalid_argument(node->name + ": " + ports.problems.front());
 
@@ -389,6 +387,26 @@ bool ReconcileStagePorts(const ControllerContext& ctx, const ShaderData& shader)
 	for (auto& [node, ports] : changed)
 		ReconcilePassPorts(*graph, *node, ports);
 	return !changed.empty();
+}
+
+// Structure edits are CPU document edits. Keep their graph feedback independent of compilation.
+void refreshShaderStructure(const ControllerContext& ctx, int shaderUid)
+{
+	if (!ctx.render || !ctx.render->ReferencesShader(shaderUid))
+		return;
+	ctx.render->InvalidateGraphView();
+	const auto shader = ctx.resources.Get<ShaderData>(shaderUid);
+	if (!shader)
+		return;
+	try
+	{
+		ReconcileStagePorts(ctx, *shader);
+	}
+	catch (const std::invalid_argument& failure)
+	{
+		// An unsupported interface remains editable and is reported in the graph panel.
+		ctx.render->SetGraphEditError(failure.what());
+	}
 }
 
 void CompileDraft(const ControllerContext& ctx, const PassShaderDraftCompileRequested& e)
@@ -539,7 +557,6 @@ void ShaderController::Init(ControllerContext& ctx)
 				else return false;
 				if (value == next) return false;
 				before = value;
-				unit->PreserveCompiledStructure();
 				value = std::move(next);
 				after = value;
 				return true;
@@ -547,6 +564,7 @@ void ShaderController::Init(ControllerContext& ctx)
 			if (changed)
 			{
 				unit->BumpVersion();
+				refreshShaderStructure(ctx, e.shaderUid);
 				ctx.events.Emit(SceneModified{});
 				ctx.ops.Submit(std::make_unique<SetShaderFieldOp>(e.shaderUid, e.stage,
 					e.section, e.fieldIndex, e.subFieldIndex, e.field, std::move(before), std::move(after)));
@@ -581,17 +599,16 @@ void ShaderController::Init(ControllerContext& ctx)
 				if (e.insert)
 				{
 					changedElement = *element;
-					unit->PreserveCompiledStructure();
 					list.insert(list.begin() + e.index, *element);
 				}
 				else
 				{
 					if (e.index == static_cast<int>(list.size())) return false;
 					changedElement = list[e.index];
-					unit->PreserveCompiledStructure();
 					list.erase(list.begin() + e.index);
 				}
 				unit->BumpVersion();
+				refreshShaderStructure(ctx, e.shaderUid);
 				ctx.events.Emit(SceneModified{});
 				ctx.ops.Submit(std::make_unique<InsertShaderElementOp>(e.shaderUid, e.stage,
 					e.section, e.parentIndex, e.index, std::move(changedElement), e.insert));

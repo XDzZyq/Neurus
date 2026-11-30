@@ -86,7 +86,9 @@ Code and Structure requests go through `ShaderController` and edit the pooled CP
 directly. The UI owns cursor, focus and selection state; the controller privately coalesces a
 typing gesture into one undo step. Structure field changes and additions each record a
 fine-grained operation. Switching nodes, meshes or stages shows their current pooled shader
-content.
+content. Structure edits also refresh the Render Graph panel immediately: compatible socket
+renames keep connections, and unsupported interfaces produce diagnostics. This feedback uses
+the current CPU structure even if compilation fails.
 
 **Compile** validates the edited shader and publishes a successful stage through the existing
 upload and pipeline update path. On failure, diagnostics accompany the editable CPU shader

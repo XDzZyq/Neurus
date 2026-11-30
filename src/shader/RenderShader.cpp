@@ -77,7 +77,6 @@ bool RenderShader::CompileToSpv(std::string* outError)
 			continue;
 		}
 		// Saved editable IR can differ from source; pair this artifact with the code actually compiled.
-		unit.SetCompiledStructure(ShaderParser::ParseShaderCode(unit.code, type));
 		unit.BumpVersion();
 	}
 

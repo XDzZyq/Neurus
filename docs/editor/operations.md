@@ -208,12 +208,15 @@ apply both forward edits and history through the same controller handlers withou
 or publishing. `OperationManager` suppresses history recording during replay; the controller
 does not distinguish undo/redo from a forward change. Unchanged edits and invalid field
 addresses produce no operation.
-Discrete structure edits record immediately. Source and structure are persisted as part of
+Discrete structure edits record immediately and refresh CPU graph feedback, including during
+undo/redo. Compatible socket renames retain connections; invalid interfaces remain visible as
+diagnostics. Source and structure are persisted as part of
 the pooled shader, including uncompiled or invalid edits. Explicit Compile submits a
 `SetPassShaderStageOp` through the existing transactional stage compilation path. Failure
 leaves CPU edits available for correction and keeps the existing GPU shader unchanged.
-Successful compile is undoable: the operation preserves the exact before/after SPIR-V and
-compiled interface metadata in serialized history, as well as the edited stage content.
+Successful compile is undoable: the operation preserves exact before/after SPIR-V and
+editable stage content in serialized history. CPU metadata always comes from the restored
+editable structure; history stores no parallel interface snapshot.
 Recompiling the precompile source would be incorrect because it may be invalid or may differ
 from the bytecode that was rendering. Replay restores the recorded artifact and advances the
 display revision; it does not substitute an independent draft buffer.

@@ -362,10 +362,12 @@ revision change immediately, including for incomplete or invalid source. Save pr
 those edits without requiring compilation. A successful compile publishes a new GPU shader;
 a failed compile leaves the edited CPU shader and last working GPU result intact.
 
-The existing SPIR-V is paired with runtime compiled interface metadata while the editable
-structure differs. `ShaderUnit::CompiledStructure()` supplies ports, descriptors and dispatch
-metadata to validation and upload code. The snapshot contains interface fields only, not
-another source/function copy, and successful compilation replaces it with the new interface.
+`ShaderUnit::parsed` is authoritative for CPU ports, descriptors, dispatch metadata and
+validation, even when the structure is unfinished or compilation has failed. Structure field
+changes and additions immediately refresh the graph view. Compatible socket renames reconcile
+by role and retain their connections; unsupported interfaces remain editable and appear as
+graph diagnostics. These CPU edits do not themselves compile or upload a shader. There is no
+parallel compiled-structure cache.
 `ShaderData::IsValid()` checks compiled SPIR-V readiness independently of the editable source.
 History replay restores editable values without compiling, or restores a compiled artifact
 and reconciles its ports.

@@ -71,10 +71,12 @@ ShaderData owns editable source and structure, including incomplete or invalid e
 ShaderController keeps only its pending typing gesture internally and submits fine-grained
 operations. Editor reads pooled stages for the UI and emits finish/cancel events at selection,
 history and project boundaries; it never queries or resets controller state directly.
-Explicit compilation replaces SPIR-V and publishes only on success. Runtime compiled
-interface metadata stays paired with old SPIR-V during IR editing; it is not a second source
-buffer. Source and structure edits save with the shader. Compile history owns the exact
-bytecode/interface artifacts needed to undo publication without recompiling edited source.
+Explicit compilation replaces SPIR-V and publishes only on success. The current CPU
+structure drives graph ports, validation and metadata even when compilation fails; do not
+cache a separate compiled structure. Structure edits refresh the graph view immediately,
+reconciling compatible socket names and showing unsupported interfaces as diagnostics.
+Source and structure edits save with the shader. Compile history owns the exact bytecode
+and edited stage values needed to undo publication without recompiling edited source.
 Scene and graph selection are mutually exclusive;
 one selection operation records both domains, and selection alone never requests compilation.
 Script uses `IEventQueue` for

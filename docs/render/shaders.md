@@ -100,12 +100,14 @@ Its `ShaderEditor*` events capture the owner and shader identity. `ShaderControl
 edits the pooled CPU shader directly by UID and stage, including unfinished source and IR.
 Explicit Compile commits a successful artifact through the transactional stage operation and
 publishes the new GPU version; failure leaves the edited CPU content and existing GPU result intact.
-Compiled interface metadata stays paired with SPIR-V while editable IR changes. The controller
+CPU ports, validation, dispatch and upload metadata read the current `ShaderUnit::parsed`
+structure, including unfinished edits and edits whose compilation failed. Structure edits
+refresh the CPU graph immediately without uploading or compiling: compatible socket renames
+retain their connections and unsupported interfaces produce diagnostics. The controller
 privately coalesces typing gestures; Editor never uses it as a state service.
 
-On reopen, compilation derives artifact interface metadata from the saved source that it
-actually compiles. Independently edited structure remains editable CPU data, so an unfinished
-structure edit cannot silently become descriptor metadata for different bytecode.
+On reopen, the saved editable structure remains authoritative for CPU metadata, even when
+it differs from the source being compiled. There is no cached compiled structure.
 
 The script path is shader-keyed, so it also reaches a pooled `ComputeShader`:
 

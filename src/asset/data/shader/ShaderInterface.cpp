@@ -300,7 +300,7 @@ private:
 
 std::string PassShaderInterfaceProblem(const ShaderUnit& expected, const ShaderUnit& selected, ShaderType stage)
 {
-	return PassShaderInterfaceProblem(expected.CompiledStructure(), expected.spv, selected.CompiledStructure(), selected.spv, stage);
+	return PassShaderInterfaceProblem(expected.parsed, expected.spv, selected.parsed, selected.spv, stage);
 }
 
 std::string PassShaderInterfaceProblem(const ShaderStruct& a, std::span<const uint32_t> expectedSpv,
