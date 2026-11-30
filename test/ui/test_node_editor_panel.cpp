@@ -30,6 +30,9 @@
 #include <QtTest/QTest>
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <cmath>
+
 namespace {
 
 class BackgroundPainter : public QGraphicsView
@@ -295,8 +298,59 @@ TEST_F(GraphGestureTest, ClippedGridMatchesFullRenderAtFractionalZoom)
 					painter.setWorldTransform(view->viewportTransform());
 					BackgroundPainter::Paint(*view, &painter, sceneArea);
 				}
-				EXPECT_EQ(clipped, expected);
+				int largestDifference = 0;
+				bool sameAlpha = true;
+				for (int y = 0; y < clipped.height(); ++y)
+				{
+					const auto* actualRow = reinterpret_cast<const QRgb*>(clipped.constScanLine(y));
+					const auto* expectedRow = reinterpret_cast<const QRgb*>(expected.constScanLine(y));
+					for (int x = 0; x < clipped.width(); ++x)
+					{
+						const QRgb actual = actualRow[x], reference = expectedRow[x];
+						if (actual == reference)
+							continue;
+						largestDifference = std::max({largestDifference, std::abs(qRed(actual) - qRed(reference)),
+							std::abs(qGreen(actual) - qGreen(reference)), std::abs(qBlue(actual) - qBlue(reference))});
+						sameAlpha &= qAlpha(actual) == qAlpha(reference);
+					}
+				}
+				// Fractional texture sampling and blending can round by two levels on clipped spans.
+				EXPECT_LE(largestDifference, 2);
+				EXPECT_TRUE(sameAlpha);
 			}
+		}
+	}
+}
+
+TEST_F(GraphGestureTest, GridDotsKeepTwoPixelDiameterAcrossZoomAndDpi)
+{
+	view->setProperty("canvasBackground", QColor(Qt::transparent));
+	view->setProperty("gridColor", QColor(Qt::black));
+	for (const qreal scale : {0.25, 0.49, 0.5, 0.51, 0.73, 1.0, 2.0, 4.0})
+	{
+		SCOPED_TRACE(scale);
+		view->setTransform(QTransform::fromScale(scale, scale));
+		view->centerOn(0, 0);
+		const QRect area = view->viewport()->rect();
+		for (const qreal dpr : {1.0, 1.5, 2.0})
+		{
+			SCOPED_TRACE(dpr);
+			QImage image(area.size() * dpr, QImage::Format_ARGB32_Premultiplied);
+			image.setDevicePixelRatio(dpr);
+			image.fill(Qt::transparent);
+			{
+				QPainter painter(&image);
+				painter.setWorldTransform(view->viewportTransform());
+				BackgroundPainter::Paint(*view, &painter, view->mapToScene(area).boundingRect());
+			}
+			const QPoint center = (view->viewportTransform().map(QPointF{}) * dpr).toPoint();
+			const int reach = static_cast<int>(std::ceil(3 * dpr));
+			double coverage = 0;
+			for (int y = center.y() - reach; y <= center.y() + reach; ++y)
+				for (int x = center.x() - reach; x <= center.x() + reach; ++x)
+					coverage += qAlpha(image.pixel(x, y)) / 255.0;
+			// Integrated alpha measures the one-pixel-radius disk despite fractional pixel phase.
+			EXPECT_NEAR(coverage / (dpr * dpr), 3.14159, 0.6);
 		}
 	}
 }

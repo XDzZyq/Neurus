@@ -8,6 +8,7 @@
 
 #include <QApplication>
 #include <QContextMenuEvent>
+#include <QImage>
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
@@ -304,39 +305,28 @@ void NodeEditor::drawBackground(QPainter* painter, const QRectF& rect)
 	qreal spacing = 24;
 	while (spacing * transform().m11() < 12)
 		spacing *= 2;
-	QPolygonF points;
-	const auto appendPoints = [&](const QRectF& area)
+	// Rasterize one repeating dot instead of thousands of antialiased points on zoom.
+	const qreal period = spacing * std::abs(painter->deviceTransform().m11());
+	const int pixels = static_cast<int>(std::ceil(period));
+	// Compensate for tile rounding so the diameter remains two logical screen pixels.
+	const qreal radius = painter->device()->devicePixelRatioF() * pixels / period;
+	QImage tile(pixels, pixels, QImage::Format_ARGB32_Premultiplied);
+	tile.fill(Qt::transparent);
 	{
-		if (area.isEmpty())
-			return;
-		for (qreal x = std::floor(area.left() / spacing) * spacing; x <= area.right(); x += spacing)
-			for (qreal y = std::floor(area.top() / spacing) * spacing; y <= area.bottom(); y += spacing)
-				points.append(QPointF(x, y));
-	};
-	if (painter->hasClipping())
-	{
-		// Diagonal scrolling exposes two strips whose bounding rect spans the viewport.
-		const QRegion exposed = painter->clipRegion();
-		// Include cosmetic dot coverage and rounding of the scene-space clip region.
-		const qreal margin = 1 + 2 / transform().m11();
-		for (const QRect& part : exposed)
-			appendPoints(rect.intersected(QRectF(part).adjusted(-margin, -margin, margin, margin)));
-		if (exposed.rectCount() > 1)
-		{
-			std::sort(points.begin(), points.end(), [](const QPointF& a, const QPointF& b) {
-				return a.x() < b.x() || (a.x() == b.x() && a.y() < b.y());
-			});
-			// Overlapping dot coverage must not blend the same antialiased dot twice.
-			points.erase(std::unique(points.begin(), points.end()), points.end());
-		}
+		QPainter dot(&tile);
+		dot.setRenderHint(QPainter::Antialiasing);
+		dot.setPen(Qt::NoPen);
+		dot.setBrush(m_gridColor);
+		// Split the dot across tile corners to keep it anchored to scene-grid intersections.
+		for (qreal x : {0.0, qreal(pixels)})
+			for (qreal y : {0.0, qreal(pixels)})
+				dot.drawEllipse(QPointF(x, y), radius, radius);
 	}
-	else
-		appendPoints(rect);
+	QBrush grid(tile);
+	grid.setTransform(QTransform::fromScale(spacing / pixels, spacing / pixels));
 	painter->save();
-	QPen pen(m_gridColor, 1.5, Qt::SolidLine, Qt::RoundCap);
-	pen.setCosmetic(true);
-	painter->setPen(pen);
-	painter->drawPoints(points);
+	painter->setRenderHint(QPainter::SmoothPixmapTransform);
+	painter->fillRect(rect, grid);
 	painter->restore();
 }
 
