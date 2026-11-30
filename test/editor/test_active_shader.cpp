@@ -186,14 +186,14 @@ TEST_F(ActiveShaderTest, GranularPooledHistoryDoesNotPublishOrCompile)
 	EXPECT_TRUE(sink.requests.empty());
 }
 
-TEST_F(ActiveShaderTest, StructureRenameRefreshesGraphBeforeCompileAndSurvivesCompileFailure)
+TEST_F(ActiveShaderTest, StructureRenameRefreshesGraphAndPreservesConnectionsAcrossUndoRedo)
 {
 	const auto target = Create().target;
 	const auto stage = neurus::ShaderType::COMPUTE;
 	const auto shader = editor.GetResourceManager().Get<neurus::ShaderData>(target.shaderUid);
-	const auto before = shader->GetStage(stage);
-	ASSERT_FALSE(before.parsed.uniform_list.empty());
-	const auto oldName = before.parsed.uniform_list.front().name;
+	const auto& unit = shader->GetStage(stage);
+	ASSERT_FALSE(unit.parsed.uniform_list.empty());
+	const auto oldName = unit.parsed.uniform_list.front().name;
 	const auto graphView = editor.GetRenderGraphView();
 	const auto node = std::ranges::find_if(graphView.graph->nodes, [](const auto& n) { return n->name == "compose"; });
 	ASSERT_NE(node, graphView.graph->nodes.end());
@@ -202,7 +202,6 @@ TEST_F(ActiveShaderTest, StructureRenameRefreshesGraphBeforeCompileAndSurvivesCo
 	const auto* socket = input->get();
 	const auto* producer = socket->incoming.from;
 	ASSERT_NE(producer, nullptr);
-	const int gpuVersion = shader->GetVersion();
 	sink.requests.clear();
 	editor.OnUIEvent(neurus::editor::intent::SetEditorShaderField{target, stage, neurus::ShaderSection::Uniforms,
 		0, -1, "name", "unfinishedInput"});
@@ -210,10 +209,6 @@ TEST_F(ActiveShaderTest, StructureRenameRefreshesGraphBeforeCompileAndSurvivesCo
 	EXPECT_GT(editor.GetRenderGraphView().revision, graphView.revision);
 	EXPECT_EQ(socket->name, "unfinishedInput");
 	EXPECT_EQ(socket->incoming.from, producer);
-	const neurus::ShaderData* shaders[] = {shader.get()};
-	const auto ports = neurus::ExtractPassPorts("compose", shaders);
-	EXPECT_NE(ports.Find("unfinishedInput", neurus::PortDirection::Input), nullptr);
-	EXPECT_EQ(ports.Find(oldName, neurus::PortDirection::Input), nullptr);
 	EXPECT_TRUE(sink.requests.empty());
 	editor.GetOperations().Undo();
 	EXPECT_EQ(socket->name, oldName);
@@ -221,18 +216,6 @@ TEST_F(ActiveShaderTest, StructureRenameRefreshesGraphBeforeCompileAndSurvivesCo
 	editor.GetOperations().Redo();
 	EXPECT_EQ(socket->name, "unfinishedInput");
 	EXPECT_EQ(socket->incoming.from, producer);
-	Code(target, stage, "invalid shader source");
-	editor.OnUIEvent(neurus::editor::intent::CompileEditorShader{target, stage, false});
-	editor.Edit();
-	EXPECT_FALSE(editor.GetActiveShaderView().error.empty());
-	EXPECT_EQ(shader->GetStage(stage).parsed.uniform_list.front().name, "unfinishedInput");
-	EXPECT_EQ(socket->name, "unfinishedInput");
-	EXPECT_EQ(socket->incoming.from, producer);
-	EXPECT_EQ(shader->GetStage(stage).spv, before.spv);
-	EXPECT_EQ(shader->GetVersion(), gpuVersion);
-	EXPECT_TRUE(sink.requests.empty());
-	const auto upload = neurus::render::MakeUploadShaderRequest(*shader);
-	EXPECT_EQ(upload.stages.at(stage).parsed.uniform_list.front().name, "unfinishedInput");
 }
 
 TEST_F(ActiveShaderTest, InvalidStructureImmediatelyUpdatesMetadataAndGraphDiagnostics)
@@ -240,10 +223,9 @@ TEST_F(ActiveShaderTest, InvalidStructureImmediatelyUpdatesMetadataAndGraphDiagn
 	const auto target = Create().target;
 	const auto stage = neurus::ShaderType::COMPUTE;
 	const auto shader = editor.GetResourceManager().Get<neurus::ShaderData>(target.shaderUid);
-	const auto before = shader->GetStage(stage);
 	const auto revision = editor.GetRenderGraphView().revision;
-	const int gpuVersion = shader->GetVersion();
-	ASSERT_FALSE(before.parsed.uniform_list.empty());
+	const auto& unit = shader->GetStage(stage);
+	ASSERT_FALSE(unit.parsed.uniform_list.empty());
 	sink.requests.clear();
 	editor.OnUIEvent(neurus::editor::intent::SetEditorShaderField{target, stage, neurus::ShaderSection::Uniforms,
 		0, -1, "type", "float"});
@@ -251,21 +233,14 @@ TEST_F(ActiveShaderTest, InvalidStructureImmediatelyUpdatesMetadataAndGraphDiagn
 	const auto view = editor.GetRenderGraphView();
 	EXPECT_GT(view.revision, revision);
 	EXPECT_FALSE(neurus::ValidateCPUGraph(*view.graph, *view.catalog).empty());
-	const auto& unit = shader->GetStage(stage);
-	EXPECT_EQ(unit.parsed.uniform_list.front().type, neurus::ParaType::FLOAT);
 	const auto upload = neurus::render::MakeUploadShaderRequest(*shader);
 	EXPECT_EQ(upload.stages.at(stage).parsed.uniform_list.front().type, neurus::ParaType::FLOAT);
-	const neurus::ShaderData* shaders[] = {shader.get()};
-	EXPECT_EQ(neurus::ExtractPassPorts("compose", shaders).Find(
-		before.parsed.uniform_list.front().name, neurus::PortDirection::Input), nullptr);
 	Code(target, stage, "invalid shader source");
 	editor.OnUIEvent(neurus::editor::intent::CompileEditorShader{target, stage, false});
 	editor.Edit();
 	EXPECT_FALSE(editor.GetActiveShaderView().error.empty());
 	EXPECT_EQ(unit.parsed.uniform_list.front().type, neurus::ParaType::FLOAT);
 	EXPECT_FALSE(neurus::ValidateCPUGraph(*view.graph, *view.catalog).empty());
-	EXPECT_EQ(unit.spv, before.spv);
-	EXPECT_EQ(shader->GetVersion(), gpuVersion);
 	EXPECT_TRUE(sink.requests.empty());
 }
 

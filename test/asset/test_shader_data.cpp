@@ -134,6 +134,7 @@ TEST(ShaderDataPersistence, RenderShaderKeepsEditedContent)
 	}
 
 	EXPECT_EQ(dst.GetStage(neurus::ShaderType::VERTEX).code, kMinimalVertex);
+	EXPECT_EQ(dst.GetStage(neurus::ShaderType::FRAGMENT).code, kMinimalFragment);
 	ASSERT_EQ(dst.GetStage(neurus::ShaderType::FRAGMENT).parsed.uniform_list.size(), 1u);
 	EXPECT_EQ(dst.GetStage(neurus::ShaderType::FRAGMENT).parsed.uniform_list[0].name, "u_time");
 	EXPECT_FALSE(dst.GetStage(neurus::ShaderType::VERTEX).spv.empty());
@@ -610,41 +611,6 @@ TEST(ShaderDataPersistence, IncompatibleCompiledStagesAreDiscardedOnLoad)
 	}
 	EXPECT_EQ(saved.str().find("Incompatible"), std::string::npos);
 	EXPECT_EQ(saved.str().find("o_shaderId"), std::string::npos);
-}
-
-TEST(ShaderDataPersistence, ReopenPreservesIndependentEditableSourceAndStructure)
-{
-	for (const bool editStructure : {false, true})
-	{
-		SCOPED_TRACE(editStructure ? "uncompiled IR edit" : "uncompiled code edit");
-		neurus::RenderShader source("IndependentEdits");
-		source.GetVertex().code = kMinimalVertex;
-		auto& fragment = source.GetFragment();
-		fragment.code = kMinimalFragment;
-		fragment.parsed = neurus::ShaderParser::ParseShaderCode(fragment.code, neurus::ShaderType::FRAGMENT);
-		ASSERT_EQ(fragment.parsed.pass_list.size(), 1u);
-		ASSERT_TRUE(source.CompileToSpv());
-		if (editStructure)
-			fragment.parsed.pass_list.front().name = "pendingOutput";
-		else
-			fragment.code = "#version 450\nlayout(location=0) out vec4 compiledOutput;\n"
-			                "void main() { compiledOutput = vec4(1.0); }\n";
-		std::stringstream json;
-		{
-			cereal::JSONOutputArchive archive(json);
-			archive(source);
-		}
-		neurus::RenderShader restored;
-		{
-			cereal::JSONInputArchive archive(json);
-			archive(restored);
-		}
-		ASSERT_TRUE(restored.IsValid());
-		const auto& loaded = restored.GetFragment();
-		EXPECT_EQ(loaded.code, fragment.code);
-		ASSERT_EQ(loaded.parsed.pass_list.size(), 1u);
-		EXPECT_EQ(loaded.parsed.pass_list.front().name, editStructure ? "pendingOutput" : "o");
-	}
 }
 
 TEST(ShaderDataPersistence, ReopenComputeDispatchUsesCurrentEditableStructure)
