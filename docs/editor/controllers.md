@@ -7,6 +7,7 @@ polling.
 ## Controller design constraints
 
 - **Keep controllers as stateless as possible.** Use local variables for a discrete request. The document owns the live value and the operation owns the values needed for undo. Keep a controller member only when the interaction itself spans events, such as a drag whose begin and end events delimit one gesture.
+- **Keep controller state internal.** A controller must not expose its state as a query or lifecycle service for Editor or other higher-level callers. Put shared editing state in an explicitly owned manager.
 - **Keep the header light.** Declare the controller interface and include only what those declarations require. Forward-declare types used through pointers or references. Keep a controller’s handlers and private helpers in its implementation file. Extract a shared helper when multiple controllers use the same behavior.
 - **Respect the controller's knowledge boundary.** Handle typed requests through `ControllerContext`. The same graph request can come from the UI, a command or a script. `ScriptController` translates script boundaries into operation scopes. `OperationManager` owns grouping and replay. The Editor publishes render requests and the renderer owns GPU allocation and execution.
 - **Submit history after the edit.** A handler receives a typed request, changes the CPU document, then passes the reversible description to `ctx.ops.Submit`. The operation manager owns the recording buffer, creates `OperationContext`, and calls `Operation::Apply` for undo, redo, or rollback.
@@ -75,6 +76,7 @@ plus providers for the Editor-owned singletons that are not pooled UID objects:
 - `scene`: the current Scene, re-queried per use because New/Load swaps it
 - `config`: the live `RenderConfig`, mutable
 - `viewport`: the viewport composition root, mutable
+- `render`: the render document and publication service
 
 There is one handle per Editor-owned thing, and the viewport is one thing: the
 modal transform state is `viewport()->Gizmo()`, not a `gizmo` provider of its
@@ -334,31 +336,39 @@ Shader to the mesh or graph creation contract. Application supplies that view th
 `UIContext`; the panel does not resolve scene ownership itself.
 
 The panel emits user intentions with a captured project epoch and owner assignment.
-Editor validates that context and emits concrete UID-based events: `ShaderDraftCodeChanged`,
-`ShaderDraftFieldChanged`, and the resolved gesture/compile actions. Adding a field resolves
-the default value once, then emits `ShaderDraftElementChanged` with its exact value and index.
+Editor validates that context and emits concrete UID-based events: `ShaderCodeChanged`,
+`ShaderFieldChanged`, and the resolved gesture/compile actions. Adding a field resolves
+the default value once, then emits `ShaderElementChanged` with its exact value and index.
 The same change events and mutation handlers serve forward edits, undo and redo;
 `OperationManager` alone suppresses history recording during replay. Controllers have no
 owner or replay-specific dispatch path. Delayed UI intentions cannot follow a later selection
-or reach a replacement project. Draft buffers and compile diagnostics use pooled shader identity.
+or reach a replacement project. The pooled shader holds current source, structure and compile diagnostics.
 
 | Request | Operation and compile behavior |
 | --- | --- |
-| Panel code edit | Begin/end captures one typing gesture and records `SetShaderDraftCodeOp` with only before/after source text, keyed by shader UID and stage. |
-| Panel structure edit | `SetShaderDraftFieldOp` records one addressed property; `InsertShaderDraftElementOp` records one element and its index. |
+| Panel code edit | Begin/end captures one typing gesture and records `SetShaderCodeOp` with only before/after source text, keyed by shader UID and stage. |
+| Panel structure edit | `SetShaderFieldOp` records one addressed property; `InsertShaderElementOp` records one element and its index. |
 | Panel Compile | Submits `SetPassShaderStageOp` through transactional compilation. Only success updates the compiled resource and publishes to consumers. |
 | Synchronous pooled edit | Existing `ShaderUnitCodeSet` / `ShaderUnitStructSet` contracts retain their scripting behavior: graph shaders compile at the next graph read or group commit; other pooled shaders compile on request. |
 
-`ShaderEditingState` is passive Editor-owned storage passed through `ControllerContext`.
-It contains draft buffers, one pending gesture, display revisions and diagnostics. It has
-no event subscriptions or compilation service. Handler functions in `ShaderController`
-mutate it and submit operations through `IOperationSink`. Editor finishes the current
-gesture before selection changes record their history;
-New/Open clears the buffers.
+`ShaderController` exposes only event registration. Its pending typing gesture is private
+interaction state: the shader UID/stage and starting source text. Editor emits
+`ShaderEditingFinished` before selection or history changes, and `ShaderEditingCancelled`
+when replacing the project. Only controller handlers submit shader operations through
+`IOperationSink`; Editor neither queries controller state nor calls controller helpers.
 
-Draft changes do not affect the compiled resource. Invalid source remains editable while
-the last working pipeline continues rendering. History replay restores editable drafts
-without compilation, or restores a successfully compiled stage and reconciles its ports.
+Panel edits update the pooled CPU shader directly. Code, parsed structure and their display
+revision change immediately, including for incomplete or invalid source. Save preserves
+those edits without requiring compilation. A successful compile publishes a new GPU shader;
+a failed compile leaves the edited CPU shader and last working GPU result intact.
+
+The existing SPIR-V is paired with runtime compiled interface metadata while the editable
+structure differs. `ShaderUnit::CompiledStructure()` supplies ports, descriptors and dispatch
+metadata to validation and upload code. The snapshot contains interface fields only, not
+another source/function copy, and successful compilation replaces it with the new interface.
+`ShaderData::IsValid()` checks compiled SPIR-V readiness independently of the editable source.
+History replay restores editable values without compiling, or restores a compiled artifact
+and reconciles its ports.
 
 Editor retains shader creation routing, resource pooling and renderer publication. The graph assignment overrides
 only a pass's primary shader when that pass owns several recipes.

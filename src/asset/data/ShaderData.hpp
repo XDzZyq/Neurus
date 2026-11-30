@@ -83,7 +83,7 @@ public:
 	 */
 	static std::optional<std::string> ReadSource(const std::string& path, std::string* error = nullptr);
 
-	/** @brief True when every required stage has source and compiled bytecode. */
+	/** @brief True when every required stage has compiled bytecode; editable source may be unfinished. */
 	bool IsValid() const;
 
 	/** @brief Returns true if the bundle has the given stage. */

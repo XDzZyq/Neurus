@@ -2,7 +2,6 @@
 
 #include "asset/data/render_graph/PassKinds.hpp"
 #include "editor/RenderManager.hpp"
-#include "editor/ShaderEditingState.hpp"
 #include "editor/events/ShaderEvents.hpp"
 #include "editor/events/GraphEvents.hpp"
 #include "editor/events/SceneEvents.hpp"
@@ -71,40 +70,40 @@ bool Editor::MatchesShaderTarget(const ShaderEditorTarget& target) const
 void Editor::InitializeShaderEditing()
 {
 	// Flush a typing gesture before the selection controller records the switch.
-	ed_eventBus.Subscribe<ObjectSelected>([this](const auto&) { FinishShaderEditing(ed_ctx); });
-	ed_eventBus.Subscribe<ObjectDeselected>([this](const auto&) { FinishShaderEditing(ed_ctx); });
-	ed_eventBus.Subscribe<GraphNodeSelected>([this](const auto&) { FinishShaderEditing(ed_ctx); });
+	ed_eventBus.Subscribe<ObjectSelected>([this](const auto&) { ed_eventBus.Emit(ShaderEditingFinished{}); });
+	ed_eventBus.Subscribe<ObjectDeselected>([this](const auto&) { ed_eventBus.Emit(ShaderEditingFinished{}); });
+	ed_eventBus.Subscribe<GraphNodeSelected>([this](const auto&) { ed_eventBus.Emit(ShaderEditingFinished{}); });
 
 	ed_eventBus.Subscribe<ShaderEditorCodeEdited>([this](const auto& e) {
 		if (MatchesShaderTarget(e.target))
-			ed_eventBus.Emit(ShaderDraftCodeChanged{e.target.shaderUid, e.stage, e.code});
+			ed_eventBus.Emit(ShaderCodeChanged{e.target.shaderUid, e.stage, e.code});
 	});
 	ed_eventBus.Subscribe<ShaderEditorStructEdited>([this](const auto& e) {
 		if (MatchesShaderTarget(e.target))
-			ed_eventBus.Emit(ShaderDraftFieldChanged{e.target.shaderUid, e.stage,
+			ed_eventBus.Emit(ShaderFieldChanged{e.target.shaderUid, e.stage,
 				e.section, e.fieldIndex, e.subFieldIndex, e.field, e.value});
 	});
 	ed_eventBus.Subscribe<ShaderEditorFieldAdded>([this](const auto& e) {
 		if (MatchesShaderTarget(e.target))
-			ed_eventBus.Emit(ShaderDraftFieldAddRequested{e.target.shaderUid, e.stage, e.section, e.subFieldIndex});
+			ed_eventBus.Emit(ShaderFieldAddRequested{e.target.shaderUid, e.stage, e.section, e.subFieldIndex});
 	});
 	ed_eventBus.Subscribe<ShaderEditorEditBegin>([this](const auto& e) {
 		if (MatchesShaderTarget(e.target))
-			ed_eventBus.Emit(ShaderDraftEditBegin{e.target.shaderUid, e.stage});
+			ed_eventBus.Emit(ShaderEditBegin{e.target.shaderUid, e.stage});
 	});
 	ed_eventBus.Subscribe<ShaderEditorEditEnd>([this](const auto& e) {
 		if (MatchesShaderTarget(e.target))
-			ed_eventBus.Emit(ShaderDraftEditEnd{e.target.shaderUid, e.stage});
+			ed_eventBus.Emit(ShaderEditEnd{e.target.shaderUid, e.stage});
 	});
 	ed_eventBus.Subscribe<ShaderEditorCompileRequested>([this](const auto& e) {
 		if (MatchesShaderTarget(e.target))
-			ed_eventBus.Emit(ShaderDraftCompileRequested{e.target.shaderUid, e.stage, e.fromStructure});
+			ed_eventBus.Emit(ShaderCompileRequested{e.target.shaderUid, e.stage, e.fromStructure});
 	});
 
 	ed_eventBus.Subscribe<ShaderEditorCreateRequested>([this](const auto& request) {
 		if (request.target.shaderUid || !MatchesShaderTarget(request.target))
 			return;
-		FinishShaderEditing(ed_ctx);
+		ed_eventBus.Emit(ShaderEditingFinished{});
 		std::string error;
 		if (request.target.graphUid)
 		{
@@ -152,16 +151,14 @@ ShaderEditorView Editor::GetActiveShaderView()
 	view.label = owner.label;
 	view.readOnly = owner.assignedUid == 0;
 	view.canCreate = view.readOnly;
-	if (const auto found = ed_shaderEditing->errors.find(owner.assignedUid); found != ed_shaderEditing->errors.end())
-		view.error = found->second;
 	if (view.canCreate && ed_shaderCreateError && ed_shaderCreateError->first == view.target)
 		view.error = ed_shaderCreateError->second;
 	for (const auto stage : {ShaderType::VERTEX, ShaderType::FRAGMENT, ShaderType::COMPUTE, ShaderType::GEOMETRY})
 	{
 		if (const auto* unit = owner.shader->FindStage(stage))
 		{
-			if (!view.readOnly)
-				unit = &GetShaderEditorDraft(*ed_shaderEditing, *owner.shader, stage);
+			if (view.error.empty() && !unit->compileError.empty())
+				view.error = unit->compileError;
 			view.stages.push_back({stage, unit});
 		}
 	}

@@ -189,31 +189,39 @@ pooled shader without re-importing it. Graph shader creation uses the existing
 graph assignment operation. Panel compilation is undoable through `SetPassShaderStageOp`.
 
 Editor resolves the shared Shader Editor panel's mesh or graph owner and forwards edits by
-shader UID and stage. `ShaderController` resolves only pooled shaders. Editor owns passive
-`ShaderEditingState`; handlers access it through `ControllerContext`.
-Draft history records only the edited content, keyed by pooled shader UID and stage:
+shader UID and stage. `ShaderController` edits that pooled CPU shader directly. Its pending
+typing gesture is private controller state, completed by `ShaderEditingFinished` before
+selection/history changes and discarded by `ShaderEditingCancelled` on project replacement.
+Only controller handlers submit shader operations through `IOperationSink`.
+`ShaderEditOperations.hpp` records the edited content, keyed by pooled shader UID and stage:
 
-- `SetShaderDraftCodeOp` stores before/after source text. A focus-bounded typing gesture
+- `SetShaderCodeOp` stores before/after source text. A focus-bounded typing gesture
   stores only its starting text and records one operation when it finishes.
-- `SetShaderDraftFieldOp` stores a section, element/member indices, property name and
+- `SetShaderFieldOp` stores a section, element/member indices, property name and
   before/after property values. Type edits retain the enum and original spelling together,
   including an empty spelling, without capturing the enclosing declaration or structure.
-- `InsertShaderDraftElementOp` stores a container address, insertion index and exact element.
+- `InsertShaderElementOp` stores a container address, insertion index and exact element.
   Its inverse removes that element; redo reinserts the saved value without generating defaults.
 
-`ShaderDraftCodeChanged`, `ShaderDraftFieldChanged` and `ShaderDraftElementChanged`
+`ShaderCodeChanged`, `ShaderFieldChanged` and `ShaderElementChanged`
 apply both forward edits and history through the same controller handlers without compiling
 or publishing. `OperationManager` suppresses history recording during replay; the controller
 does not distinguish undo/redo from a forward change. Unchanged edits and invalid field
 addresses produce no operation.
-Discrete structure edits record immediately. Drafts are retained by shader UID
-and stage while selection changes, and are cleared on project replacement. They are not the
-persisted shader resource. Explicit Compile submits a `SetPassShaderStageOp` through the existing
-transactional stage compilation path. Failure restores the last successfully compiled stage
-and leaves the draft available for correction. Successful compile is undoable and its replay
-refreshes the displayed draft from the compiled stage version.
+Discrete structure edits record immediately. Source and structure are persisted as part of
+the pooled shader, including uncompiled or invalid edits. Explicit Compile submits a
+`SetPassShaderStageOp` through the existing transactional stage compilation path. Failure
+leaves CPU edits available for correction and keeps the existing GPU shader unchanged.
+Successful compile is undoable: the operation preserves the exact before/after SPIR-V and
+compiled interface metadata in serialized history, as well as the edited stage content.
+Recompiling the precompile source would be incorrect because it may be invalid or may differ
+from the bytecode that was rendering. Replay restores the recorded artifact and advances the
+display revision; it does not substitute an independent draft buffer.
 For a graph shader, Editor republishes the graph's shader-version identity together with
 the upload even when the shader's sockets are unchanged, including during undo/redo.
+
+Undoing a first successful compile restores the absence of an artifact exactly. Graph passes
+then use their built-in shader, and meshes use their default pipeline; no empty bytecode is uploaded.
 
 ## Persisting the history stacks
 

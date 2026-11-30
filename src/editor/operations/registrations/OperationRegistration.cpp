@@ -19,7 +19,7 @@
 #include "editor/operations/SceneOperations.hpp"
 #include "editor/operations/ScriptOperations.hpp"
 #include "editor/operations/ShaderOperations.hpp"
-#include "editor/operations/ShaderDraftOperations.hpp"
+#include "editor/operations/ShaderEditOperations.hpp"
 
 // --- Concrete type registration (stable, stringized token names) ---
 CEREAL_REGISTER_TYPE(neurus::SetLightPowerOp)
@@ -124,9 +124,9 @@ CEREAL_REGISTER_POLYMORPHIC_RELATION(neurus::Operation, neurus::ShaderLinkOp)
 // to odr-use this symbol so the registrations above are never dead-stripped.
 CEREAL_REGISTER_DYNAMIC_INIT(neurus_operations)
 
-CEREAL_REGISTER_TYPE(neurus::SetShaderDraftCodeOp)
-CEREAL_REGISTER_POLYMORPHIC_RELATION(neurus::Operation, neurus::SetShaderDraftCodeOp)
-CEREAL_REGISTER_TYPE(neurus::SetShaderDraftFieldOp)
-CEREAL_REGISTER_POLYMORPHIC_RELATION(neurus::Operation, neurus::SetShaderDraftFieldOp)
-CEREAL_REGISTER_TYPE(neurus::InsertShaderDraftElementOp)
-CEREAL_REGISTER_POLYMORPHIC_RELATION(neurus::Operation, neurus::InsertShaderDraftElementOp)
+CEREAL_REGISTER_TYPE(neurus::SetShaderCodeOp)
+CEREAL_REGISTER_POLYMORPHIC_RELATION(neurus::Operation, neurus::SetShaderCodeOp)
+CEREAL_REGISTER_TYPE(neurus::SetShaderFieldOp)
+CEREAL_REGISTER_POLYMORPHIC_RELATION(neurus::Operation, neurus::SetShaderFieldOp)
+CEREAL_REGISTER_TYPE(neurus::InsertShaderElementOp)
+CEREAL_REGISTER_POLYMORPHIC_RELATION(neurus::Operation, neurus::InsertShaderElementOp)

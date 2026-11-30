@@ -1,6 +1,5 @@
 #include "Editor.hpp"
 #include "RenderManager.hpp"
-#include "editor/ShaderEditingState.hpp"
 #include "asset/data/render_graph/CPUGraphValidation.hpp"
 
 #include "editor/events/InputEvents.hpp"
@@ -206,8 +205,6 @@ Editor::Editor(RenderRequestSink* renderer, std::shared_ptr<const BuiltInRenderD
 {
 	ed_renderManager = std::make_unique<RenderManager>(*ed_resources, renderer, std::move(renderDefaults));
 	ed_ctx.render = ed_renderManager.get();
-	ed_shaderEditing = std::make_unique<ShaderEditingState>();
-	ed_ctx.shaderEditing = ed_shaderEditing.get();
 }
 
 Editor::~Editor()
@@ -344,11 +341,11 @@ void Editor::Initialize()
 		}
 	});
 	ed_eventBus.Subscribe<UndoRequested>([this](const UndoRequested&) {
-		FinishShaderEditing(ed_ctx);
+		ed_eventBus.Emit(ShaderEditingFinished{});
 		ed_operations.Undo();
 	});
 	ed_eventBus.Subscribe<RedoRequested>([this](const RedoRequested&) {
-		FinishShaderEditing(ed_ctx);
+		ed_eventBus.Emit(ShaderEditingFinished{});
 		ed_operations.Redo();
 	});
 
@@ -535,7 +532,7 @@ void Editor::Initialize()
 		if (publishGraph)
 			ed_renderManager->Publish();
 		for (int uid : change.shaderUids)
-			if (const auto shader = ed_resources->Get<ShaderData>(uid))
+			if (const auto shader = ed_resources->Get<ShaderData>(uid); shader && shader->IsValid())
 			{
 				if (!publishGraph || !ed_renderManager->ReferencesShader(uid))
 					ed_renderManager->UploadShader(*shader);
@@ -556,7 +553,7 @@ void Editor::Initialize()
 			ed_renderManager->InvalidateGraphView();
 		if (!ed_renderer) return;
 		auto shader = ed_resources->Get<ShaderData>(e.shaderObjectId);
-		if (!shader) return;
+		if (!shader || !shader->IsValid()) return;
 		bool usedByMesh = false;
 		// Live meshes only: a deferred mesh reads its current shader when the
 		// pool materializes it, so it already sees this compile and must not be
@@ -805,7 +802,7 @@ void Editor::BuildSnapshot(const Scene* scene,
 		// The per-mesh pipeline is cached under the shader id plus the shader
 		// version, so those two numbers are the whole reference - the Shader
 		// object itself never travels.
-		if (mesh->o_shader)
+		if (mesh->o_shader && mesh->o_shader->IsValid())
 		{
 			inst.shaderObjectId = mesh->o_shader->GetObjectID();
 			inst.shaderVersion  = mesh->o_shader->GetVersion();
@@ -907,13 +904,13 @@ void Editor::UpdateScriptContext(ScriptContext& ctx)
 void Editor::NewScene()
 {
 	++ed_projectEpoch;
-	ed_shaderCreateError.reset();
 	try
 	{
 		// The outgoing scene's GPU resources go with it (this drains the device
 		// first). Nothing is uploaded in return: the new scene is empty.
 		ed_operations.Clear(); // Finish any pending edits against the outgoing resources.
-		*ed_shaderEditing = {};
+		ed_eventBus.Emit(ShaderEditingCancelled{});
+		ed_shaderCreateError.reset();
 		DropSceneGpuResources();
 
 		ed_scene = std::make_unique<Scene>();
@@ -1061,11 +1058,11 @@ void Editor::AddDefaultDebugObjects(const std::shared_ptr<MeshData>& meshData)
 void Editor::BeginLoad()
 {
 	++ed_projectEpoch;
-	ed_shaderCreateError.reset();
 	// The outgoing scene's GPU resources go with it (this drains the device
 	// first); the project's own objects are uploaded by FinishLoad().
 	ed_operations.Clear(); // Finish any pending edits against the outgoing resources.
-	*ed_shaderEditing = {};
+	ed_eventBus.Emit(ShaderEditingCancelled{});
+	ed_shaderCreateError.reset();
 	DropSceneGpuResources();
 
 	ed_scene = std::make_unique<Scene>();

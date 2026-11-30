@@ -6,6 +6,8 @@
 #include "editor/operations/GraphOperation.hpp"
 
 #include <optional>
+#include <cereal/types/optional.hpp>
+#include <cereal/types/vector.hpp>
 
 namespace neurus {
 
@@ -37,7 +39,7 @@ public:
 	void Apply(OperationContext& ctx) override
 	{
 		if (!m_noOp)
-			ctx.events.Emit(PassShaderStageChanged{m_uid, m_stage, m_after, !m_draft.has_value(), m_portsChanged});
+			ctx.events.Emit(PassShaderStageChanged{m_uid, m_stage, m_after, m_portsChanged});
 	}
 
 	std::unique_ptr<Operation> Inverse() const override
@@ -53,6 +55,10 @@ public:
 	void serialize(Archive& ar)
 	{
 		ar(CEREAL_NVP(m_uid), CEREAL_NVP(m_stage), CEREAL_NVP(m_before), CEREAL_NVP(m_after), CEREAL_NVP(m_portsChanged));
+		// Edited CPU text need not match the previous bytecode. History owns the exact artifacts.
+		ar(cereal::make_nvp("beforeSpv", m_before.spv), cereal::make_nvp("afterSpv", m_after.spv),
+		   cereal::make_nvp("beforeInterface", m_before.compiledStructure),
+		   cereal::make_nvp("afterInterface", m_after.compiledStructure));
 	}
 
 private:

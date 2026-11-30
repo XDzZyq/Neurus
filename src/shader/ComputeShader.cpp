@@ -69,6 +69,8 @@ bool ComputeShader::CompileToSpv()
 		NEURUS_ERR("[ComputeShader] CompileToSpv failed for '" << sh_name << "'");
 		return false;
 	}
+	// Keep saved editable IR intact while reconstructing metadata for the compiled source.
+	unit.SetCompiledStructure(ShaderParser::ParseShaderCode(unit.code, ShaderType::COMPUTE));
 	unit.BumpVersion();
 	BumpVersion();
 	return true;
@@ -80,7 +82,7 @@ bool ComputeShader::CompileToSpv()
 
 void ComputeShader::GetWorkgroupSize(uint32_t& x, uint32_t& y, uint32_t& z) const
 {
-	const auto& s = sh_stages.at(ShaderType::COMPUTE).parsed;
+	const auto& s = sh_stages.at(ShaderType::COMPUTE).CompiledStructure();
 	x = s.local_size_x;
 	y = s.local_size_y;
 	z = s.local_size_z;

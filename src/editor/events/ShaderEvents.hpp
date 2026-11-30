@@ -2,7 +2,7 @@
  * @file ShaderEvents.hpp
  * @brief Event structs for the shader editor pipeline (UI -> Editor -> ShaderController).
  *
- * User intentions capture their owner; concrete edits identify only a pooled shader. Drafts compile
+ * User intentions capture their owner; concrete edits identify only a pooled shader. CPU edits compile
  * only on an explicit request. Synchronous mesh and pooled-unit contracts
  * remain available to scripts and other Editor handlers.
  */
@@ -63,10 +63,14 @@ struct ShaderEditorEditEnd { ShaderEditorTarget target; ShaderType stage; };
 struct ShaderEditorCompileRequested { ShaderEditorTarget target; ShaderType stage; bool fromStructure = false; };
 
 // Resolved editing actions identify pooled shaders, independently of their owners.
-struct ShaderDraftEditBegin { int shaderUid; ShaderType stage; };
-struct ShaderDraftEditEnd { int shaderUid; ShaderType stage; };
-struct ShaderDraftCompileRequested { int shaderUid; ShaderType stage; bool fromStructure = false; };
-struct ShaderDraftFieldAddRequested
+struct ShaderEditBegin { int shaderUid; ShaderType stage; };
+struct ShaderEditEnd { int shaderUid; ShaderType stage; };
+/// Finish the active typing gesture before selection/history changes.
+struct ShaderEditingFinished {};
+/// Forget interaction state when the project is replaced.
+struct ShaderEditingCancelled {};
+struct ShaderCompileRequested { int shaderUid; ShaderType stage; bool fromStructure = false; };
+struct ShaderFieldAddRequested
 {
 	int shaderUid;
 	ShaderType stage;
@@ -75,28 +79,28 @@ struct ShaderDraftFieldAddRequested
 };
 
 /// Exact editable property value, including the enum and spelling of a type.
-using ShaderDraftFieldValue = std::variant<std::string, ParaType, std::pair<ParaType, std::string>>;
-using ShaderDraftElement = std::variant<S_IO, S_Uniform, S_Func, S_PushConstant, S_StructDef>;
+using ShaderFieldValue = std::variant<std::string, ParaType, std::pair<ParaType, std::string>>;
+using ShaderElement = std::variant<S_IO, S_Uniform, S_Func, S_PushConstant, S_StructDef>;
 
-/// Concrete draft changes, shared by forward editing and history; these never upload or compile.
-struct ShaderDraftCodeChanged { int shaderUid; ShaderType stage; std::string code; };
-struct ShaderDraftFieldChanged
+/// Concrete CPU changes, shared by forward editing and history; these never upload or compile.
+struct ShaderCodeChanged { int shaderUid; ShaderType stage; std::string code; };
+struct ShaderFieldChanged
 {
 	int shaderUid;
 	ShaderType stage;
 	ShaderSection section;
 	int fieldIndex, subFieldIndex;
 	std::string field;
-	ShaderDraftFieldValue value;
+	ShaderFieldValue value;
 };
-struct ShaderDraftElementChanged
+struct ShaderElementChanged
 {
 	int shaderUid;
 	ShaderType stage;
 	ShaderSection section;
 	int parentIndex; ///< -1 for a top-level list; otherwise the struct containing the member.
 	int index;
-	ShaderDraftElement element;
+	ShaderElement element;
 	bool insert;
 };
 
@@ -234,7 +238,6 @@ struct PassShaderStageChanged
 	int shaderUid;
 	ShaderType stage;
 	const ShaderUnit& unit;
-	bool compiled;
 	bool portsChanged;
 };
 

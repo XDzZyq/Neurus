@@ -29,7 +29,6 @@ class Mesh;
 class MeshData;
 class RenderGraphData;
 class RenderManager;
-struct ShaderEditingState;
 class BuiltInRenderData;
 class RenderRequestSink;
 class Scene;
@@ -402,7 +401,6 @@ private:
 	 * context so its config exists before any controller can ask for it.
 	 */
 	std::unique_ptr<RenderManager> ed_renderManager;
-	std::unique_ptr<ShaderEditingState> ed_shaderEditing;
 	std::optional<std::pair<ShaderEditorTarget, std::string>> ed_shaderCreateError;
 
 	bool                  ed_dirty = false;

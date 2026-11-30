@@ -34,7 +34,6 @@
 #include "ui/items/CodeEditor.hpp"
 
 #include "editor/controllers/ShaderController.hpp"
-#include "editor/ShaderEditingState.hpp"
 #include "editor/events/EventBus.hpp"
 #include "editor/events/ShaderEvents.hpp"
 #include "editor/operations/OperationManager.hpp"
@@ -118,7 +117,6 @@ class ShaderEditorPanelTest : public ::testing::Test
 protected:
 	void SetUp() override
 	{
-		m_ctx.shaderEditing = &m_editing;
 		m_controller.Init(m_ctx);
 
 		m_mesh = m_resources.Load<Mesh>();
@@ -136,18 +134,18 @@ protected:
 		m_uiContext.activeShader.target.shaderUid = shader->GetObjectID();
 		m_uiContext.activeShader.readOnly = false;
 		m_uiContext.activeShader.stages = {
-			{ShaderType::VERTEX, &GetShaderEditorDraft(m_editing, *shader, ShaderType::VERTEX)},
-			{ShaderType::FRAGMENT, &GetShaderEditorDraft(m_editing, *shader, ShaderType::FRAGMENT)}};
+			{ShaderType::VERTEX, &shader->GetStage(ShaderType::VERTEX)},
+			{ShaderType::FRAGMENT, &shader->GetStage(ShaderType::FRAGMENT)}};
 
 		// This controller-only fixture translates the UI intent; real Editor tests
 		// below also exercise owner validation before dispatch.
 		QObject::connect(&m_panel, &ShaderEditorPanel::fieldAdded,
 		                 [this](const ShaderEditorFieldAdded& e) {
-				m_bus.Enqueue(ShaderDraftFieldAddRequested{e.target.shaderUid, e.stage, e.section, e.subFieldIndex});
+				m_bus.Enqueue(ShaderFieldAddRequested{e.target.shaderUid, e.stage, e.section, e.subFieldIndex});
 			});
 		QObject::connect(&m_panel, &ShaderEditorPanel::structEdited,
 		                 [this](const ShaderEditorStructEdited& e) {
-				m_bus.Enqueue(ShaderDraftFieldChanged{e.target.shaderUid, e.stage, e.section,
+				m_bus.Enqueue(ShaderFieldChanged{e.target.shaderUid, e.stage, e.section,
 					e.fieldIndex, e.subFieldIndex, e.field, e.value});
 			});
 
@@ -164,9 +162,8 @@ protected:
 	void RefreshPanel() { m_panel.Refresh(m_uiContext); }
 
 	/** @brief The editable vertex draft for assertions. */
-	ShaderUnit& VertexUnit() { return GetShaderEditorDraft(m_editing, *m_mesh->o_shader, ShaderType::VERTEX); }
+	ShaderUnit& VertexUnit() { return m_mesh->o_shader->GetStage(ShaderType::VERTEX); }
 
-	ShaderEditingState m_editing;
 	EventQueue m_bus;
 	Scene m_scene;
 	OperationManager m_operations{ m_bus };
@@ -543,7 +540,7 @@ TEST(ShaderEditorPanelViewTest, GraphShaderCreateDraftSwitchAndExplicitCompileUs
 	EXPECT_TRUE(diagnostics->isVisible());
 	EXPECT_FALSE(diagnostics->text().isEmpty());
 	EXPECT_EQ(shader->GetStage(ShaderType::COMPUTE).spv, originalSpv);
-	EXPECT_EQ(shader->GetStage(ShaderType::COMPUTE).code, originalCode);
+	EXPECT_EQ(shader->GetStage(ShaderType::COMPUTE).code, "#version 450\nvoid main() { invalid; }");
 	std::string tinted = originalCode;
 	const auto position = tinted.find("hdrSample.rgb");
 	ASSERT_NE(position, std::string::npos);

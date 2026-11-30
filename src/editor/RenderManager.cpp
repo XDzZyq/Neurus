@@ -11,6 +11,7 @@
 #include "render_api/RenderRequestSink.hpp"
 #include "render_api/RenderRequests.hpp"
 
+#include <algorithm>
 #include <exception>
 #include <stdexcept>
 #include <unordered_set>
@@ -83,7 +84,23 @@ void RenderManager::ResetGraph(bool publish)
 
 std::vector<CPUGraphDiagnostic> RenderManager::Diagnostics() const
 {
-	return ValidateCPUGraph(Graph(), *m_renderDefaults);
+	const auto& graph = Graph();
+	const bool hasUncompiled = std::ranges::any_of(graph.nodes, [](const auto& node) {
+		return node->data.shader && !node->data.shader->IsValid();
+	});
+	if (!hasUncompiled)
+		return ValidateCPUGraph(graph, *m_renderDefaults);
+
+	// Restoring an absent artifact selects the same built-in fallback as publication.
+	auto effective = graph.Clone();
+	for (const auto& node : effective->nodes)
+		if (node->data.shader && !node->data.shader->IsValid())
+		{
+			node->data.shader.reset();
+			if (const auto* ports = m_renderDefaults->Ports().FindPassPorts(node->data.pass))
+				ReconcilePassPorts(*effective, *node, *ports);
+		}
+	return ValidateCPUGraph(*effective, *m_renderDefaults);
 }
 
 std::shared_ptr<RenderGraphData> RenderManager::CreateGraph(bool publish)
@@ -166,7 +183,7 @@ void RenderManager::DiscardCreation(int uid)
 
 void RenderManager::UploadShader(const ShaderData& shader)
 {
-	if (m_sink)
+	if (m_sink && shader.IsValid())
 		m_sink->Post(MakeUploadShaderRequest(shader));
 }
 

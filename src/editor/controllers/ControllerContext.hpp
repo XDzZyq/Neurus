@@ -37,7 +37,6 @@ class Scene;
 class RenderConfig;
 class EditorViewport;
 class RenderManager;
-struct ShaderEditingState;
 
 /**
  * @brief The three controller-facing interfaces plus editor singleton access.
@@ -72,8 +71,6 @@ struct ControllerContext
 	std::function<std::shared_ptr<RenderConfig>&()> configData;
 	/// Editor-owned render document and its resource publication service.
 	RenderManager* render = nullptr;
-	/// Passive editing buffers owned by Editor, optional for document-only callers.
-	ShaderEditingState* shaderEditing = nullptr;
 };
 
 } // namespace neurus

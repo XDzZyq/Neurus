@@ -23,10 +23,10 @@ UploadShaderRequest MakeUploadShaderRequest(const ShaderData& shader)
 		{
 			ShaderStageUpload upload;
 			upload.spv = stage->spv;
-			upload.parsed.uniform_list = stage->parsed.uniform_list;
-			upload.parsed.ubuffer_list = stage->parsed.ubuffer_list;
-			upload.parsed.SB_list = stage->parsed.SB_list;
-			upload.parsed.push_constants = stage->parsed.push_constants;
+			upload.parsed.uniform_list = stage->CompiledStructure().uniform_list;
+			upload.parsed.ubuffer_list = stage->CompiledStructure().ubuffer_list;
+			upload.parsed.SB_list = stage->CompiledStructure().SB_list;
+			upload.parsed.push_constants = stage->CompiledStructure().push_constants;
 			request.stages.emplace(type, std::move(upload));
 		}
 	}

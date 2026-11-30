@@ -210,9 +210,9 @@ CPUPorts ExtractPassPorts(std::string kind,
 				continue;
 
 			if (stage == ShaderType::FRAGMENT)
-				AddFragmentOutputs(result, unit->parsed);
+				AddFragmentOutputs(result, unit->CompiledStructure());
 
-			AddUniformPorts(result, unit->parsed);
+			AddUniformPorts(result, unit->CompiledStructure());
 		}
 	}
 

@@ -8,9 +8,8 @@ add_library(neurus_editor STATIC
 	Editor.hpp
 	RenderGraphView.hpp
 	ShaderEditorView.hpp
-	ShaderEditingState.hpp
 	EditorShader.cpp
-	operations/ShaderDraftOperations.hpp
+	operations/ShaderEditOperations.hpp
 	Editor.cpp
 	RenderManager.hpp
 	RenderManager.cpp

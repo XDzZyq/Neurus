@@ -67,9 +67,15 @@ epoch, owner identity and shader UID as user intentions. Editor validates that c
 and emits concrete UID-based change events; ShaderController resolves only pooled shader
 UID and stage. Forward editing, undo and redo use the same concrete mutation events and
 handlers; only the operation system distinguishes replay to suppress duplicate history. Editor owns mesh/graph shader selection and creation routing.
-ShaderEditingState is passive Editor-owned data supplied through ControllerContext;
-drafts and compile diagnostics are keyed by pooled shader identity. Draft buffers remain
-separate from compiled shader resources until explicit Compile succeeds. Scene and graph selection are mutually exclusive;
+ShaderData owns editable source and structure, including incomplete or invalid edits.
+ShaderController keeps only its pending typing gesture internally and submits fine-grained
+operations. Editor reads pooled stages for the UI and emits finish/cancel events at selection,
+history and project boundaries; it never queries or resets controller state directly.
+Explicit compilation replaces SPIR-V and publishes only on success. Runtime compiled
+interface metadata stays paired with old SPIR-V during IR editing; it is not a second source
+buffer. Source and structure edits save with the shader. Compile history owns the exact
+bytecode/interface artifacts needed to undo publication without recompiling edited source.
+Scene and graph selection are mutually exclusive;
 one selection operation records both domains, and selection alone never requests compilation.
 Script uses `IEventQueue` for
 dispatch. Concrete headers such as `Editor.hpp`, `EventBus.hpp` and controller
@@ -94,8 +100,10 @@ See [layer responsibilities](../../docs/architecture/layers.md) and
   related edits into a composite for one undo step. Avoid capturing the
   entire scene, config or graph to undo a change to one field.
 - Keep controllers stateless wherever possible. Resolve current objects through
-  `ControllerContext` in the handler. Keep temporary state only for the span of
-  an interaction that needs it. Keep headers limited to declarations and their
+  `ControllerContext` in the handler. Controller state is permitted only for internal
+  use, such as a pending interaction; never expose a controller as a state/query/lifecycle
+  helper for Editor or other higher-level callers. Extract shared state into an
+  explicitly owned manager instead. Keep headers limited to declarations and their
   required types. Forward-declare pointer/reference types and put handler
   bodies, concrete operation includes and resource dependencies in the `.cpp`.
   See [controllers](../../docs/editor/controllers.md#controller-design-constraints)

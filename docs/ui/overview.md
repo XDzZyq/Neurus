@@ -82,9 +82,21 @@ To bypass FXAA, drag `compose.outputComposed` onto **Scene Outputs → color**. 
 
 The Shader Editor consumes `UIContext::activeShader`, which Editor resolves from the active mesh or graph node. The panel does not independently inspect scene selection. Built-in shader source is shown read-only; **Create Shader** copies the owner's default into an editable project resource. The stage selector lists the stages actually present, including COMPUTE for compute passes. For passes with multiple built-in shaders, the editor exposes the primary shader, matching the graph's single custom-shader assignment.
 
-Code and Structure requests go through `ShaderController` and edit drafts in the passive Editor-owned `ShaderEditingState`. Drafts remain available when switching nodes, meshes or shader stages. A code gesture records one undo step, while a structure field change or addition records one discrete step. **Compile** validates the chosen draft and publishes a successful stage through the existing shader upload and pipeline update path. On failure, the editor displays diagnostics and retains both the draft and the last working pipeline. Undo/redo of a successful compilation restores the corresponding compiled stage.
+Code and Structure requests go through `ShaderController` and edit the pooled CPU shader
+directly. The UI owns cursor, focus and selection state; the controller privately coalesces a
+typing gesture into one undo step. Structure field changes and additions each record a
+fine-grained operation. Switching nodes, meshes or stages shows their current pooled shader
+content.
 
-Uncompiled drafts are transient editing buffers, separate from the project shader resource. Saving and reopening restores the successfully compiled source; compile changes before relying on project save to preserve them. New/Open clears transient drafts. Draft history operations can restore their recorded editable content without triggering compilation.
+**Compile** validates the edited shader and publishes a successful stage through the existing
+upload and pipeline update path. On failure, diagnostics accompany the editable CPU shader
+while the last working GPU result continues rendering. Undo/redo of a successful compilation
+restores its recorded compiled artifact. Editing code or structure alone does not upload it.
+
+Save preserves current CPU source and structure, including unfinished or invalid edits.
+Reopening therefore restores the saved edits; compilation can still report their errors.
+There is no separate transient shader draft store. New/Open replaces the document and
+cancels the controller's pending typing gesture.
 
 ## Viewport embedding
 

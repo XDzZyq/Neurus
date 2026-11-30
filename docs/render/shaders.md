@@ -97,8 +97,15 @@ and struct edits wait for an explicit Compile.
 
 The panel receives an active shader view resolved from the selected mesh or graph node.
 Its `ShaderEditor*` events capture the owner and shader identity. `ShaderController`
-edits passive draft buffers keyed by shader UID and stage; explicit Compile commits
-the candidate through the transactional stage operation and publishes the new version.
+edits the pooled CPU shader directly by UID and stage, including unfinished source and IR.
+Explicit Compile commits a successful artifact through the transactional stage operation and
+publishes the new GPU version; failure leaves the edited CPU content and existing GPU result intact.
+Compiled interface metadata stays paired with SPIR-V while editable IR changes. The controller
+privately coalesces typing gestures; Editor never uses it as a state service.
+
+On reopen, compilation derives artifact interface metadata from the saved source that it
+actually compiles. Independently edited structure remains editable CPU data, so an unfinished
+structure edit cannot silently become descriptor metadata for different bytecode.
 
 The script path is shader-keyed, so it also reaches a pooled `ComputeShader`:
 
