@@ -25,7 +25,9 @@ class NodeEditor final : public QtNodes::GraphicsView
 	Q_PROPERTY(QColor imageColor MEMBER m_imageColor)
 	Q_PROPERTY(QColor arrayColor MEMBER m_arrayColor)
 	Q_PROPERTY(QColor cubeColor MEMBER m_cubeColor)
-	Q_PROPERTY(QColor vectorColor MEMBER m_vectorColor)
+	Q_PROPERTY(QColor vector2Color MEMBER m_vector2Color)
+	Q_PROPERTY(QColor vector3Color MEMBER m_vector3Color)
+	Q_PROPERTY(QColor vector4Color MEMBER m_vector4Color)
 	Q_PROPERTY(QColor scalarColor MEMBER m_scalarColor)
 	Q_PROPERTY(QColor integerColor MEMBER m_integerColor)
 	Q_PROPERTY(QColor depthColor MEMBER m_depthColor)
@@ -99,7 +101,9 @@ private:
 	QColor m_imageColor = Qt::darkCyan;
 	QColor m_arrayColor = Qt::blue;
 	QColor m_cubeColor = Qt::darkMagenta;
-	QColor m_vectorColor = Qt::darkYellow;
+	QColor m_vector2Color = QColor(168, 132, 36);
+	QColor m_vector3Color = QColor(193, 108, 54);
+	QColor m_vector4Color = QColor(185, 77, 67);
 	QColor m_scalarColor = Qt::darkGreen;
 	QColor m_integerColor = Qt::darkRed;
 	QColor m_depthColor = Qt::darkBlue;

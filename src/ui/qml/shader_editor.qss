@@ -10,7 +10,9 @@ QGraphicsView#renderGraphCanvas {
 	qproperty-imageColor: #25857d;
 	qproperty-arrayColor: #3b75ba;
 	qproperty-cubeColor: #865bb5;
-	qproperty-vectorColor: #c16c36;
+	qproperty-vector2Color: #a88424;
+	qproperty-vector3Color: #c16c36;
+	qproperty-vector4Color: #b94d43;
 	qproperty-scalarColor: #638535;
 	qproperty-integerColor: #bc4d78;
 	qproperty-depthColor: #526782;

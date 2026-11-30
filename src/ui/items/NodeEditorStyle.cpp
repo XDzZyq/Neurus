@@ -170,8 +170,12 @@ QColor DataTypeColor(const QWidget& theme, const QString& type)
 		property = name.contains("cube") ? "cubeColor" : name.contains("array") ? "arrayColor" : "imageColor";
 	else if (name == "int" || name == "uint" || name.startsWith("ivec") || name.startsWith("uvec"))
 		property = "integerColor";
-	else if (name.startsWith("vec") || name.startsWith("dvec"))
-		property = "vectorColor";
+	else if (name == "vec2" || name == "dvec2")
+		property = "vector2Color";
+	else if (name == "vec3" || name == "dvec3")
+		property = "vector3Color";
+	else if (name == "vec4" || name == "dvec4")
+		property = "vector4Color";
 	else if (name == "float" || name == "double")
 		property = "scalarColor";
 	return themeColor(theme, property);
