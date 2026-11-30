@@ -22,13 +22,26 @@
 #include <QMap>
 #include <QMenu>
 #include <QInputDialog>
+#include <QImage>
 #include <QMouseEvent>
+#include <QPainter>
 #include <QPushButton>
 #include <QWheelEvent>
 #include <QtTest/QTest>
 #include <gtest/gtest.h>
 
 namespace {
+
+class BackgroundPainter : public QGraphicsView
+{
+public:
+	static void Paint(QGraphicsView& view, QPainter* painter, const QRectF& rect)
+	{
+		// Dispatch the protected virtual directly: QGraphicsView::render replaces the caller's clip.
+		const auto paint = &BackgroundPainter::drawBackground;
+		(view.*paint)(painter, rect);
+	}
+};
 
 QGraphicsItem* FindGraphNode(QGraphicsScene* scene, const QString& name)
 {
@@ -230,6 +243,62 @@ TEST_F(GraphGestureTest, WheelAndBackgroundDragNavigateWithoutEditing)
 	Refresh();
 	EXPECT_NE(Node("final_compose"), nullptr);
 	EXPECT_LE(QLineF(view->mapFromScene(anchor), cursor).length(), 2.);
+}
+
+TEST_F(GraphGestureTest, ClippedGridMatchesFullRenderAtFractionalZoom)
+{
+	for (auto* item : view->scene()->items())
+		item->hide();
+	for (const qreal scale : {0.25, 0.49, 0.5, 0.51, 0.73, 1.0, 2.0, 4.0})
+	{
+		SCOPED_TRACE(scale);
+		view->setTransform(QTransform::fromScale(scale, scale));
+		view->centerOn(-137, -91);
+		QCoreApplication::processEvents();
+		const QRect area = view->viewport()->rect();
+		const QRectF sceneArea = view->mapToScene(area).boundingRect();
+		const QRegion clips[] = {
+			QRegion(0, 0, 7, area.height()) | QRegion(0, 0, area.width(), 5),
+			QRegion(area.width() - 9, 0, 9, area.height()) | QRegion(0, area.height() - 3, area.width(), 3),
+		};
+		for (const qreal dpr : {1.0, 1.5, 2.0})
+		{
+			SCOPED_TRACE(dpr);
+			QImage full(area.size() * dpr, QImage::Format_ARGB32_Premultiplied);
+			full.setDevicePixelRatio(dpr);
+			full.fill(Qt::transparent);
+			{
+				QPainter painter(&full);
+				painter.setRenderHint(QPainter::Antialiasing);
+				painter.setWorldTransform(view->viewportTransform());
+				BackgroundPainter::Paint(*view, &painter, sceneArea);
+			}
+			QImage plain(full.size(), full.format());
+			plain.setDevicePixelRatio(dpr);
+			plain.fill(view->property("canvasBackground").value<QColor>());
+			ASSERT_NE(full, plain); // The comparison must include visible grid dots.
+			for (const QRegion& clip : clips)
+			{
+				QImage expected(full.size(), full.format());
+				expected.setDevicePixelRatio(dpr);
+				expected.fill(Qt::transparent);
+				QImage clipped = expected.copy();
+				{
+					QPainter painter(&expected);
+					painter.setClipRegion(clip);
+					painter.drawImage(QPointF{}, full);
+				}
+				{
+					QPainter painter(&clipped);
+					painter.setRenderHint(QPainter::Antialiasing);
+					painter.setClipRegion(clip);
+					painter.setWorldTransform(view->viewportTransform());
+					BackgroundPainter::Paint(*view, &painter, sceneArea);
+				}
+				EXPECT_EQ(clipped, expected);
+			}
+		}
+	}
 }
 
 TEST_F(GraphGestureTest, DragPassOutsideKeepsPreviewAndWiresThroughReleaseAndCommit)

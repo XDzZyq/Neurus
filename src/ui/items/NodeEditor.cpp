@@ -305,9 +305,33 @@ void NodeEditor::drawBackground(QPainter* painter, const QRectF& rect)
 	while (spacing * transform().m11() < 12)
 		spacing *= 2;
 	QPolygonF points;
-	for (qreal x = std::floor(rect.left() / spacing) * spacing; x <= rect.right(); x += spacing)
-		for (qreal y = std::floor(rect.top() / spacing) * spacing; y <= rect.bottom(); y += spacing)
-			points.append(QPointF(x, y));
+	const auto appendPoints = [&](const QRectF& area)
+	{
+		if (area.isEmpty())
+			return;
+		for (qreal x = std::floor(area.left() / spacing) * spacing; x <= area.right(); x += spacing)
+			for (qreal y = std::floor(area.top() / spacing) * spacing; y <= area.bottom(); y += spacing)
+				points.append(QPointF(x, y));
+	};
+	if (painter->hasClipping())
+	{
+		// Diagonal scrolling exposes two strips whose bounding rect spans the viewport.
+		const QRegion exposed = painter->clipRegion();
+		// Include cosmetic dot coverage and rounding of the scene-space clip region.
+		const qreal margin = 1 + 2 / transform().m11();
+		for (const QRect& part : exposed)
+			appendPoints(rect.intersected(QRectF(part).adjusted(-margin, -margin, margin, margin)));
+		if (exposed.rectCount() > 1)
+		{
+			std::sort(points.begin(), points.end(), [](const QPointF& a, const QPointF& b) {
+				return a.x() < b.x() || (a.x() == b.x() && a.y() < b.y());
+			});
+			// Overlapping dot coverage must not blend the same antialiased dot twice.
+			points.erase(std::unique(points.begin(), points.end()), points.end());
+		}
+	}
+	else
+		appendPoints(rect);
 	painter->save();
 	QPen pen(m_gridColor, 1.5, Qt::SolidLine, Qt::RoundCap);
 	pen.setCosmetic(true);

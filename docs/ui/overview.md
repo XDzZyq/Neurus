@@ -70,6 +70,8 @@ Right-click a pass card, socket or socket label and choose **Rename…** to set 
 
 Hold the middle mouse button and drag to pan. Scroll to zoom around the pointer. Left-drag a pass card to move it. The card and its wires follow the pointer past the panel edge. Release to place it, or press Escape to cancel. The project saves pass positions, and one undo restores the layout before the drag.
 
+The dotted background uses Qt's background cache. When scrolling exposes several strips, the painter generates dots only around those clipped regions, including antialiased edge coverage. Overlapping regions share each dot once, so diagonal panning preserves the grid appearance without drawing dots across the entire viewport.
+
 The built-in graph defines initial coordinates alongside its pass declarations in `RenderGraphData.cpp`. Creating an authored graph copies those coordinates. Each drag changes one node, and the canvas displays the saved coordinates directly.
 
 The same declarations provide the initial display aliases: Geometry, Shadow Depth, Shadow Mapping, Ambient Occlusion, Lighting, Composition and Anti-aliasing (FXAA). Shadow Depth has three outputs named Point Shadow, Sun Shadow and Spot Shadow, each connected to the matching input on Shadow Mapping. Shadow Mapping also retains its Position input and Shadows output. Other socket aliases describe the data, such as Base Color, Metallic / Roughness, Occlusion and HDR Color. Creating an authored graph copies these editable names as document text, without translating them; saved aliases are never overwritten by the defaults.
