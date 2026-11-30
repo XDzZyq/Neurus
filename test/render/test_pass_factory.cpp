@@ -72,13 +72,17 @@ TEST(BuiltInRenderDataTest, PortsComeFromTheShaders)
 
 	const CPUPorts* shadowIntensity = catalog.FindPassPorts("ShadowIntensityPass");
 	ASSERT_NE(shadowIntensity, nullptr);
-	EXPECT_EQ(shadowIntensity->Inputs().size(), 3u);
+	EXPECT_EQ(shadowIntensity->Inputs().size(), 4u);
 	EXPECT_EQ(shadowIntensity->Outputs().size(), 1u);
+	ASSERT_NE(shadowIntensity->Find("spot_shadow", PortDirection::Input), nullptr);
+	EXPECT_EQ(shadowIntensity->Find("spot_shadow", PortDirection::Input)->type, "logical");
 
 	const CPUPorts* shadowDepth = catalog.FindPassPorts("ShadowDepthPass");
 	ASSERT_NE(shadowDepth, nullptr);
-	EXPECT_EQ(shadowDepth->Outputs().size(), 1u);
-	EXPECT_EQ(shadowDepth->Outputs()[0].name, "shadow_depth");
+	ASSERT_EQ(shadowDepth->Outputs().size(), 3u);
+	EXPECT_EQ(shadowDepth->Outputs()[0].name, "point_shadow");
+	EXPECT_EQ(shadowDepth->Outputs()[1].name, "sun_shadow");
+	EXPECT_EQ(shadowDepth->Outputs()[2].name, "spot_shadow");
 }
 
 TEST_F(PassFactoryTest, CustomNodeInstancesCacheOnlyWhileOwned)

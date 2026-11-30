@@ -208,7 +208,7 @@ void DiagnoseShader(const RenderGraphNodeRecord& saved, const NodeType& node, in
 	const ShaderData* shaders[] = {node.data.shader.get()};
 	auto declared = ExtractPassPorts(saved.pass, shaders);
 	if (const auto* kind = FindPassKind(saved.pass))
-		AddDeclaredPassOutputs(declared, *kind);
+		AddDeclaredPassPorts(declared, *kind);
 	for (const auto& problem : declared.problems)
 		report(problem);
 	const auto check = [&](const std::vector<CPUPort>& sockets, const std::vector<CPUPort>& shaderPorts) {

@@ -131,11 +131,11 @@ void CPUPorts::Merge(const CPUPorts& other)
 	problems.insert(problems.end(), other.problems.begin(), other.problems.end());
 }
 
-void AddDeclaredPassOutputs(CPUPorts& ports, const PassKindInfo& kind)
+void AddDeclaredPassPorts(CPUPorts& ports, const PassKindInfo& kind)
 {
-	for (const DeclaredPort& port : kind.declaredOutputs)
+	for (const DeclaredPort& port : kind.declaredPorts)
 	{
-		ports.Add({std::string(port.name), PortDirection::Output, std::string(port.type), 0, 0});
+		ports.Add({std::string(port.name), port.direction, std::string(port.type), 0, port.location});
 	}
 }
 

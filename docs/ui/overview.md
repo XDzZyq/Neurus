@@ -72,7 +72,7 @@ Hold the middle mouse button and drag to pan. Scroll to zoom around the pointer.
 
 The built-in graph defines initial coordinates alongside its pass declarations in `RenderGraphData.cpp`. Creating an authored graph copies those coordinates. Each drag changes one node, and the canvas displays the saved coordinates directly.
 
-The same declarations provide the initial display aliases: Geometry, Shadow Maps, Shadow Resolve, Ambient Occlusion, Lighting, Composition and Anti-aliasing (FXAA). Socket aliases describe the data, such as Base Color, Metallic / Roughness, Occlusion and HDR Color. Creating an authored graph copies these editable names; saved aliases are never overwritten by the defaults.
+The same declarations provide the initial display aliases: Geometry, Shadow Depth, Shadow Mapping, Ambient Occlusion, Lighting, Composition and Anti-aliasing (FXAA). Shadow Depth has three outputs named Point Shadow, Sun Shadow and Spot Shadow, each connected to the matching input on Shadow Mapping. Shadow Mapping also retains its Position input and Shadows output. Other socket aliases describe the data, such as Base Color, Metallic / Roughness, Occlusion and HDR Color. Creating an authored graph copies these editable names as document text, without translating them; saved aliases are never overwritten by the defaults.
 
 Drag between an output and an input in either direction to connect them. Dropping onto an occupied input replaces its producer in one undo step. Right-click a socket or its label to disconnect a wire. Active pass inputs and scene color require a producer, so drag a replacement wire onto them. External inputs are supplied by the renderer.
 

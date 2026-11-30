@@ -46,7 +46,7 @@ struct CPUPort
 	PortDirection direction = PortDirection::Input;
 	std::string   type;          ///< "sampler2D", "image2DArray", "vec4", "uint"
 	uint32_t      binding = 0;   ///< set-0 binding; 0 for a fragment output
-	uint32_t      location = 0;  ///< fragment output location; 0 otherwise
+	uint32_t      location = 0;  ///< fragment output location or logical role index; 0 otherwise
 
 	std::optional<GraphOutputTag> tag = std::nullopt;
 
@@ -94,8 +94,8 @@ struct CPUPorts
 	std::vector<CPUPort> Outputs() const;
 };
 
-/// @brief Adds the kind's outputs without a shader binding, such as depth.
-void AddDeclaredPassOutputs(CPUPorts& ports, const PassKindInfo& kind);
+/// @brief Adds the kind's ports without a shader binding, such as depth and shadow dependencies.
+void AddDeclaredPassPorts(CPUPorts& ports, const PassKindInfo& kind);
 
 /// @brief Returns the kind's externally resolved inputs from the built-in catalog.
 std::vector<std::string> PassExternalInputs(std::string_view passKind);

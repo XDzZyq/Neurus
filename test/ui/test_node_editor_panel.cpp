@@ -502,7 +502,7 @@ TEST_F(GraphGestureTest, CancelledAndIncompatibleDropsKeepTheCommittedColorWire)
 	// The shadow depth bundle is an ordering token; the scene needs a color image.
 	Drag(Socket("shadow_depth", PortType::Out), Socket({}, PortType::In));
 	EXPECT_FALSE(editor.GetRenderGraphView().editError.empty());
-	EXPECT_EQ(editor.GetHistory().undo.size(), history + 1); // The attempted wire selected Shadow Maps.
+	EXPECT_EQ(editor.GetHistory().undo.size(), history + 1); // The attempted wire selected Shadow Depth.
 	EXPECT_EQ(editor.GetRenderGraph().sceneOutputs.at("color").node, "fxaa");
 	ASSERT_NE(Node("fxaa"), nullptr);
 	ASSERT_NE(Node({}), nullptr);

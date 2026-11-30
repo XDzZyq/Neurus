@@ -134,6 +134,74 @@ TEST(RenderGraphDocument, DefaultGraph)
 	EXPECT_TRUE(neurus::ValidateCPUGraph(graph, ports).empty());
 }
 
+TEST(RenderGraphDocument, ShadowSocketsHaveSeparateConnectionsAndDisplayNames)
+{
+	const auto ports = neurus::test::MakeRealPortSource();
+	const RenderGraphData graph(ports);
+	const auto* depth = FindNode(graph, "shadow_depth");
+	const auto* mapping = FindNode(graph, "shadow_intensity");
+	ASSERT_NE(depth, nullptr);
+	ASSERT_NE(mapping, nullptr);
+	EXPECT_EQ(depth->data.alias, "Shadow Depth");
+	EXPECT_EQ(mapping->data.alias, "Shadow Mapping");
+	ASSERT_EQ(depth->outputs.size(), 3u);
+	ASSERT_EQ(mapping->inputs.size(), 4u);
+	ASSERT_EQ(mapping->outputs.size(), 1u);
+	EXPECT_EQ(mapping->data.inputAliases.at("gPosition"), "Position");
+	EXPECT_EQ(mapping->data.outputAliases.at("outputShadow"), "Shadows");
+
+	struct ShadowConnection
+	{
+		const char* output;
+		const char* input;
+		const char* alias;
+	};
+	constexpr ShadowConnection expected[] = {
+		{"point_shadow", "u_ShadowCube", "Point Shadow"},
+		{"sun_shadow", "u_SunShadowMap", "Sun Shadow"},
+		{"spot_shadow", "spot_shadow", "Spot Shadow"},
+	};
+	for (const auto& entry : expected)
+	{
+		SCOPED_TRACE(entry.alias);
+		const auto input = std::ranges::find_if(mapping->inputs,
+			[&](const auto& socket) { return socket->name == entry.input; });
+		ASSERT_NE(input, mapping->inputs.end());
+		ASSERT_TRUE((*input)->IsConnected());
+		const auto* producer = (*input)->incoming.from;
+		EXPECT_EQ(producer->owner, depth);
+		EXPECT_EQ(producer->name, entry.output);
+		EXPECT_EQ(producer->targets.size(), 1u);
+		ASSERT_TRUE(producer->data.tag.has_value());
+		EXPECT_EQ(producer->data.tag->usage, neurus::GraphUsage::Logical);
+		EXPECT_EQ(depth->data.outputAliases.at(entry.output), entry.alias);
+		EXPECT_EQ(mapping->data.inputAliases.at(entry.input), entry.alias);
+	}
+	EXPECT_TRUE(neurus::ValidateCPUGraph(graph, ports).empty());
+}
+
+TEST(RenderGraphDocument, ShadowLogicalRolesRemainDistinctDuringShaderReconciliation)
+{
+	const auto ports = neurus::test::MakeRealPortSource();
+	RenderGraphData graph(ports);
+	auto* depth = FindNode(graph, "shadow_depth");
+	ASSERT_NE(depth, nullptr);
+	const auto* builtin = ports.FindPassPorts("ShadowDepthPass");
+	ASSERT_NE(builtin, nullptr);
+	const auto contract = neurus::WithShaderPortNames(*builtin, {});
+	ASSERT_TRUE(contract.problems.empty());
+	for (const auto& port : contract.ports)
+	{
+		const auto* role = builtin->FindRole(port);
+		ASSERT_NE(role, nullptr);
+		EXPECT_EQ(role->name, port.name);
+	}
+	const auto before = neurus::project::ToRecord(graph);
+	neurus::ReconcilePassPorts(graph, *depth, contract);
+	EXPECT_EQ(neurus::project::ToRecord(graph), before);
+	EXPECT_TRUE(neurus::ValidateCPUGraph(graph, ports).empty());
+}
+
 TEST(RenderGraphDocument, RoundTripPreservesTopology)
 {
 	const neurus::test::FakePortSource ports = neurus::test::MakeRealPortSource();
@@ -247,6 +315,46 @@ TEST(CPUGraphValidation, MissingTagIsNamed)
 	const std::vector<CPUGraphDiagnostic> diagnostics =
 		neurus::ValidateCPUGraph(graph, ports);
 	EXPECT_TRUE(HasDiagnostic(diagnostics, "geometry", "no tag"));
+}
+
+TEST(CPUGraphValidation, SpotShadowConnectionIsRequired)
+{
+	const auto ports = neurus::test::MakeRealPortSource();
+	RenderGraphData graph(ports);
+	auto* mapping = FindNode(graph, "shadow_intensity");
+	ASSERT_NE(mapping, nullptr);
+	const auto input = std::ranges::find_if(mapping->inputs,
+		[](const auto& socket) { return socket->name == "spot_shadow"; });
+	ASSERT_NE(input, mapping->inputs.end());
+	ASSERT_TRUE((*input)->IsConnected());
+	graph.Disconnect((*input)->incoming.from, input->get());
+	const auto diagnostics = neurus::ValidateCPUGraph(graph, ports);
+	ASSERT_EQ(diagnostics.size(), 1u);
+	EXPECT_EQ(diagnostics.front().node, "shadow_intensity");
+	EXPECT_EQ(diagnostics.front().port, "spot_shadow");
+	EXPECT_NE(diagnostics.front().message.find("not connected"), std::string::npos);
+}
+
+TEST(CPUGraphValidation, ShadowLightKindsCannotBeCrossConnected)
+{
+	const auto ports = neurus::test::MakeRealPortSource();
+	RenderGraphData graph(ports);
+	auto* depth = FindNode(graph, "shadow_depth");
+	auto* mapping = FindNode(graph, "shadow_intensity");
+	ASSERT_NE(depth, nullptr);
+	ASSERT_NE(mapping, nullptr);
+	const auto input = std::ranges::find_if(mapping->inputs,
+		[](const auto& socket) { return socket->name == "u_ShadowCube"; });
+	const auto output = std::ranges::find_if(depth->outputs,
+		[](const auto& socket) { return socket->name == "sun_shadow"; });
+	ASSERT_NE(input, mapping->inputs.end());
+	ASSERT_NE(output, depth->outputs.end());
+	graph.Disconnect((*input)->incoming.from, input->get());
+	ASSERT_TRUE(graph.Connect(output->get(), input->get()));
+	const auto diagnostics = neurus::ValidateCPUGraph(graph, ports);
+	ASSERT_EQ(diagnostics.size(), 1u);
+	EXPECT_EQ(diagnostics.front().node, "shadow_intensity");
+	EXPECT_EQ(diagnostics.front().port, "u_ShadowCube");
 }
 
 TEST(CPUGraphValidation, StaleOutputPortIsReported)

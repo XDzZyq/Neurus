@@ -1318,7 +1318,7 @@ TEST(EditorRenderGraph, StandaloneTagRenameAndRemoveUndoIndependently)
 
 	const neurus::GraphOutputTag logical{neurus::GraphFormat::None, neurus::GraphUsage::Logical,
 	                                     neurus::GraphExtent::Shadow};
-	bus.Emit(neurus::editor::intent::SetRenderGraphTag{{"shadow_depth", "shadow_depth"}, logical});
+	bus.Emit(neurus::editor::intent::SetRenderGraphTag{{"shadow_depth", "point_shadow"}, logical});
 	const auto tagged = neurus::project::ToRecord(editor.GetRenderGraph());
 	EXPECT_NE(tagged, original);
 	bus.Emit(neurus::editor::intent::RenameRenderGraphNode{"compose", "standby"});

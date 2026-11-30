@@ -8,6 +8,7 @@
 #include <gtest/gtest.h>
 
 #include "asset/data/render_graph/PortSource.hpp"
+#include "asset/data/render_graph/PassKinds.hpp"
 
 #include "shader/ComputeShader.hpp"
 #include "shader/RenderShader.hpp"
@@ -75,12 +76,10 @@ inline FakePortSource MakeRealPortSource()
 	source.Set("GeometryPass",
 	           ExtractPassPorts("GeometryPass", geometryShaders, geometryDeclared));
 
-	const std::array<CPUPort, 1> shadowDeclared = {
-		CPUPort{"shadow_depth", PortDirection::Output, "logical", 0, 0},
-	};
 	const std::span<const ShaderData* const> noShaders;
-	source.Set("ShadowDepthPass",
-	           ExtractPassPorts("ShadowDepthPass", noShaders, shadowDeclared));
+	auto shadowDepthPorts = ExtractPassPorts("ShadowDepthPass", noShaders);
+	AddDeclaredPassPorts(shadowDepthPorts, *FindPassKind("ShadowDepthPass"));
+	source.Set("ShadowDepthPass", std::move(shadowDepthPorts));
 
 	auto pointShadow = ShaderLibrary::LoadComputeShader(
 		"shadow_eval", "res/shaders/compute/shadow_eval.comp.glsl");
@@ -91,8 +90,9 @@ inline FakePortSource MakeRealPortSource()
 	const std::array<const ShaderData*, 2> shadowIntensityShaders = {
 		pointShadow.get(), sunShadow.get(),
 	};
-	source.Set("ShadowIntensityPass",
-	           ExtractPassPorts("ShadowIntensityPass", shadowIntensityShaders));
+	auto shadowIntensityPorts = ExtractPassPorts("ShadowIntensityPass", shadowIntensityShaders);
+	AddDeclaredPassPorts(shadowIntensityPorts, *FindPassKind("ShadowIntensityPass"));
+	source.Set("ShadowIntensityPass", std::move(shadowIntensityPorts));
 
 	auto ssao = ShaderLibrary::LoadComputeShader(
 		"ssao", "res/shaders/compute/ssao.comp.glsl");

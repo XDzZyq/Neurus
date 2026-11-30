@@ -38,7 +38,7 @@ Rules that hold across waves:
 
 - Keep GPU-visible structs byte-for-byte identical to their GLSL counterparts
   (`static_assert` size + `offsetof` per field).
-- A scene pass's ports come from CPU shader metadata plus declared-only outputs
+- A scene pass's ports come from CPU shader metadata plus declared-only ports
   in `PassKinds`; the RenderGraph wires and orders them. Legacy overlay passes
   still declare attachments through `Pass::GetIO()`. See
   [render/render-graph.md](../../docs/render/render-graph.md).

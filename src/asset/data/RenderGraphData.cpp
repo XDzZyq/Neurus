@@ -60,7 +60,9 @@ std::optional<GraphOutputTag> BuiltInOutputTag(std::string_view kind, std::strin
 		{"GeometryPass", "gMetallicRoughness", {GraphFormat::Rgba8Unorm, GraphUsage::ColorSampled}},
 		{"GeometryPass", "gObjectID", {GraphFormat::R32Uint,    GraphUsage::ColorSampled}},
 		{"GeometryPass", "depth", {GraphFormat::D32Sfloat,  GraphUsage::DepthSampled}},
-		{"ShadowDepthPass", "shadow_depth", {GraphFormat::None, GraphUsage::Logical}},
+		{"ShadowDepthPass", "point_shadow", {GraphFormat::None, GraphUsage::Logical}},
+		{"ShadowDepthPass", "sun_shadow", {GraphFormat::None, GraphUsage::Logical}},
+		{"ShadowDepthPass", "spot_shadow", {GraphFormat::None, GraphUsage::Logical}},
 		{"ShadowIntensityPass", "outputShadow", {GraphFormat::R8Unorm, GraphUsage::StorageSampled,
 		                  GraphExtent::Render, GraphLayers::Lights}},
 		{"SSAOPass", "outputSSAO", {GraphFormat::R8Unorm, GraphUsage::StorageSampled}},
@@ -128,13 +130,15 @@ RenderGraphData::RenderGraphData(const IPortSource& ports)
 		{"gMetallicRoughness", "Metallic / Roughness"}, {"gObjectID", "Object ID"}, {"depth", "Depth"}};
 
 	NodeType* shadowDepth = addNode("shadow_depth", "ShadowDepthPass", 0, 300);
-	shadowDepth->data.alias = "Shadow Maps";
-	shadowDepth->data.outputAliases = {{"shadow_depth", "Shadow Maps"}};
+	shadowDepth->data.alias = "Shadow Depth";
+	shadowDepth->data.outputAliases = {
+		{"point_shadow", "Point Shadow"}, {"sun_shadow", "Sun Shadow"}, {"spot_shadow", "Spot Shadow"}};
 
 	NodeType* shadowIntensity = addNode("shadow_intensity", "ShadowIntensityPass", 400, 0);
-	shadowIntensity->data.alias = "Shadow Resolve";
+	shadowIntensity->data.alias = "Shadow Mapping";
 	shadowIntensity->data.inputAliases = {
-		{"gPosition", "Position"}, {"u_ShadowCube", "Point Shadows"}, {"u_SunShadowMap", "Sun Shadows"}};
+		{"gPosition", "Position"}, {"u_ShadowCube", "Point Shadow"},
+		{"u_SunShadowMap", "Sun Shadow"}, {"spot_shadow", "Spot Shadow"}};
 	shadowIntensity->data.outputAliases = {{"outputShadow", "Shadows"}};
 
 	NodeType* ssao = addNode("ssao", "SSAOPass", 400, 260);
@@ -166,9 +170,10 @@ RenderGraphData::RenderGraphData(const IPortSource& ports)
 	connect(*geometry, "gAlbedo", *ssao, "gAlpha");
 	connect(*geometry, "gPosition", *shadowIntensity, "gPosition");
 
-	// The shadow bundle feeds both the cubemap and the sun-map variants.
-	connect(*shadowDepth, "shadow_depth", *shadowIntensity, "u_ShadowCube");
-	connect(*shadowDepth, "shadow_depth", *shadowIntensity, "u_SunShadowMap");
+	// Each light type has its own dependency, even when shaders are shared.
+	connect(*shadowDepth, "point_shadow", *shadowIntensity, "u_ShadowCube");
+	connect(*shadowDepth, "sun_shadow", *shadowIntensity, "u_SunShadowMap");
+	connect(*shadowDepth, "spot_shadow", *shadowIntensity, "spot_shadow");
 
 	connect(*geometry, "gPosition", *lighting, "gPosition");
 	connect(*geometry, "gNormal", *lighting, "gNormal");

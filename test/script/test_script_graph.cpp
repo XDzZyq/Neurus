@@ -60,7 +60,7 @@ TEST_F(ScriptGraphTest, ConsoleQueueCommitsAndReportsRejectedGraphEdits)
 TEST_F(ScriptGraphTest, BypassAndRestoreUsesSocketViewsAndOneUndoEntry)
 {
 	ASSERT_TRUE(Run(R"PY(
-assert g.uid is None and len(g.nodes) == 7 and len(g.edges) == 14
+assert g.uid is None and len(g.nodes) == 7 and len(g.edges) == 15
 assert g.outputs["color"].source.node == "fxaa" and not g.validate()
 g.create()
 compose = g.nodes["compose"]

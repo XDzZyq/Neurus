@@ -36,7 +36,9 @@ The editor checks the pass contract - port roles, descriptor and push-constant i
 - UBOs, SSBOs, plain uniforms and non-image arrays are not ports;
 - vertex attributes and inter-stage varyings are never ports.
 
-`PassKinds` (`src/asset/data/render_graph/PassKinds.hpp`) supplies the outputs without shader bindings, such as G-Buffer depth and the per-light shadow bundle, and the external inputs, currently the two IBL cubemaps. The built-in catalog merges ports across a kind's shader recipes and adds its declared outputs. `ShaderGPU` carries only the uploaded GPU stages and their reflection metadata; port contracts live on the CPU side and are never read from the render thread.
+`PassKinds` (`src/asset/data/render_graph/PassKinds.hpp`) supplies ports without shader bindings, such as G-Buffer depth and logical shadow dependencies, and the external inputs, currently the two IBL cubemaps. The built-in catalog merges ports across a kind's shader recipes and adds its declared ports. `ShaderGPU` carries only the uploaded GPU stages and their reflection metadata; port contracts live on the CPU side and are never read from the render thread.
+
+The default Shadow Depth node (`ShadowDepthPass`) exposes separate `point_shadow`, `sun_shadow` and `spot_shadow` logical outputs, displayed as Point Shadow, Sun Shadow and Spot Shadow. Their distinct locations identify the light-kind roles during shader reconciliation. They connect to `u_ShadowCube`, `u_SunShadowMap` and the declared `spot_shadow` input on Shadow Mapping (`ShadowIntensityPass`). Validation requires each shadow input to use its matching light-kind output. Shadow Mapping keeps the reflected Position input and Shadows image-array output. Point and spot lights share the existing cubemap shader and per-light GPU resources; the extra spot input orders the dependency without adding a shader descriptor or allocating another graph image.
 
 ## Validation and upload
 

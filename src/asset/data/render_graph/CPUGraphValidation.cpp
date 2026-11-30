@@ -131,13 +131,24 @@ std::vector<CPUGraphDiagnostic> ValidateCPUGraph(const RenderGraphData& graph,
 			{
 				const auto& source = *input->incoming.from->data.tag;
 				const bool shadow = node->data.pass == "ShadowIntensityPass" && role
-				                 && (role->name == "u_ShadowCube" || role->name == "u_SunShadowMap");
+				                 && (role->name == "u_ShadowCube" || role->name == "u_SunShadowMap"
+				                     || role->name == "spot_shadow");
 				const bool array = input->data.type.find("Array") != std::string::npos;
 				const bool uintInput = input->data.type.starts_with("usampler");
 				if (shadow ? source.usage != GraphUsage::Logical
 				           : (source.usage == GraphUsage::Logical || array != (source.layers == GraphLayers::Lights)
 				              || uintInput != (source.format == GraphFormat::R32Uint)))
 					diagnostics.push_back({node->name, input->name, "incompatible producer image type"});
+				if (shadow)
+				{
+					const auto& output = *input->incoming.from;
+					const auto* producerPorts = ports.FindPassPorts(output.owner->data.pass);
+					const auto* producerRole = producerPorts ? producerPorts->FindRole(output.data) : nullptr;
+					const uint32_t location = role->name == "u_ShadowCube" ? 0 : role->name == "u_SunShadowMap" ? 1 : 2;
+					if (output.owner->data.pass != "ShadowDepthPass" || !producerRole
+					    || producerRole->location != location)
+						diagnostics.push_back({node->name, input->name, "incompatible shadow light type"});
+				}
 			}
 			if (active.contains(node->name) && !input->IsConnected() && !externalInput)
 			{
