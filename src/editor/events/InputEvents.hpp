@@ -5,10 +5,15 @@
 
 namespace neurus {
 
+namespace editor::intent {
+
+// Public input contracts keep the names of observed input. Semantic edit
+// intents use action names; these payloads still need interpretation by Editor.
+
 /**
  * @brief Mouse movement event emitted every time the cursor moves over the viewport.
  */
-struct MouseMoveEvent
+struct MouseMove
 {
 	glm::vec2        position;   ///< Current cursor position in widget-local coords.
 	glm::vec2        delta;      ///< Cursor delta since last position.
@@ -19,7 +24,7 @@ struct MouseMoveEvent
 };
 
 /** @brief Mouse button press event. */
-struct MousePressEvent
+struct MousePress
 {
 	Input::MouseButton button;    ///< Which button was pressed.
 	glm::vec2          position;  ///< Cursor position at press time.
@@ -27,7 +32,7 @@ struct MousePressEvent
 };
 
 /** @brief Mouse button release event. */
-struct MouseReleaseEvent
+struct MouseRelease
 {
 	Input::MouseButton button;    ///< Which button was released.
 	glm::vec2          position;  ///< Cursor position at release time.
@@ -35,7 +40,7 @@ struct MouseReleaseEvent
 };
 
 /** @brief Mouse scroll event emitted on each wheel notch. */
-struct MouseScrollEvent
+struct MouseScroll
 {
 	float             delta;     ///< Scroll delta (~+1 per notch up, ~-1 per notch down).
 	glm::vec2         position;  ///< Cursor position at scroll time.
@@ -53,7 +58,7 @@ struct MouseScrollEvent
  * because a modal operator must react to a press, not the OS repeat rate. There
  * is deliberately no release event: nothing is chorded on a held key.
  */
-struct KeyPressEvent
+struct KeyPress
 {
 	Input::Key       key;       ///< Which key was pressed (Key_Unknown if unmapped).
 	Input::Modifiers modifiers; ///< Bitmask of active modifier keys.
@@ -94,8 +99,10 @@ struct ObjectClicked
 };
 
 /** @brief Pure UI->Editor intent: user pressed Delete (Outliner or Viewport). */
-struct DeleteRequested
+struct DeleteSelection
 {
 };
+
+} // namespace editor::intent
 
 } // namespace neurus

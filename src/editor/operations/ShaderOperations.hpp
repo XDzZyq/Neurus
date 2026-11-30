@@ -18,7 +18,7 @@ namespace neurus {
  * @brief Undoable replace of one shader unit's GLSL code (shader-keyed).
  *
  * Addresses the pooled ShaderData UID, so it works for a mesh shader and for a
- * standalone ComputeShader. Replays by dispatching ShaderUnitCodeChanged.
+ * standalone ComputeShader. Replays by dispatching editor::event::ShaderUnitCodeSetRequested.
  */
 class SetShaderUnitCodeOp : public Operation
 {
@@ -35,7 +35,7 @@ public:
 
 	void Apply(OperationContext& ctx) override
 	{
-		ctx.events.Emit(ShaderUnitCodeChanged{ m_shaderUid, m_stage, m_after });
+		ctx.events.Emit(editor::event::ShaderUnitCodeSetRequested{ m_shaderUid, m_stage, m_after });
 	}
 
 	std::unique_ptr<Operation> Inverse() const override
@@ -66,7 +66,7 @@ private:
  * @brief Undoable replace of one shader unit's parsed IR (shader-keyed).
  *
  * Carries the whole ShaderStruct before and after. Replays by dispatching
- * ShaderUnitStructChanged, and inverts by swapping the endpoints.
+ * editor::event::ShaderUnitStructSetRequested, and inverts by swapping the endpoints.
  */
 class SetShaderUnitStructOp : public Operation
 {
@@ -83,7 +83,7 @@ public:
 
 	void Apply(OperationContext& ctx) override
 	{
-		ctx.events.Emit(ShaderUnitStructChanged{ m_shaderUid, m_stage, m_after });
+		ctx.events.Emit(editor::event::ShaderUnitStructSetRequested{ m_shaderUid, m_stage, m_after });
 	}
 
 	std::unique_ptr<Operation> Inverse() const override
@@ -131,7 +131,7 @@ public:
 
 	void Apply(OperationContext& ctx) override
 	{
-		ctx.events.Emit(ObjectShaderChanged{m_uid, m_newShaderId});
+		ctx.events.Emit(editor::event::ObjectShaderSetRequested{m_uid, m_newShaderId});
 	}
 
 	std::unique_ptr<Operation> Inverse() const override
@@ -187,7 +187,7 @@ public:
 
 	void Apply(OperationContext& ctx) override
 	{
-		ctx.events.Emit(ObjectShaderChanged{m_uid, m_add ? m_shaderId : 0});
+		ctx.events.Emit(editor::event::ObjectShaderSetRequested{m_uid, m_add ? m_shaderId : 0});
 	}
 
 	std::unique_ptr<Operation> Inverse() const override

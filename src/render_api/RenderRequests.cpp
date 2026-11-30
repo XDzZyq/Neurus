@@ -8,7 +8,7 @@
 #include "asset/data/RenderGraphData.hpp"
 #include "asset/data/ShaderData.hpp"
 
-namespace neurus {
+namespace neurus::render {
 
 UploadShaderRequest MakeUploadShaderRequest(const ShaderData& shader)
 {
@@ -101,4 +101,4 @@ UpdateLightingRequest MakeUpdateLightingRequest(
 	return request;
 }
 
-} // namespace neurus
+} // namespace neurus::render

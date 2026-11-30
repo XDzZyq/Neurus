@@ -15,7 +15,7 @@ public:
 	SetShaderCodeOp() = default;
 	SetShaderCodeOp(int uid, ShaderType stage, std::string before, std::string after)
 		: m_uid(uid), m_stage(stage), m_before(std::move(before)), m_after(std::move(after)) {}
-	void Apply(OperationContext& ctx) override { ctx.events.Emit(ShaderCodeChanged{m_uid, m_stage, m_after}); }
+	void Apply(OperationContext& ctx) override { ctx.events.Emit(editor::event::ShaderCodeSetRequested{m_uid, m_stage, m_after}); }
 	std::unique_ptr<Operation> Inverse() const override
 	{
 		return std::make_unique<SetShaderCodeOp>(m_uid, m_stage, m_after, m_before);
@@ -42,7 +42,7 @@ public:
 		  m_field(std::move(field)), m_before(std::move(before)), m_after(std::move(after)) {}
 	void Apply(OperationContext& ctx) override
 	{
-		ctx.events.Emit(ShaderFieldChanged{m_uid, m_stage, m_section, m_index, m_subIndex, m_field, m_after});
+		ctx.events.Emit(editor::event::ShaderFieldSetRequested{m_uid, m_stage, m_section, m_index, m_subIndex, m_field, m_after});
 	}
 	std::unique_ptr<Operation> Inverse() const override
 	{
@@ -75,7 +75,7 @@ public:
 		  m_element(std::move(element)), m_insert(insert) {}
 	void Apply(OperationContext& ctx) override
 	{
-		ctx.events.Emit(ShaderElementChanged{
+		ctx.events.Emit(editor::event::ShaderElementSetRequested{
 			m_uid, m_stage, m_section, m_parentIndex, m_index, m_element, m_insert});
 	}
 	std::unique_ptr<Operation> Inverse() const override

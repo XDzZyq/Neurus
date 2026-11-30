@@ -24,7 +24,7 @@
 
 #include "render_api/RenderRequests.hpp"
 
-namespace neurus {
+namespace neurus::render {
 
 /**
  * @brief Write-only inbox for Editor-posted GPU requests.
@@ -46,4 +46,4 @@ protected:
 	RenderRequestSink& operator=(const RenderRequestSink&) = default;
 };
 
-} // namespace neurus
+} // namespace neurus::render

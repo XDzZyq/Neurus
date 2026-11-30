@@ -1,6 +1,9 @@
 /**
  * @file SceneEvents.hpp
- * @brief Scene-domain events (UI -> Editor -> SceneController).
+ * @brief Public scene edit intents and internal scene coordination events.
+ *
+ * editor::intent names actions to apply; history may reuse those same contracts.
+ * editor::event names internal work requests, including selection restoration.
  *
  * Events are ephemeral value structs that carry plain INTEGER ids instead of
  * pointers: a UID stays a stable identity that controllers resolve against the
@@ -19,22 +22,28 @@
 
 namespace neurus {
 
+namespace editor::intent {
+
 // ---------------------------------------------------------------------------
 // Selection
 // ---------------------------------------------------------------------------
 
-/** @brief Emitted when a scene object is selected (outliner click / viewport pick). */
-struct ObjectSelected
+/** @brief Requests scene-object selection (outliner click / viewport pick). */
+struct SelectObject
 {
 	int objectUid = 0; ///< Selected object UID (0 = background click).
 	int modifiers = 0; ///< Input::Modifiers bitmask.
 };
 
-/** @brief Emitted when a scene object is deselected. */
-struct ObjectDeselected
+/** @brief Requests deselection of a scene object. */
+struct DeselectObject
 {
 	int objectUid = 0; ///< Object UID to deselect.
 };
+
+} // namespace editor::intent
+
+namespace editor::event {
 
 /**
  * @brief Absolute selection-set state applied to the scene.
@@ -43,7 +52,7 @@ struct ObjectDeselected
  * the set incrementally, so the undoable operation stores the absolute list and
  * dispatches this to restore it at once.
  */
-struct SelectionChanged
+struct SelectionRestoreRequested
 {
 	std::vector<int> selectedUids; ///< Ordered selected object UIDs.
 	int activeUid = 0;             ///< Active object UID (0 = none).
@@ -52,12 +61,16 @@ struct SelectionChanged
 	std::string activeNode;
 };
 
+} // namespace editor::event
+
+namespace editor::intent {
+
 // ---------------------------------------------------------------------------
 // Visibility
 // ---------------------------------------------------------------------------
 
-/** @brief Emitted when object visibility toggles change in the outliner. */
-struct VisibilityChanged
+/** @brief Sets an object's viewport and render visibility. */
+struct SetVisibility
 {
 	int objectUid = 0; ///< Object UID.
 	bool viewportVisible = true; ///< Viewport (editor) visibility.
@@ -68,8 +81,8 @@ struct VisibilityChanged
 // Transform (Property Panel)
 // ---------------------------------------------------------------------------
 
-/** @brief Emitted when the position of an object is edited. */
-struct PositionChanged
+/** @brief Sets an object's absolute position. */
+struct SetPosition
 {
 	int objectUid = 0;
 	float posX = 0.0f;
@@ -77,8 +90,8 @@ struct PositionChanged
 	float posZ = 0.0f;
 };
 
-/** @brief Emitted when the rotation of an object is edited (degrees, Z-up Euler). */
-struct RotationChanged
+/** @brief Sets an object's absolute rotation (degrees, Z-up Euler). */
+struct SetRotation
 {
 	int objectUid = 0;
 	float rotX = 0.0f;
@@ -86,8 +99,8 @@ struct RotationChanged
 	float rotZ = 0.0f;
 };
 
-/** @brief Emitted when the scale of an object is edited. */
-struct ScaleChanged
+/** @brief Sets an object's absolute scale. */
+struct SetScale
 {
 	int objectUid = 0;
 	float sclX = 1.0f;
@@ -95,8 +108,8 @@ struct ScaleChanged
 	float sclZ = 1.0f;
 };
 
-/** @brief Emitted when an object's display name is edited. */
-struct RenameObjectRequested
+/** @brief Sets an object's display name. */
+struct RenameObject
 {
 	int objectUid = 0;
 	std::string name;
@@ -106,7 +119,7 @@ struct RenameObjectRequested
 // Camera property events
 // ---------------------------------------------------------------------------
 
-struct CameraTargetChanged
+struct SetCameraTarget
 {
 	int objectUid = 0;
 	float targetX = 0.0f;
@@ -114,7 +127,7 @@ struct CameraTargetChanged
 	float targetZ = 0.0f;
 };
 
-struct CameraFovChanged
+struct SetCameraFov
 {
 	int objectUid = 0;
 	float fov = 60.0f;
@@ -127,7 +140,7 @@ struct CameraFovChanged
  * live script setting `Camera.position`. Live navigation events carry relative
  * deltas and cannot be replayed, so the op stores absolute endpoints.
  */
-struct CameraPoseChanged
+struct SetCameraPose
 {
 	int objectUid = 0;
 	float posX = 0.0f;
@@ -145,7 +158,7 @@ struct CameraPoseChanged
  * through its own camera. Activation is independent of selection. One event for
  * both the live toggle and the replay of SetActiveCameraOp.
  */
-struct ActiveCameraChanged
+struct SetActiveCamera
 {
 	int camUid = 0;
 };
@@ -154,13 +167,13 @@ struct ActiveCameraChanged
 // Mesh property events
 // ---------------------------------------------------------------------------
 
-struct MeshShadowChanged
+struct SetMeshShadow
 {
 	int objectUid = 0;
 	bool enabled = true;
 };
 
-struct MeshMaterialChanged
+struct SetMeshMaterial
 {
 	int objectUid = 0;
 	bool enabled = true;
@@ -176,7 +189,7 @@ struct MeshMaterialChanged
  * UI intent for create: the Editor resolves the default G-buffer pair, compiles
  * and pools a new RenderShader, then asks SceneController to link it.
  */
-struct ShaderCreateEvent
+struct CreateDefaultMeshShader
 {
 	int objectUid = 0;  ///< Target mesh UID.
 };
@@ -185,13 +198,13 @@ struct ShaderCreateEvent
 // Light property events
 // ---------------------------------------------------------------------------
 
-struct LightPowerChanged
+struct SetLightPower
 {
 	int objectUid = 0;
 	float power = 10.0f;
 };
 
-struct LightColorChanged
+struct SetLightColor
 {
 	int objectUid = 0;
 	float r = 1.0f;
@@ -199,25 +212,25 @@ struct LightColorChanged
 	float b = 1.0f;
 };
 
-struct LightRadiusChanged
+struct SetLightRadius
 {
 	int objectUid = 0;
 	float radius = 0.05f;
 };
 
-struct LightShadowChanged
+struct SetLightShadow
 {
 	int objectUid = 0;
 	bool enabled = true;
 };
 
-struct LightCutoffChanged
+struct SetLightCutoff
 {
 	int objectUid = 0;
 	float cutoff = 0.9f;
 };
 
-struct LightOuterCutoffChanged
+struct SetLightOuterCutoff
 {
 	int objectUid = 0;
 	float outerCutoff = 0.8f;
@@ -227,13 +240,13 @@ struct LightOuterCutoffChanged
 // Environment property events
 // ---------------------------------------------------------------------------
 
-struct EnvironmentIntensityChanged
+struct SetEnvironmentIntensity
 {
 	int objectUid = 0;
 	float intensity = 1.0f;
 };
 
-struct EnvironmentRotationChanged
+struct SetEnvironmentRotation
 {
 	int objectUid = 0;
 	float rotation = 0.0f;
@@ -250,7 +263,7 @@ struct EnvironmentRotationChanged
 // notification arranges.
 
 /** @brief Debug object tint. Carries alpha: debug colors are vec4. */
-struct DebugColorChanged
+struct SetDebugColor
 {
 	int objectUid = 0;
 	float r = 1.0f;
@@ -259,47 +272,47 @@ struct DebugColorChanged
 	float a = 1.0f;
 };
 
-struct DebugOpacityChanged
+struct SetDebugOpacity
 {
 	int objectUid = 0;
 	float opacity = 1.0f;
 };
 
 /** @brief Draw the object through geometry (depth test off). */
-struct DebugXRayChanged
+struct SetDebugXRay
 {
 	int objectUid = 0;
 	bool xray = false;
 };
 
-struct DebugLineWidthChanged
+struct SetDebugLineWidth
 {
 	int objectUid = 0;
 	float width = 1.0f;
 };
 
-struct DebugLineStippleChanged
+struct SetDebugLineStipple
 {
 	int objectUid = 0;
 	bool stipple = false;
 };
 
 /** @brief Point sprite shape, as the int value of DebugPoints::PointType. */
-struct DebugPointTypeChanged
+struct SetDebugPointType
 {
 	int objectUid = 0;
 	int pointType = 0;
 };
 
 /** @brief Point size: pixels when the projection mode is screen-space, else world units. */
-struct DebugPointScaleChanged
+struct SetDebugPointScale
 {
 	int objectUid = 0;
 	float scale = 8.0f;
 };
 
 /** @brief 0 = screen-space size, 1 = world-space size. */
-struct DebugProjectionModeChanged
+struct SetDebugProjectionMode
 {
 	int objectUid = 0;
 	int projectionMode = 0;
@@ -312,11 +325,15 @@ struct DebugProjectionModeChanged
  * list is always sent whole. Flattened to xyz triples because this header stays
  * glm-free. The O(n) copy is fine for hand-authored debug lists.
  */
-struct DebugPositionsChanged
+struct SetDebugPositions
 {
 	int objectUid = 0;
 	std::vector<float> xyz; ///< 3 floats per position, in object space.
 };
+
+} // namespace editor::intent
+
+namespace editor::event {
 
 // ---------------------------------------------------------------------------
 // Scene membership (Add / Delete)
@@ -348,19 +365,25 @@ struct SceneObjectDeleteRequested
 	std::vector<int> uids; ///< Object UIDs to remove (one or more).
 };
 
+} // namespace editor::event
+
+namespace editor::intent {
+
 /**
  * @brief Command/script delete gesture for an explicit UID list (also the Delete key).
  *
- * FORWARD-ONLY: the recorded composite replays via SceneObjectDeleteRequested.
+ * FORWARD-ONLY: the recorded composite replays via editor::event::SceneObjectDeleteRequested.
  * The handler removes exactly the listed scene objects and records ONE composite
  * operation, so N deletions are a single undo entry. The Delete key reaches this
  * event through the Editor, which stamps it with the current selection's UIDs;
  * stale and duplicate UIDs are ignored, and an empty list is a no-op.
  */
-struct DeleteObjectsRequested
+struct DeleteObjects
 {
 	std::vector<int> uids; ///< Scene object UIDs to remove (duplicates ignored).
 };
+
+} // namespace editor::intent
 
 // ---------------------------------------------------------------------------
 // Content creation (script / command requests)
@@ -368,7 +391,7 @@ struct DeleteObjectsRequested
 //
 // A request event carries a non-owning reply slot the Editor fills before the
 // synchronous dispatch returns. Creation itself lands as the usual
-// SceneObjectAddRequested, so undo is unchanged.
+// editor::event::SceneObjectAddRequested, so undo is unchanged.
 
 /** @brief Reply slot for a content-creation request; filled by the Editor. */
 struct ObjectCreateResult
@@ -377,13 +400,15 @@ struct ObjectCreateResult
 	std::string error;    ///< Reason on failure.
 };
 
+namespace editor::intent {
+
 /**
  * @brief Loads a mesh file into the pool and adds it to the scene.
  *
  * @p result is non-owning and valid only during the synchronous dispatch; it may
  * be null, in which case the outcome is only logged.
  */
-struct MeshImportRequested
+struct ImportMesh
 {
 	std::string         path;              ///< Mesh file path, absolute or relative.
 	std::string         name;              ///< Display name; empty keeps the generated one.
@@ -396,7 +421,7 @@ struct MeshImportRequested
  * @p result is non-owning and valid only during the synchronous dispatch; it may
  * be null, in which case the outcome is only logged.
  */
-struct CameraAddRequested
+struct AddCamera
 {
 	std::string         name;              ///< Display name; empty keeps the generated one.
 	ObjectCreateResult* result = nullptr;  ///< Optional reply slot, borrowed.
@@ -408,11 +433,13 @@ struct CameraAddRequested
  * @p result is non-owning and valid only during the synchronous dispatch; it may
  * be null, in which case the outcome is only logged.
  */
-struct ObjectDuplicateRequested
+struct DuplicateObject
 {
 	int                 sourceUid = 0;     ///< Pooled source object UID.
 	std::string         name;              ///< Display name; empty generates "<source> Copy".
 	ObjectCreateResult* result = nullptr;  ///< Optional reply slot, borrowed.
 };
+
+} // namespace editor::intent
 
 } // namespace neurus

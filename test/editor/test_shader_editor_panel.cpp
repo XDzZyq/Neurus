@@ -140,12 +140,12 @@ protected:
 		// This controller-only fixture translates the UI intent; real Editor tests
 		// below also exercise owner validation before dispatch.
 		QObject::connect(&m_panel, &ShaderEditorPanel::fieldAdded,
-		                 [this](const ShaderEditorFieldAdded& e) {
-				m_bus.Enqueue(ShaderFieldAddRequested{e.target.shaderUid, e.stage, e.section, e.subFieldIndex});
+		                 [this](const editor::intent::AddEditorShaderField& e) {
+				m_bus.Enqueue(editor::event::ShaderFieldAddRequested{e.target.shaderUid, e.stage, e.section, e.subFieldIndex});
 			});
 		QObject::connect(&m_panel, &ShaderEditorPanel::structEdited,
-		                 [this](const ShaderEditorStructEdited& e) {
-				m_bus.Enqueue(ShaderFieldChanged{e.target.shaderUid, e.stage, e.section,
+		                 [this](const editor::intent::SetEditorShaderField& e) {
+				m_bus.Enqueue(editor::event::ShaderFieldSetRequested{e.target.shaderUid, e.stage, e.section,
 					e.fieldIndex, e.subFieldIndex, e.field, e.value});
 			});
 
@@ -473,7 +473,7 @@ TEST(ShaderEditorPanelViewTest, GraphShaderCreateDraftSwitchAndExplicitCompileUs
 	Editor editor(nullptr);
 	editor.Initialize();
 	editor.NewScene();
-	editor.GetEventQueue().Emit(RenderGraphCreateRequested{});
+	editor.GetEventQueue().Emit(editor::intent::CreateRenderGraph{});
 	ShaderEditorPanel panel;
 	QObject::connect(&panel, &ShaderEditorPanel::shaderCreateRequested,
 	                 [&](const auto& request) { editor.OnUIEvent(request); });
@@ -493,7 +493,7 @@ TEST(ShaderEditorPanelViewTest, GraphShaderCreateDraftSwitchAndExplicitCompileUs
 	};
 	auto select = [&](const std::string& node) {
 		const auto graph = editor.GetRenderGraphView();
-		editor.OnUIEvent(GraphDocumentSelectionRequested{
+		editor.OnUIEvent(editor::intent::SelectGraphDocumentNode{
 			{graph.projectEpoch, graph.graph->GetObjectID(), graph.revision}, node});
 		editor.Edit();
 		refresh();
@@ -559,12 +559,12 @@ TEST(ShaderEditorPanelViewTest, TypingAfterGlobalUndoStartsANewCoalescedGesture)
 	Editor editor(nullptr);
 	editor.Initialize();
 	editor.NewScene();
-	editor.GetEventQueue().Emit(RenderGraphCreateRequested{});
+	editor.GetEventQueue().Emit(editor::intent::CreateRenderGraph{});
 	const auto graph = editor.GetRenderGraphView();
-	editor.OnUIEvent(GraphDocumentSelectionRequested{
+	editor.OnUIEvent(editor::intent::SelectGraphDocumentNode{
 		{graph.projectEpoch, graph.graph->GetObjectID(), graph.revision}, "compose"});
 	editor.Edit();
-	editor.OnUIEvent(ShaderEditorCreateRequested{editor.GetActiveShaderView().target});
+	editor.OnUIEvent(editor::intent::CreateEditorShader{editor.GetActiveShaderView().target});
 	editor.Edit();
 	ShaderEditorPanel panel;
 	QObject::connect(&panel, &ShaderEditorPanel::codeEdited,
@@ -591,7 +591,7 @@ TEST(ShaderEditorPanelViewTest, TypingAfterGlobalUndoStartsANewCoalescedGesture)
 	editor.Edit();
 	refresh();
 	EXPECT_EQ(editor.GetHistory().undo.size(), baseline);
-	editor.OnUIEvent(UndoRequested{});
+	editor.OnUIEvent(editor::intent::Undo{});
 	editor.Edit();
 	refresh();
 	EXPECT_EQ(code->getCode(), original);
@@ -607,7 +607,7 @@ TEST(ShaderEditorPanelViewTest, TypingAfterGlobalUndoStartsANewCoalescedGesture)
 	QApplication::sendEvent(code, &focusOut);
 	editor.Edit();
 	EXPECT_EQ(editor.GetHistory().undo.size(), baseline + 1);
-	editor.OnUIEvent(UndoRequested{});
+	editor.OnUIEvent(editor::intent::Undo{});
 	editor.Edit();
 	refresh();
 	EXPECT_EQ(code->getCode(), original);

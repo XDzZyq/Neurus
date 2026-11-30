@@ -25,12 +25,12 @@ void SubscribeGraphEdit(ControllerContext& ctx, Edit edit)
 		try
 		{
 			// Topology requests address the sockets exposed by earlier shader writes.
-			ctx.events.Emit(RenderGraphFlushRequested{});
+			ctx.events.Emit(editor::event::GraphFlushRequested{});
 			edit(request);
 		}
 		catch (const std::exception& failure)
 		{
-			ctx.events.Emit(OperationRejected{failure.what()});
+			ctx.events.Emit(editor::event::OperationRejected{failure.what()});
 			if (!request.error)
 				throw;
 			*request.error = failure.what();
@@ -75,7 +75,7 @@ void CheckPosition(float x, float y)
 		throw std::invalid_argument("Graph layout coordinates must be finite");
 }
 
-void MoveNode(const ControllerContext& ctx, const GraphNodePositionChanged& change)
+void MoveNode(const ControllerContext& ctx, const editor::event::GraphNodePositionSetRequested& change)
 {
 	auto& node = FindNode(Document(ctx, change.graphUid), change.node);
 	CheckPosition(change.x, change.y);
@@ -87,7 +87,7 @@ void MoveNode(const ControllerContext& ctx, const GraphNodePositionChanged& chan
 	node.data.y = change.y;
 	ctx.ops.Submit(std::move(op));
 	ctx.render->InvalidateGraphLayout();
-	ctx.events.Emit(SceneModified{});
+	ctx.events.Emit(editor::event::SceneModified{});
 }
 
 void CheckNewName(const RenderGraphData& graph, const std::string& name)
@@ -117,7 +117,7 @@ auto& Input(const RenderGraphData& graph, const GraphEndpoint& endpoint)
 	return FindSocket(FindNode(graph, endpoint.node).inputs, endpoint);
 }
 
-void SetAlias(const ControllerContext& ctx, const GraphAliasChanged& change)
+void SetAlias(const ControllerContext& ctx, const editor::event::GraphAliasSetRequested& change)
 {
 	auto& node = FindNode(Document(ctx, change.graphUid), change.item.node);
 	std::string before = node.data.alias;
@@ -148,7 +148,7 @@ void SetAlias(const ControllerContext& ctx, const GraphAliasChanged& change)
 		(*aliases)[change.item.port] = change.alias;
 	ctx.ops.Submit(std::move(op));
 	ctx.render->InvalidateGraphView();
-	ctx.events.Emit(SceneModified{});
+	ctx.events.Emit(editor::event::SceneModified{});
 }
 
 template<class Socket>
@@ -180,7 +180,7 @@ std::unique_ptr<Operation> ComposeEdits(std::vector<std::unique_ptr<Operation>> 
 	return std::make_unique<NamedCompositeOp>(std::move(edits), label);
 }
 
-void ChangeProducer(const ControllerContext& ctx, const GraphProducerChanged& e)
+void ChangeProducer(const ControllerContext& ctx, const editor::event::GraphProducerSetRequested& e)
 {
 	auto& graph = Document(ctx, e.graphUid);
 	if (Producer(graph, e.destination) != e.before)
@@ -218,11 +218,11 @@ void SetProducer(const ControllerContext& ctx, const GraphEndpoint& destination,
 	if (source)
 		edits.push_back(std::make_unique<GraphConnectionOp>(uid, *source, destination, true));
 	auto history = ComposeEdits(std::move(edits), "Replace Graph Connection");
-	ctx.events.Emit(GraphProducerChanged{uid, destination, old, source});
+	ctx.events.Emit(editor::event::GraphProducerSetRequested{uid, destination, old, source});
 	ctx.ops.Submit(std::move(history));
 }
 
-void ChangeNodeMembership(const ControllerContext& ctx, const GraphNodeMembershipChanged& e)
+void ChangeNodeMembership(const ControllerContext& ctx, const editor::event::GraphNodeMembershipSetRequested& e)
 {
 	auto& graph = Document(ctx, e.graphUid);
 	if (!e.present)
@@ -273,11 +273,11 @@ void RemoveNode(const ControllerContext& ctx, const std::string& name)
 	ops.push_back(std::make_unique<GraphNodeOp>(uid, record, index, false,
 	                                            graph.selections.IsSelected(name), graph.selections.IsActive(name)));
 	auto history = ComposeEdits(std::move(ops), "Remove Graph Node");
-	ctx.events.Emit(GraphNodeMembershipChanged{uid, record, index, false});
+	ctx.events.Emit(editor::event::GraphNodeMembershipSetRequested{uid, record, index, false});
 	ctx.ops.Submit(std::move(history));
 }
 
-void ChangeNodeShader(const ControllerContext& ctx, const GraphNodeShaderChanged& e)
+void ChangeNodeShader(const ControllerContext& ctx, const editor::event::GraphNodeShaderSetRequested& e)
 {
 	auto& graph = Document(ctx, e.graphUid);
 	auto& node = FindNode(graph, e.node);
@@ -300,12 +300,12 @@ void ChangeNodeShader(const ControllerContext& ctx, const GraphNodeShaderChanged
 void RenderGraphController::Init(ControllerContext& ctx)
 {
 	// Live requests and history replay share these document mutation handlers.
-	ctx.events.Subscribe<GraphNodePositionChanged>([&ctx](const auto& e) { MoveNode(ctx, e); });
-	ctx.events.Subscribe<GraphAliasChanged>([&ctx](const auto& e) { SetAlias(ctx, e); });
-	ctx.events.Subscribe<GraphProducerChanged>([&ctx](const auto& e) { ChangeProducer(ctx, e); });
-	ctx.events.Subscribe<GraphNodeMembershipChanged>([&ctx](const auto& e) { ChangeNodeMembership(ctx, e); });
-	ctx.events.Subscribe<GraphNodeShaderChanged>([&ctx](const auto& e) { ChangeNodeShader(ctx, e); });
-	ctx.events.Subscribe<GraphNodeRenamed>([&ctx](const auto& e) {
+	ctx.events.Subscribe<editor::event::GraphNodePositionSetRequested>([&ctx](const auto& e) { MoveNode(ctx, e); });
+	ctx.events.Subscribe<editor::event::GraphAliasSetRequested>([&ctx](const auto& e) { SetAlias(ctx, e); });
+	ctx.events.Subscribe<editor::event::GraphProducerSetRequested>([&ctx](const auto& e) { ChangeProducer(ctx, e); });
+	ctx.events.Subscribe<editor::event::GraphNodeMembershipSetRequested>([&ctx](const auto& e) { ChangeNodeMembership(ctx, e); });
+	ctx.events.Subscribe<editor::event::GraphNodeShaderSetRequested>([&ctx](const auto& e) { ChangeNodeShader(ctx, e); });
+	ctx.events.Subscribe<editor::event::GraphNodeRenameRequested>([&ctx](const auto& e) {
 		auto& graph = Document(ctx, e.graphUid);
 		auto& node = FindNode(graph, e.from);
 		CheckNewName(graph, e.to);
@@ -318,11 +318,11 @@ void RenderGraphController::Init(ControllerContext& ctx)
 			if (source.node == e.from)
 				source.node = e.to;
 	});
-	ctx.events.Subscribe<GraphOutputTagChanged>([&ctx](const auto& e) {
+	ctx.events.Subscribe<editor::event::GraphOutputTagSetRequested>([&ctx](const auto& e) {
 		Output(Document(ctx, e.graphUid), e.output).data.tag = e.tag;
 	});
 
-	SubscribeGraphEdit<RenderGraphAddRequested>(ctx, [&ctx](const auto& e) {
+	SubscribeGraphEdit<editor::intent::AddRenderGraphNode>(ctx, [&ctx](const auto& e) {
 		auto& graph = Document(ctx);
 		const auto& defaults = ctx.render->Defaults().Graph()->nodes;
 		const auto found = std::ranges::find_if(defaults, [&](const auto& n) { return n->data.pass == e.kind; });
@@ -338,31 +338,31 @@ void RenderGraphController::Init(ControllerContext& ctx)
 		}
 		node.name = id;
 		const auto index = graph.nodes.size();
-		ctx.events.Emit(GraphNodeMembershipChanged{graph.GetObjectID(), node, index, true});
+		ctx.events.Emit(editor::event::GraphNodeMembershipSetRequested{graph.GetObjectID(), node, index, true});
 		ctx.ops.Submit(std::make_unique<GraphNodeOp>(graph.GetObjectID(), std::move(node), index, true));
 		if (e.createdId)
 			*e.createdId = std::move(id);
 	});
-	SubscribeGraphEdit<RenderGraphRemoveRequested>(ctx, [&ctx](const auto& e) { RemoveNode(ctx, e.node); });
-	SubscribeGraphEdit<RenderGraphRenameRequested>(ctx, [&ctx](const auto& e) {
+	SubscribeGraphEdit<editor::intent::RemoveRenderGraphNode>(ctx, [&ctx](const auto& e) { RemoveNode(ctx, e.node); });
+	SubscribeGraphEdit<editor::intent::RenameRenderGraphNode>(ctx, [&ctx](const auto& e) {
 		const auto& graph = Document(ctx);
 		FindNode(graph, e.node);
 		if (e.node == e.name)
 			return;
-		ctx.events.Emit(GraphNodeRenamed{graph.GetObjectID(), e.node, e.name});
+		ctx.events.Emit(editor::event::GraphNodeRenameRequested{graph.GetObjectID(), e.node, e.name});
 		ctx.ops.Submit(std::make_unique<RenameGraphNodeOp>(graph.GetObjectID(), e.node, e.name));
 	});
-	SubscribeGraphEdit<RenderGraphConnectRequested>(ctx, [&ctx](const auto& e) { SetProducer(ctx, e.destination, e.source); });
-	SubscribeGraphEdit<RenderGraphDisconnectRequested>(ctx, [&ctx](const auto& e) { SetProducer(ctx, e.destination, {}); });
-	SubscribeGraphEdit<RenderGraphTagRequested>(ctx, [&ctx](const auto& e) {
+	SubscribeGraphEdit<editor::intent::ConnectRenderGraph>(ctx, [&ctx](const auto& e) { SetProducer(ctx, e.destination, e.source); });
+	SubscribeGraphEdit<editor::intent::DisconnectRenderGraph>(ctx, [&ctx](const auto& e) { SetProducer(ctx, e.destination, {}); });
+	SubscribeGraphEdit<editor::intent::SetRenderGraphTag>(ctx, [&ctx](const auto& e) {
 		const auto& graph = Document(ctx);
 		const auto previous = Output(graph, e.output).data.tag;
 		if (previous == e.tag)
 			return;
-		ctx.events.Emit(GraphOutputTagChanged{graph.GetObjectID(), e.output, e.tag});
+		ctx.events.Emit(editor::event::GraphOutputTagSetRequested{graph.GetObjectID(), e.output, e.tag});
 		ctx.ops.Submit(std::make_unique<SetGraphOutputTagOp>(graph.GetObjectID(), e.output, previous, e.tag));
 	});
-	SubscribeGraphEdit<RenderGraphShaderRequested>(ctx, [&ctx](const auto& e) {
+	SubscribeGraphEdit<editor::intent::SetRenderGraphShader>(ctx, [&ctx](const auto& e) {
 		const auto& graph = Document(ctx);
 		const auto& node = FindNode(graph, e.node);
 		const auto shader = e.uid ? ctx.resources.Get<ShaderData>(*e.uid) : nullptr;
@@ -372,17 +372,17 @@ void RenderGraphController::Init(ControllerContext& ctx)
 			return;
 		const int before = node.data.shader.id();
 		const int after = e.uid.value_or(0);
-		ctx.events.Emit(GraphNodeShaderChanged{graph.GetObjectID(), e.node, after});
+		ctx.events.Emit(editor::event::GraphNodeShaderSetRequested{graph.GetObjectID(), e.node, after});
 		ctx.ops.Submit(std::make_unique<SetGraphShaderOp>(graph.GetObjectID(), e.node, before, after));
 	});
-	SubscribeGraphEdit<RenderGraphCreateRequested>(ctx, [&ctx](const auto&) {
+	SubscribeGraphEdit<editor::intent::CreateRenderGraph>(ctx, [&ctx](const auto&) {
 		if (!ctx.render->GraphData())
 		{
 			auto graph = ctx.render->CreateGraph(false);
 			ctx.ops.Submit(std::make_unique<CreateRenderGraphOp>(graph->GetObjectID()));
 		}
 	});
-	SubscribeGraphEdit<RenderGraphCreateShaderRequested>(ctx, [&ctx](const auto& request) {
+	SubscribeGraphEdit<editor::intent::CreateRenderGraphShader>(ctx, [&ctx](const auto& request) {
 		const auto& graph = Document(ctx);
 		const auto& node = FindNode(graph, request.node);
 		if (!node.data.shader)
@@ -392,7 +392,7 @@ void RenderGraphController::Init(ControllerContext& ctx)
 			const int uid = shader->GetObjectID();
 			try
 			{
-				ctx.events.Emit(GraphNodeShaderChanged{graph.GetObjectID(), node.name, uid});
+				ctx.events.Emit(editor::event::GraphNodeShaderSetRequested{graph.GetObjectID(), node.name, uid});
 			}
 			catch (...)
 			{
@@ -405,8 +405,8 @@ void RenderGraphController::Init(ControllerContext& ctx)
 			*request.uid = node.data.shader.id();
 	});
 
-	ctx.events.Subscribe<GraphCreationDiscarded>([&ctx](const auto& e) { ctx.render->DiscardCreation(e.uid); });
-	ctx.events.Subscribe<RenderGraphMembershipChanged>([&ctx](const RenderGraphMembershipChanged& e) {
+	ctx.events.Subscribe<editor::event::GraphCreationDiscardRequested>([&ctx](const auto& e) { ctx.render->DiscardCreation(e.uid); });
+	ctx.events.Subscribe<editor::event::GraphMembershipSetRequested>([&ctx](const editor::event::GraphMembershipSetRequested& e) {
 		const auto active = ctx.render->GraphData();
 		if (active && active->GetObjectID() != e.uid)
 			throw std::runtime_error("Graph creation history refers to a different active graph");

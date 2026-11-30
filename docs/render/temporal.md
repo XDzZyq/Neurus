@@ -20,7 +20,7 @@ flowchart LR
 ```
 
 - **Sample**: the budget is unspent - run the scene graph, then the overlay graph. The remaining samples reuse the last snapshot (`AcquireMode::Reuse`); they do not need a new publish.
-- **Overlay**: converged, but overlay content changed (`RedrawOverlaysRequest`) - redraw the overlay graph over the converged scene image, no scene pass.
+- **Overlay**: converged, but overlay content changed (`render::RedrawOverlaysRequest`) - redraw the overlay graph over the converged scene image, no scene pass.
 - During a resize, **Sample** draws once with the latest camera projection and the thread parks until the size changes or the resize settles.
 - **Idle**: converged and nothing stale - draw nothing and acquire no swapchain image. The thread parks on the mailbox (`AcquireMode::Idle`) until a control message or a request-carrying frame arrives.
 - **Retry**: the last `DrawFrame()` drew nothing (no camera, failed acquire/present) - wait for a new frame instead of redrawing a stale one.
@@ -38,8 +38,8 @@ The shadow intensity pass accumulates per-light shadow samples over time, and th
 - **Alpha modes**: two blend modes controlled by `RenderConfig::r_sampling_mode`, read via `ctx.Frame().Settings()` so the declared default (0 = Fixed EMA) is the one a frame with no published config gets:
   - Fixed EMA (0): `alpha = 1/8` - fast convergence
   - Moving Average (1): `alpha = 1/(iteration + 1)` - true averaging, resets on scene change
-- **Iteration**: `r_iteration` in `DeferredRenderer`, exposed via `RenderContext::iteration`. The Editor triggers a restart through the event system when the scene changes - see `RenderResetEvent`.
-- **Reset**: any scene-changing event (camera move, light change, object transform, visibility toggle, config change, project load, asset import) enqueues a `RenderResetEvent`. The Editor subscribes and posts a `ResetAccumulationRequest`; the renderer zeros `r_iteration` when it drains any request other than `RedrawOverlaysRequest` (the reset request is simply the one that asks for exactly that).
+- **Iteration**: `r_iteration` in `DeferredRenderer`, exposed via `RenderContext::iteration`. The Editor triggers a restart through the event system when the scene changes - see `editor::event::RenderInvalidated`.
+- **Reset**: any scene-changing event (camera move, light change, object transform, visibility toggle, config change, project load, asset import) emits `editor::event::RenderInvalidated`. The Editor subscribes and posts a `render::ResetAccumulationRequest`; the renderer zeros `r_iteration` when it drains any request other than `render::RedrawOverlaysRequest` (the reset request is simply the one that asks for exactly that).
 - **Viewport resize.** Live preview reuses scene allocations while the new size fits. A mouse drag can grow the scene allocation with temporary padding. Each new projection starts from iteration zero so old shadow samples do not bleed into the new view. Settling the resize starts the normal accumulation run. A target rebuild outside preview also resets the iteration, including recovery from an out-of-date swapchain.
 
 ## Accumulation convention

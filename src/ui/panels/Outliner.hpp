@@ -55,16 +55,16 @@ public:
 
 signals:
 	/** @brief Emitted when a user clicks on a scene object row in the outliner. */
-	void objectClicked(const ObjectClicked& e);
+	void objectClicked(const editor::intent::ObjectClicked& e);
 
 	/** @brief Emitted when visibility toggles change for an object. */
-	void visibilityChanged(const VisibilityChanged& e);
+	void visibilityChanged(const editor::intent::SetVisibility& e);
 
 	/**
 	 * @brief Emitted when the Delete key is pressed while the outliner has focus.
 	 * @note Pure intent, not a direct scene mutation.
 	 */
-	void deleteRequested(const DeleteRequested& e);
+	void deleteRequested(const editor::intent::DeleteSelection& e);
 
 protected:
 	/**

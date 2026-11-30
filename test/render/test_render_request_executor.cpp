@@ -154,7 +154,7 @@ protected:
 };
 
 // ===========================================================================
-// UploadMeshRequest
+// render::UploadMeshRequest
 // ===========================================================================
 
 // ---------------------------------------------------------------------------
@@ -171,7 +171,7 @@ TEST_F(RenderRequestExecutorTest, UploadMesh_FlipsResidency_SecondIsNoOp)
 	// test leaked it or the executor uploaded nothing.
 	ASSERT_EQ(m_cache->GetMeshGPU(kObjectId), nullptr);
 
-	m_executor->Execute(UploadMeshRequest{.objectId = kObjectId, .data = MakeTriangle()});
+	m_executor->Execute(render::UploadMeshRequest{.objectId = kObjectId, .data = MakeTriangle()});
 
 	const MeshGPU* resident = m_cache->GetMeshGPU(kObjectId);
 	ASSERT_NE(resident, nullptr);
@@ -184,7 +184,7 @@ TEST_F(RenderRequestExecutorTest, UploadMesh_FlipsResidency_SecondIsNoOp)
 	// MeshGPU address: a re-upload would install a new table with a fresh entry,
 	// so only the buffer proves the slot was left alone.
 	const auto* firstVertexBuffer = resident->vertexBuffer.get();
-	m_executor->Execute(UploadMeshRequest{.objectId = kObjectId, .data = MakeTriangle()});
+	m_executor->Execute(render::UploadMeshRequest{.objectId = kObjectId, .data = MakeTriangle()});
 	ASSERT_NE(m_cache->GetMeshGPU(kObjectId), nullptr);
 	EXPECT_EQ(m_cache->GetMeshGPU(kObjectId)->vertexBuffer.get(), firstVertexBuffer);
 }
@@ -198,7 +198,7 @@ TEST_F(RenderRequestExecutorTest, UploadMesh_NullData_UploadsNothing)
 	if (!m_hasVulkan) GTEST_SKIP() << "No Vulkan-capable GPU found.";
 
 	constexpr int kObjectId = 2;
-	m_executor->Execute(UploadMeshRequest{.objectId = kObjectId, .data = nullptr});
+	m_executor->Execute(render::UploadMeshRequest{.objectId = kObjectId, .data = nullptr});
 
 	// The handler skipped: no slot was created. A handler that uploaded an empty
 	// slot anyway would make this non-null and fail.
@@ -218,12 +218,12 @@ TEST_F(RenderRequestExecutorTest, FifoOrder_DropSceneBetweenUploads)
 	constexpr int kIdB = 11;
 
 	// Executed in FIFO order, the way the per-frame drain walks a batch.
-	m_executor->Execute(UploadMeshRequest{.objectId = kIdA, .data = MakeTriangle()});
+	m_executor->Execute(render::UploadMeshRequest{.objectId = kIdA, .data = MakeTriangle()});
 	// A is resident at this point ...
 	ASSERT_NE(m_cache->GetMeshGPU(kIdA), nullptr);
 
-	m_executor->Execute(DropSceneResourcesRequest{});
-	m_executor->Execute(UploadMeshRequest{.objectId = kIdB, .data = MakeTriangle()});
+	m_executor->Execute(render::DropSceneResourcesRequest{});
+	m_executor->Execute(render::UploadMeshRequest{.objectId = kIdB, .data = MakeTriangle()});
 
 	// ... but the drop released it, and B - posted after the drop - survives.
 	// Reversing execution order (B before drop) would flip both assertions.
@@ -232,7 +232,7 @@ TEST_F(RenderRequestExecutorTest, FifoOrder_DropSceneBetweenUploads)
 }
 
 // ===========================================================================
-// CreateLightGpuRequest
+// render::CreateLightGpuRequest
 // ===========================================================================
 
 // ---------------------------------------------------------------------------
@@ -250,8 +250,8 @@ TEST_F(RenderRequestExecutorTest, CreateLightGpu_SunDepthOnly_PointBoth)
 	ASSERT_EQ(m_cache->GetLightGPU(kSunUid), nullptr);
 	ASSERT_EQ(m_cache->GetLightGPU(kPointUid), nullptr);
 
-	m_executor->Execute(CreateLightGpuRequest{.uid = kSunUid, .type = LightType::SUNLIGHT});
-	m_executor->Execute(CreateLightGpuRequest{.uid = kPointUid, .type = LightType::POINTLIGHT});
+	m_executor->Execute(render::CreateLightGpuRequest{.uid = kSunUid, .type = LightType::SUNLIGHT});
+	m_executor->Execute(render::CreateLightGpuRequest{.uid = kPointUid, .type = LightType::POINTLIGHT});
 
 	LightGPU* sun = m_cache->GetLightGPU(kSunUid);
 	ASSERT_NE(sun, nullptr);
@@ -276,7 +276,7 @@ TEST_F(RenderRequestExecutorTest, CreateLightGpu_SecondIsNoOp)
 	if (!m_hasVulkan) GTEST_SKIP() << "No Vulkan-capable GPU found.";
 
 	constexpr int kUid = 102;
-	m_executor->Execute(CreateLightGpuRequest{.uid = kUid, .type = LightType::SUNLIGHT});
+	m_executor->Execute(render::CreateLightGpuRequest{.uid = kUid, .type = LightType::SUNLIGHT});
 
 	LightGPU* first = m_cache->GetLightGPU(kUid);
 	ASSERT_NE(first, nullptr);
@@ -284,14 +284,14 @@ TEST_F(RenderRequestExecutorTest, CreateLightGpu_SecondIsNoOp)
 
 	// Resident: the second request returns without reallocating, so the SAME
 	// depth image is still mapped. A handler that rebuilt would swap the pointer.
-	m_executor->Execute(CreateLightGpuRequest{.uid = kUid, .type = LightType::SUNLIGHT});
+	m_executor->Execute(render::CreateLightGpuRequest{.uid = kUid, .type = LightType::SUNLIGHT});
 	LightGPU* second = m_cache->GetLightGPU(kUid);
 	ASSERT_NE(second, nullptr);
 	EXPECT_EQ(second->shadowDepthMap.get(), firstDepth);
 }
 
 // ===========================================================================
-// UploadEnvironmentRequest
+// render::UploadEnvironmentRequest
 // ===========================================================================
 
 namespace
@@ -319,7 +319,7 @@ TEST_F(RenderRequestExecutorTest, UploadEnvironment_NullEquirect_Fallback)
 	constexpr int kEnvId = 200;
 	ASSERT_EQ(m_cache->GetEnvironmentGPU(kEnvId), nullptr);
 
-	m_executor->Execute(UploadEnvironmentRequest{
+	m_executor->Execute(render::UploadEnvironmentRequest{
 		.objectId = kEnvId, .equirect = nullptr, .regenerate = false});
 
 	// Fallback still yields real cubemaps, not an empty entry.
@@ -342,7 +342,7 @@ TEST_F(RenderRequestExecutorTest, UploadEnvironment_IdempotentVsRegenerate)
 	constexpr int kEnvId = 201;
 
 	// First upload creates the entry.
-	m_executor->Execute(UploadEnvironmentRequest{
+	m_executor->Execute(render::UploadEnvironmentRequest{
 		.objectId = kEnvId, .equirect = MakeEquirect(), .regenerate = false});
 	const EnvironmentGPU* first = m_cache->GetEnvironmentGPU(kEnvId);
 	ASSERT_NE(first, nullptr);
@@ -351,7 +351,7 @@ TEST_F(RenderRequestExecutorTest, UploadEnvironment_IdempotentVsRegenerate)
 
 	// regenerate=false over a resident entry: skipped. The same diffuse texture
 	// is still mapped - a handler that regenerated anyway would swap the pointer.
-	m_executor->Execute(UploadEnvironmentRequest{
+	m_executor->Execute(render::UploadEnvironmentRequest{
 		.objectId = kEnvId, .equirect = MakeEquirect(), .regenerate = false});
 	const EnvironmentGPU* skipped = m_cache->GetEnvironmentGPU(kEnvId);
 	ASSERT_NE(skipped, nullptr);
@@ -359,7 +359,7 @@ TEST_F(RenderRequestExecutorTest, UploadEnvironment_IdempotentVsRegenerate)
 
 	// regenerate=true: the cached cubemaps are exactly what went stale, so the
 	// entry is replaced and the diffuse texture pointer must change.
-	m_executor->Execute(UploadEnvironmentRequest{
+	m_executor->Execute(render::UploadEnvironmentRequest{
 		.objectId = kEnvId, .equirect = MakeEquirect(), .regenerate = true});
 	const EnvironmentGPU* regenerated = m_cache->GetEnvironmentGPU(kEnvId);
 	ASSERT_NE(regenerated, nullptr);
@@ -367,7 +367,7 @@ TEST_F(RenderRequestExecutorTest, UploadEnvironment_IdempotentVsRegenerate)
 }
 
 // ===========================================================================
-// EnsurePipelineRequest
+// render::EnsurePipelineRequest
 // ===========================================================================
 
 // ---------------------------------------------------------------------------
@@ -386,8 +386,8 @@ TEST_F(RenderRequestExecutorTest, EnsurePipeline_BuildsSnapshottedVersion)
 	const int oldVersion = shader->GetVersion();
 
 	// Upload owns the compiled bytes; the ensure request selects that uploaded version.
-	const UploadShaderRequest upload = MakeUploadShaderRequest(*shader);
-	EnsurePipelineRequest request = MakeEnsurePipelineRequest(*shader);
+	const render::UploadShaderRequest upload = render::MakeUploadShaderRequest(*shader);
+	render::EnsurePipelineRequest request = render::MakeEnsurePipelineRequest(*shader);
 	EXPECT_EQ(request.shaderId, shaderId);
 	EXPECT_EQ(request.version, oldVersion);
 
@@ -414,7 +414,7 @@ TEST_F(RenderRequestExecutorTest, EnsurePipeline_BuildsSnapshottedVersion)
 }
 
 // ===========================================================================
-// UpdateLightingRequest / UpdateLightRequest
+// render::UpdateLightingRequest / render::UpdateLightRequest
 // ===========================================================================
 
 // ---------------------------------------------------------------------------
@@ -435,7 +435,7 @@ TEST_F(RenderRequestExecutorTest, UpdateLighting_ThenUpdateLight_FindsUid)
 	// Not yet indexed: GetShadowIndex returns the 0 not-found sentinel.
 	EXPECT_EQ(m_cache->GetShadowIndex(kUidB), 0u);
 
-	UpdateLightingRequest rebuild;
+	render::UpdateLightingRequest rebuild;
 	rebuild.lights.emplace(kUidA, LightSnapshot{.type = LightType::POINTLIGHT});
 	rebuild.lights.emplace(kUidB, LightSnapshot{.type = LightType::POINTLIGHT});
 	m_executor->Execute(std::move(rebuild));
@@ -447,13 +447,13 @@ TEST_F(RenderRequestExecutorTest, UpdateLighting_ThenUpdateLight_FindsUid)
 
 	// UpdateLight for a uid the rebuild indexed is found and rewrites in place;
 	// it must not disturb the shadow-index map the full rebuild built.
-	m_executor->Execute(UpdateLightRequest{.uid = kUidB, .light = LightSnapshot{.type = LightType::POINTLIGHT}});
+	m_executor->Execute(render::UpdateLightRequest{.uid = kUidB, .light = LightSnapshot{.type = LightType::POINTLIGHT}});
 	EXPECT_EQ(m_cache->GetShadowIndex(kUidB), 1u);
 
 	// A single-light rewrite for a uid NEVER indexed is a documented no-op: it
 	// adds no index, so GetShadowIndex stays at the not-found sentinel.
 	constexpr int kUnknown = 999;
-	m_executor->Execute(UpdateLightRequest{.uid = kUnknown, .light = LightSnapshot{.type = LightType::POINTLIGHT}});
+	m_executor->Execute(render::UpdateLightRequest{.uid = kUnknown, .light = LightSnapshot{.type = LightType::POINTLIGHT}});
 	EXPECT_EQ(m_cache->GetShadowIndex(kUnknown), 0u);
 }
 
@@ -469,7 +469,7 @@ TEST_F(RenderRequestExecutorTest, ShadowLayerOverflow_ExtraLightGetsNoLayer)
 {
 	if (!m_hasVulkan) GTEST_SKIP() << "No Vulkan-capable GPU found.";
 
-	UpdateLightingRequest rebuild;
+	render::UpdateLightingRequest rebuild;
 	for (int uid = 1; uid <= 5; ++uid)
 	{
 		rebuild.lights.emplace(uid, LightSnapshot{.type = LightType::POINTLIGHT});
@@ -515,8 +515,8 @@ TEST_F(RenderRequestExecutorTest, EnsurePipeline_FirstInsert_DoesNotDrain)
 	auto shader = MakeShader("FirstInsertShader");
 	ASSERT_EQ(m_cache->GetPipelineCache().Get(shader->GetObjectID()), nullptr);
 
-	m_executor->Execute(MakeUploadShaderRequest(*shader));
-	m_executor->Execute(MakeEnsurePipelineRequest(*shader));
+	m_executor->Execute(render::MakeUploadShaderRequest(*shader));
+	m_executor->Execute(render::MakeEnsurePipelineRequest(*shader));
 
 	// The pipeline landed ...
 	EXPECT_NE(m_cache->GetPipelineCache().GetPipeline(
@@ -537,16 +537,16 @@ TEST_F(RenderRequestExecutorTest, EnsurePipeline_ReplaceVersion_DrainsOnce)
 	auto shader = MakeShader("ReplaceVersionShader");
 
 	// The first version is an insert, not a replace, so it leaves the count at 0.
-	m_executor->Execute(MakeUploadShaderRequest(*shader));
-	m_executor->Execute(MakeEnsurePipelineRequest(*shader));
+	m_executor->Execute(render::MakeUploadShaderRequest(*shader));
+	m_executor->Execute(render::MakeEnsurePipelineRequest(*shader));
 	ASSERT_EQ(m_drains, 0u);
 
 	shader->BumpVersion();
 	shader->CompileToSpv();
 	const int newVersion = shader->GetVersion();
 
-	m_executor->Execute(MakeUploadShaderRequest(*shader));
-	m_executor->Execute(MakeEnsurePipelineRequest(*shader));
+	m_executor->Execute(render::MakeUploadShaderRequest(*shader));
+	m_executor->Execute(render::MakeEnsurePipelineRequest(*shader));
 
 	EXPECT_NE(m_cache->GetPipelineCache().GetPipeline(
 		shader->GetObjectID(), newVersion), nullptr);
@@ -566,7 +566,7 @@ TEST_F(RenderRequestExecutorTest, UploadEnvironment_First_DoesNotDrain)
 	constexpr int kEnvId = 400;
 	ASSERT_EQ(m_cache->GetEnvironmentGPU(kEnvId), nullptr);
 
-	m_executor->Execute(UploadEnvironmentRequest{
+	m_executor->Execute(render::UploadEnvironmentRequest{
 		.objectId = kEnvId, .equirect = MakeEquirect(), .regenerate = false});
 
 	EXPECT_NE(m_cache->GetEnvironmentGPU(kEnvId), nullptr);
@@ -584,7 +584,7 @@ TEST_F(RenderRequestExecutorTest, UploadEnvironment_RegenerateResident_DoesNotDr
 	if (!m_hasVulkan) GTEST_SKIP() << "No Vulkan-capable GPU found.";
 
 	constexpr int kEnvId = 401;
-	m_executor->Execute(UploadEnvironmentRequest{
+	m_executor->Execute(render::UploadEnvironmentRequest{
 		.objectId = kEnvId, .equirect = MakeEquirect(), .regenerate = false});
 	const EnvironmentGPU* first = m_cache->GetEnvironmentGPU(kEnvId);
 	ASSERT_NE(first, nullptr);
@@ -593,7 +593,7 @@ TEST_F(RenderRequestExecutorTest, UploadEnvironment_RegenerateResident_DoesNotDr
 	const Texture* firstDiffuse = first->diffuseTexture.get();
 	ASSERT_EQ(m_drains, 0u);
 
-	m_executor->Execute(UploadEnvironmentRequest{
+	m_executor->Execute(render::UploadEnvironmentRequest{
 		.objectId = kEnvId, .equirect = MakeEquirect(), .regenerate = true});
 
 	const EnvironmentGPU* regenerated = m_cache->GetEnvironmentGPU(kEnvId);
@@ -615,7 +615,7 @@ TEST_F(RenderRequestExecutorTest, DropSceneResources_DrainsOnce)
 	if (!m_hasVulkan) GTEST_SKIP() << "No Vulkan-capable GPU found.";
 
 	constexpr int kObjectId = 500;
-	m_executor->Execute(UploadMeshRequest{.objectId = kObjectId, .data = MakeTriangle()});
+	m_executor->Execute(render::UploadMeshRequest{.objectId = kObjectId, .data = MakeTriangle()});
 	ASSERT_NE(m_cache->GetMeshGPU(kObjectId), nullptr);
 	ASSERT_EQ(m_drains, 0u);
 
@@ -624,7 +624,7 @@ TEST_F(RenderRequestExecutorTest, DropSceneResources_DrainsOnce)
 	m_cache->GetPipelineCache().UsePipeline(kShaderId, Pipeline{}, 1);
 	ASSERT_NE(m_cache->GetPipelineCache().GetPipeline(kShaderId, 1), nullptr);
 
-	m_executor->Execute(DropSceneResourcesRequest{});
+	m_executor->Execute(render::DropSceneResourcesRequest{});
 
 	EXPECT_EQ(m_cache->GetMeshGPU(kObjectId), nullptr);
 	EXPECT_EQ(m_cache->GetPipelineCache().GetPipeline(kShaderId, 1), nullptr);
@@ -643,7 +643,7 @@ TEST_F(RenderRequestExecutorTest, UploadEnvironment_RegenerateFresh_DoesNotDrain
 	constexpr int kEnvId = 402;
 	ASSERT_EQ(m_cache->GetEnvironmentGPU(kEnvId), nullptr);
 
-	m_executor->Execute(UploadEnvironmentRequest{
+	m_executor->Execute(render::UploadEnvironmentRequest{
 		.objectId = kEnvId, .equirect = MakeEquirect(), .regenerate = true});
 
 	EXPECT_NE(m_cache->GetEnvironmentGPU(kEnvId), nullptr);
@@ -661,10 +661,10 @@ TEST_F(RenderRequestExecutorTest, EnsurePipeline_SameVersionTwice_DoesNotDrain)
 
 	auto shader = MakeShader("SameVersionShader");
 
-	m_executor->Execute(MakeUploadShaderRequest(*shader));
-	m_executor->Execute(MakeEnsurePipelineRequest(*shader));
-	m_executor->Execute(MakeUploadShaderRequest(*shader));
-	m_executor->Execute(MakeEnsurePipelineRequest(*shader));
+	m_executor->Execute(render::MakeUploadShaderRequest(*shader));
+	m_executor->Execute(render::MakeEnsurePipelineRequest(*shader));
+	m_executor->Execute(render::MakeUploadShaderRequest(*shader));
+	m_executor->Execute(render::MakeEnsurePipelineRequest(*shader));
 
 	EXPECT_NE(m_cache->GetPipelineCache().GetPipeline(
 		shader->GetObjectID(), shader->GetVersion()), nullptr);
@@ -672,7 +672,7 @@ TEST_F(RenderRequestExecutorTest, EnsurePipeline_SameVersionTwice_DoesNotDrain)
 }
 
 // ===========================================================================
-// UpdateLightingRequest - light SSBO growth
+// render::UpdateLightingRequest - light SSBO growth
 // ===========================================================================
 //
 // ArrayBuffer::Upload resizes only when a count exceeds the capacity, and
@@ -683,27 +683,27 @@ TEST_F(RenderRequestExecutorTest, EnsurePipeline_SameVersionTwice_DoesNotDrain)
 namespace
 {
 	/// @brief A rebuild request carrying one default point light per UID.
-	UpdateLightingRequest MakePointLightRequest(const std::vector<int>& uids)
+	render::UpdateLightingRequest MakePointLightRequest(const std::vector<int>& uids)
 	{
-		UpdateLightingRequest request;
+		render::UpdateLightingRequest request;
 		for (const int uid : uids)
 			request.lights.emplace(uid, LightSnapshot{.type = LightType::POINTLIGHT});
 		return request;
 	}
 
 	/// @brief A rebuild request carrying one default sun light per UID.
-	UpdateLightingRequest MakeSunLightRequest(const std::vector<int>& uids)
+	render::UpdateLightingRequest MakeSunLightRequest(const std::vector<int>& uids)
 	{
-		UpdateLightingRequest request;
+		render::UpdateLightingRequest request;
 		for (const int uid : uids)
 			request.lights.emplace(uid, LightSnapshot{.type = LightType::SUNLIGHT});
 		return request;
 	}
 
 	/// @brief A rebuild request carrying one default spot light per UID.
-	UpdateLightingRequest MakeSpotLightRequest(const std::vector<int>& uids)
+	render::UpdateLightingRequest MakeSpotLightRequest(const std::vector<int>& uids)
 	{
-		UpdateLightingRequest request;
+		render::UpdateLightingRequest request;
 		for (const int uid : uids)
 			request.lights.emplace(uid, LightSnapshot{.type = LightType::SPOTLIGHT});
 		return request;
@@ -851,7 +851,7 @@ TEST_F(RenderRequestExecutorTest, HeldEnvironmentTable_KeepsTheReplacedEnvironme
 	if (!m_hasVulkan) GTEST_SKIP() << "No Vulkan-capable GPU found.";
 
 	constexpr int kEnvId = 403;
-	m_executor->Execute(UploadEnvironmentRequest{
+	m_executor->Execute(render::UploadEnvironmentRequest{
 		.objectId = kEnvId, .equirect = MakeEquirect(), .regenerate = false});
 	ASSERT_NE(m_cache->GetEnvironmentGPU(kEnvId), nullptr);
 
@@ -863,7 +863,7 @@ TEST_F(RenderRequestExecutorTest, HeldEnvironmentTable_KeepsTheReplacedEnvironme
 	const Texture* heldDiffuse = it->second->diffuseTexture.get();
 	ASSERT_NE(heldDiffuse, nullptr);
 
-	m_executor->Execute(UploadEnvironmentRequest{
+	m_executor->Execute(render::UploadEnvironmentRequest{
 		.objectId = kEnvId, .equirect = MakeEquirect(), .regenerate = true});
 
 	// The cache shows the regenerated cubemaps ...
@@ -881,7 +881,7 @@ TEST_F(RenderRequestExecutorTest, ShaderUpload_ReplacesVersionAndRetainsHeldOldR
 {
 	if (!m_hasVulkan) GTEST_SKIP() << "No Vulkan-capable GPU found.";
 	auto shader = MakeShader("GpuOwnedShader");
-	m_executor->Execute(MakeUploadShaderRequest(*shader));
+	m_executor->Execute(render::MakeUploadShaderRequest(*shader));
 	auto first = m_cache->GetShader(shader->GetObjectID());
 	ASSERT_TRUE(first);
 	const auto oldVersion = first->GetVersion();
@@ -891,12 +891,12 @@ TEST_F(RenderRequestExecutorTest, ShaderUpload_ReplacesVersionAndRetainsHeldOldR
 	const auto oldBytes = first->GetStage(ShaderType::VERTEX).spv;
 
 	// Same UID/version is idempotent and does not invalidate graph mapping.
-	m_executor->Execute(MakeUploadShaderRequest(*shader));
+	m_executor->Execute(render::MakeUploadShaderRequest(*shader));
 	EXPECT_EQ(m_cache->ShaderGeneration(), generation);
 	EXPECT_EQ(m_cache->GetShader(shader->GetObjectID()), first);
 
 	shader->BumpVersion();
-	m_executor->Execute(MakeUploadShaderRequest(*shader));
+	m_executor->Execute(render::MakeUploadShaderRequest(*shader));
 	const auto replacement = m_cache->GetShader(shader->GetObjectID());
 	ASSERT_TRUE(replacement);
 	EXPECT_NE(replacement, first);
@@ -915,11 +915,11 @@ TEST_F(RenderRequestExecutorTest, RejectedShaderUploadPreservesResidentAndGenera
 {
 	if (!m_hasVulkan) GTEST_SKIP() << "No Vulkan-capable GPU found.";
 	auto shader = MakeShader("PreservedGpuShader");
-	m_executor->Execute(MakeUploadShaderRequest(*shader));
+	m_executor->Execute(render::MakeUploadShaderRequest(*shader));
 	const auto first = m_cache->GetShader(shader->GetObjectID());
 	ASSERT_TRUE(first);
 	const auto generation = m_cache->ShaderGeneration();
-	auto invalid = MakeUploadShaderRequest(*shader);
+	auto invalid = render::MakeUploadShaderRequest(*shader);
 	++invalid.version;
 	invalid.stages.at(ShaderType::VERTEX).spv.clear();
 	m_executor->Execute(invalid);
@@ -940,11 +940,11 @@ TEST_F(RenderRequestExecutorTest, SceneDropClearsCustomShadersAndKeepsCachedDefa
 	const auto builtIn = m_cache->EnsureDefaultShader("GeometryPass");
 	ASSERT_TRUE(builtIn);
 	auto shader = MakeShader("OutgoingGpuShader");
-	m_executor->Execute(MakeUploadShaderRequest(*shader));
+	m_executor->Execute(render::MakeUploadShaderRequest(*shader));
 	ASSERT_TRUE(m_cache->GetShader(shader->GetObjectID()));
 	const auto generation = m_cache->ShaderGeneration();
 
-	m_executor->Execute(DropSceneResourcesRequest{});
+	m_executor->Execute(render::DropSceneResourcesRequest{});
 	EXPECT_EQ(m_cache->GetShader(shader->GetObjectID()), nullptr);
 	EXPECT_GT(m_cache->ShaderGeneration(), generation);
 	EXPECT_EQ(m_cache->EnsureDefaultShader("GeometryPass"), builtIn);

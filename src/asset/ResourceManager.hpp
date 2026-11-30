@@ -223,7 +223,7 @@ public:
 	 *
 	 * Walks the registered keys in ascending order and visits every materialized
 	 * object that is a @p T or derives from it, so a deferred record stays
-	 * deferred and its loader never runs. The editor's ShaderCompiled handler
+	 * deferred and its loader never runs. The editor::event::ShaderCompiled handler
 	 * uses this so a deferred mesh is not loaded merely to warm a pipeline.
 	 *
 	 * @tparam T Type to visit (e.g. Mesh), or one of its bases.

@@ -349,7 +349,7 @@ TEST(EditorSceneLifecycleTest, NewProject_SeededCameraAdoptsTheViewportExtent)
 
 	// The DEACTIVATED scene camera is deliberately left at its own defaults: only
 	// the camera the frame renders through is framed. A scene camera picks the
-	// extent up when it becomes active, through the CameraResizeEvent the Editor
+	// extent up when it becomes active, through the editor::event::CameraResizeRequested the Editor
 	// publishes for the newly active camera.
 	ASSERT_EQ(editor.GetScene().cam_list.size(), 1u);
 	EXPECT_EQ(editor.GetScene().GetActiveCamera(), nullptr);

@@ -284,13 +284,13 @@ void Application::PanelSignals(neurus::UIEvents& uiEvents)
 	// --- UIEvents → Editor (via ConnectUIEvent → OnUIEvent → EventQueue) ---
 	// --- Project file signals → Application (app-level persistence) ---
 	QObject::connect(&uiEvents, &neurus::UIEvents::projectNewRequested,
-	                 [this](const neurus::ProjectNewEvent&) { OnProjectNew(); });
+	                 [this](const neurus::editor::intent::NewProject&) { OnProjectNew(); });
 	QObject::connect(&uiEvents, &neurus::UIEvents::projectOpenRequested,
-	                 [this](const neurus::ProjectOpenEvent& e) { OnProjectOpen(e.path); });
+	                 [this](const neurus::editor::intent::OpenProject& e) { OnProjectOpen(e.path); });
 	QObject::connect(&uiEvents, &neurus::UIEvents::projectSaveRequested,
-	                 [this](const neurus::ProjectSaveEvent&) { OnProjectSave(); });
+	                 [this](const neurus::editor::intent::SaveProject&) { OnProjectSave(); });
 	QObject::connect(&uiEvents, &neurus::UIEvents::projectSaveAsRequested,
-	                 [this](const neurus::ProjectSaveAsEvent& e) { OnProjectSave(e.path); });
+	                 [this](const neurus::editor::intent::SaveProjectAs& e) { OnProjectSave(e.path); });
 	ConnectUIEvent(&uiEvents, &neurus::UIEvents::meshImportRequested);
 	ConnectUIEvent(&uiEvents, &neurus::UIEvents::shaderCreateRequested);
 	ConnectUIEvent(&uiEvents, &neurus::UIEvents::cameraAddRequested);
@@ -374,12 +374,12 @@ void Application::PanelSignals(neurus::UIEvents& uiEvents)
 		// black.
 		QObject::connect(viewport, &neurus::Viewport::exposed,
 		                 [editor = app_editor.get()]() {
-		                     editor->OnUIEvent(neurus::ViewportExposed{});
+		                     editor->OnUIEvent(neurus::editor::intent::ViewportExposed{});
 		                 });
 
 		// Left-click: pixel-perfect object selection via the ID buffer.
 		QObject::connect(viewport, &neurus::Viewport::mousePressed,
-		                 [this, viewport](const neurus::MousePressEvent& e) {
+		                 [this, viewport](const neurus::editor::intent::MousePress& e) {
 		                     if (e.button != Input::MouseButton::Left)
 		                     {
 		                         return;

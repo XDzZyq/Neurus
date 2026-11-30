@@ -4,13 +4,13 @@
  *
  * RenderConfig is scene-level (not per-object) state, mutated on the single
  * controller path. These tests exercise that path end to end: a
- * RenderConfigChangedEvent applies the config into the Editor-owned RenderConfig
+ * editor::intent::SetRenderConfig applies the config into the Editor-owned RenderConfig
  * (reached through a provider) and records a SetRenderConfigOp, then Undo/Redo
  * replay the stored before/after config synchronously.
  *
  * Two recording strategies are covered:
  *   - Discrete edit (checkbox/combo): no gesture, recorded immediately, one op.
- *   - Slider drag: bounded by ConfigEditBegin/ConfigEditEnd — the whole stream
+ *   - Slider drag: bounded by editor::intent::BeginConfigEdit/editor::intent::EndConfigEdit — the whole stream
  *     of intermediate values collapses to a single op committed on release.
  *
  * Replay dispatches the stored config event on the bus only (no scene or
@@ -84,14 +84,14 @@ TEST_F(RenderConfigControllerTest, DiscreteEdit_AppliesAndRecords_RoundTrip)
 {
 	// Writing the current (default) config back is a no-op: applied but not
 	// recorded, so the undo history stays empty.
-	m_eventBus.Enqueue(RenderConfigChangedEvent{ m_config });
+	m_eventBus.Enqueue(editor::intent::SetRenderConfig{ m_config });
 	Process();
 	EXPECT_FALSE(m_operations.CanUndo());
 
 	const float original = m_config.r_gamma;
 	const RenderConfig edited = ConfigWithGamma(2.2f);
 
-	m_eventBus.Enqueue(RenderConfigChangedEvent{ edited });
+	m_eventBus.Enqueue(editor::intent::SetRenderConfig{ edited });
 	Process();
 	EXPECT_FLOAT_EQ(m_config.r_gamma, 2.2f);
 	ASSERT_TRUE(m_operations.CanUndo());
@@ -117,14 +117,14 @@ TEST_F(RenderConfigControllerTest, SliderGesture_CollapsesToOneUndoEntry)
 	// Bracket a stream of intermediate slider values with begin/end. Every
 	// intermediate write applies live but is NOT recorded; only the release
 	// commits one op spanning the whole drag.
-	m_eventBus.Enqueue(ConfigEditBegin{});
-	m_eventBus.Enqueue(RenderConfigChangedEvent{ ConfigWithGamma(1.5f) });
-	m_eventBus.Enqueue(RenderConfigChangedEvent{ ConfigWithGamma(2.0f) });
-	m_eventBus.Enqueue(RenderConfigChangedEvent{ ConfigWithGamma(2.2f) });
+	m_eventBus.Enqueue(editor::intent::BeginConfigEdit{});
+	m_eventBus.Enqueue(editor::intent::SetRenderConfig{ ConfigWithGamma(1.5f) });
+	m_eventBus.Enqueue(editor::intent::SetRenderConfig{ ConfigWithGamma(2.0f) });
+	m_eventBus.Enqueue(editor::intent::SetRenderConfig{ ConfigWithGamma(2.2f) });
 	Process();
 	EXPECT_FLOAT_EQ(m_config.r_gamma, 2.2f);
 	EXPECT_FALSE(m_operations.CanUndo());
-	m_eventBus.Enqueue(ConfigEditEnd{});
+	m_eventBus.Enqueue(editor::intent::EndConfigEdit{});
 	Process();
 
 	EXPECT_FLOAT_EQ(m_config.r_gamma, 2.2f);
@@ -146,10 +146,10 @@ TEST_F(RenderConfigControllerTest, SliderGesture_NetNoChange_RecordsNothing)
 
 	// Drag away and back to the starting value: at release the before/after
 	// configs are equal, so nothing is recorded.
-	m_eventBus.Enqueue(ConfigEditBegin{});
-	m_eventBus.Enqueue(RenderConfigChangedEvent{ ConfigWithGamma(2.0f) });
-	m_eventBus.Enqueue(RenderConfigChangedEvent{ ConfigWithGamma(original) });
-	m_eventBus.Enqueue(ConfigEditEnd{});
+	m_eventBus.Enqueue(editor::intent::BeginConfigEdit{});
+	m_eventBus.Enqueue(editor::intent::SetRenderConfig{ ConfigWithGamma(2.0f) });
+	m_eventBus.Enqueue(editor::intent::SetRenderConfig{ ConfigWithGamma(original) });
+	m_eventBus.Enqueue(editor::intent::EndConfigEdit{});
 	Process();
 
 	EXPECT_FLOAT_EQ(m_config.r_gamma, original);
@@ -174,15 +174,15 @@ protected:
 
 TEST_F(OptionalRenderConfigControllerTest, ConfigMaterializesOnlyWhenTheGestureChangesIt)
 {
-	m_events.Emit(ConfigEditBegin{});
-	m_events.Emit(ConfigEditEnd{});
+	m_events.Emit(editor::intent::BeginConfigEdit{});
+	m_events.Emit(editor::intent::EndConfigEdit{});
 	EXPECT_FALSE(m_data);
 	EXPECT_FALSE(m_operations.CanUndo());
 
-	m_events.Emit(ConfigEditBegin{});
-	m_events.Emit(RenderConfigChangedEvent{ConfigWithGamma(1.5f)});
-	m_events.Emit(RenderConfigChangedEvent{ConfigWithGamma(2.2f)});
-	m_events.Emit(ConfigEditEnd{});
+	m_events.Emit(editor::intent::BeginConfigEdit{});
+	m_events.Emit(editor::intent::SetRenderConfig{ConfigWithGamma(1.5f)});
+	m_events.Emit(editor::intent::SetRenderConfig{ConfigWithGamma(2.2f)});
+	m_events.Emit(editor::intent::EndConfigEdit{});
 	ASSERT_NE(m_data, nullptr);
 	EXPECT_FLOAT_EQ(m_data->r_gamma, 2.2f);
 	m_operations.Undo();
@@ -192,7 +192,7 @@ TEST_F(OptionalRenderConfigControllerTest, ConfigMaterializesOnlyWhenTheGestureC
 
 TEST_F(OptionalRenderConfigControllerTest, ExplicitDefaultEditIsUndoableToAbsence)
 {
-	m_events.Emit(RenderConfigChangedEvent{RenderConfig{}});
+	m_events.Emit(editor::intent::SetRenderConfig{RenderConfig{}});
 	ASSERT_NE(m_data, nullptr);
 	EXPECT_EQ(*m_data, RenderConfig{});
 	ASSERT_TRUE(m_operations.CanUndo());

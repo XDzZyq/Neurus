@@ -581,14 +581,14 @@ void ApplyEditProperties(Editor& editor, Scene& scene, ObjectID& object,
 	if (edit.hasRename)
 	{
 		// Routed through the controller so the rename is recorded and undoable.
-		events.Emit(RenameObjectRequested{uid, edit.rename});
+		events.Emit(editor::intent::RenameObject{uid, edit.rename});
 	}
 	if (edit.hasPosition)
-		events.Emit(PositionChanged{uid, edit.position.x, edit.position.y, edit.position.z});
+		events.Emit(editor::intent::SetPosition{uid, edit.position.x, edit.position.y, edit.position.z});
 	if (edit.hasRotation)
-		events.Emit(RotationChanged{uid, edit.rotation.x, edit.rotation.y, edit.rotation.z});
+		events.Emit(editor::intent::SetRotation{uid, edit.rotation.x, edit.rotation.y, edit.rotation.z});
 	if (edit.hasScale)
-		events.Emit(ScaleChanged{uid, edit.scale.x, edit.scale.y, edit.scale.z});
+		events.Emit(editor::intent::SetScale{uid, edit.scale.x, edit.scale.y, edit.scale.z});
 
 	bool viewportVisible = object.is_viewport;
 	bool renderVisible = object.is_rendered;
@@ -610,43 +610,43 @@ void ApplyEditProperties(Editor& editor, Scene& scene, ObjectID& object,
 		visibilityChanged = true;
 	}
 	if (visibilityChanged)
-		events.Emit(VisibilityChanged{uid, viewportVisible, renderVisible});
+		events.Emit(editor::intent::SetVisibility{uid, viewportVisible, renderVisible});
 
 	if (edit.hasActive)
 	{
 		if (edit.active)
-			events.Emit(ActiveCameraChanged{uid});
+			events.Emit(editor::intent::SetActiveCamera{uid});
 		else if (scene.ActiveCameraID() == uid)
-			events.Emit(ActiveCameraChanged{0});
+			events.Emit(editor::intent::SetActiveCamera{0});
 	}
 	if (edit.hasFov)
-		events.Emit(CameraFovChanged{uid, edit.fov});
+		events.Emit(editor::intent::SetCameraFov{uid, edit.fov});
 	if (edit.hasTarget)
-		events.Emit(CameraTargetChanged{uid, edit.target.x, edit.target.y, edit.target.z});
+		events.Emit(editor::intent::SetCameraTarget{uid, edit.target.x, edit.target.y, edit.target.z});
 
 	if (edit.hasPower)
-		events.Emit(LightPowerChanged{uid, edit.power});
+		events.Emit(editor::intent::SetLightPower{uid, edit.power});
 	if (edit.hasColor)
-		events.Emit(LightColorChanged{uid, edit.color.r, edit.color.g, edit.color.b});
+		events.Emit(editor::intent::SetLightColor{uid, edit.color.r, edit.color.g, edit.color.b});
 	if (edit.hasRadius)
-		events.Emit(LightRadiusChanged{uid, edit.radius});
+		events.Emit(editor::intent::SetLightRadius{uid, edit.radius});
 	if (edit.hasCutoff)
-		events.Emit(LightCutoffChanged{uid, edit.cutoff});
+		events.Emit(editor::intent::SetLightCutoff{uid, edit.cutoff});
 	if (edit.hasOuterCutoff)
-		events.Emit(LightOuterCutoffChanged{uid, edit.outerCutoff});
+		events.Emit(editor::intent::SetLightOuterCutoff{uid, edit.outerCutoff});
 	if (edit.hasShadow)
 	{
 		if (object.IsLight())
-			events.Emit(LightShadowChanged{uid, edit.shadow});
+			events.Emit(editor::intent::SetLightShadow{uid, edit.shadow});
 		else
-			events.Emit(MeshShadowChanged{uid, edit.shadow});
+			events.Emit(editor::intent::SetMeshShadow{uid, edit.shadow});
 	}
 	if (edit.hasMaterial)
-		events.Emit(MeshMaterialChanged{uid, edit.material});
+		events.Emit(editor::intent::SetMeshMaterial{uid, edit.material});
 	if (edit.hasIntensity)
-		events.Emit(EnvironmentIntensityChanged{uid, edit.intensity});
+		events.Emit(editor::intent::SetEnvironmentIntensity{uid, edit.intensity});
 	if (edit.hasEnvironmentRotation)
-		events.Emit(EnvironmentRotationChanged{uid, edit.environmentRotation});
+		events.Emit(editor::intent::SetEnvironmentRotation{uid, edit.environmentRotation});
 
 }
 
@@ -1171,7 +1171,7 @@ command::CommandResult EditorCommandAdapter::ExecuteObjectDelete(const command::
 		deleted.push_back({{"uid", uid}, {"name", object->o_name}, {"type", TypeName(*object)}});
 	}
 
-	m_editor.GetEventQueue().Emit(DeleteObjectsRequested{uids});
+	m_editor.GetEventQueue().Emit(editor::intent::DeleteObjects{uids});
 	return CommandResult::Success({
 		{"deleted", deleted},
 		{"count", deleted.size()},
@@ -1312,7 +1312,7 @@ command::CommandResult EditorCommandAdapter::ExecuteRenderSet(const command::Jso
 		                              "'fxaa_edge_threshold_min' must be between 0.0312 and 0.0833.");
 	}
 
-	m_editor.GetEventQueue().Emit(RenderConfigChangedEvent{config});
+	m_editor.GetEventQueue().Emit(editor::intent::SetRenderConfig{config});
 	return CommandResult::Success({{"config", RenderConfigJson(m_editor.GetRenderConfig())}});
 }
 

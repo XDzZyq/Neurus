@@ -52,7 +52,7 @@ enum class FrameWork
  * Requests are executed by DrawFrame, after its own fence wait and before it
  * draws, so there is no separate drain for the caller to sequence.
  */
-class IFrameRenderer : public RenderRequestSink
+class IFrameRenderer : public render::RenderRequestSink
 {
 public:
 	~IFrameRenderer() override = default;
@@ -79,7 +79,7 @@ public:
 	 *        controls handled so far.
 	 *
 	 * Accumulation runs r_sampling_count scene frames after every restart
-	 * (any request other than RedrawOverlaysRequest, a resize, a surface change),
+	 * (any request other than render::RedrawOverlaysRequest, a resize, a surface change),
 	 * then stops. DrawFrame() performs exactly this work.
 	 */
 	virtual FrameWork NextWork() const = 0;

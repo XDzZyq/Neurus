@@ -2,7 +2,7 @@
  * @file RenderControl.hpp
  * @brief Control messages the main thread sends the render thread.
  *
- * Distinct from RenderRequest on purpose. A RenderRequest is Editor-owned GPU
+ * Distinct from render::RenderRequest on purpose. A render::RenderRequest is Editor-owned GPU
  * state (uploads, resets) that the Editor posts and never waits for. A control
  * message is application plumbing - window size, surface, picking, screenshots -
  * that RenderThread executes itself between frames, after the frame slot's

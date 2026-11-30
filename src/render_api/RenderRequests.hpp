@@ -53,6 +53,9 @@ class MeshData;
 class RenderGraphData;
 class ShaderData;
 
+namespace render
+{
+
 /**
  * @brief Upload a mesh's geometry into the RenderCache slot for @c objectId.
  *
@@ -263,5 +266,7 @@ using RenderRequest = std::variant<UploadShaderRequest,
  * UploadShaderRequest.
  */
 EnsurePipelineRequest MakeEnsurePipelineRequest(const ShaderData& shader);
+
+} // namespace render
 
 } // namespace neurus

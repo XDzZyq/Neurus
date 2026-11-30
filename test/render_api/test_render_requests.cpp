@@ -20,7 +20,7 @@ TEST(RenderRequestValues, LightSnapshotSurvivesSourceEditsAndDeletion)
 	light->spot_outer_cutoff = 0.5f;
 	light->use_shadow = false;
 	const int uid = light->GetObjectID();
-	const UpdateLightRequest request{uid, MakeLightSnapshot(*light)};
+	const render::UpdateLightRequest request{uid, render::MakeLightSnapshot(*light)};
 
 	light->SetPosition(glm::vec3(9.0f));
 	light->light_power = 99.0f;
@@ -51,7 +51,7 @@ TEST(RenderRequestValues, LightingBatchOnlyIncludesVisibleRenderedLights)
 		{excluded->GetObjectID(), excluded},
 		{-1, nullptr},
 	};
-	const UpdateLightingRequest request = MakeUpdateLightingRequest(lights);
+	const render::UpdateLightingRequest request = render::MakeUpdateLightingRequest(lights);
 	ASSERT_EQ(request.lights.size(), 1u);
 	EXPECT_EQ(request.lights.at(visible->GetObjectID()).type, LightType::SUNLIGHT);
 }
@@ -81,13 +81,13 @@ TEST(RenderRequestValues, ShaderUploadOwnsBytesAndMetadataAfterSourceEditsAndDel
 	shader->BumpVersion();
 	const int uid = shader->GetObjectID();
 	const int allocations = resources.NextId();
-	const UploadShaderRequest upload = MakeUploadShaderRequest(*shader);
+	const render::UploadShaderRequest upload = render::MakeUploadShaderRequest(*shader);
 	EXPECT_EQ(resources.NextId(), allocations);
 
 	stage.spv[1] = 99;
 	stage.parsed.uniform_list[0].name = "edited";
 	shader->BumpVersion();
-	const auto edited = MakeUploadShaderRequest(*shader);
+	const auto edited = render::MakeUploadShaderRequest(*shader);
 	EXPECT_EQ(edited.shaderId, upload.shaderId);
 	EXPECT_GT(edited.version, upload.version);
 	EXPECT_EQ(edited.stages.at(ShaderType::COMPUTE).spv, (std::vector<uint32_t>{0x07230203, 99, 22}));
@@ -120,7 +120,7 @@ TEST(RenderRequestValues, CompiledGraphRequestStripsShaderReferencesAndKeepsIden
 	const int uid = shader->GetObjectID();
 	const int version = shader->GetVersion();
 
-	const CompileRenderGraphRequest request = MakeCompileRenderGraphRequest(document);
+	const render::CompileRenderGraphRequest request = render::MakeCompileRenderGraphRequest(document);
 
 	ASSERT_TRUE(request.graph);
 	ASSERT_EQ(request.graph->nodes.size(), 1u);

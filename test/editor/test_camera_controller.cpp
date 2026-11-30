@@ -6,10 +6,10 @@
  * and reacts to enqueued events dispatched through EventQueue::Process().
  *
  * MMB Convention (from decisions.md):
- *   - MMB alone       = Orbit  (CameraRotateEvent)
- *   - Ctrl + MMB      = Dolly  (CameraPushEvent)
- *   - Shift + MMB     = Pan    (CameraSlideEvent)
- *   - Scroll wheel    = Zoom   (CameraZoomEvent)
+ *   - MMB alone       = Orbit  (editor::event::CameraRotateRequested)
+ *   - Ctrl + MMB      = Dolly  (editor::event::CameraPushRequested)
+ *   - Shift + MMB     = Pan    (editor::event::CameraSlideRequested)
+ *   - Scroll wheel    = Zoom   (editor::event::CameraZoomRequested)
  *
  * Sensitivity constants (from CameraController.hpp):
  *   - kOrbitSensitivity = 0.005f  (radians per pixel)
@@ -83,7 +83,7 @@ class CameraControllerTest : public ::testing::Test
 };
 
 // ===========================================================================
-// Orbit tests (MMB, no modifier 鈫?CameraRotateEvent)
+// Orbit tests (MMB, no modifier 鈫?editor::event::CameraRotateRequested)
 // ===========================================================================
 
 /** @test OrbitChangesAzimuthAndElevationAroundFixedTarget */
@@ -91,14 +91,14 @@ TEST_F(CameraControllerTest, OrbitChangesAzimuthAndElevationAroundFixedTarget)
 {
 	m_camera->SetPosition(glm::vec3(5.0f, 0.0f, 0.0f));
 	m_camera->SetTarPos(glm::vec3(0.0f));
-	m_eventBus.Enqueue(CameraRotateEvent{m_camera->GetObjectID(), 10.0f, 0.0f});
+	m_eventBus.Enqueue(editor::event::CameraRotateRequested{m_camera->GetObjectID(), 10.0f, 0.0f});
 	m_eventBus.Process();
 	EXPECT_LT(m_camera->GetPosition().y, -1e-4f);
 	EXPECT_FLOAT_EQ(m_camera->GetPosition().z, 0.0f);
 	EXPECT_EQ(m_camera->cam_tar, glm::vec3(0.0f));
 
 	m_camera->SetPosition(glm::vec3(5.0f, 0.0f, 0.0f));
-	m_eventBus.Enqueue(CameraRotateEvent{m_camera->GetObjectID(), 0.0f, -10.0f});
+	m_eventBus.Enqueue(editor::event::CameraRotateRequested{m_camera->GetObjectID(), 0.0f, -10.0f});
 	m_eventBus.Process();
 	EXPECT_NEAR(m_camera->GetPosition().y, 0.0f, 1e-4f);
 	EXPECT_LT(m_camera->GetPosition().z, 0.0f);
@@ -117,7 +117,7 @@ TEST_F(CameraControllerTest, Orbit_Clamp_Elevation_89_Degrees)
 	m_camera->SetPosition(glm::vec3(0.0f, 0.0f, 5.0f));
 	m_camera->SetTarPos(glm::vec3(0.0f, 0.0f, 0.0f));
 
-	CameraRotateEvent e{m_camera->GetObjectID(), 0.0f, 1000.0f};
+	editor::event::CameraRotateRequested e{m_camera->GetObjectID(), 0.0f, 1000.0f};
 
 	// Should not crash or assert
 	EXPECT_NO_FATAL_FAILURE(
@@ -141,7 +141,7 @@ TEST_F(CameraControllerTest, Orbit_Clamp_Elevation_89_Degrees)
 }
 
 // ===========================================================================
-// Zoom tests (scroll wheel 鈫?CameraZoomEvent)
+// Zoom tests (scroll wheel 鈫?editor::event::CameraZoomRequested)
 // ===========================================================================
 
 /** @test WheelDirectionControlsZoomDistance */
@@ -153,19 +153,19 @@ TEST_F(CameraControllerTest, WheelDirectionControlsZoomDistance)
 		m_camera->SetPosition(glm::vec3(0.0f, 5.0f, 0.0f));
 		m_camera->SetTarPos(glm::vec3(0.0f));
 		const float distance = DistanceToTarget(*m_camera);
-		m_eventBus.Enqueue(CameraZoomEvent{m_camera->GetObjectID(), direction});
+		m_eventBus.Enqueue(editor::event::CameraZoomRequested{m_camera->GetObjectID(), direction});
 		m_eventBus.Process();
 		EXPECT_LT((DistanceToTarget(*m_camera) - distance) * direction, 0.0f);
 		EXPECT_EQ(m_camera->cam_tar, glm::vec3(0.0f));
 	}
 	m_camera->SetPosition(glm::vec3(0.0f, 0.01f, 0.0f));
-	m_eventBus.Enqueue(CameraZoomEvent{m_camera->GetObjectID(), 1.0f});
+	m_eventBus.Enqueue(editor::event::CameraZoomRequested{m_camera->GetObjectID(), 1.0f});
 	m_eventBus.Process();
 	EXPECT_GE(DistanceToTarget(*m_camera), 0.01f);
 }
 
 // ===========================================================================
-// Dolly tests (Ctrl + MMB 鈫?CameraPushEvent)
+// Dolly tests (Ctrl + MMB 鈫?editor::event::CameraPushRequested)
 // ===========================================================================
 
 /**
@@ -184,7 +184,7 @@ TEST_F(CameraControllerTest, Dolly_CtrlMMB_MovesAlongForward)
 	const float initialY = m_camera->GetPosition().y;
 	const glm::vec3 initialTar = m_camera->cam_tar;
 
-	CameraPushEvent e{m_camera->GetObjectID(), 0.0f, 10.0f};
+	editor::event::CameraPushRequested e{m_camera->GetObjectID(), 0.0f, 10.0f};
 	m_eventBus.Enqueue(e);
 	m_eventBus.Process();
 
@@ -197,7 +197,7 @@ TEST_F(CameraControllerTest, Dolly_CtrlMMB_MovesAlongForward)
 }
 
 // ===========================================================================
-// Pan tests (Shift + MMB 鈫?CameraSlideEvent)
+// Pan tests (Shift + MMB 鈫?editor::event::CameraSlideRequested)
 // ===========================================================================
 
 /** @test PanTranslatesEyeAndTargetTogetherInBothDirections */
@@ -214,7 +214,7 @@ TEST_F(CameraControllerTest, PanTranslatesEyeAndTargetTogetherInBothDirections)
 		SCOPED_TRACE(::testing::Message() << "dx=" << dx << ", dy=" << dy);
 		m_camera->SetPosition(initialPos);
 		m_camera->SetTarPos(initialTar);
-		m_eventBus.Enqueue(CameraSlideEvent{m_camera->GetObjectID(), dx, dy});
+		m_eventBus.Enqueue(editor::event::CameraSlideRequested{m_camera->GetObjectID(), dx, dy});
 		m_eventBus.Process();
 		EXPECT_NEAR(glm::distance(m_camera->GetPosition(), initialPos + translation), 0.0f, 1e-4f);
 		EXPECT_NEAR(glm::distance(m_camera->cam_tar, initialTar + translation), 0.0f, 1e-4f);
@@ -239,8 +239,8 @@ TEST_F(CameraControllerTest, Edge_CameraAtTarget_NoCrash)
 	const glm::vec3 initialTar = m_camera->cam_tar;
 
 	EXPECT_NO_FATAL_FAILURE(
-		m_eventBus.Enqueue(CameraRotateEvent{m_camera->GetObjectID(), 10.0f, 10.0f});
-		m_eventBus.Enqueue(CameraZoomEvent{m_camera->GetObjectID(), 5.0f});
+		m_eventBus.Enqueue(editor::event::CameraRotateRequested{m_camera->GetObjectID(), 10.0f, 10.0f});
+		m_eventBus.Enqueue(editor::event::CameraZoomRequested{m_camera->GetObjectID(), 5.0f});
 		m_eventBus.Process();
 	);
 
@@ -250,12 +250,12 @@ TEST_F(CameraControllerTest, Edge_CameraAtTarget_NoCrash)
 }
 
 // ===========================================================================
-// Drag gesture undo bounding (CameraDragBegin/End brackets one undo entry)
+// Drag gesture undo bounding (editor::event::CameraDragBeginRequested/End brackets one undo entry)
 // ===========================================================================
 //
 // Continuous orbit/pan/dolly drags mutate the camera live during the drag
 // WITHOUT recording; the whole gesture collapses to one CameraTransformOp
-// committed on CameraDragEnd. The fixture's OperationManager has a null scene
+// committed on editor::event::CameraDragEndRequested. The fixture's OperationManager has a null scene
 // provider, so Undo/Redo replay is a no-op on the camera — but the undo-stack
 // bookkeeping (Submit / pop) is scene-independent, so it faithfully proves how
 // many entries a gesture records.
@@ -274,10 +274,10 @@ TEST_F(CameraControllerTest, ThreeDragGestures_RecordThreeSeparateEntries)
 
 	for (int i = 0; i < 3; ++i)
 	{
-		m_eventBus.Enqueue(CameraDragBegin{m_camera->GetObjectID()});
-		m_eventBus.Enqueue(CameraRotateEvent{m_camera->GetObjectID(), 10.0f, 0.0f});
-		m_eventBus.Enqueue(CameraRotateEvent{m_camera->GetObjectID(), 0.0f, 5.0f});
-		m_eventBus.Enqueue(CameraDragEnd{m_camera->GetObjectID()});
+		m_eventBus.Enqueue(editor::event::CameraDragBeginRequested{m_camera->GetObjectID()});
+		m_eventBus.Enqueue(editor::event::CameraRotateRequested{m_camera->GetObjectID(), 10.0f, 0.0f});
+		m_eventBus.Enqueue(editor::event::CameraRotateRequested{m_camera->GetObjectID(), 0.0f, 5.0f});
+		m_eventBus.Enqueue(editor::event::CameraDragEndRequested{m_camera->GetObjectID()});
 		m_eventBus.Process();
 	}
 
@@ -299,9 +299,9 @@ TEST_F(CameraControllerTest, OnlyCompletedDragsWithMotionCreateHistory)
 
 	const glm::vec3 posBefore = m_camera->GetPosition();
 
-	m_eventBus.Enqueue(CameraRotateEvent{m_camera->GetObjectID(), 10.0f, 0.0f});
-	m_eventBus.Enqueue(CameraSlideEvent{m_camera->GetObjectID(), 10.0f, 0.0f});
-	m_eventBus.Enqueue(CameraPushEvent{m_camera->GetObjectID(), 0.0f, 10.0f});
+	m_eventBus.Enqueue(editor::event::CameraRotateRequested{m_camera->GetObjectID(), 10.0f, 0.0f});
+	m_eventBus.Enqueue(editor::event::CameraSlideRequested{m_camera->GetObjectID(), 10.0f, 0.0f});
+	m_eventBus.Enqueue(editor::event::CameraPushRequested{m_camera->GetObjectID(), 0.0f, 10.0f});
 	m_eventBus.Process();
 
 	// Camera moved live...
@@ -309,8 +309,8 @@ TEST_F(CameraControllerTest, OnlyCompletedDragsWithMotionCreateHistory)
 	// ...but nothing was recorded.
 	EXPECT_FALSE(m_operations.CanUndo());
 
-	m_eventBus.Enqueue(CameraDragBegin{m_camera->GetObjectID()});
-	m_eventBus.Enqueue(CameraDragEnd{m_camera->GetObjectID()});
+	m_eventBus.Enqueue(editor::event::CameraDragBeginRequested{m_camera->GetObjectID()});
+	m_eventBus.Enqueue(editor::event::CameraDragEndRequested{m_camera->GetObjectID()});
 	m_eventBus.Process();
 
 	EXPECT_FALSE(m_operations.CanUndo());
@@ -332,15 +332,15 @@ TEST_F(CameraControllerTest, ScrollZoom_DirectionChangeBreaksMerge)
 
 	// Three zoom-in notches -> one merged undo entry.
 	for (int i = 0; i < 3; ++i)
-		m_eventBus.Enqueue(CameraZoomEvent{m_camera->GetObjectID(), 1.0f});
+		m_eventBus.Enqueue(editor::event::CameraZoomRequested{m_camera->GetObjectID(), 1.0f});
 	m_eventBus.Process();
 
 	// One zoom-out notch -> direction changed, so a NEW entry is recorded.
-	m_eventBus.Enqueue(CameraZoomEvent{m_camera->GetObjectID(), -1.0f});
+	m_eventBus.Enqueue(editor::event::CameraZoomRequested{m_camera->GetObjectID(), -1.0f});
 	m_eventBus.Process();
 
 	// Another zoom-out notch -> same direction as the previous, merges with it.
-	m_eventBus.Enqueue(CameraZoomEvent{m_camera->GetObjectID(), -1.0f});
+	m_eventBus.Enqueue(editor::event::CameraZoomRequested{m_camera->GetObjectID(), -1.0f});
 	m_eventBus.Process();
 
 	// Still exactly two entries: the merged zoom-in run and the merged

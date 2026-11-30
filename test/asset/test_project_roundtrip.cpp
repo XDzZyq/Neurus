@@ -288,12 +288,12 @@ TEST(ProjectRoundtrip, SelectionState)
 
 namespace {
 
-class ProjectOpenSink final : public RenderRequestSink
+class ProjectOpenSink final : public render::RenderRequestSink
 {
 public:
-	void Post(RenderRequest&& request) override
+	void Post(render::RenderRequest&& request) override
 	{
-		if (auto* compile = std::get_if<CompileRenderGraphRequest>(&request))
+		if (auto* compile = std::get_if<render::CompileRenderGraphRequest>(&request))
 			publishedGraph = compile->graph;
 	}
 

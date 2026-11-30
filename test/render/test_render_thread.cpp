@@ -113,7 +113,7 @@ RenderFrameSnapshot MakeTaggedFrame(int tag)
  *
  * It also models accumulation closely enough to script the loop: `iteration`
  * counts scene samples, `samplingCount` is how many it takes to converge, a
- * RedrawOverlaysRequest marks overlays stale without restarting the count, and
+ * render::RedrawOverlaysRequest marks overlays stale without restarting the count, and
  * every other request (plus a resize or surface change) restarts it. That makes
  * NextWork() behave like the real renderer's - Sample, Overlay, Idle, Retry - so
  * the tests below can check what the loop does with each answer.
@@ -355,7 +355,7 @@ public:
 		m_cv.notify_all();
 	}
 
-	void Post(RenderRequest&& request) override
+	void Post(render::RenderRequest&& request) override
 	{
 		m_requests.Push(std::move(request));
 	}
@@ -486,13 +486,13 @@ private:
 	 */
 	void Drain()
 	{
-		std::vector<RenderRequest> batch = m_requests.TakeAll();
+		std::vector<render::RenderRequest> batch = m_requests.TakeAll();
 		{
 			std::lock_guard<std::mutex> lock(m_mutex);
 			m_processed += static_cast<int>(batch.size());
-			for (const RenderRequest& request : batch)
+			for (const render::RenderRequest& request : batch)
 			{
-				if (std::holds_alternative<RedrawOverlaysRequest>(request))
+				if (std::holds_alternative<render::RedrawOverlaysRequest>(request))
 				{
 					// Overlays only: the converged scene image stays, so the
 					// accumulation count is deliberately left alone.
@@ -514,7 +514,7 @@ private:
 	mutable std::mutex      m_mutex;
 	std::condition_variable m_cv;
 
-	BatchQueue<RenderRequest> m_requests;  ///< Thread-safe; the one cross-thread call.
+	BatchQueue<render::RenderRequest> m_requests;  ///< Thread-safe; the one cross-thread call.
 
 	vk::Extent2D m_extent{100, 50};
 	bool m_preview = false;
@@ -621,7 +621,7 @@ TEST(RenderThreadTest, EachFrameIsDrawnWithExactlyTheRequestsPostedBeforeIt)
 	constexpr int TICKS = 2000;
 	for (int i = 1; i <= TICKS; ++i)
 	{
-		thread.Post(ResetAccumulationRequest{});
+		thread.Post(render::ResetAccumulationRequest{});
 		thread.Publish(MakeTaggedFrame(i));
 	}
 
@@ -716,7 +716,7 @@ TEST(RenderThreadTest, PreviewSamplesTheNewCameraOnceAndSettleRestartsAccumulati
 	// a snapshot immediately, even if the normal UI timer is busy.
 	thread.PostResize(160, 80, ResizePhase::MouseDrag);
 	ASSERT_TRUE(fake.WaitForResizeCalls(1));
-	thread.Post(RedrawOverlaysRequest{});
+	thread.Post(render::RedrawOverlaysRequest{});
 	thread.Publish(MakeTaggedFrame(1));
 	ASSERT_TRUE(fake.WaitForDrawn(3));
 	EXPECT_EQ(fake.SampledIteration(), 1);
@@ -731,7 +731,7 @@ TEST(RenderThreadTest, PreviewSamplesTheNewCameraOnceAndSettleRestartsAccumulati
 	// release snapshot carries tag 2.
 	thread.PostResize(160, 80);
 	ASSERT_TRUE(fake.WaitForResizeCalls(2));
-	thread.Post(RedrawOverlaysRequest{});
+	thread.Post(render::RedrawOverlaysRequest{});
 	thread.Publish(MakeTaggedFrame(2));
 	ASSERT_TRUE(fake.WaitForDrawn(5));
 	thread.Stop();
@@ -926,7 +926,7 @@ TEST(RenderThreadTest, AnExceptionInDrawFrameEndsTheLoopAndBreaksPendingPromises
 
 TEST(RenderThreadTest, AnOverlayRedrawDrawsOnceMoreWithoutRestartingAccumulation)
 {
-	// A RedrawOverlaysRequest is the one request that must NOT restart
+	// A render::RedrawOverlaysRequest is the one request that must NOT restart
 	// accumulation: it redraws the overlays over the converged image, once.
 	// NextWork then answers Overlay - which waits for a fresh frame, because the
 	// request always arrives with an invalidate - and after that one draw it goes
@@ -940,7 +940,7 @@ TEST(RenderThreadTest, AnOverlayRedrawDrawsOnceMoreWithoutRestartingAccumulation
 	ASSERT_TRUE(fake.WaitForDrawn(3)) << "the accumulation never converged";
 	ASSERT_FALSE(fake.WaitForDrawnWithin(4, STABLE_PROBE)) << "the thread was not idle before the request";
 
-	thread.Post(RedrawOverlaysRequest{});
+	thread.Post(render::RedrawOverlaysRequest{});
 	thread.Publish(MakeTaggedFrame(1));  // one request posted, so tag 1
 
 	ASSERT_TRUE(fake.WaitForDrawn(4)) << "the overlay redraw never happened";
@@ -973,7 +973,7 @@ TEST(RenderThreadTest, AFramePublishedBeforeAPostIsNeverDrawnAfterIt)
 	ASSERT_FALSE(fake.WaitForDrawnWithin(4, STABLE_PROBE)) << "the thread was not idle before the request";
 
 	EXPECT_EQ(fake.SampledIteration(), 3);
-	thread.Post(ResetAccumulationRequest{});
+	thread.Post(render::ResetAccumulationRequest{});
 	thread.Publish(MakeTaggedFrame(1));  // B: carries the request, so tag 1
 
 	ASSERT_TRUE(fake.WaitForDrawn(6)) << "the restarted accumulation never drew from the new frame";
@@ -1009,7 +1009,7 @@ TEST(RenderThreadTest, ARequestPostedAfterAPublishWaitsForTheNextPublish)
 	ASSERT_TRUE(fake.WaitForDrawn(1)) << "the first frame never drew";
 	ASSERT_FALSE(fake.WaitForDrawnWithin(2, STABLE_PROBE)) << "the thread was not idle before the request";
 
-	thread.Post(ResetAccumulationRequest{});
+	thread.Post(render::ResetAccumulationRequest{});
 
 	// Nothing to draw with: the request alone must not wake a draw.
 	EXPECT_FALSE(fake.WaitForDrawnWithin(2, STABLE_PROBE))

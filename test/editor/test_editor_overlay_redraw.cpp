@@ -1,7 +1,7 @@
 /**
  * @file test_editor_overlay_redraw.cpp
  * @brief The Editor's half of the overlay contract: a rebuilt overlay payload
- *        posts RedrawOverlaysRequest, and only then.
+ *        posts render::RedrawOverlaysRequest, and only then.
  *
  * The renderer stops drawing scene frames once it has accumulated
  * r_sampling_count of them, so a selection outline or a gizmo guide that changes
@@ -20,7 +20,7 @@
  *
  * No GPU and no Vulkan: the sink is a recording fake, so nothing is ever drawn.
  * Editor(nullptr) would swallow the requests entirely - which is exactly why the
- * sink has to be a real RenderRequestSink here.
+ * sink has to be a real render::RenderRequestSink here.
  */
 
 #include <gtest/gtest.h>
@@ -44,22 +44,22 @@ namespace
 {
 
 /**
- * @brief A RenderRequestSink that keeps what it was handed.
+ * @brief A render::RenderRequestSink that keeps what it was handed.
  *
  * The Editor can only Post, so a recorder is the complete observer of what it
  * asked the renderer for - no renderer, thread or GPU involved.
  */
-class RecordingSink : public RenderRequestSink
+class RecordingSink : public render::RenderRequestSink
 {
 public:
-	void Post(RenderRequest&& request) override { m_posted.push_back(std::move(request)); }
+	void Post(render::RenderRequest&& request) override { m_posted.push_back(std::move(request)); }
 
 	/// @brief How many renders the whole batch so far asked for.
 	template<typename T>
 	size_t Count() const
 	{
 		return static_cast<size_t>(std::count_if(m_posted.begin(), m_posted.end(),
-		                                         [](const RenderRequest& r) {
+		                                         [](const render::RenderRequest& r) {
 			                                         return std::holds_alternative<T>(r);
 		                                         }));
 	}
@@ -71,14 +71,14 @@ public:
 	void Clear() { m_posted.clear(); }
 
 private:
-	std::vector<RenderRequest> m_posted;
+	std::vector<render::RenderRequest> m_posted;
 };
 
 /**
  * @brief An Editor with an event bus and one selectable object, and a clean sink.
  *
  * Editor::Initialize() is required: the "a selection moves the gizmo" subscription
- * and the RenderResetEvent subscription both live there, so without it the test
+ * and the editor::event::RenderInvalidated subscription both live there, so without it the test
  * would measure an Editor that ignores its own events.
  *
  * The object is a Camera from the pool because it is a Transform3D - the gizmo
@@ -115,10 +115,10 @@ struct OverlayFixture
 // ---------------------------------------------------------------------------
 
 /**
- * @brief A selection posts exactly one RedrawOverlaysRequest and no reset.
+ * @brief A selection posts exactly one render::RedrawOverlaysRequest and no reset.
  *
  * Selecting is deliberately not a scene modification, so it emits no
- * RenderResetEvent - nothing would restart accumulation for it. The outline
+ * editor::event::RenderInvalidated - nothing would restart accumulation for it. The outline
  * therefore hangs on this one request. And it must not post a reset: a reset
  * throws away every sample accumulated so far, which a click has no reason to do.
  */
@@ -126,22 +126,22 @@ TEST(EditorOverlayRedraw, SelectionChange_PostsExactlyOneRedrawAndNoReset)
 {
 	OverlayFixture f;
 
-	f.editor.OnUIEvent(ObjectSelected{f.uid, 0});
+	f.editor.OnUIEvent(editor::intent::SelectObject{f.uid, 0});
 	f.editor.Edit();
 
-	EXPECT_EQ(f.sink.Count<RedrawOverlaysRequest>(), 1u)
+	EXPECT_EQ(f.sink.Count<render::RedrawOverlaysRequest>(), 1u)
 	    << "a selection change rebuilt the gizmo payload, so the renderer has to "
 	       "redraw the overlays or the new outline never appears";
-	EXPECT_EQ(f.sink.Count<ResetAccumulationRequest>(), 0u)
+	EXPECT_EQ(f.sink.Count<render::ResetAccumulationRequest>(), 0u)
 	    << "selecting is not a scene edit; restarting accumulation would discard "
 	       "the converged image for a click";
 	EXPECT_EQ(f.sink.Size(), 1u) << "one overlay rebuild, one request";
 	f.sink.Clear();
 
-	f.editor.OnUIEvent(ObjectSelected{0, 0}); // background click clears the selection
+	f.editor.OnUIEvent(editor::intent::SelectObject{0, 0}); // background click clears the selection
 	f.editor.Edit();
 
-	EXPECT_EQ(f.sink.Count<RedrawOverlaysRequest>(), 1u);
+	EXPECT_EQ(f.sink.Count<render::RedrawOverlaysRequest>(), 1u);
 	EXPECT_EQ(f.sink.Size(), 1u);
 }
 
@@ -181,7 +181,7 @@ TEST(EditorOverlayRedraw, IdleTick_PostsNothing)
 /**
  * @brief Arming the gizmo posts a reset *and* a redraw.
  *
- * The guide appears through RenderResetEvent (which posts ResetAccumulationRequest
+ * The guide appears through editor::event::RenderInvalidated (which posts render::ResetAccumulationRequest
  * and dirties the overlays), so this path was already covered - the point here is
  * that the new post is additive, not a replacement: it does not suppress the reset
  * that makes the scene re-render, and it is not suppressed by it.
@@ -190,9 +190,9 @@ TEST(EditorOverlayRedraw, GizmoArm_PostsResetAndRedraw)
 {
 	OverlayFixture f;
 
-	f.editor.OnUIEvent(GizmoModeRequested{f.uid, GizmoMode::Move});
+	f.editor.OnUIEvent(editor::intent::SetGizmoMode{f.uid, GizmoMode::Move});
 	f.editor.Edit();
 
-	EXPECT_EQ(f.sink.Count<ResetAccumulationRequest>(), 1u);
-	EXPECT_EQ(f.sink.Count<RedrawOverlaysRequest>(), 1u);
+	EXPECT_EQ(f.sink.Count<render::ResetAccumulationRequest>(), 1u);
+	EXPECT_EQ(f.sink.Count<render::RedrawOverlaysRequest>(), 1u);
 }

@@ -104,7 +104,7 @@ void Outliner::keyPressEvent(QKeyEvent* event)
 	if (event->key() == Qt::Key_Delete)
 	{
 		// Delete is a pure intent: the request is forwarded, not applied here.
-		emit deleteRequested(DeleteRequested{});
+		emit deleteRequested(editor::intent::DeleteSelection{});
 		event->accept();
 		return;
 	}

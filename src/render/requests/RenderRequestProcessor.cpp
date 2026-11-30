@@ -12,7 +12,7 @@ RenderRequestProcessor::RenderRequestProcessor(std::function<void()> drainFrames
                                                GeometryPass* geometryPass,
                                                std::function<void()> restartAccumulation,
                                                std::function<void()> markOverlaysDirty,
-                                               std::function<void(const CompileRenderGraphRequest&)> setPendingGraph,
+                                               std::function<void(const render::CompileRenderGraphRequest&)> setPendingGraph,
                                                   std::function<GeometryPass*()> geometryProvider)
 	: m_executor(std::move(drainFrames), cache, /*uploader=*/nullptr, geometryPass, std::move(geometryProvider))
 	, m_restartAccumulation(std::move(restartAccumulation))
@@ -21,7 +21,7 @@ RenderRequestProcessor::RenderRequestProcessor(std::function<void()> drainFrames
 {
 }
 
-void RenderRequestProcessor::Post(RenderRequest&& request)
+void RenderRequestProcessor::Post(render::RenderRequest&& request)
 {
 	m_queue.Push(std::move(request));
 }
@@ -30,8 +30,8 @@ void RenderRequestProcessor::Drain()
 {
 	// Whole batch at once: a request a handler posts lands in the next TakeAll(),
 	// never mid-iteration over this one.
-	std::vector<RenderRequest> batch = m_queue.TakeAll();
-	for (const RenderRequest& request : batch)
+	std::vector<render::RenderRequest> batch = m_queue.TakeAll();
+	for (const render::RenderRequest& request : batch)
 	{
 		std::visit(
 			[this](const auto& typed)
@@ -42,7 +42,7 @@ void RenderRequestProcessor::Drain()
 				// of it. This is the one request that must NOT restart
 				// accumulation - that would throw away the image the redraw
 				// exists for.
-				if constexpr (std::is_same_v<T, RedrawOverlaysRequest>)
+				if constexpr (std::is_same_v<T, render::RedrawOverlaysRequest>)
 				{
 					if (m_markOverlaysDirty) m_markOverlaysDirty();
 				}
@@ -56,13 +56,13 @@ void RenderRequestProcessor::Drain()
 					// A graph document replaces the topology. The renderer keeps
 					// the previous graph when compilation fails; the request still
 					// counts as a restart.
-					if constexpr (std::is_same_v<T, CompileRenderGraphRequest>)
+					if constexpr (std::is_same_v<T, render::CompileRenderGraphRequest>)
 					{
 						if (m_setPendingGraph) m_setPendingGraph(typed);
 					}
-					// ResetAccumulationRequest exists to ask for exactly the restart
+					// render::ResetAccumulationRequest exists to ask for exactly the restart
 					// above, so it stops here instead of reaching the executor.
-					else if constexpr (!std::is_same_v<T, ResetAccumulationRequest>)
+					else if constexpr (!std::is_same_v<T, render::ResetAccumulationRequest>)
 					{
 						m_executor.Execute(typed);
 					}

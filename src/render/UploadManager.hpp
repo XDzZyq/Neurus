@@ -15,7 +15,7 @@
 namespace neurus {
 
 struct LightSnapshot;
-struct UploadShaderRequest;
+namespace render { struct UploadShaderRequest; }
 class ShaderGPU;
 
 // Forward declarations
@@ -63,7 +63,7 @@ enum LightType : int;    // scene/Light.hpp
 	 * @param request Compiled stage bytes and parsed interface metadata.
 	 * @throws std::invalid_argument for incomplete stages or incompatible graphics interfaces.
 	 */
-	std::shared_ptr<const ShaderGPU> UploadShader(const UploadShaderRequest& request);
+	std::shared_ptr<const ShaderGPU> UploadShader(const render::UploadShaderRequest& request);
 
 	/**
 	 * @brief Uploads a shader using a borrowed device, without creating an upload service.
@@ -72,7 +72,7 @@ enum LightType : int;    // scene/Light.hpp
 	 * @throws std::invalid_argument for incomplete stages or incompatible graphics interfaces.
 	 */
 	static std::shared_ptr<const ShaderGPU> UploadShader(const vk::raii::Device& device,
-	                                                   const UploadShaderRequest& request);
+	                                                   const render::UploadShaderRequest& request);
 	~UploadManager();
 
 	// Non-copyable

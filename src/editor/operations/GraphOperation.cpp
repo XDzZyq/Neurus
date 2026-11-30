@@ -44,7 +44,7 @@ void GraphOperationBatch::FlushDrafts(IEventQueue& events, std::vector<CPUGraphD
 		const ShaderUnit* changed = nullptr;
 		bool portsChanged = false;
 		const auto problems = diagnostics ? diagnostics->size() : 0;
-		events.Emit(PassShaderDraftCompileRequested{key.first, key.second, *stages.back()->Draft(),
+		events.Emit(editor::event::PassShaderDraftCompileRequested{key.first, key.second, *stages.back()->Draft(),
 		                                           first.Before(), changed, portsChanged, diagnostics});
 		if (diagnostics && diagnostics->size() != problems)
 			continue;
@@ -60,7 +60,7 @@ void GraphOperationBatch::DiscardCreations(IEventQueue& events) const
 {
 	for (const auto* edit : m_edits)
 		if (const auto uid = edit->CreatedResource())
-			events.Emit(GraphCreationDiscarded{*uid});
+			events.Emit(editor::event::GraphCreationDiscardRequested{*uid});
 }
 
 void GraphOperationBatch::Commit(IEventQueue& events) const
@@ -68,7 +68,7 @@ void GraphOperationBatch::Commit(IEventQueue& events) const
 	if (Empty())
 		return;
 	FlushDrafts(events);
-	RenderGraphCommitRequested change;
+	editor::event::GraphCommitRequested change;
 	for (const auto* edit : m_edits)
 	{
 		if (IsNoOp(*edit))

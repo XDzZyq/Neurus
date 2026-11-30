@@ -10,7 +10,7 @@
 namespace neurus
 {
 
-ShaderGPU::ShaderGPU(const vk::raii::Device& device, const UploadShaderRequest& request)
+ShaderGPU::ShaderGPU(const vk::raii::Device& device, const render::UploadShaderRequest& request)
 	: m_id(request.shaderId)
 	, m_version(request.version)
 	, m_type(request.primaryType)
@@ -26,7 +26,7 @@ ShaderGPU::ShaderGPU(const vk::raii::Device& device, const UploadShaderRequest& 
 	}
 }
 
-const ShaderStageUpload* ShaderGPU::FindStage(const ShaderType stage) const
+const render::ShaderStageUpload* ShaderGPU::FindStage(const ShaderType stage) const
 {
 	const auto found = m_stages.find(stage);
 	return found == m_stages.end() ? nullptr : &found->second;

@@ -19,7 +19,7 @@
 
 namespace neurus {
 
-RenderManager::RenderManager(ResourceManager& resources, RenderRequestSink* sink,
+RenderManager::RenderManager(ResourceManager& resources, render::RenderRequestSink* sink,
                              std::shared_ptr<const BuiltInRenderData> renderDefaults)
 	: m_resources(resources)
 	, m_sink(sink)
@@ -184,7 +184,7 @@ void RenderManager::DiscardCreation(int uid)
 void RenderManager::UploadShader(const ShaderData& shader)
 {
 	if (m_sink && shader.IsValid())
-		m_sink->Post(MakeUploadShaderRequest(shader));
+		m_sink->Post(render::MakeUploadShaderRequest(shader));
 }
 
 void RenderManager::Publish()
@@ -196,7 +196,7 @@ void RenderManager::Publish()
 	// No authored graph selects the renderer's built-in topology.
 	if (!m_graph)
 	{
-		m_sink->Post(CompileRenderGraphRequest{});
+		m_sink->Post(render::CompileRenderGraphRequest{});
 		return;
 	}
 
@@ -259,11 +259,11 @@ void RenderManager::Publish()
 	{
 		if (const auto& shader = node->data.shader;
 		    shader && uploaded.insert(shader->GetObjectID()).second)
-			m_sink->Post(MakeUploadShaderRequest(*shader));
+			m_sink->Post(render::MakeUploadShaderRequest(*shader));
 	}
 	// The request strips the clone's shader references and carries their
 	// {uid, version} values; the render thread never reads pooled ShaderData.
-	m_sink->Post(MakeCompileRenderGraphRequest(*graph));
+	m_sink->Post(render::MakeCompileRenderGraphRequest(*graph));
 }
 
 bool RenderManager::ReferencesShader(const int uid) const

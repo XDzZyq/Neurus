@@ -68,7 +68,7 @@ void RecordSelection(neurus::Scene& scene, neurus::SelectionState before, const 
 	ctx.ops.Submit(std::make_unique<neurus::SetSelectionOp>(std::move(before), std::move(after)));
 }
 
-void OnObjectSelected(const neurus::ObjectSelected& e, const neurus::ControllerContext& ctx)
+void OnSelectObject(const neurus::editor::intent::SelectObject& e, const neurus::ControllerContext& ctx)
 {
 	neurus::Scene* scene = ctx.scene();
 	if (!scene) return;
@@ -92,7 +92,7 @@ void OnObjectSelected(const neurus::ObjectSelected& e, const neurus::ControllerC
 	RecordSelection(*scene, std::move(before), ctx);
 }
 
-void OnObjectDeselected(const neurus::ObjectDeselected& e, const neurus::ControllerContext& ctx)
+void OnDeselectObject(const neurus::editor::intent::DeselectObject& e, const neurus::ControllerContext& ctx)
 {
 	neurus::Scene* scene = ctx.scene();
 	if (!scene) return;
@@ -104,7 +104,7 @@ void OnObjectDeselected(const neurus::ObjectDeselected& e, const neurus::Control
 	RecordSelection(*scene, std::move(before), ctx);
 }
 
-void OnSelectionChanged(const neurus::SelectionChanged& e, const neurus::ControllerContext& ctx)
+void OnSelectionRestoreRequested(const neurus::editor::event::SelectionRestoreRequested& e, const neurus::ControllerContext& ctx)
 {
 	neurus::Scene* scene = ctx.scene();
 	if (!scene) return;
@@ -139,7 +139,7 @@ void OnSelectionChanged(const neurus::SelectionChanged& e, const neurus::Control
  * the dispatch, which also applies the current viewport aspect to it; this
  * controller does not need a resize event of its own.
  */
-void OnActiveCameraChanged(const neurus::ActiveCameraChanged& e, const neurus::ControllerContext& ctx)
+void OnSetActiveCamera(const neurus::editor::intent::SetActiveCamera& e, const neurus::ControllerContext& ctx)
 {
 	neurus::Scene* scene = ctx.scene();
 	if (!scene) return;
@@ -197,7 +197,7 @@ bool RemoveSceneObject(neurus::Scene& scene, int uid)
 }
 
 /** @brief Adds a pooled object to the scene, selects it, and records ONE composite op. */
-void OnSceneObjectAddRequested(const neurus::SceneObjectAddRequested& e,
+void OnSceneObjectAddRequested(const neurus::editor::event::SceneObjectAddRequested& e,
                                const neurus::ControllerContext& ctx)
 {
 	neurus::Scene* scene = ctx.scene();
@@ -218,7 +218,7 @@ void OnSceneObjectAddRequested(const neurus::SceneObjectAddRequested& e,
 	    || objType == neurus::ObjectID::GOType::GO_POLYLIGHT
 	    || objType == neurus::ObjectID::GOType::GO_ENVIR)
 	{
-		ctx.events.Emit(neurus::SceneObjectGpuUploadRequested{e.objectUid});
+		ctx.events.Emit(neurus::editor::event::SceneObjectGpuUploadRequested{e.objectUid});
 	}
 
 	// Select the added object (set, non-incremental).
@@ -239,7 +239,7 @@ void OnSceneObjectAddRequested(const neurus::SceneObjectAddRequested& e,
 }
 
 /** @brief Sets a mesh's pooled shader reference for both live edits and history. */
-void OnObjectShaderChanged(const neurus::ObjectShaderChanged& e,
+void OnObjectShaderSetRequested(const neurus::editor::event::ObjectShaderSetRequested& e,
                            const neurus::ControllerContext& ctx)
 {
 	auto mesh = ctx.resources.Get<neurus::Mesh>(e.objectUid);
@@ -258,7 +258,7 @@ void OnObjectShaderChanged(const neurus::ObjectShaderChanged& e,
  * @brief Explicit-UID delete gesture: remove the listed scene objects as ONE undo entry.
  *
  * FORWARD-ONLY. The removal itself runs through the shared batched handler
- * (SceneObjectDeleteRequested), so a command, a script and the Delete key share
+ * (editor::event::SceneObjectDeleteRequested), so a command, a script and the Delete key share
  * one removal implementation. Stale and duplicate UIDs are ignored; an empty or
  * fully stale list records nothing.
  *
@@ -267,7 +267,7 @@ void OnObjectShaderChanged(const neurus::ObjectShaderChanged& e,
  * then overwrites that with the exact pre-delete set (this is what makes a
  * multi-selection restore correctly).
  */
-void OnDeleteObjectsRequested(const neurus::DeleteObjectsRequested& e,
+void OnDeleteObjects(const neurus::editor::intent::DeleteObjects& e,
                               const neurus::ControllerContext& ctx)
 {
 	neurus::Scene* scene = ctx.scene();
@@ -284,7 +284,7 @@ void OnDeleteObjectsRequested(const neurus::DeleteObjectsRequested& e,
 	if (removed.empty()) return;
 
 	const neurus::SelectionState before = SnapshotSelection(*scene, ctx);
-	ctx.events.Emit(neurus::SceneObjectDeleteRequested{removed});
+	ctx.events.Emit(neurus::editor::event::SceneObjectDeleteRequested{removed});
 	const neurus::SelectionState after = SnapshotSelection(*scene, ctx);
 
 	std::vector<std::unique_ptr<neurus::Operation>> seq;
@@ -302,7 +302,7 @@ void OnDeleteObjectsRequested(const neurus::DeleteObjectsRequested& e,
  * dirty/reset/lighting events once. No selection logic and no recording: the
  * gesture records the composite, replay is muted. Stale UIDs are safe no-ops.
  */
-void OnSceneObjectDeleteRequested(const neurus::SceneObjectDeleteRequested& e,
+void OnSceneObjectDeleteRequested(const neurus::editor::event::SceneObjectDeleteRequested& e,
                                   const neurus::ControllerContext& ctx)
 {
 	neurus::Scene* scene = ctx.scene();
@@ -337,7 +337,7 @@ void SceneController::Init(ControllerContext& ctx)
 {
 	// The context is captured BY VALUE so the stored handler lambdas are fully
 	// self-contained.
-	ctx.events.Subscribe<GraphNodeSelected>([ctx](const GraphNodeSelected& e) {
+	ctx.events.Subscribe<editor::event::GraphNodeSelectionRequested>([ctx](const editor::event::GraphNodeSelectionRequested& e) {
 		auto* scene = ctx.scene();
 		if (!scene || !ctx.render || !ctx.render->GraphData()) return;
 		auto& graph = *ctx.render->GraphData();
@@ -353,31 +353,31 @@ void SceneController::Init(ControllerContext& ctx)
 		}
 		RecordSelection(*scene, std::move(before), ctx);
 	});
-	ctx.events.Subscribe<ObjectSelected>([ctx](const ObjectSelected& e) { OnObjectSelected(e, ctx); });
-	ctx.events.Subscribe<ObjectDeselected>([ctx](const ObjectDeselected& e) { OnObjectDeselected(e, ctx); });
-	ctx.events.Subscribe<SelectionChanged>([ctx](const SelectionChanged& e) { OnSelectionChanged(e, ctx); });
-	ctx.events.Subscribe<ActiveCameraChanged>([ctx](const ActiveCameraChanged& e) { OnActiveCameraChanged(e, ctx); });
+	ctx.events.Subscribe<editor::intent::SelectObject>([ctx](const editor::intent::SelectObject& e) { OnSelectObject(e, ctx); });
+	ctx.events.Subscribe<editor::intent::DeselectObject>([ctx](const editor::intent::DeselectObject& e) { OnDeselectObject(e, ctx); });
+	ctx.events.Subscribe<editor::event::SelectionRestoreRequested>([ctx](const editor::event::SelectionRestoreRequested& e) { OnSelectionRestoreRequested(e, ctx); });
+	ctx.events.Subscribe<editor::intent::SetActiveCamera>([ctx](const editor::intent::SetActiveCamera& e) { OnSetActiveCamera(e, ctx); });
 
 	// --- Scene membership (add / delete) ---
-	ctx.events.Subscribe<SceneObjectAddRequested>([ctx](const SceneObjectAddRequested& e) {
+	ctx.events.Subscribe<editor::event::SceneObjectAddRequested>([ctx](const editor::event::SceneObjectAddRequested& e) {
 		OnSceneObjectAddRequested(e, ctx);
 	});
-	ctx.events.Subscribe<SceneObjectDeleteRequested>([ctx](const SceneObjectDeleteRequested& e) {
+	ctx.events.Subscribe<editor::event::SceneObjectDeleteRequested>([ctx](const editor::event::SceneObjectDeleteRequested& e) {
 		OnSceneObjectDeleteRequested(e, ctx);
 	});
-	ctx.events.Subscribe<DeleteObjectsRequested>([ctx](const DeleteObjectsRequested& e) {
-		OnDeleteObjectsRequested(e, ctx);
+	ctx.events.Subscribe<editor::intent::DeleteObjects>([ctx](const editor::intent::DeleteObjects& e) {
+		OnDeleteObjects(e, ctx);
 	});
 
 	// --- Mesh shader link/remove (Editor imports the pool asset first) ---
-	ctx.events.Subscribe<ObjectShaderChanged>([ctx](const ObjectShaderChanged& e) {
-		OnObjectShaderChanged(e, ctx);
+	ctx.events.Subscribe<editor::event::ObjectShaderSetRequested>([ctx](const editor::event::ObjectShaderSetRequested& e) {
+		OnObjectShaderSetRequested(e, ctx);
 	});
-	ctx.events.Subscribe<ObjectShaderAddRequested>([ctx](const ObjectShaderAddRequested& e) {
-		ctx.events.Emit(ObjectShaderChanged{e.objectUid, e.shaderId});
+	ctx.events.Subscribe<editor::event::ObjectShaderAddRequested>([ctx](const editor::event::ObjectShaderAddRequested& e) {
+		ctx.events.Emit(editor::event::ObjectShaderSetRequested{e.objectUid, e.shaderId});
 	});
-	ctx.events.Subscribe<ShaderRemoveRequested>([ctx](const ShaderRemoveRequested& e) {
-		ctx.events.Emit(ObjectShaderChanged{e.objectUid, 0});
+	ctx.events.Subscribe<editor::intent::RemoveMeshShader>([ctx](const editor::intent::RemoveMeshShader& e) {
+		ctx.events.Emit(editor::event::ObjectShaderSetRequested{e.objectUid, 0});
 	});
 }
 

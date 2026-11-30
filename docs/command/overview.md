@@ -59,7 +59,7 @@ flowchart LR
   pool directly and emits the same typed events the UI emits for writes.
 
 The renderer is not involved. Commands reach it only when an editor handler
-posts a `RenderRequest`, exactly like a UI edit.
+posts a `render::RenderRequest`, exactly like a UI edit.
 
 ## Threading
 

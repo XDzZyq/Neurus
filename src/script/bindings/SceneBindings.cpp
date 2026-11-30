@@ -344,20 +344,20 @@ void InstallSceneViews(py::module_& scene, const ScriptView* view)
 			if (uids.empty())
 			{
 				if (!additive)
-					EmitEvent(ProxyBase{0, view}, ObjectSelected{0, 0}); // clear
+					EmitEvent(ProxyBase{0, view}, editor::intent::SelectObject{0, 0}); // clear
 				return;
 			}
 			EmitEvent(ProxyBase{0, view},
-			          ObjectSelected{uids.front(), additive ? Input::Mod_Shift : 0});
+			          editor::intent::SelectObject{uids.front(), additive ? Input::Mod_Shift : 0});
 			for (std::size_t i = 1; i < uids.size(); ++i)
-				EmitEvent(ProxyBase{0, view}, ObjectSelected{uids[i], Input::Mod_Shift});
+				EmitEvent(ProxyBase{0, view}, editor::intent::SelectObject{uids[i], Input::Mod_Shift});
 		},
 		py::arg("objects"), py::arg("additive") = false,
 		"Select one object or an iterable of objects; additive appends to the current set.");
 
 	scene.def(
 		"clear_selection",
-		[view]() { EmitEvent(ProxyBase{0, view}, ObjectSelected{0, 0}); },
+		[view]() { EmitEvent(ProxyBase{0, view}, editor::intent::SelectObject{0, 0}); },
 		"Clear the scene selection.");
 
 	scene.def(
@@ -367,7 +367,7 @@ void InstallSceneViews(py::module_& scene, const ScriptView* view)
 			const std::vector<int> uids = ObjectUids(objects);
 			if (uids.empty())
 				return;
-			EmitEvent(ProxyBase{0, view}, DeleteObjectsRequested{uids});
+			EmitEvent(ProxyBase{0, view}, editor::intent::DeleteObjects{uids});
 		},
 		py::arg("objects"),
 		"Remove one object or an iterable of objects from the scene as one undo entry.");
@@ -379,7 +379,7 @@ void InstallSceneViews(py::module_& scene, const ScriptView* view)
 			// The Editor owns the pool, so creation is requested through a typed
 			// event; the reply slot is borrowed for the synchronous dispatch.
 			ObjectCreateResult result;
-			EmitEvent(ProxyBase{0, view}, MeshImportRequested{path, name, &result});
+			EmitEvent(ProxyBase{0, view}, editor::intent::ImportMesh{path, name, &result});
 			if (result.uid == 0)
 				throw std::runtime_error(result.error.empty() ? "neurus: mesh import failed" : result.error);
 			return ProxyForUid(view, result.uid);
@@ -392,7 +392,7 @@ void InstallSceneViews(py::module_& scene, const ScriptView* view)
 		[view](const std::string& name) -> py::object
 		{
 			ObjectCreateResult result;
-			EmitEvent(ProxyBase{0, view}, CameraAddRequested{name, &result});
+			EmitEvent(ProxyBase{0, view}, editor::intent::AddCamera{name, &result});
 			if (result.uid == 0)
 				throw std::runtime_error(result.error.empty() ? "neurus: camera creation failed" : result.error);
 			return ProxyForUid(view, result.uid);
@@ -406,7 +406,7 @@ void InstallSceneViews(py::module_& scene, const ScriptView* view)
 		{
 			const ObjectProxy source = py::cast<ObjectProxy>(object);
 			ObjectCreateResult result;
-			EmitEvent(ProxyBase{0, view}, ObjectDuplicateRequested{source.uid, name, &result});
+			EmitEvent(ProxyBase{0, view}, editor::intent::DuplicateObject{source.uid, name, &result});
 			if (result.uid == 0)
 				throw std::runtime_error(result.error.empty() ? "neurus: duplication failed" : result.error);
 			return ProxyForUid(view, result.uid);

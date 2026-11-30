@@ -14,7 +14,7 @@ the contracts below. Only Editor and its controllers mutate the scene.
   include Editor or UI headers.
 - **Editor** (`src/editor/`): application logic and scene mutation; owns the
   Scene, `RenderConfig`, Controllers and the `ResourceManager`; communicates via
-  Context, UIEvents, its internal typed EventQueue and posted `RenderRequest`s.
+  Context, UIEvents, its internal typed EventQueue and posted `render::RenderRequest`s.
 - **UI** (`src/ui/`): Qt6 Widgets presentation only; owns the native window and
   exposes its handle (no Vulkan objects); emits signals; must never include
   Renderer headers.
@@ -49,13 +49,22 @@ the contracts below. Only Editor and its controllers mutate the scene.
 | Script reads or edits the document | Read through `ScriptContext`. Emit writes via `ScriptDispatch` and `IEventQueue`. | The Editor handler applies the event synchronously. |
 | UI displays document state | Application assembles a read-only `UIContext`. | Panels refresh from that view. |
 | Renderer reads a frame | `Editor::BuildSnapshot` produces an owned `RenderFrameSnapshot`. Application publishes it to `RenderThread`. | Render passes read that snapshot through `RenderContext::Frame()`. |
-| Editor requests GPU work | Post an owned, typed `RenderRequest` through `RenderRequestSink`. | The render thread drains requests in posting order with the published frame. |
+| Editor requests GPU work | Post an owned, typed `render::RenderRequest` through `render::RenderRequestSink`. | The render thread drains requests in posting order with the published frame. |
 | Window resize, surface replacement, picking or screenshot | Application posts the corresponding `RenderThread` control. | The render thread performs it. Application translates a completed pick into an editor event. |
 | CLI requests a scene edit | IPC queues the command in `CommandDispatcher`. | Application drains on the main thread. The editor adapter emits typed edits. |
 
 The concrete `EventQueue` stays inside Editor. Controllers react to events
 and dispatch follow-up events synchronously. Renderer must never call back
 into Editor or retain a live Editor scene for later reads.
+
+Typed names identify the contract: public input and edits use `editor::intent`,
+internal coordination and notifications use `editor::event`, and renderer work
+uses `render::*Request` through `render::RenderRequestSink`. An internal
+`*SetRequested` message still requests a mutation; it is not a completed fact.
+Public intents may be reused during operation replay. Script-run notifications
+remain `editor::event` even though Script emits them, because these are lifecycle
+facts. Namespaces do not change dispatch timing or grant access to concrete
+Editor implementations. The existing CLI/IPC command system remains separate.
 
 UI and Script may include Editor's public input and typed event contracts.
 Render graph requests and replay payloads share `editor/events/GraphEvents.hpp`.

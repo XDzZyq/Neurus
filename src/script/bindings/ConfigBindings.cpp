@@ -4,7 +4,7 @@
  *
  * The proxy is constructed with the run's `ScriptView` and reads the config from
  * it on every access; each getter is `None` when the run has none. Setters never
- * write the live config directly; each emits a `RenderConfigChangedEvent`
+ * write the live config directly; each emits a `editor::intent::SetRenderConfig`
  * carrying a copy with the one field changed, which the render config controller
  * applies synchronously.
  */
@@ -53,7 +53,7 @@ void EmitConfig(const ProxyBase& self, Mutator&& mutate)
 	const RenderConfig* live = ReadConfig(self);
 	RenderConfig config = live != nullptr ? *live : RenderConfig{};
 	mutate(config);
-	EmitEvent(self, RenderConfigChangedEvent{config});
+	EmitEvent(self, editor::intent::SetRenderConfig{config});
 }
 
 /// @brief `neurus.render.config`: a live render settings proxy for one run.

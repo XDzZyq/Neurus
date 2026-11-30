@@ -41,7 +41,7 @@ RenderRequestExecutor::RenderRequestExecutor(std::function<void()> drainFrames,
 // Mesh upload
 // ---------------------------------------------------------------------------
 
-void RenderRequestExecutor::handle(const UploadMeshRequest& request)
+void RenderRequestExecutor::handle(const render::UploadMeshRequest& request)
 {
 	// Already resident: posting twice is harmless by design, so this is the
 	// common case, not an error.
@@ -75,7 +75,7 @@ void RenderRequestExecutor::handle(const UploadMeshRequest& request)
 // Light shadow-map allocation
 // ---------------------------------------------------------------------------
 
-void RenderRequestExecutor::handle(const CreateLightGpuRequest& request)
+void RenderRequestExecutor::handle(const render::CreateLightGpuRequest& request)
 {
 	// The use_shadow gate stays in the Editor (it reads the Scene); a request
 	// only reaches here for a shadow-casting light. Resident is a no-op.
@@ -100,7 +100,7 @@ void RenderRequestExecutor::handle(const CreateLightGpuRequest& request)
 // Environment upload / IBL regeneration
 // ---------------------------------------------------------------------------
 
-void RenderRequestExecutor::handle(const UploadEnvironmentRequest& request)
+void RenderRequestExecutor::handle(const render::UploadEnvironmentRequest& request)
 {
 	// Resident and not asked to regenerate: the idempotent scene-upload path,
 	// where regenerating cubemaps is the most expensive step to repeat.
@@ -142,7 +142,7 @@ void RenderRequestExecutor::handle(const UploadEnvironmentRequest& request)
 // Lighting SSBO rewrite (full) / single-light rewrite
 // ---------------------------------------------------------------------------
 
-void RenderRequestExecutor::handle(const UpdateLightingRequest& request)
+void RenderRequestExecutor::handle(const render::UpdateLightingRequest& request)
 {
 	// A rewrite that fits the existing buffers only overwrites memory a recorded
 	// frame may read, which is why it rides the drain's slot fence wait. Growth
@@ -160,7 +160,7 @@ void RenderRequestExecutor::handle(const UpdateLightingRequest& request)
 	m_cache.UpdateLighting(lights);
 }
 
-void RenderRequestExecutor::handle(const UpdateLightRequest& request)
+void RenderRequestExecutor::handle(const render::UpdateLightRequest& request)
 {
 	m_cache.UpdateLight(request.uid, UploadManager::UploadLighting(request.light));
 }
@@ -169,7 +169,7 @@ void RenderRequestExecutor::handle(const UpdateLightRequest& request)
 // Per-mesh pipeline warm
 // ---------------------------------------------------------------------------
 
-void RenderRequestExecutor::handle(const UploadShaderRequest& request)
+void RenderRequestExecutor::handle(const render::UploadShaderRequest& request)
 {
 	const auto resident = m_cache.GetShader(request.shaderId);
 	if (resident && resident->GetVersion() == request.version)
@@ -197,7 +197,7 @@ void RenderRequestExecutor::handle(const UploadShaderRequest& request)
 	}
 }
 
-void RenderRequestExecutor::handle(const EnsurePipelineRequest& request)
+void RenderRequestExecutor::handle(const render::EnsurePipelineRequest& request)
 {
 	if (!m_geometryPass && m_geometryProvider)
 		m_geometryPass = m_geometryProvider();
@@ -231,7 +231,7 @@ void RenderRequestExecutor::handle(const EnsurePipelineRequest& request)
 // Drop the outgoing scene's resources
 // ---------------------------------------------------------------------------
 
-void RenderRequestExecutor::handle(const DropSceneResourcesRequest&)
+void RenderRequestExecutor::handle(const render::DropSceneResourcesRequest&)
 {
 	// Cached entries own vk::raii resources the last frame may still read, so
 	// drain the frames before releasing them. Every frame fence is waited, which

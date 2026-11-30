@@ -121,7 +121,7 @@ void RegisterObjectBindings(py::module_& data)
 				// write must raise rather than vanish.
 				self.Resolve();
 				const auto [x, y, z] = value;
-				EmitEvent(self, PositionChanged{self.uid, x, y, z});
+				EmitEvent(self, editor::intent::SetPosition{self.uid, x, y, z});
 			},
 			"World position as an (x, y, z) tuple.")
 		.def_property(
@@ -131,7 +131,7 @@ void RegisterObjectBindings(py::module_& data)
 			{
 				self.Resolve();
 				const auto [x, y, z] = value;
-				EmitEvent(self, RotationChanged{self.uid, x, y, z});
+				EmitEvent(self, editor::intent::SetRotation{self.uid, x, y, z});
 			},
 			"Euler rotation in degrees as an (x, y, z) tuple.")
 		.def_property(
@@ -141,7 +141,7 @@ void RegisterObjectBindings(py::module_& data)
 			{
 				self.Resolve();
 				const auto [x, y, z] = value;
-				EmitEvent(self, ScaleChanged{self.uid, x, y, z});
+				EmitEvent(self, editor::intent::SetScale{self.uid, x, y, z});
 			},
 			"Per-axis scale as an (x, y, z) tuple.");
 
@@ -156,7 +156,7 @@ void RegisterObjectBindings(py::module_& data)
 			[](const ObjectProxy& self, std::string value)
 			{
 				self.Resolve();
-				EmitEvent(self, RenameObjectRequested{self.uid, std::move(value)});
+				EmitEvent(self, editor::intent::RenameObject{self.uid, std::move(value)});
 			},
 			"The object's display name.")
 		.def_property_readonly(
@@ -169,7 +169,7 @@ void RegisterObjectBindings(py::module_& data)
 			[](const ObjectProxy& self, bool value)
 			{
 				self.Resolve();
-				EmitEvent(self, VisibilityChanged{self.uid, value, value});
+				EmitEvent(self, editor::intent::SetVisibility{self.uid, value, value});
 			},
 			"Whether the object is visible in the viewport and renderer.")
 		.def_property(
@@ -178,7 +178,7 @@ void RegisterObjectBindings(py::module_& data)
 			[](const ObjectProxy& self, bool value)
 			{
 				const ObjectID* obj = self.Resolve();
-				EmitEvent(self, VisibilityChanged{self.uid, value, obj->is_rendered});
+				EmitEvent(self, editor::intent::SetVisibility{self.uid, value, obj->is_rendered});
 			},
 			"Whether the object is visible in the viewport.")
 		.def_property(
@@ -187,14 +187,14 @@ void RegisterObjectBindings(py::module_& data)
 			[](const ObjectProxy& self, bool value)
 			{
 				const ObjectID* obj = self.Resolve();
-				EmitEvent(self, VisibilityChanged{self.uid, obj->is_viewport, value});
+				EmitEvent(self, editor::intent::SetVisibility{self.uid, obj->is_viewport, value});
 			},
 			"Whether the object is included in rendering.")
 		.def("delete",
 		     [](const ObjectProxy& self)
 		     {
 			     self.Resolve();
-			     EmitEvent(self, DeleteObjectsRequested{{self.uid}});
+			     EmitEvent(self, editor::intent::DeleteObjects{{self.uid}});
 		     },
 		     "Remove this object from the scene. The pooled resource stays for undo.")
 		.def_property_readonly(

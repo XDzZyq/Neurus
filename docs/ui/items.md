@@ -79,7 +79,7 @@ See `src/ui/utils/CodeHighlighter.hpp` for the GLSL highlighter.
 - `setVisibilities(viewportVisible, renderVisible)` applies toggle states without emitting.
 - `setSelectionMode(SelectionMode)` maps the selection mode to a `selectionState` dynamic property on the name button (Active -> `"active"`, Selected -> `"selected"`, neither -> `"normal"`), which QSS colors.
 - `setRowIndex(int)` applies alternating background (odd rows translucent white, even transparent), dirty-checked.
-- Signal lambdas read `m_objectUid` at emission time, so recycling a row to a new object is transparent - no manual rewire needed. Emits `objectClicked(const ObjectClicked&)` and `visibilityChanged(const VisibilityChanged&)`.
+- Signal lambdas read `m_objectUid` at emission time, so recycling a row to a new object is transparent - no manual rewire needed. Emits `objectClicked(const editor::intent::ObjectClicked&)` and `visibilityChanged(const editor::intent::SetVisibility&)`.
 - `retranslate(viewportTip, renderTip)` re-applies the two toggle tooltips; the tooltips are set once per row and never rewritten by `Refresh()`, so a language switch has to reach every pooled row.
 
 ## ProfilingRow

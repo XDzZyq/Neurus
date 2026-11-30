@@ -11,7 +11,7 @@ The architecture prioritizes:
   boundaries must not be violated
 - **Minimal global state** - State is explicit and localized
 - **Explicit data flow** - Communication via UIEvents (Qt Signals/Slots),
-  typed `RenderRequest` values (Editor to Renderer), Context objects, and typed
+  typed `render::RenderRequest` values (Editor to Renderer), Context objects, and typed
   editor events (Script to Editor); the `EventQueue` typed dispatcher stays
   inside the Editor
 - **Stateless rendering** - Renderer does not own application-level state
@@ -81,7 +81,7 @@ The bus carries four paths, and they differ only in who starts the walk:
   original event through the bus, so replay runs the same handler a live edit
   runs.
 - **GPU work**: controllers mutate the Scene, and the Editor posts
-  `RenderRequest`s and publishes the frame snapshot to the Renderer - the
+  `render::RenderRequest`s and publishes the frame snapshot to the Renderer - the
   Renderer never sees an event.
 
 A command arrives from a separate process:

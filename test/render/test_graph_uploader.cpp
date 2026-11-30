@@ -98,10 +98,10 @@ protected:
 
 	void SetPending(std::unique_ptr<neurus::RenderGraphData> document)
 	{
-		m_uploader->SetPending(neurus::MakeCompileRenderGraphRequest(*document));
+		m_uploader->SetPending(neurus::render::MakeCompileRenderGraphRequest(*document));
 	}
 
-	void SetPending(const neurus::CompileRenderGraphRequest& request)
+	void SetPending(const neurus::render::CompileRenderGraphRequest& request)
 	{
 		m_uploader->SetPending(request);
 	}
@@ -211,7 +211,7 @@ TEST_F(GraphUploaderTest, CustomGeometryShaderPreservesPassDepthOutput)
 
 	auto shader = m_defaults->CreatePassShader("GeometryPass", "CustomGeometry");
 	m_resources.Register(shader);
-	const auto request = neurus::MakeUploadShaderRequest(*shader);
+	const auto request = neurus::render::MakeUploadShaderRequest(*shader);
 	m_cache->UseShader(neurus::UploadManager::UploadShader(*m_device, request));
 
 	auto document = DefaultDocument();
@@ -248,7 +248,7 @@ TEST_F(GraphUploaderTest, UploadedShaderRenamesSocketByRoleAndPreservesItsUsers)
 	ASSERT_FALSE(stage.parsed.IsEmpty());
 	stage.spv.clear();
 	ASSERT_TRUE(shader->CompileToSpv());
-	m_cache->UseShader(neurus::UploadManager::UploadShader(*m_device, neurus::MakeUploadShaderRequest(*shader)));
+	m_cache->UseShader(neurus::UploadManager::UploadShader(*m_device, neurus::render::MakeUploadShaderRequest(*shader)));
 
 	auto document = DefaultDocument();
 	auto* compose = FindNode(*document, "compose");
@@ -331,7 +331,7 @@ TEST_F(GraphUploaderTest, ExplicitEmptyDocumentStaysDistinctFromNullFallback)
 
 	const auto defaultHash = m_uploader->DocumentHash();
 	auto emptyDocument = std::make_unique<neurus::RenderGraphData>();
-	m_uploader->SetPending(neurus::MakeCompileRenderGraphRequest(*emptyDocument));
+	m_uploader->SetPending(neurus::render::MakeCompileRenderGraphRequest(*emptyDocument));
 	EXPECT_NE(m_uploader->DocumentHash(), defaultHash);
 	neurus::GraphUploadResult upload = m_uploader->Compile(*m_cache);
 	ASSERT_TRUE(upload.errors.empty());
@@ -339,7 +339,7 @@ TEST_F(GraphUploaderTest, ExplicitEmptyDocumentStaysDistinctFromNullFallback)
 	EXPECT_EQ(upload.graph->PassCount(), 0u);
 	EXPECT_TRUE(upload.color.empty());
 
-	m_uploader->SetPending(neurus::CompileRenderGraphRequest{});
+	m_uploader->SetPending(neurus::render::CompileRenderGraphRequest{});
 	EXPECT_EQ(m_uploader->DocumentHash(), defaultHash);
 	upload = m_uploader->Compile(*m_cache);
 	ASSERT_TRUE(upload.errors.empty());
@@ -355,13 +355,13 @@ TEST_F(GraphUploaderTest, PublishedRequestSurvivesSourcePoolAndDocumentLifetime)
 	auto shader = m_defaults->CreatePassShader("GeometryPass", "CustomGeometry");
 	m_resources.Register(shader);
 	m_cache->UseShader(neurus::UploadManager::UploadShader(
-		*m_device, neurus::MakeUploadShaderRequest(*shader)));
+		*m_device, neurus::render::MakeUploadShaderRequest(*shader)));
 
-	neurus::CompileRenderGraphRequest request;
+	neurus::render::CompileRenderGraphRequest request;
 	{
 		auto document = DefaultDocument();
 		FindNode(*document, "geometry")->data.shader = shader;
-		request = neurus::MakeCompileRenderGraphRequest(*document);
+		request = neurus::render::MakeCompileRenderGraphRequest(*document);
 	}
 	ASSERT_NE(request.graph, nullptr);
 
@@ -386,17 +386,17 @@ TEST_F(GraphUploaderTest, VersionMismatchBetweenRequestAndResidentShaderIsNamed)
 	auto shader = m_defaults->CreatePassShader("GeometryPass", "CustomGeometry");
 	m_resources.Register(shader);
 	m_cache->UseShader(neurus::UploadManager::UploadShader(
-		*m_device, neurus::MakeUploadShaderRequest(*shader)));
+		*m_device, neurus::render::MakeUploadShaderRequest(*shader)));
 
 	auto document = DefaultDocument();
 	FindNode(*document, "geometry")->data.shader = shader;
-	const auto request = neurus::MakeCompileRenderGraphRequest(*document);
+	const auto request = neurus::render::MakeCompileRenderGraphRequest(*document);
 
 	// A newer resident upload must not silently satisfy an older published
 	// identity; the guard rejects the compile instead.
 	shader->BumpVersion();
 	m_cache->UseShader(neurus::UploadManager::UploadShader(
-		*m_device, neurus::MakeUploadShaderRequest(*shader)));
+		*m_device, neurus::render::MakeUploadShaderRequest(*shader)));
 
 	SetPending(request);
 	const auto upload = m_uploader->Compile(*m_cache);

@@ -121,7 +121,7 @@ the **rule** that prevents it. Design detail behind these lives in
 - **Use-after-free of a mesh or an environment entry that is replaced or
   removed.** Regenerating an environment over a resident entry, or dropping the
   scene's entries, would free GPU buffers a submitted frame still reads. A mesh
-  upload over a resident id is a no-op (`UploadMeshRequest` returns early), so a
+  upload over a resident id is a no-op (`render::UploadMeshRequest` returns early), so a
   mesh entry is only ever removed with the scene. Rule: never write an uploaded
   `MeshGPU`/`EnvironmentGPU`. Install a new table entry instead
   (`RenderCache::UseMeshGPU` / `UseEnvironmentGPU` install a fresh
@@ -188,8 +188,8 @@ the **rule** that prevents it. Design detail behind these lives in
   camera.** Those land inside `EventQueue::Process()`. Rule: sync the view camera
   before and after `Process()`, and again after the delete subscription has run.
 - **A cancelled gesture leaves the document needing a save.** Rule: a drag frame
-  (and the cancel path) is `ObjectPreviewed` with no `SceneModified`; only a
-  confirm is `ObjectMutated`. `SceneModified` is one-way.
+  (and the cancel path) is `ObjectPreviewed` with no `editor::event::SceneModified`; only a
+  confirm is `ObjectMutated`. `editor::event::SceneModified` is one-way.
 - **A just-opened project reads dirty with no edits.** The layout half of
   `Application::IsDirty()` compares `ExportLayout()` with the saved blob, and two
   things move the layout without any edit: `restoreGeometry()` normalises a

@@ -118,7 +118,7 @@ void Viewport::keyPressEvent(QKeyEvent* event)
 {
 	if (event->key() == Qt::Key_Delete)
 	{
-		emit deleteRequested(DeleteRequested{});
+		emit deleteRequested(editor::intent::DeleteSelection{});
 		event->accept();
 		return;
 	}
@@ -146,7 +146,7 @@ void Viewport::keyPressEvent(QKeyEvent* event)
 		const Input::Key key = Input::GetKey(static_cast<uint32_t>(event->key()));
 		if (key != Input::Key_Unknown)
 		{
-			emit keyPressed(KeyPressEvent{
+			emit keyPressed(editor::intent::KeyPress{
 				.key = key,
 				.modifiers = Input::GetModifiers(static_cast<uint32_t>(event->modifiers().toInt()))
 			});
@@ -168,7 +168,7 @@ void Viewport::focusOutEvent(QFocusEvent* event)
 	// resumes untouched. The controller ignores the signal when nothing is armed.
 	const Qt::FocusReason reason = event->reason();
 	if (reason != Qt::ActiveWindowFocusReason && reason != Qt::PopupFocusReason)
-		emit focusLost(ViewportFocusLost{});
+		emit focusLost(editor::intent::ViewportFocusLost{});
 
 	// Clicking another panel is the usual way the viewport is invalidated while
 	// the renderer is converged, so ask for one fresh present as well. Cheap:
@@ -186,7 +186,7 @@ void Viewport::keyReleaseEvent(QKeyEvent* event)
 void Viewport::mouseMoveEvent(QMouseEvent* event)
 {
 	const QPointF pos = event->position();
-	const MouseMoveEvent evt{
+	const editor::intent::MouseMove evt{
 		.position = Input::GetMousePos(static_cast<float>(pos.x()), static_cast<float>(pos.y())),
 		.delta = Input::GetMousePos(static_cast<float>(pos.x() - m_lastPos.x()), static_cast<float>(pos.y() - m_lastPos.y())),
 		.modifiers = Input::GetModifiers(static_cast<uint32_t>(event->modifiers().toInt())),
@@ -209,7 +209,7 @@ void Viewport::mousePressEvent(QMouseEvent* event)
 		case Input::MouseButton::Right:  m_rightHeld = true; break;
 		case Input::MouseButton::Middle: m_middleHeld = true; break;
 	}
-	const MousePressEvent evt{
+	const editor::intent::MousePress evt{
 		.button = btn,
 		.position = Input::GetMousePos(static_cast<float>(event->position().x()), static_cast<float>(event->position().y())),
 		.modifiers = Input::GetModifiers(static_cast<uint32_t>(event->modifiers().toInt()))
@@ -227,7 +227,7 @@ void Viewport::mouseReleaseEvent(QMouseEvent* event)
 		case Input::MouseButton::Right:  m_rightHeld = false; break;
 		case Input::MouseButton::Middle: m_middleHeld = false; break;
 	}
-	const MouseReleaseEvent evt{
+	const editor::intent::MouseRelease evt{
 		.button = btn,
 		.position = Input::GetMousePos(static_cast<float>(event->position().x()), static_cast<float>(event->position().y())),
 		.modifiers = Input::GetModifiers(static_cast<uint32_t>(event->modifiers().toInt()))
@@ -239,7 +239,7 @@ void Viewport::mouseReleaseEvent(QMouseEvent* event)
 void Viewport::wheelEvent(QWheelEvent* event)
 {
 	const float notches = event->angleDelta().y() / 120.0f;
-	const MouseScrollEvent evt{
+	const editor::intent::MouseScroll evt{
 		.delta = notches,
 		.position = Input::GetMousePos(static_cast<float>(event->position().x()), static_cast<float>(event->position().y())),
 		.modifiers = Input::GetModifiers(static_cast<uint32_t>(event->modifiers().toInt())),

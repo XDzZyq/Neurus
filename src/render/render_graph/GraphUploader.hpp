@@ -83,7 +83,7 @@ public:
 	 * The request is copied in; the caller may drop its own reference. A null
 	 * graph selects the cached built-in topology and has no shader selections.
 	 */
-	void SetPending(const CompileRenderGraphRequest& request);
+	void SetPending(const render::CompileRenderGraphRequest& request);
 
 	/// @brief Published topology hash carried by the last accepted request.
 	std::uint64_t DocumentHash() const { return m_documentHash; }
@@ -105,7 +105,7 @@ private:
 	const IPortSource& m_portCatalog;
 	const std::shared_ptr<const RenderGraphData> m_defaultGraph;
 	std::shared_ptr<const RenderGraphData> m_document;
-	std::unordered_map<std::string, PublishedShader> m_shaders;
+	std::unordered_map<std::string, render::PublishedShader> m_shaders;
 	std::uint64_t m_defaultHash = 0;
 	std::uint64_t m_documentHash = 0;
 };

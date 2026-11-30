@@ -14,7 +14,7 @@ public:
 	SetGraphAliasOp(int uid, GraphAliasTarget item, std::string before, std::string after)
 		: m_uid(uid), m_item(std::move(item)), m_before(std::move(before)), m_after(std::move(after)) {}
 
-	void Apply(OperationContext& ctx) override { ctx.events.Emit(GraphAliasChanged{m_uid, m_item, m_after}); }
+	void Apply(OperationContext& ctx) override { ctx.events.Emit(editor::event::GraphAliasSetRequested{m_uid, m_item, m_after}); }
 	std::unique_ptr<Operation> Inverse() const override
 	{
 		return std::make_unique<SetGraphAliasOp>(m_uid, m_item, m_after, m_before);
@@ -39,7 +39,7 @@ public:
 	SetGraphNodePositionOp(int uid, std::string node, float oldX, float oldY, float x, float y)
 		: m_uid(uid), m_node(std::move(node)), m_oldX(oldX), m_oldY(oldY), m_x(x), m_y(y) {}
 
-	void Apply(OperationContext& ctx) override { ctx.events.Emit(GraphNodePositionChanged{m_uid, m_node, m_x, m_y}); }
+	void Apply(OperationContext& ctx) override { ctx.events.Emit(editor::event::GraphNodePositionSetRequested{m_uid, m_node, m_x, m_y}); }
 	std::unique_ptr<Operation> Inverse() const override
 	{
 		return std::make_unique<SetGraphNodePositionOp>(m_uid, m_node, m_x, m_y, m_oldX, m_oldY);
@@ -68,7 +68,7 @@ public:
 
 	void Apply(OperationContext& ctx) override
 	{
-		ctx.events.Emit(GraphNodeMembershipChanged{m_uid, m_node, m_index, m_present, m_selected, m_active});
+		ctx.events.Emit(editor::event::GraphNodeMembershipSetRequested{m_uid, m_node, m_index, m_present, m_selected, m_active});
 	}
 	std::unique_ptr<Operation> Inverse() const override
 	{
@@ -96,7 +96,7 @@ public:
 	RenameGraphNodeOp(int uid, std::string before, std::string after)
 		: m_uid(uid), m_before(std::move(before)), m_after(std::move(after)) {}
 
-	void Apply(OperationContext& ctx) override { ctx.events.Emit(GraphNodeRenamed{m_uid, m_before, m_after}); }
+	void Apply(OperationContext& ctx) override { ctx.events.Emit(editor::event::GraphNodeRenameRequested{m_uid, m_before, m_after}); }
 	std::unique_ptr<Operation> Inverse() const override
 	{
 		return std::make_unique<RenameGraphNodeOp>(m_uid, m_after, m_before);
@@ -123,9 +123,9 @@ public:
 	void Apply(OperationContext& ctx) override
 	{
 		if (m_linked)
-			ctx.events.Emit(GraphProducerChanged{m_uid, m_destination, {}, m_source});
+			ctx.events.Emit(editor::event::GraphProducerSetRequested{m_uid, m_destination, {}, m_source});
 		else
-			ctx.events.Emit(GraphProducerChanged{m_uid, m_destination, m_source, {}});
+			ctx.events.Emit(editor::event::GraphProducerSetRequested{m_uid, m_destination, m_source, {}});
 	}
 	std::unique_ptr<Operation> Inverse() const override
 	{
@@ -153,7 +153,7 @@ public:
 	                    std::optional<GraphOutputTag> after)
 		: m_uid(uid), m_output(std::move(output)), m_before(before), m_after(after) {}
 
-	void Apply(OperationContext& ctx) override { ctx.events.Emit(GraphOutputTagChanged{m_uid, m_output, m_after}); }
+	void Apply(OperationContext& ctx) override { ctx.events.Emit(editor::event::GraphOutputTagSetRequested{m_uid, m_output, m_after}); }
 	std::unique_ptr<Operation> Inverse() const override
 	{
 		return std::make_unique<SetGraphOutputTagOp>(m_uid, m_output, m_after, m_before);
@@ -178,7 +178,7 @@ public:
 	SetGraphShaderOp(int uid, std::string node, int before, int after, bool created = false)
 		: m_uid(uid), m_node(std::move(node)), m_before(before), m_after(after), m_created(created) {}
 
-	void Apply(OperationContext& ctx) override { ctx.events.Emit(GraphNodeShaderChanged{m_uid, m_node, m_after}); }
+	void Apply(OperationContext& ctx) override { ctx.events.Emit(editor::event::GraphNodeShaderSetRequested{m_uid, m_node, m_after}); }
 	std::unique_ptr<Operation> Inverse() const override
 	{
 		return std::make_unique<SetGraphShaderOp>(m_uid, m_node, m_after, m_before);

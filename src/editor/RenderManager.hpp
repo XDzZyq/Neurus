@@ -27,7 +27,7 @@
 namespace neurus {
 
 class BuiltInRenderData;
-class RenderRequestSink;
+namespace render { class RenderRequestSink; }
 class ResourceManager;
 class ShaderData;
 struct CPUGraphDiagnostic;
@@ -47,7 +47,7 @@ public:
 	 * @param sink       Renderer request sink, or null for a headless editor.
 	 * @param renderDefaults Shared CPU defaults, or null to create a local provider.
 	 */
-	RenderManager(ResourceManager& resources, RenderRequestSink* sink,
+	RenderManager(ResourceManager& resources, render::RenderRequestSink* sink,
 	              std::shared_ptr<const BuiltInRenderData> renderDefaults);
 	~RenderManager();
 
@@ -116,7 +116,7 @@ public:
 
 private:
 	ResourceManager&   m_resources;
-	RenderRequestSink* m_sink;
+	render::RenderRequestSink* m_sink;
 	std::shared_ptr<const BuiltInRenderData> m_renderDefaults;
 	std::shared_ptr<RenderConfig> m_config;
 	ResourceRef<RenderGraphData> m_graph;

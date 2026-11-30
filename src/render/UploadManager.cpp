@@ -34,13 +34,13 @@
 
 namespace neurus {
 
-std::shared_ptr<const ShaderGPU> UploadManager::UploadShader(const UploadShaderRequest& request)
+std::shared_ptr<const ShaderGPU> UploadManager::UploadShader(const render::UploadShaderRequest& request)
 {
 	return UploadShader(*um_device, request);
 }
 
 std::shared_ptr<const ShaderGPU> UploadManager::UploadShader(const vk::raii::Device& device,
-                                                           const UploadShaderRequest& request)
+                                                           const render::UploadShaderRequest& request)
 {
 	const auto valid = [&request](ShaderType stage)
 	{
@@ -379,7 +379,7 @@ UploadManager::UploadLighting(const std::unordered_map<int, ResourceRef<Light>>&
 std::variant<PointLightStruct, SunLightStruct, SpotLightStruct>
 UploadManager::UploadLighting(const Light& light)
 {
-	return UploadLighting(MakeLightSnapshot(light));
+	return UploadLighting(render::MakeLightSnapshot(light));
 }
 
 std::variant<PointLightStruct, SunLightStruct, SpotLightStruct>

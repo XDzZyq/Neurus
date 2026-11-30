@@ -8,12 +8,12 @@
  * entry - undo/redo then treats the whole run as one edit, which is what "run
  * script" means to a user.
  *
- * The script host chooses the history label carried by `ScriptRunStarted`: empty
+ * The script host chooses the history label carried by `editor::event::ScriptRunStarted`: empty
  * for a console run, which records as "Run Script", or "Run <file>" for a run of
  * a `.py` file.
  *
  * The script host emits both synchronously through IEventQueue::Emit, and the
- * ScriptController forwards them to the sink. ScriptRunFinished must be emitted
+ * ScriptController forwards them to the sink. editor::event::ScriptRunFinished must be emitted
  * even when the script raises, so a failed run still closes its scope.
  */
 
@@ -22,6 +22,8 @@
 #include <string>
 
 namespace neurus {
+
+namespace editor::event {
 
 /**
  * @brief Emitted when a script run begins; opens the one-step undo scope and
@@ -39,5 +41,7 @@ struct ScriptRunFinished
 	bool success = true;
 	std::string* error = nullptr;
 };
+
+} // namespace editor::event
 
 } // namespace neurus

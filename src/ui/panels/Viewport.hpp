@@ -83,54 +83,54 @@ signals:
 
 	/**
 	 * @brief Emitted when the mouse cursor moves over the viewport.
-	 * @param event MouseMoveEvent with position, delta, modifiers, and button state.
+	 * @param event editor::intent::MouseMove with position, delta, modifiers, and button state.
 	 */
-	void mouseMoved(const neurus::MouseMoveEvent& event);
+	void mouseMoved(const neurus::editor::intent::MouseMove& event);
 
 	/**
 	 * @brief Emitted when a mouse button is pressed inside the viewport.
-	 * @param event MousePressEvent with button, position, and modifiers.
+	 * @param event editor::intent::MousePress with button, position, and modifiers.
 	 */
-	void mousePressed(const neurus::MousePressEvent& event);
+	void mousePressed(const neurus::editor::intent::MousePress& event);
 
 	/**
 	 * @brief Emitted when a mouse button is released inside the viewport.
-	 * @param event MouseReleaseEvent with button, position, and modifiers.
+	 * @param event editor::intent::MouseRelease with button, position, and modifiers.
 	 */
-	void mouseReleased(const neurus::MouseReleaseEvent& event);
+	void mouseReleased(const neurus::editor::intent::MouseRelease& event);
 
 	/**
 	 * @brief Emitted when the mouse wheel is scrolled over the viewport.
-	 * @param event MouseScrollEvent with delta, position, modifiers, and button state.
+	 * @param event editor::intent::MouseScroll with delta, position, modifiers, and button state.
 	 */
-	void mouseScrolled(const neurus::MouseScrollEvent& event);
+	void mouseScrolled(const neurus::editor::intent::MouseScroll& event);
 
 	/**
 	 * @brief Emitted when the Delete key is pressed while the viewport has focus.
 	 * @note Pure intent, not a direct scene mutation.
 	 */
-	void deleteRequested(const neurus::DeleteRequested& event);
+	void deleteRequested(const neurus::editor::intent::DeleteSelection& event);
 
 	/**
 	 * @brief Emitted when a key the editor handles is pressed in the viewport.
-	 * @param event KeyPressEvent carrying an Input::Key and the modifiers.
+	 * @param event editor::intent::KeyPress carrying an Input::Key and the modifiers.
 	 *
 	 * Only keys Input::GetKey() recognises are forwarded, and auto-repeat is
 	 * filtered here so a held key arms a modal operator once. Deliberately not
 	 * QShortcuts: a Qt::WindowShortcut on G/R/S/X/Y/Z would steal those letters
 	 * from text fields and spinboxes, and cannot filter auto-repeat.
 	 */
-	void keyPressed(const neurus::KeyPressEvent& event);
+	void keyPressed(const neurus::editor::intent::KeyPress& event);
 
 	/**
 	 * @brief Emitted when the viewport loses keyboard focus.
-	 * @param event ViewportFocusLost (empty - the fact is the whole payload).
+	 * @param event editor::intent::ViewportFocusLost (empty - the fact is the whole payload).
 	 *
 	 * A live modal gesture is driven by viewport keys, so losing focus must
 	 * abort it rather than leave an invisible operator armed against a widget
 	 * that no longer receives its keys.
 	 */
-	void focusLost(const neurus::ViewportFocusLost& event);
+	void focusLost(const neurus::editor::intent::ViewportFocusLost& event);
 
 	/**
 	 * @brief Emitted when the native window needs the last image presented again.

@@ -40,10 +40,12 @@ enum class ShaderSection : int
 	PushConstants = 7,  ///< push_constants   (S_PushConstant)- push-constant members
 };
 
+namespace editor::intent {
+
 // User intentions: Editor resolves and validates the captured UI context.
-struct ShaderEditorCreateRequested { ShaderEditorTarget target; };
-struct ShaderEditorCodeEdited { ShaderEditorTarget target; ShaderType stage; std::string code; };
-struct ShaderEditorStructEdited
+struct CreateEditorShader { ShaderEditorTarget target; };
+struct SetEditorShaderCode { ShaderEditorTarget target; ShaderType stage; std::string code; };
+struct SetEditorShaderField
 {
 	ShaderEditorTarget target;
 	ShaderType stage;
@@ -51,24 +53,28 @@ struct ShaderEditorStructEdited
 	int fieldIndex = 0, subFieldIndex = -1;
 	std::string field, value;
 };
-struct ShaderEditorFieldAdded
+struct AddEditorShaderField
 {
 	ShaderEditorTarget target;
 	ShaderType stage;
 	ShaderSection section;
 	int subFieldIndex = -1;
 };
-struct ShaderEditorEditBegin { ShaderEditorTarget target; ShaderType stage; };
-struct ShaderEditorEditEnd { ShaderEditorTarget target; ShaderType stage; };
-struct ShaderEditorCompileRequested { ShaderEditorTarget target; ShaderType stage; bool fromStructure = false; };
+struct BeginEditorShaderEdit { ShaderEditorTarget target; ShaderType stage; };
+struct EndEditorShaderEdit { ShaderEditorTarget target; ShaderType stage; };
+struct CompileEditorShader { ShaderEditorTarget target; ShaderType stage; bool fromStructure = false; };
+
+} // namespace editor::intent
+
+namespace editor::event {
 
 // Resolved editing actions identify pooled shaders, independently of their owners.
-struct ShaderEditBegin { int shaderUid; ShaderType stage; };
-struct ShaderEditEnd { int shaderUid; ShaderType stage; };
+struct ShaderEditBeginRequested { int shaderUid; ShaderType stage; };
+struct ShaderEditEndRequested { int shaderUid; ShaderType stage; };
 /// Finish the active typing gesture before selection/history changes.
-struct ShaderEditingFinished {};
+struct ShaderEditingFinishRequested {};
 /// Forget interaction state when the project is replaced.
-struct ShaderEditingCancelled {};
+struct ShaderEditingCancelRequested {};
 struct ShaderCompileRequested { int shaderUid; ShaderType stage; bool fromStructure = false; };
 struct ShaderFieldAddRequested
 {
@@ -78,13 +84,17 @@ struct ShaderFieldAddRequested
 	int subFieldIndex = -1;
 };
 
+} // namespace editor::event
+
 /// Exact editable property value, including the enum and spelling of a type.
 using ShaderFieldValue = std::variant<std::string, ParaType, std::pair<ParaType, std::string>>;
 using ShaderElement = std::variant<S_IO, S_Uniform, S_Func, S_PushConstant, S_StructDef>;
 
+namespace editor::event {
+
 /// Concrete CPU changes, shared by forward editing and history; these never upload or compile.
-struct ShaderCodeChanged { int shaderUid; ShaderType stage; std::string code; };
-struct ShaderFieldChanged
+struct ShaderCodeSetRequested { int shaderUid; ShaderType stage; std::string code; };
+struct ShaderFieldSetRequested
 {
 	int shaderUid;
 	ShaderType stage;
@@ -93,7 +103,7 @@ struct ShaderFieldChanged
 	std::string field;
 	ShaderFieldValue value;
 };
-struct ShaderElementChanged
+struct ShaderElementSetRequested
 {
 	int shaderUid;
 	ShaderType stage;
@@ -103,6 +113,10 @@ struct ShaderElementChanged
 	ShaderElement element;
 	bool insert;
 };
+
+} // namespace editor::event
+
+namespace editor::intent {
 
 /**
  * @brief Requests creation (or replacement) of a mesh's shader.
@@ -114,7 +128,7 @@ struct ShaderElementChanged
  *
  * @p result is non-owning and valid only during the synchronous dispatch.
  */
-struct ShaderCreateRequested
+struct CreateMeshShader
 {
 	int                 objectUid = 0;       ///< Target mesh UID.
 	std::string         vertexPath;          ///< Vertex file; empty = default.
@@ -125,10 +139,14 @@ struct ShaderCreateRequested
 };
 
 /** @brief Drops a mesh's shader reference; the pooled shader stays for undo. */
-struct ShaderRemoveRequested
+struct RemoveMeshShader
 {
 	int objectUid = 0;  ///< Target mesh UID.
 };
+
+} // namespace editor::intent
+
+namespace editor::event {
 
 /**
  * @brief Links a pooled shader to a mesh as the document-side half of creation.
@@ -158,11 +176,13 @@ struct ShaderCompiled
 };
 
 /// Assigns a pooled shader to a mesh; zero clears the assignment. Shared by edits and history.
-struct ObjectShaderChanged
+struct ObjectShaderSetRequested
 {
 	int objectUid = 0;
 	int shaderId = 0;
 };
+
+} // namespace editor::event
 
 // ---------------------------------------------------------------------------
 // Pooled shader stage edits
@@ -177,8 +197,10 @@ struct ShaderCompileResult
 	std::string error;       ///< Compiler message on failure.
 };
 
+namespace editor::intent {
+
 /** @brief Replaces one stage's GLSL code and records one undo op. */
-struct ShaderUnitCodeSet
+struct SetShaderUnitCode
 {
 	int         shaderUid = 0;  ///< Pooled ShaderData UID.
 	int         stage = 0;      ///< ShaderType as int.
@@ -187,7 +209,7 @@ struct ShaderUnitCodeSet
 };
 
 /** @brief Replaces one stage's parsed IR and records one undo op. */
-struct ShaderUnitStructSet
+struct SetShaderUnitStruct
 {
 	int           shaderUid = 0;  ///< Pooled ShaderData UID.
 	int           stage = 0;      ///< ShaderType as int.
@@ -202,7 +224,7 @@ struct ShaderUnitStructSet
  * unitType 1 regenerates from the current IR. The reply slot is borrowed for
  * the synchronous dispatch.
  */
-struct ShaderUnitCompileRequested
+struct CompileShaderUnit
 {
 	int                 shaderUid = 0;  ///< Pooled ShaderData UID.
 	int                 stage = 0;      ///< ShaderType as int.
@@ -210,15 +232,23 @@ struct ShaderUnitCompileRequested
 	ShaderCompileResult* result = nullptr;  ///< Optional reply slot, borrowed.
 };
 
+} // namespace editor::intent
+
+namespace editor::event {
+
 /** @brief Sets a stage's GLSL code, shared by forward editing and history. */
-struct ShaderUnitCodeChanged
+struct ShaderUnitCodeSetRequested
 {
 	int         shaderUid = 0;
 	int         stage = 0;
 	std::string code;
 };
 
+} // namespace editor::event
+
 enum class PassShaderEditSource { Code, Structure, CompileCode };
+
+namespace editor::event {
 
 /// Compile the live draft for one stage. A changed result borrows the compiled stage.
 struct PassShaderDraftCompileRequested
@@ -233,7 +263,7 @@ struct PassShaderDraftCompileRequested
 };
 
 /// Sets one live stage from a draft or a previously compiled value.
-struct PassShaderStageChanged
+struct PassShaderStageSetRequested
 {
 	int shaderUid;
 	ShaderType stage;
@@ -242,7 +272,7 @@ struct PassShaderStageChanged
 };
 
 /** @brief Sets a stage's parsed IR, shared by forward editing and history. */
-struct ShaderUnitStructChanged
+struct ShaderUnitStructSetRequested
 {
 	int          shaderUid = 0;
 	int          stage = 0;
@@ -252,7 +282,9 @@ struct ShaderUnitStructChanged
 // ---------------------------------------------------------------------------
 // Pooled shader asset loading
 // ---------------------------------------------------------------------------
-// ShaderImportRequested and its reply slot (ShaderRequestResult) live in
+// editor::intent::ImportShader and its reply slot (ShaderRequestResult) live in
 // AssetEvents.hpp: they are asset-pool events, not scene events.
+
+} // namespace editor::event
 
 } // namespace neurus

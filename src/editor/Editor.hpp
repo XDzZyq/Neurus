@@ -30,14 +30,14 @@ class MeshData;
 class RenderGraphData;
 class RenderManager;
 class BuiltInRenderData;
-class RenderRequestSink;
+namespace render { class RenderRequestSink; }
 class Scene;
-struct ShaderCreateRequested;
-struct ShaderCreateEvent;
-struct ShaderImportRequested;
-struct MeshImportRequested;
-struct CameraAddRequested;
-struct ObjectDuplicateRequested;
+namespace editor::intent { struct CreateMeshShader; }
+namespace editor::intent { struct CreateDefaultMeshShader; }
+namespace editor::intent { struct ImportShader; }
+namespace editor::intent { struct ImportMesh; }
+namespace editor::intent { struct AddCamera; }
+namespace editor::intent { struct DuplicateObject; }
 struct ScriptContext;   // script/ScriptContext.hpp - Vulkan/Qt-free script view
 }
 
@@ -49,7 +49,7 @@ namespace neurus {
  *
  * Owns Scene, RenderConfig, the resource pool, the viewport and the controllers.
  * Scene persistence is driven from outside through BeginLoad()/FinishLoad() and
- * NewScene(); GPU work is posted through a non-owning RenderRequestSink pointer.
+ * NewScene(); GPU work is posted through a non-owning render::RenderRequestSink pointer.
  */
 class Editor
 {
@@ -64,7 +64,7 @@ public:	/**
 	 *                  RenderRequestSink.hpp).
 	 * @param renderDefaults Shared CPU defaults. Standalone editors may use a local provider.
 	 */
-	explicit Editor(RenderRequestSink* renderer, std::shared_ptr<const BuiltInRenderData> renderDefaults = {});
+	explicit Editor(render::RenderRequestSink* renderer, std::shared_ptr<const BuiltInRenderData> renderDefaults = {});
 	~Editor();
 
 	Editor(const Editor&) = delete;
@@ -250,7 +250,7 @@ public:	/**
 	 * @brief Takes a viewport resize from the window and forwards it to the camera.
 	 *
 	 * The viewport caches the new extents and dirties the gizmo; the Editor then
-	 * emits a CameraResizeEvent for the active camera. That keeps the controller
+	 * emits editor::event::CameraResizeRequested for the active camera. That keeps the controller
 	 * the only camera writer and leaves the inactive camera untouched, whichever
 	 * kind it is.
 	 */
@@ -284,7 +284,7 @@ public:	/**
 	 * @brief Loads a mesh file, names the object and adds it to the scene.
 	 *
 	 * Reuses the same import path as File > Import: the pooled MeshData holds
-	 * the source path, the Mesh references it, and SceneObjectAddRequested
+	 * the source path, the Mesh references it, and editor::event::SceneObjectAddRequested
 	 * performs the membership change and its undo entry.
 	 *
 	 * @param path Mesh file path, absolute or relative to the process.
@@ -341,11 +341,11 @@ private:
 	void InitializeShaderEditing();
 	bool MatchesShaderTarget(const ShaderEditorTarget& target) const;
 	// The Editor owns the pool: it creates/imports shaders here and emits
-	// ObjectShaderAddRequested for SceneController to link. Stage resolution
+	// editor::event::ObjectShaderAddRequested for SceneController to link. Stage resolution
 	// and content edits live on the shader classes and ShaderController.
-	void OnShaderCreateEvent(const ShaderCreateEvent& e);   // UI: default pair
-	void OnShaderCreate(const ShaderCreateRequested& e);    // script: compose + link
-	void OnShaderImportRequested(const ShaderImportRequested& e); // pool only
+	void OnCreateDefaultMeshShader(const editor::intent::CreateDefaultMeshShader& e);   // UI: default pair
+	void OnShaderCreate(const editor::intent::CreateMeshShader& e);    // script: compose + link
+	void OnImportShader(const editor::intent::ImportShader& e); // pool only
 	void OnSceneObjectGpuUpload(int objectUid);
 
 	/**
@@ -355,9 +355,9 @@ private:
 	 * synchronous dispatch, so the outcome is written before the call returns.
 	 * A null slot means the outcome is only logged.
 	 */
-	void OnMeshImportRequested(const MeshImportRequested& e);
-	void OnCameraAddRequested(const CameraAddRequested& e);
-	void OnObjectDuplicateRequested(const ObjectDuplicateRequested& e);
+	void OnImportMesh(const editor::intent::ImportMesh& e);
+	void OnAddCamera(const editor::intent::AddCamera& e);
+	void OnDuplicateObject(const editor::intent::DuplicateObject& e);
 
 	/**
 	 * @brief The camera the current frame renders through.
@@ -375,7 +375,7 @@ private:
 	 *
 	 * Pointer comparison only: no pose or aspect is copied between cameras. When
 	 * the active camera changes (activation, deactivation, load, delete/undo) or
-	 * the extent changed, the Editor emits a CameraResizeEvent for it so
+	 * the extent changed, the Editor emits editor::event::CameraResizeRequested for it so
 	 * CameraController applies the viewport aspect to whichever camera is active.
 	 */
 	void PublishActiveCamera(bool extentChanged = false);
@@ -436,7 +436,7 @@ private:
 	std::vector<std::unique_ptr<Controllers>> ed_controllers;
 
 	// --- Non-owning references ---
-	RenderRequestSink* ed_renderer = nullptr;
+	render::RenderRequestSink* ed_renderer = nullptr;
 };
 
 } // namespace neurus

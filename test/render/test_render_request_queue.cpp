@@ -3,14 +3,14 @@
  * @brief The handoff contract of the render-request batch: strict FIFO within a
  *        batch, whole-batch swap-out, next-batch isolation, and move-through.
  *
- * `BatchQueue<RenderRequest>` is the storage the `RenderRequestProcessor` drains,
+ * `BatchQueue<render::RenderRequest>` is the storage the `RenderRequestProcessor` drains,
  * and the single point of handoff between the Editor (posting GPU work as
  * values) and the renderer (draining a batch per frame). Three properties
  * carry that contract, and each is easy to "pass" by accident unless the
  * assertion names the thing it depends on:
  *
  *   1. **Strict FIFO within a batch.** RenderRequests.hpp relies on append order
- *      being execution order (an upload posted after DropSceneResourcesRequest
+ *      being execution order (an upload posted after render::DropSceneResourcesRequest
  *      lands in the new scene). Every request below carries a distinguishing
  *      objectId/uid, and the batch is checked index-by-index - a queue that
  *      reordered, or a stack that reversed, would fail rather than pass on
@@ -47,29 +47,29 @@ namespace
 	// Pulls the objectId out of whichever request alternative carries one, so a
 	// drained batch can be checked by a single identifying number per entry.
 	// A request kind without an objectId returns a sentinel the tests never use.
-	int RequestObjectId(const RenderRequest& r)
+	int RequestObjectId(const render::RenderRequest& r)
 	{
-		if (const auto* m = std::get_if<UploadMeshRequest>(&r)) return m->objectId;
-		if (const auto* e = std::get_if<UploadEnvironmentRequest>(&r)) return e->objectId;
-		if (const auto* l = std::get_if<CreateLightGpuRequest>(&r)) return l->uid;
-		if (const auto* u = std::get_if<UpdateLightRequest>(&r)) return u->uid;
+		if (const auto* m = std::get_if<render::UploadMeshRequest>(&r)) return m->objectId;
+		if (const auto* e = std::get_if<render::UploadEnvironmentRequest>(&r)) return e->objectId;
+		if (const auto* l = std::get_if<render::CreateLightGpuRequest>(&r)) return l->uid;
+		if (const auto* u = std::get_if<render::UpdateLightRequest>(&r)) return u->uid;
 		return -9999;
 	}
 }
 
 TEST(RenderRequestQueueTest, TakeAllPreservesFifoOrder)
 {
-	BatchQueue<RenderRequest> queue;
+	BatchQueue<render::RenderRequest> queue;
 
 	// A deliberately interleaved sequence across request kinds: order is the
 	// contract, independent of alternative. DropScene between two uploads is the
 	// exact ordering RenderRequests.hpp calls out.
 	EXPECT_TRUE(queue.Empty());
-	queue.Push(UploadMeshRequest{.objectId = 10});
-	queue.Push(CreateLightGpuRequest{.uid = 20, .type = LightType::SUNLIGHT});
-	queue.Push(DropSceneResourcesRequest{});
-	queue.Push(UploadMeshRequest{.objectId = 30});
-	queue.Push(UpdateLightRequest{.uid = 40, .light = LightSnapshot{.type = LightType::SUNLIGHT}});
+	queue.Push(render::UploadMeshRequest{.objectId = 10});
+	queue.Push(render::CreateLightGpuRequest{.uid = 20, .type = LightType::SUNLIGHT});
+	queue.Push(render::DropSceneResourcesRequest{});
+	queue.Push(render::UploadMeshRequest{.objectId = 30});
+	queue.Push(render::UpdateLightRequest{.uid = 40, .light = LightSnapshot{.type = LightType::SUNLIGHT}});
 
 	EXPECT_FALSE(queue.Empty());
 	auto batch = queue.TakeAll();
@@ -77,32 +77,32 @@ TEST(RenderRequestQueueTest, TakeAllPreservesFifoOrder)
 
 	// Index-by-index: a stack (reversed) or a reordering queue fails here.
 	EXPECT_EQ(RequestObjectId(batch[0]), 10);
-	EXPECT_TRUE(std::holds_alternative<UploadMeshRequest>(batch[0]));
+	EXPECT_TRUE(std::holds_alternative<render::UploadMeshRequest>(batch[0]));
 
 	EXPECT_EQ(RequestObjectId(batch[1]), 20);
-	EXPECT_TRUE(std::holds_alternative<CreateLightGpuRequest>(batch[1]));
+	EXPECT_TRUE(std::holds_alternative<render::CreateLightGpuRequest>(batch[1]));
 
-	EXPECT_TRUE(std::holds_alternative<DropSceneResourcesRequest>(batch[2]));
+	EXPECT_TRUE(std::holds_alternative<render::DropSceneResourcesRequest>(batch[2]));
 
 	EXPECT_EQ(RequestObjectId(batch[3]), 30);
-	EXPECT_TRUE(std::holds_alternative<UploadMeshRequest>(batch[3]));
+	EXPECT_TRUE(std::holds_alternative<render::UploadMeshRequest>(batch[3]));
 
 	EXPECT_EQ(RequestObjectId(batch[4]), 40);
-	EXPECT_TRUE(std::holds_alternative<UpdateLightRequest>(batch[4]));
+	EXPECT_TRUE(std::holds_alternative<render::UpdateLightRequest>(batch[4]));
 	EXPECT_TRUE(queue.Empty());
 	EXPECT_TRUE(queue.TakeAll().empty());
 }
 
 // ---------------------------------------------------------------------------
-// 5. Scene-light payload survives the round trip: an UpdateLightingRequest's map is
+// 5. Scene-light payload survives the round trip: an render::UpdateLightingRequest's map is
 //    intact, keys and struct contents preserved.
 // ---------------------------------------------------------------------------
 
 TEST(RenderRequestQueueTest, LightingMapPayloadSurvives)
 {
-	BatchQueue<RenderRequest> queue;
+	BatchQueue<render::RenderRequest> queue;
 
-	UpdateLightingRequest req;
+	render::UpdateLightingRequest req;
 	LightSnapshot sun{.type = LightType::SUNLIGHT};
 	sun.power = 3.5f;
 	LightSnapshot point{.type = LightType::POINTLIGHT};
@@ -114,7 +114,7 @@ TEST(RenderRequestQueueTest, LightingMapPayloadSurvives)
 
 	auto batch = queue.TakeAll();
 	ASSERT_EQ(batch.size(), 1u);
-	const auto* drained = std::get_if<UpdateLightingRequest>(&batch[0]);
+	const auto* drained = std::get_if<render::UpdateLightingRequest>(&batch[0]);
 	ASSERT_NE(drained, nullptr);
 	ASSERT_EQ(drained->lights.size(), 2u);
 
@@ -138,9 +138,9 @@ TEST(RenderRequestQueueTest, LightingMapPayloadSurvives)
 
 TEST(RenderRequestQueueTest, SpirvPayloadMovedNotCopied)
 {
-	BatchQueue<RenderRequest> queue;
+	BatchQueue<render::RenderRequest> queue;
 
-	UploadShaderRequest req;
+	render::UploadShaderRequest req;
 	req.shaderId = 11;
 	req.version  = 3;
 	req.stages[ShaderType::VERTEX].spv   = std::vector<uint32_t>(64, 0xABu);
@@ -156,7 +156,7 @@ TEST(RenderRequestQueueTest, SpirvPayloadMovedNotCopied)
 
 	auto batch = queue.TakeAll();
 	ASSERT_EQ(batch.size(), 1u);
-	const auto* drained = std::get_if<UploadShaderRequest>(&batch[0]);
+	const auto* drained = std::get_if<render::UploadShaderRequest>(&batch[0]);
 	ASSERT_NE(drained, nullptr);
 
 	EXPECT_EQ(drained->shaderId, 11);
@@ -176,7 +176,7 @@ TEST(RenderRequestQueueTest, SpirvPayloadMovedNotCopied)
 }
 
 // ---------------------------------------------------------------------------
-// 7. Move-only payload: RenderRequestQueue is now BatchQueue<RenderRequest>, so
+// 7. Move-only payload: RenderRequestQueue is now BatchQueue<render::RenderRequest>, so
 //    the same template must carry a strictly move-only item (no copy ctor at
 //    all) through Push + TakeAll, FIFO, leaving the queue empty. std::unique_ptr
 //    is the canonical move-only type; a queue that copied anywhere would fail to

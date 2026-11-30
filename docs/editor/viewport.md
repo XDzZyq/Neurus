@@ -58,7 +58,7 @@ deactivated the viewport camera takes over at the pose and aspect it already had
 
 `Editor::Edit()` publishes before and after `ed_eventBus.Process()`, because
 activation, deactivation, deletion and undo/redo all land inside the drain and can
-change which camera the frame belongs to. A `SceneObjectDeleteRequested`
+change which camera the frame belongs to. A `editor::event::SceneObjectDeleteRequested`
 subscription republishes earlier, right after the controllers remove the object,
 so nothing in the rest of that dispatch reads a camera that is no longer the
 view. Publishing is a pointer comparison, not per-frame camera work.
@@ -136,12 +136,12 @@ The resize reaches a camera through the existing controller path:
 flowchart TD
     app["Application::ResizeViewport"] --> handle["Editor::HandleViewportResize(logical, render)"]
     handle --> cache["HandleResize()<br/>caches the extent"]
-    handle --> event["CameraResizeEvent(activeCameraUid, logical)"]
+    handle --> event["editor::event::CameraResizeRequested(activeCameraUid, logical)"]
     event --> controller["CameraController::OnCameraResize"]
     controller --> ratio["ChangeCamRatio(...)"]
 ```
 
-`PublishActiveCamera()` emits the same `CameraResizeEvent` whenever the active
+`PublishActiveCamera()` emits the same `editor::event::CameraResizeRequested` whenever the active
 camera changes - activation, deactivation, or load - so a fresh 1x1 scene camera
 gets the current aspect once on becoming the view, and the viewport camera gets
 the current aspect back on deactivation. One event type covers both resize and
@@ -238,5 +238,5 @@ The viewport owns two overlay systems, each documented on its own page:
 Both are rebuilt on a dirty flag, not per frame, by `RebuildOverlays()`. It
 returns `true` when at least one payload was actually rebuilt - the only way the
 Editor can tell that this tick's overlays differ from the ones the renderer last
-saw, and therefore whether it has to post a `RedrawOverlaysRequest` for a
+saw, and therefore whether it has to post a `render::RedrawOverlaysRequest` for a
 converged renderer to draw them.

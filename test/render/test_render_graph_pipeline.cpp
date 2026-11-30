@@ -100,8 +100,8 @@ protected:
 
 	void PostDocument(std::unique_ptr<neurus::RenderGraphData> graph)
 	{
-		m_renderer->Post(neurus::RenderRequest{
-			neurus::MakeCompileRenderGraphRequest(*graph)});
+		m_renderer->Post(neurus::render::RenderRequest{
+			neurus::render::MakeCompileRenderGraphRequest(*graph)});
 	}
 
 	void DrawOneFrame(const neurus::RenderConfig* config = nullptr,
@@ -140,7 +140,7 @@ TEST_F(RenderGraphPipelineTest, BackgroundCheckerFollowsProjectionOnRetainedTarg
 	// Measure the first square right and down from the optical axis in the
 	// composed image. The attachment stays 96x64 for all three projections.
 	const auto checkTile = [&](int expectedWidth, int expectedHeight) {
-		m_renderer->Post(neurus::ResetAccumulationRequest{});
+		m_renderer->Post(neurus::render::ResetAccumulationRequest{});
 		ASSERT_NO_FATAL_FAILURE(DrawOneFrame(&config, camera));
 		auto& output = m_renderer->GetRenderCache().GetAttachment(neurus::AttachmentName::ComposedOutput,
 		                                                         vk::Extent2D{kWidth, kHeight});
@@ -327,13 +327,13 @@ TEST_F(RenderGraphPipelineTest, UploadedCustomComposeShaderChangesPixelsAndRetai
 	// owns its cloned document: the CPU document is dropped before the draw.
 	const auto postUploadAndRequest = [&]
 	{
-		const auto upload = neurus::MakeUploadShaderRequest(*shader);
+		const auto upload = neurus::render::MakeUploadShaderRequest(*shader);
 		EXPECT_FALSE(upload.stages.at(neurus::ShaderType::COMPUTE).spv.empty());
 		auto document = DefaultDocument();
 		FindNode(*document, "compose")->data.shader = shader;
-		m_renderer->Post(neurus::RenderRequest{upload});
-		m_renderer->Post(neurus::RenderRequest{
-			neurus::MakeCompileRenderGraphRequest(*document)});
+		m_renderer->Post(neurus::render::RenderRequest{upload});
+		m_renderer->Post(neurus::render::RenderRequest{
+			neurus::render::MakeCompileRenderGraphRequest(*document)});
 		return upload;
 	};
 
@@ -376,12 +376,12 @@ TEST_F(RenderGraphPipelineTest, ActiveShaderCompilationUpdatesPixelsAndFailureKe
 	neurus::Editor editor(m_renderer.get(), m_defaults);
 	editor.Initialize();
 	editor.NewScene();
-	editor.GetEventQueue().Emit(neurus::RenderGraphCreateRequested{});
+	editor.GetEventQueue().Emit(neurus::editor::intent::CreateRenderGraph{});
 	const auto graph = editor.GetRenderGraphView();
-	editor.OnUIEvent(neurus::GraphDocumentSelectionRequested{
+	editor.OnUIEvent(neurus::editor::intent::SelectGraphDocumentNode{
 		{graph.projectEpoch, graph.graph->GetObjectID(), graph.revision}, "compose"});
 	editor.Edit();
-	editor.OnUIEvent(neurus::ShaderEditorCreateRequested{editor.GetActiveShaderView().target});
+	editor.OnUIEvent(neurus::editor::intent::CreateEditorShader{editor.GetActiveShaderView().target});
 	editor.Edit();
 	const auto view = editor.GetActiveShaderView();
 	ASSERT_FALSE(view.readOnly);
@@ -391,10 +391,10 @@ TEST_F(RenderGraphPipelineTest, ActiveShaderCompilationUpdatesPixelsAndFailureKe
 	const auto source = view.stages.front().unit->code;
 	const auto declarations = source.substr(0, source.find("void main("));
 	const auto editAndCompile = [&](const std::string& code) {
-		editor.OnUIEvent(neurus::ShaderEditorEditBegin{target, stage});
-		editor.OnUIEvent(neurus::ShaderEditorCodeEdited{target, stage, code});
-		editor.OnUIEvent(neurus::ShaderEditorEditEnd{target, stage});
-		editor.OnUIEvent(neurus::ShaderEditorCompileRequested{target, stage, false});
+		editor.OnUIEvent(neurus::editor::intent::BeginEditorShaderEdit{target, stage});
+		editor.OnUIEvent(neurus::editor::intent::SetEditorShaderCode{target, stage, code});
+		editor.OnUIEvent(neurus::editor::intent::EndEditorShaderEdit{target, stage});
+		editor.OnUIEvent(neurus::editor::intent::CompileEditorShader{target, stage, false});
 		editor.Edit();
 	};
 	const auto colorSource = [&](const char* color) {

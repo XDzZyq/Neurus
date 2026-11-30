@@ -45,13 +45,13 @@ public:
 	void Retranslate() override;
 
 signals:
-	void shaderCreateRequested(const ShaderEditorCreateRequested& e);
-	void compileRequested(const ShaderEditorCompileRequested& e);
-	void codeEdited(const ShaderEditorCodeEdited& e);
-	void structEdited(const ShaderEditorStructEdited& e);
-	void fieldAdded(const ShaderEditorFieldAdded& e);
-	void editBegin(const ShaderEditorEditBegin& e);
-	void editEnd(const ShaderEditorEditEnd& e);
+	void shaderCreateRequested(const editor::intent::CreateEditorShader& e);
+	void compileRequested(const editor::intent::CompileEditorShader& e);
+	void codeEdited(const editor::intent::SetEditorShaderCode& e);
+	void structEdited(const editor::intent::SetEditorShaderField& e);
+	void fieldAdded(const editor::intent::AddEditorShaderField& e);
+	void editBegin(const editor::intent::BeginEditorShaderEdit& e);
+	void editEnd(const editor::intent::EndEditorShaderEdit& e);
 
 private:
 	/** @brief Populates the struct tree model and code editor from a ShaderUnit. */

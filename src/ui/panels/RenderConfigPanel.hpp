@@ -60,15 +60,15 @@ public:
 
 signals:
 	/** @brief Emitted whenever any control value changes, carrying the new config. */
-	void configValueChanged(const RenderConfigChangedEvent& e);
+	void configValueChanged(const editor::intent::SetRenderConfig& e);
 
 	/** @brief Emitted when a bounded slider edit begins (slider press).
 	 *  Bounds one undo entry for continuous slider drags. */
-	void editBegin(const ConfigEditBegin& e);
+	void editBegin(const editor::intent::BeginConfigEdit& e);
 
 	/** @brief Emitted when a bounded slider edit ends (slider release).
 	 *  Bounds one undo entry for continuous slider drags. */
-	void editEnd(const ConfigEditEnd& e);
+	void editEnd(const editor::intent::EndConfigEdit& e);
 
 private:
 	// --- Section builders ---

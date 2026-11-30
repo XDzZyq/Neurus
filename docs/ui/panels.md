@@ -31,9 +31,9 @@ Signals:
 
 - `resized(width, height, mouseDrag)` reports the logical size and whether the left mouse button is held. Application updates the native drawable and publishes the new camera aspect. The viewport emits `resizeSettled()` after mouse release or 120 ms of quiet for a buttonless resize. Application then requests exact-size attachments and resumes accumulation.
 - `mouseMoved`, `mousePressed`, `mouseReleased`, `mouseScrolled` - raw mouse-input intents translated to typed event structs. The viewport tracks its own button state and mouse position internally.
-- `deleteRequested(const DeleteRequested&)` on the Delete key - a pure intent; the Editor deletes all selected objects.
-- `keyPressed(const KeyPressEvent&)` - only keys the input layer recognises are forwarded, and auto-repeat is filtered at the Qt boundary so a held key arms a modal operator once. This is deliberately not a `QShortcut`: a `Qt::WindowShortcut` on G/R/S/X/Y/Z would steal those letters from the shader editor and from every property spinbox, and cannot filter auto-repeat.
-- `focusLost(const ViewportFocusLost&)` - a modal transform gesture is driven by viewport keys and the viewport cursor, so clicking into another panel mid-gesture must abort it rather than leave an invisible operator armed against a widget that no longer receives its keys.
+- `deleteRequested(const editor::intent::DeleteSelection&)` on the Delete key - a pure intent; the Editor deletes all selected objects.
+- `keyPressed(const editor::intent::KeyPress&)` - only keys the input layer recognises are forwarded, and auto-repeat is filtered at the Qt boundary so a held key arms a modal operator once. This is deliberately not a `QShortcut`: a `Qt::WindowShortcut` on G/R/S/X/Y/Z would steal those letters from the shader editor and from every property spinbox, and cannot filter auto-repeat.
+- `focusLost(const editor::intent::ViewportFocusLost&)` - a modal transform gesture is driven by viewport keys and the viewport cursor, so clicking into another panel mid-gesture must abort it rather than leave an invisible operator armed against a widget that no longer receives its keys.
 - `focusOutEvent` deliberately ignores `ActiveWindowFocusReason` and `PopupFocusReason`: a modal gesture only pauses for those reasons, and aborting would revert in-progress transforms on an app switch, an IME popup or a notification.
 
 `Refresh()` is pure input forwarding plus Vulkan rendering; the panel holds no scene state. Mouse/Delete events are pure intents - the Editor wraps the active scene and forwards dedicated events to controllers.
@@ -43,8 +43,8 @@ Signals:
 `Outliner` (`src/ui/panels/Outliner.hpp`) is a Blender-style vertical list of scene objects; each row shows the object type icon, name, and two visibility toggles (viewport / render). It reads scene data via `UIContext` with no Renderer or Vulkan headers.
 
 - `Refresh()` reads the object UID list from `UIContext` and reconfigures pooled `OutlinerRow`s via `setObject()` / `setVisibilities()` / `setSelectionMode()`. The row pool grows when scene objects exceed pool size and recycles existing rows otherwise; extra rows are hidden, never destroyed.
-- `OutlinerRow` emits `ObjectClicked{m_objectUid, mods}`; signal lambdas read the row's `m_objectUid` at emission time, so pooled rows stay correct when recycled to a different object.
-- The panel emits `objectClicked(const ObjectClicked&)`, `visibilityChanged(const VisibilityChanged&)` and `deleteRequested(const DeleteRequested&)` (Delete key).
+- `OutlinerRow` emits `editor::intent::ObjectClicked{m_objectUid, mods}`; signal lambdas read the row's `m_objectUid` at emission time, so pooled rows stay correct when recycled to a different object.
+- The panel emits `objectClicked(const editor::intent::ObjectClicked&)`, `visibilityChanged(const editor::intent::SetVisibility&)` and `deleteRequested(const editor::intent::DeleteSelection&)` (Delete key).
 - `Retranslate()` re-applies the category-group title; `EnsureRowPool()` / `RetranslateRow()` make rows created *after* a language switch carry the translated visibility tooltips.
 
 See [Items](items.md) for `OutlinerRow`.
@@ -54,7 +54,7 @@ See [Items](items.md) for `OutlinerRow`.
 `PropertyPanel` (`src/ui/panels/PropertyPanel.hpp`) shows a type/name header, an editable transform, and a type-specific subpanel for the active scene object.
 
 - `Refresh()` reads `scene->selections.GetActiveObject()`, stores its integer UID (lazy header update), and displays its name with type icon and populates the Position / Rotation / Scale `Vec3Spin` widgets from its `Transform3D`. The header shows an empty state when nothing is selected.
-- It emits granular transform events (`PositionChanged`, `RotationChanged`, `ScaleChanged`) plus camera/mesh/light/environment/debug property events, all carrying the active object's `int objectUid`; it resolves per-id data via `Scene::GetObjectID`.
+- It emits granular transform events (`editor::intent::SetPosition`, `editor::intent::SetRotation`, `editor::intent::SetScale`) plus camera/mesh/light/environment/debug property events, all carrying the active object's `int objectUid`; it resolves per-id data via `Scene::GetObjectID`.
 - It owns one instance of each property preset (camera, mesh, light, environment, debug), shows exactly one per selection (`ShowTypeSubpanel`), and forwards their signals as typed scene events.
 - The debug subpanel is shared by `GO_DL` / `GO_DP` / `GO_DM`: `Refresh()` calls `setObjectId()` **before** the setters (it invalidates the caches) and `setDebugType()` to pick the visible rows. The position list is flattened to xyz triples in the forwarding lambda, since `SceneEvents.hpp` stays glm-free.
 
@@ -100,7 +100,7 @@ Its **position table** is the only place in the panel that edits a *list* rather
 - **Post-Processing**: Anti-aliasing combo, gamma `ScalarSlider` (1.0-3.0), FXAA sliders.
 - **Pipeline**: Pipeline type (Forward / Deferred), SSR mode, samples per frame, sampling count (`QSpinBox`, 1-4096, default 64 - the scene frames accumulated after a restart before the renderer stops).
 
-Each control change emits `configValueChanged(RenderConfigChangedEvent)`, wired by the Application to `Editor::SetRenderConfig(cfg)`. A bounded slider edit begin/end (`editBegin` / `editEnd`) bounds one undo entry for continuous slider drags.
+Each control change emits `configValueChanged(editor::intent::SetRenderConfig)`, wired by the Application to `Editor::SetRenderConfig(cfg)`. A bounded slider edit begin/end (`editBegin` / `editEnd`) bounds one undo entry for continuous slider drags.
 
 > **Not yet exposed (issue #22 follow-up):** `RenderConfig::r_debug_draw` - the master switch for the viewport debug/gizmo overlay - has no control in this panel yet. It defaults to `true` and is only reachable by editing a project file. When adding it, a plain checkbox in a new **Overlay** group is enough: the flag gates *publication*, not graph topology, so toggling it needs no render graph rebuild. The same follow-up covers the missing `GO_DL` / `GO_DP` / `GO_DM` cases in `Icons::ObjectIcon` (they currently fall through to the mesh icon), the Outliner add-menu entries for the three debug object types, and their PropertyPanel panels.
 

@@ -219,7 +219,7 @@ void DeferredRenderer::InitializePipeline(std::shared_ptr<const BuiltInRenderDat
 	r_requests = std::make_unique<RenderRequestProcessor>(
 		[this] { DrainInFlightFrames(); }, *r_renderCache, nullptr,
 		[this] { r_iteration = 0; }, [this] { r_overlaysDirty = true; },
-		[this](const CompileRenderGraphRequest& request)
+		[this](const render::CompileRenderGraphRequest& request)
 		{
 			r_graphUploader->SetPending(request);
 		}, [this] { return r_passFactory->Geometry(); });
@@ -631,7 +631,7 @@ void DeferredRenderer::ResetShadowAccumulation()
 	r_iteration = 0;
 }
 
-void DeferredRenderer::Post(RenderRequest&& request)
+void DeferredRenderer::Post(render::RenderRequest&& request)
 {
 	r_requests->Post(std::move(request));
 	// The processor's queue is the only handoff: DrawFrame drains it after its

@@ -70,50 +70,50 @@ bool Editor::MatchesShaderTarget(const ShaderEditorTarget& target) const
 void Editor::InitializeShaderEditing()
 {
 	// Flush a typing gesture before the selection controller records the switch.
-	ed_eventBus.Subscribe<ObjectSelected>([this](const auto&) { ed_eventBus.Emit(ShaderEditingFinished{}); });
-	ed_eventBus.Subscribe<ObjectDeselected>([this](const auto&) { ed_eventBus.Emit(ShaderEditingFinished{}); });
-	ed_eventBus.Subscribe<GraphNodeSelected>([this](const auto&) { ed_eventBus.Emit(ShaderEditingFinished{}); });
+	ed_eventBus.Subscribe<editor::intent::SelectObject>([this](const auto&) { ed_eventBus.Emit(editor::event::ShaderEditingFinishRequested{}); });
+	ed_eventBus.Subscribe<editor::intent::DeselectObject>([this](const auto&) { ed_eventBus.Emit(editor::event::ShaderEditingFinishRequested{}); });
+	ed_eventBus.Subscribe<editor::event::GraphNodeSelectionRequested>([this](const auto&) { ed_eventBus.Emit(editor::event::ShaderEditingFinishRequested{}); });
 
-	ed_eventBus.Subscribe<ShaderEditorCodeEdited>([this](const auto& e) {
+	ed_eventBus.Subscribe<editor::intent::SetEditorShaderCode>([this](const auto& e) {
 		if (MatchesShaderTarget(e.target))
-			ed_eventBus.Emit(ShaderCodeChanged{e.target.shaderUid, e.stage, e.code});
+			ed_eventBus.Emit(editor::event::ShaderCodeSetRequested{e.target.shaderUid, e.stage, e.code});
 	});
-	ed_eventBus.Subscribe<ShaderEditorStructEdited>([this](const auto& e) {
+	ed_eventBus.Subscribe<editor::intent::SetEditorShaderField>([this](const auto& e) {
 		if (MatchesShaderTarget(e.target))
-			ed_eventBus.Emit(ShaderFieldChanged{e.target.shaderUid, e.stage,
+			ed_eventBus.Emit(editor::event::ShaderFieldSetRequested{e.target.shaderUid, e.stage,
 				e.section, e.fieldIndex, e.subFieldIndex, e.field, e.value});
 	});
-	ed_eventBus.Subscribe<ShaderEditorFieldAdded>([this](const auto& e) {
+	ed_eventBus.Subscribe<editor::intent::AddEditorShaderField>([this](const auto& e) {
 		if (MatchesShaderTarget(e.target))
-			ed_eventBus.Emit(ShaderFieldAddRequested{e.target.shaderUid, e.stage, e.section, e.subFieldIndex});
+			ed_eventBus.Emit(editor::event::ShaderFieldAddRequested{e.target.shaderUid, e.stage, e.section, e.subFieldIndex});
 	});
-	ed_eventBus.Subscribe<ShaderEditorEditBegin>([this](const auto& e) {
+	ed_eventBus.Subscribe<editor::intent::BeginEditorShaderEdit>([this](const auto& e) {
 		if (MatchesShaderTarget(e.target))
-			ed_eventBus.Emit(ShaderEditBegin{e.target.shaderUid, e.stage});
+			ed_eventBus.Emit(editor::event::ShaderEditBeginRequested{e.target.shaderUid, e.stage});
 	});
-	ed_eventBus.Subscribe<ShaderEditorEditEnd>([this](const auto& e) {
+	ed_eventBus.Subscribe<editor::intent::EndEditorShaderEdit>([this](const auto& e) {
 		if (MatchesShaderTarget(e.target))
-			ed_eventBus.Emit(ShaderEditEnd{e.target.shaderUid, e.stage});
+			ed_eventBus.Emit(editor::event::ShaderEditEndRequested{e.target.shaderUid, e.stage});
 	});
-	ed_eventBus.Subscribe<ShaderEditorCompileRequested>([this](const auto& e) {
+	ed_eventBus.Subscribe<editor::intent::CompileEditorShader>([this](const auto& e) {
 		if (MatchesShaderTarget(e.target))
-			ed_eventBus.Emit(ShaderCompileRequested{e.target.shaderUid, e.stage, e.fromStructure});
+			ed_eventBus.Emit(editor::event::ShaderCompileRequested{e.target.shaderUid, e.stage, e.fromStructure});
 	});
 
-	ed_eventBus.Subscribe<ShaderEditorCreateRequested>([this](const auto& request) {
+	ed_eventBus.Subscribe<editor::intent::CreateEditorShader>([this](const auto& request) {
 		if (request.target.shaderUid || !MatchesShaderTarget(request.target))
 			return;
-		ed_eventBus.Emit(ShaderEditingFinished{});
+		ed_eventBus.Emit(editor::event::ShaderEditingFinishRequested{});
 		std::string error;
 		if (request.target.graphUid)
 		{
-			ed_eventBus.Emit(RenderGraphCreateShaderRequested{request.target.node, nullptr, &error});
+			ed_eventBus.Emit(editor::intent::CreateRenderGraphShader{request.target.node, nullptr, &error});
 			ed_renderManager->SetGraphEditError(error);
 		}
 		else
 		{
 			ShaderRequestResult result;
-			ShaderCreateRequested create;
+			editor::intent::CreateMeshShader create;
 			create.objectUid = request.target.objectUid;
 			create.result = &result;
 			ed_eventBus.Emit(create);

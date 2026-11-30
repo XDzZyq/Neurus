@@ -100,7 +100,7 @@ TEST_F(PassFactoryTest, CustomNodeInstancesCacheOnlyWhileOwned)
 	ASSERT_NE(otherBuiltin, nullptr);
 	EXPECT_NE(builtin->GraphDescriptorSet(0), otherBuiltin->GraphDescriptorSet(0));
 	EXPECT_EQ(builtin, factory.Acquire("ComposePass", "first", std::nullopt));
-	cache.UseShader(neurus::UploadManager::UploadShader(*m_device, neurus::MakeUploadShaderRequest(*shader)));
+	cache.UseShader(neurus::UploadManager::UploadShader(*m_device, neurus::render::MakeUploadShaderRequest(*shader)));
 	auto first = factory.Acquire("ComposePass", "first", shaderId);
 	auto same = factory.Acquire("ComposePass", "first", shaderId);
 	auto second = factory.Acquire("ComposePass", "second", shaderId);
@@ -110,7 +110,7 @@ TEST_F(PassFactoryTest, CustomNodeInstancesCacheOnlyWhileOwned)
 	EXPECT_NE(first, second);
 	EXPECT_NE(first->GraphDescriptorSet(0), second->GraphDescriptorSet(0));
 	const auto generation = cache.ShaderGeneration();
-	cache.UseShader(neurus::UploadManager::UploadShader(*m_device, neurus::MakeUploadShaderRequest(*shader)));
+	cache.UseShader(neurus::UploadManager::UploadShader(*m_device, neurus::render::MakeUploadShaderRequest(*shader)));
 	EXPECT_GT(cache.ShaderGeneration(), generation);
 	auto replacement = factory.Acquire("ComposePass", "first", shaderId);
 	EXPECT_NE(replacement, first);

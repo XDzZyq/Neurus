@@ -17,7 +17,7 @@ public:
 
 	void Apply(OperationContext& ctx) override
 	{
-		ctx.events.Emit(RenderGraphMembershipChanged{m_uid, m_present});
+		ctx.events.Emit(editor::event::GraphMembershipSetRequested{m_uid, m_present});
 	}
 
 	std::unique_ptr<Operation> Inverse() const override

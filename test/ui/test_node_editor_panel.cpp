@@ -52,7 +52,7 @@ protected:
 	{
 		editor.Initialize();
 		editor.NewScene();
-		editor.GetEventQueue().Emit(neurus::RenderGraphCreateRequested{});
+		editor.GetEventQueue().Emit(neurus::editor::intent::CreateRenderGraph{});
 		QObject::connect(&panel, &neurus::ShaderGraphEditor::nodeMoveRequested,
 		                 [&](const auto& request) { editor.OnUIEvent(request); });
 		QObject::connect(&panel, &neurus::ShaderGraphEditor::connectionRequested,
@@ -71,7 +71,7 @@ protected:
 
 	void Select(const std::string& node)
 	{
-		editor.GetEventQueue().Emit(neurus::GraphNodeSelected{editor.GetRenderGraph().GetObjectID(), node});
+		editor.GetEventQueue().Emit(neurus::editor::event::GraphNodeSelectionRequested{editor.GetRenderGraph().GetObjectID(), node});
 		Refresh();
 	}
 
@@ -157,7 +157,7 @@ TEST_F(GraphGestureTest, NodeClickSwitchesSelectionWithoutRebuildingTheCanvasAnd
 {
 	auto mesh = editor.GetResourceManager().Load<neurus::Mesh>();
 	editor.GetScene().UseMesh(mesh);
-	editor.GetEventQueue().Emit(neurus::ObjectSelected{mesh->GetObjectID(), 0});
+	editor.GetEventQueue().Emit(neurus::editor::intent::SelectObject{mesh->GetObjectID(), 0});
 	Refresh();
 	auto* card = Node("compose");
 	ASSERT_NE(card, nullptr);
@@ -226,7 +226,7 @@ TEST_F(GraphGestureTest, WheelAndBackgroundDragNavigateWithoutEditing)
 	EXPECT_EQ(editor.GetHistory().undo.size(), history);
 	EXPECT_EQ(editor.GetRenderGraphView().revision, revision);
 
-	editor.GetEventQueue().Emit(neurus::RenderGraphRenameRequested{"compose", "final_compose"});
+	editor.GetEventQueue().Emit(neurus::editor::intent::RenameRenderGraphNode{"compose", "final_compose"});
 	Refresh();
 	EXPECT_NE(Node("final_compose"), nullptr);
 	EXPECT_LE(QLineF(view->mapFromScene(anchor), cursor).length(), 2.);
@@ -325,7 +325,7 @@ TEST_F(GraphGestureTest, StaleDragPreviewReturnsToSavedPositionAfterAnotherPassM
 	const QPointF fxaaDrop = fxaa->pos() + QPointF(30, -25);
 	const auto displayed = editor.GetRenderGraphView();
 	const auto history = editor.GetHistory().undo.size();
-	editor.OnUIEvent(neurus::RenderGraphNodeMoveRequested{
+	editor.OnUIEvent(neurus::editor::intent::MoveGraphDocumentNode{
 		{displayed.projectEpoch, displayed.graph->GetObjectID(), displayed.revision},
 		"fxaa", static_cast<float>(fxaaDrop.x()), static_cast<float>(fxaaDrop.y())});
 
@@ -531,7 +531,7 @@ TEST(NodeEditorPanelTest, MissingProjectGraphOffersCreationForTheDisplayedProjec
 
 	std::vector<std::uint64_t> requests;
 	QObject::connect(&panel, &neurus::ShaderGraphEditor::createRequested,
-	                 [&](const neurus::GraphDocumentCreateRequested& request) {
+	                 [&](const neurus::editor::intent::CreateGraphDocument& request) {
 		                 requests.push_back(request.projectEpoch);
 	                 });
 	create->click();

@@ -11,11 +11,13 @@
 
 namespace neurus {
 
+namespace editor::event {
+
 /**
  * @brief Emitted when the scene state changes in a way that invalidates
  *  temporal accumulation. Subscribe to reset per-frame history.
  */
-struct RenderResetEvent
+struct RenderInvalidated
 {
 };
 
@@ -43,7 +45,7 @@ struct SceneModified
  * @brief Emitted when a single light's GPU SSBO struct must be updated
  *  (power / radius / cutoff changes).
  */
-struct LightGpuChanged
+struct LightDataInvalidated
 {
 	int objectUid = 0; ///< The changed light's UID (resolved via the pool).
 };
@@ -52,7 +54,7 @@ struct LightGpuChanged
  * @brief Emitted when the full light SSBO dict must be rebuilt
  *  (light transform, visibility, shadow toggle).
  */
-struct LightingRebuild
+struct LightingInvalidated
 {
 };
 
@@ -69,5 +71,7 @@ struct SceneObjectGpuUploadRequested
 {
 	int objectUid = 0; ///< The object entering the scene (or light with shadow just enabled).
 };
+
+} // namespace editor::event
 
 } // namespace neurus

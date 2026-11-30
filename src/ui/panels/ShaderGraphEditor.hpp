@@ -25,11 +25,11 @@ public:
 	void Retranslate() override;
 
 signals:
-	void createRequested(const neurus::GraphDocumentCreateRequested& request);
-	void nodeMoveRequested(const neurus::RenderGraphNodeMoveRequested& request);
-	void connectionRequested(const neurus::GraphDocumentConnectionRequested& request);
-	void aliasRequested(const neurus::GraphDocumentAliasRequested& request);
-	void selectionRequested(const neurus::GraphDocumentSelectionRequested& request);
+	void createRequested(const neurus::editor::intent::CreateGraphDocument& request);
+	void nodeMoveRequested(const neurus::editor::intent::MoveGraphDocumentNode& request);
+	void connectionRequested(const neurus::editor::intent::SetGraphDocumentConnection& request);
+	void aliasRequested(const neurus::editor::intent::SetGraphDocumentAlias& request);
+	void selectionRequested(const neurus::editor::intent::SelectGraphDocumentNode& request);
 
 private:
 	GraphDocumentTarget DocumentTarget() const;

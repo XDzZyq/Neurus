@@ -73,7 +73,7 @@ protected:
 TEST_F(SceneControllerTest, ObjectDeselected_RemovesFromSelection)
 {
 	m_scene.selections.Select(m_mesh.get(), false);
-	m_eventBus.Enqueue(ObjectDeselected{m_mesh->GetObjectID()});
+	m_eventBus.Enqueue(editor::intent::DeselectObject{m_mesh->GetObjectID()});
 	Process();
 	EXPECT_FALSE(m_scene.selections.IsSelected(m_mesh.get()));
 }
@@ -83,11 +83,11 @@ TEST_F(SceneControllerTest, ObjectDeselected_RemovesFromSelection)
 TEST_F(SceneControllerTest, Selection_DoesNotEmitSceneModified)
 {
 	int modified = 0;
-	m_eventBus.Subscribe<SceneModified>([&](const SceneModified&) { modified++; });
-	m_eventBus.Enqueue(ObjectSelected{m_mesh->GetObjectID(), 0});
+	m_eventBus.Subscribe<editor::event::SceneModified>([&](const editor::event::SceneModified&) { modified++; });
+	m_eventBus.Enqueue(editor::intent::SelectObject{m_mesh->GetObjectID(), 0});
 	Process();
 	EXPECT_EQ(modified, 0);
-	m_eventBus.Enqueue(ObjectSelected{0, 0});
+	m_eventBus.Enqueue(editor::intent::SelectObject{0, 0});
 	Process();
 	EXPECT_EQ(m_scene.selections.GetSelectionCount(), 0u);
 	EXPECT_EQ(modified, 0);
@@ -107,7 +107,7 @@ TEST_F(SceneControllerTest, SceneObjectAdd_RegistersSelectsAndRecordsOp)
 {
 	const int uid = LoadPooledMesh(m_resources);
 
-	m_eventBus.Enqueue(SceneObjectAddRequested{uid});
+	m_eventBus.Enqueue(editor::event::SceneObjectAddRequested{uid});
 	Process();
 
 	EXPECT_EQ(m_scene.mesh_list.count(uid), 1u);
@@ -135,7 +135,7 @@ TEST_F(SceneControllerTest, SceneObjectAdd_RegistersSelectsAndRecordsOp)
 	EXPECT_TRUE(m_scene.selections.IsSelected(m_scene.GetObjectID(uid)));
 	EXPECT_EQ(mesh->o_name, name);
 	EXPECT_EQ(m_resources.GetByName<Mesh>(name), mesh);
-	m_eventBus.Enqueue(SceneObjectAddRequested{uid});
+	m_eventBus.Enqueue(editor::event::SceneObjectAddRequested{uid});
 	Process();
 	EXPECT_EQ(m_scene.mesh_list.count(uid), 1u);
 }
@@ -145,7 +145,7 @@ TEST_F(SceneControllerTest, SceneObjectAdd_StaleUid_NoOp)
 	const int uid = LoadPooledMesh(m_resources);
 	m_resources.Remove(uid); // resource no longer pooled
 
-	m_eventBus.Enqueue(SceneObjectAddRequested{uid});
+	m_eventBus.Enqueue(editor::event::SceneObjectAddRequested{uid});
 	Process();
 	EXPECT_EQ(m_scene.mesh_list.count(uid), 0u);
 	EXPECT_FALSE(m_operations.CanUndo());
@@ -155,14 +155,14 @@ TEST_F(SceneControllerTest, DeleteObjects_MultiSelection_RemovesAllAndRestores)
 {
 	const int uidA = LoadPooledMesh(m_resources);
 	const int uidB = LoadPooledMesh(m_resources);
-	m_eventBus.Enqueue(SceneObjectAddRequested{uidA});
-	m_eventBus.Enqueue(SceneObjectAddRequested{uidB});
+	m_eventBus.Enqueue(editor::event::SceneObjectAddRequested{uidA});
+	m_eventBus.Enqueue(editor::event::SceneObjectAddRequested{uidB});
 	Process(); // both added; B selected last
 
 	// Multi-select both (shift-add semantics).
 	m_scene.selections.Select(m_scene.GetObjectID(uidA), true);
 
-	m_eventBus.Enqueue(DeleteObjectsRequested{{uidA, uidB}});
+	m_eventBus.Enqueue(editor::intent::DeleteObjects{{uidA, uidB}});
 	Process();
 
 	EXPECT_EQ(m_scene.mesh_list.count(uidA), 0u);
@@ -192,7 +192,7 @@ TEST_F(SceneControllerTest, DeleteObjects_MultiSelection_RemovesAllAndRestores)
 TEST_F(SceneControllerTest, DeleteObjects_LastCamera_Allowed)
 {
 	m_scene.selections.Select(m_camera.get(), false);
-	m_eventBus.Enqueue(DeleteObjectsRequested{{m_camera->GetObjectID()}});
+	m_eventBus.Enqueue(editor::intent::DeleteObjects{{m_camera->GetObjectID()}});
 	Process();
 
 	EXPECT_EQ(m_scene.cam_list.count(m_camera->GetObjectID()), 0u);
@@ -209,7 +209,7 @@ TEST_F(SceneControllerTest, DeleteObjects_LastCamera_Allowed)
 
 TEST_F(SceneControllerTest, DeleteObjects_EmptyList_NoOp)
 {
-	m_eventBus.Enqueue(DeleteObjectsRequested{});
+	m_eventBus.Enqueue(editor::intent::DeleteObjects{});
 	Process();
 	EXPECT_FALSE(m_operations.CanUndo());
 }
@@ -217,26 +217,26 @@ TEST_F(SceneControllerTest, DeleteObjects_EmptyList_NoOp)
 TEST_F(SceneControllerTest, SceneObjectAdd_Light_EnqueuesLightingRebuild)
 {
 	bool rebuilt = false;
-	m_eventBus.Subscribe<LightingRebuild>([&](const LightingRebuild&) { rebuilt = true; });
+	m_eventBus.Subscribe<editor::event::LightingInvalidated>([&](const editor::event::LightingInvalidated&) { rebuilt = true; });
 
 	auto light = m_resources.Load<Light>(POINTLIGHT, 10.0f, glm::vec3(1.0f));
-	m_eventBus.Enqueue(SceneObjectAddRequested{light->GetObjectID()});
+	m_eventBus.Enqueue(editor::event::SceneObjectAddRequested{light->GetObjectID()});
 	Process();
 	EXPECT_TRUE(rebuilt);
 	EXPECT_EQ(m_scene.light_list.count(light->GetObjectID()), 1u);
 	rebuilt = false;
-	m_eventBus.Enqueue(DeleteObjectsRequested{{light->GetObjectID()}});
+	m_eventBus.Enqueue(editor::intent::DeleteObjects{{light->GetObjectID()}});
 	Process();
 	EXPECT_TRUE(rebuilt);
 	EXPECT_EQ(m_scene.light_list.count(light->GetObjectID()), 0u);
 }
 
-// --- Scene-scoped GPU upload on demand (SceneObjectGpuUploadRequested) ------
+// --- Scene-scoped GPU upload on demand (editor::event::SceneObjectGpuUploadRequested) ------
 
 TEST_F(SceneControllerTest, SceneAddRequestsUploadsOnlyForGpuBackedObjectTypes)
 {
 	int uploadedUid = 0;
-	m_eventBus.Subscribe<SceneObjectGpuUploadRequested>([&](const auto& event) { uploadedUid = event.objectUid; });
+	m_eventBus.Subscribe<editor::event::SceneObjectGpuUploadRequested>([&](const auto& event) { uploadedUid = event.objectUid; });
 
 	const auto mesh = m_resources.Load<Mesh>(m_resources.Load<MeshData>());
 	const auto light = m_resources.Load<Light>(POINTLIGHT, 10.0f, glm::vec3(1.0f));
@@ -246,7 +246,7 @@ TEST_F(SceneControllerTest, SceneAddRequestsUploadsOnlyForGpuBackedObjectTypes)
 	{
 		SCOPED_TRACE(uid);
 		uploadedUid = 0;
-		m_eventBus.Enqueue(SceneObjectAddRequested{uid});
+		m_eventBus.Enqueue(editor::event::SceneObjectAddRequested{uid});
 		Process();
 		EXPECT_EQ(uploadedUid, uid == camera->GetObjectID() ? 0 : uid);
 		EXPECT_NE(m_scene.GetObjectID(uid), nullptr);
@@ -261,13 +261,13 @@ TEST_F(SceneControllerTest, GraphAndObjectSelectionSwitchAtomicallyAndPreserveGr
 	auto mesh = editor.GetResourceManager().Load<Mesh>();
 	editor.GetScene().UseMesh(mesh);
 	auto& events = editor.GetEventQueue();
-	events.Emit(RenderGraphCreateRequested{});
+	events.Emit(editor::intent::CreateRenderGraph{});
 	auto& graph = *editor.GetRenderManager().GraphData();
-	events.Emit(ObjectSelected{mesh->GetObjectID(), 0});
+	events.Emit(editor::intent::SelectObject{mesh->GetObjectID(), 0});
 	const auto revision = editor.GetRenderGraphView().revision;
 	const auto hash = graph.Hash();
 	const auto view = editor.GetRenderGraphView();
-	editor.OnUIEvent(GraphDocumentSelectionRequested{{view.projectEpoch, graph.GetObjectID(), view.revision}, "fxaa"});
+	editor.OnUIEvent(editor::intent::SelectGraphDocumentNode{{view.projectEpoch, graph.GetObjectID(), view.revision}, "fxaa"});
 	editor.Edit();
 	EXPECT_EQ(graph.selections.GetActiveObject(), "fxaa");
 	EXPECT_EQ(editor.GetScene().selections.GetSelectionCount(), 0u);
@@ -278,7 +278,7 @@ TEST_F(SceneControllerTest, GraphAndObjectSelectionSwitchAtomicallyAndPreserveGr
 	EXPECT_EQ(graph.selections.GetSelectionCount(), 0u);
 	editor.GetOperations().Redo();
 	EXPECT_EQ(graph.selections.GetActiveObject(), "fxaa");
-	events.Emit(ObjectSelected{mesh->GetObjectID(), 0});
+	events.Emit(editor::intent::SelectObject{mesh->GetObjectID(), 0});
 	EXPECT_EQ(graph.selections.GetSelectionCount(), 0u);
 	editor.GetOperations().Undo();
 	EXPECT_EQ(graph.selections.GetActiveObject(), "fxaa");
@@ -291,15 +291,15 @@ TEST_F(SceneControllerTest, GraphSelectionFollowsRealRenameAndRemovalUndo)
 	editor.Initialize();
 	editor.NewScene();
 	auto& events = editor.GetEventQueue();
-	events.Emit(RenderGraphCreateRequested{});
+	events.Emit(editor::intent::CreateRenderGraph{});
 	auto& graph = *editor.GetRenderManager().GraphData();
-	events.Emit(GraphNodeSelected{graph.GetObjectID(), "fxaa"});
-	events.Emit(RenderGraphRenameRequested{"fxaa", "antialias"});
+	events.Emit(editor::event::GraphNodeSelectionRequested{graph.GetObjectID(), "fxaa"});
+	events.Emit(editor::intent::RenameRenderGraphNode{"fxaa", "antialias"});
 	EXPECT_EQ(graph.selections.GetActiveObject(), "antialias");
 	editor.GetOperations().Undo();
 	EXPECT_EQ(graph.selections.GetActiveObject(), "fxaa");
-	events.Emit(RenderGraphConnectRequested{{"compose", "outputComposed"}, {"", "color"}});
-	events.Emit(RenderGraphRemoveRequested{"fxaa"});
+	events.Emit(editor::intent::ConnectRenderGraph{{"compose", "outputComposed"}, {"", "color"}});
+	events.Emit(editor::intent::RemoveRenderGraphNode{"fxaa"});
 	EXPECT_EQ(graph.selections.GetSelectionCount(), 0u);
 	editor.GetOperations().Undo();
 	EXPECT_EQ(graph.selections.GetActiveObject(), "fxaa");
@@ -313,11 +313,11 @@ TEST_F(SceneControllerTest, UndoDeletingAnUnselectedMeshRestoresTheGraphSelectio
 	auto mesh = editor.GetResourceManager().Load<Mesh>();
 	editor.GetScene().UseMesh(mesh);
 	auto& events = editor.GetEventQueue();
-	events.Emit(RenderGraphCreateRequested{});
+	events.Emit(editor::intent::CreateRenderGraph{});
 	auto& graph = *editor.GetRenderManager().GraphData();
-	events.Emit(GraphNodeSelected{graph.GetObjectID(), "compose"});
+	events.Emit(editor::event::GraphNodeSelectionRequested{graph.GetObjectID(), "compose"});
 	ASSERT_EQ(editor.GetScene().selections.GetSelectionCount(), 0u);
-	events.Emit(DeleteObjectsRequested{{mesh->GetObjectID()}});
+	events.Emit(editor::intent::DeleteObjects{{mesh->GetObjectID()}});
 	EXPECT_EQ(editor.GetScene().GetObjectID(mesh->GetObjectID()), nullptr);
 	EXPECT_EQ(graph.selections.GetActiveObject(), "compose");
 	editor.GetOperations().Undo();

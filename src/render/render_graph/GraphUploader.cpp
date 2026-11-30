@@ -59,7 +59,7 @@ std::optional<AttachmentName> LegacyAttachmentFor(const std::string& key)
 
 /// @brief Resolves pass instances and socket names during graph compilation.
 RenderGraphMorphism::Policy MakePolicy(PassFactory& factory, const IPortSource& portCatalog,
-                                       const std::unordered_map<std::string, PublishedShader>& shaders)
+                                       const std::unordered_map<std::string, render::PublishedShader>& shaders)
 {
 	RenderGraphMorphism::Policy policy;
 
@@ -118,10 +118,10 @@ GraphUploader::GraphUploader(PassFactory& factory, const IPortSource& portCatalo
 	// Hashing reads only plain document data, but the default lives on the
 	// constructing thread, so cache it here instead of touching it per compile.
 	m_defaultHash = m_defaultGraph->Hash();
-	SetPending(CompileRenderGraphRequest{});
+	SetPending(render::CompileRenderGraphRequest{});
 }
 
-void GraphUploader::SetPending(const CompileRenderGraphRequest& request)
+void GraphUploader::SetPending(const render::CompileRenderGraphRequest& request)
 {
 	if (request.graph)
 	{

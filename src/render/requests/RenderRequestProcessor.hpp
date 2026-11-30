@@ -3,20 +3,20 @@
  * @brief The renderer's request pipeline: the queue, its drain order and the
  *        executor that performs the GPU work.
  *
- * The Editor posts GPU work as owned `RenderRequest` values (RenderRequests.hpp)
- * through a `RenderRequestSink` (RenderRequestSink.hpp). This type is the other
+ * The Editor posts GPU work as owned `render::RenderRequest` values (RenderRequests.hpp)
+ * through a `render::RenderRequestSink` (RenderRequestSink.hpp). This type is the other
  * end of that port: it owns the thread-safe FIFO and the executor, and drains
  * one whole batch per frame.
  *
  * Two kinds of request touch renderer state rather than GPU resources -
- * `ResetAccumulationRequest` and `RedrawOverlaysRequest` - so they are handled
+ * `render::ResetAccumulationRequest` and `render::RedrawOverlaysRequest` - so they are handled
  * here, before the executor. That keeps `RenderRequestExecutor` exhaustive over
  * the GPU kinds alone: adding a GPU request fails its `std::visit` until it has
  * a handler, and a state request can never reach it by accident.
  *
  * Ordering is the same contract the queue always had:
  * - within a batch, execution is strict FIFO;
- * - every request except `RedrawOverlaysRequest` restarts accumulation first,
+ * - every request except `render::RedrawOverlaysRequest` restarts accumulation first,
  *   because it changes scene content or GPU resources;
  * - a request posted by a handler lands in the next `Drain()`'s batch, never
  *   mid-iteration over the one being executed.
@@ -37,7 +37,7 @@ class UploadManager;
 class GeometryPass;
 
 /// Thread-safe FIFO of RenderRequests, drained one batch per frame.
-using RenderRequestQueue = BatchQueue<RenderRequest>;
+using RenderRequestQueue = BatchQueue<render::RenderRequest>;
 
 /**
  * @brief Receives, orders and executes the Editor's GPU requests.
@@ -69,7 +69,7 @@ public:
 	                       GeometryPass* geometryPass,
 	                       std::function<void()> restartAccumulation,
 	                       std::function<void()> markOverlaysDirty,
-	                       std::function<void(const CompileRenderGraphRequest&)> setPendingGraph = {},
+	                       std::function<void(const render::CompileRenderGraphRequest&)> setPendingGraph = {},
 	                       std::function<GeometryPass*()> geometryProvider = {});
 
 	~RenderRequestProcessor() = default;
@@ -80,7 +80,7 @@ public:
 	RenderRequestProcessor& operator=(RenderRequestProcessor&&)      = delete;
 
 	/** @brief Append one request for the next Drain(). Returns at once. */
-	void Post(RenderRequest&& request);
+	void Post(render::RenderRequest&& request);
 
 	/**
 	 * @brief Execute every request posted since the last call, in FIFO order.
@@ -100,7 +100,7 @@ private:
 	/// @brief Renderer state a request can change; see the file comment.
 	std::function<void()> m_restartAccumulation;
 	std::function<void()> m_markOverlaysDirty;
-	std::function<void(const CompileRenderGraphRequest&)> m_setPendingGraph;
+	std::function<void(const render::CompileRenderGraphRequest&)> m_setPendingGraph;
 };
 
 } // namespace neurus

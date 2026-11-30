@@ -19,9 +19,9 @@ concept CanEmitCheckedEvent = requires(const script::ProxyBase& proxy, Event eve
 	script::EmitCheckedEvent(proxy, event);
 };
 
-static_assert(CanEmitCheckedEvent<RenderGraphCreateRequested>);
-static_assert(!CanEmitCheckedEvent<UndoRequested>);      // No error slot.
-static_assert(!CanEmitCheckedEvent<OperationRejected>); // Owns its error string.
+static_assert(CanEmitCheckedEvent<editor::intent::CreateRenderGraph>);
+static_assert(!CanEmitCheckedEvent<editor::intent::Undo>);      // No error slot.
+static_assert(!CanEmitCheckedEvent<editor::event::OperationRejected>); // Owns its error string.
 
 class ScriptGraphTest : public ::testing::Test
 {
@@ -99,7 +99,7 @@ raise RuntimeError("discard this graph edit")
 TEST_F(ScriptGraphTest, RejectedRunStartSkipsPythonAndClosesOpenedScopes)
 {
 	bool reject = true;
-	editor.GetEventQueue().Subscribe<ScriptRunStarted>([&](const auto&) {
+	editor.GetEventQueue().Subscribe<editor::event::ScriptRunStarted>([&](const auto&) {
 		if (reject)
 			throw std::runtime_error("could not start graph edit");
 	});

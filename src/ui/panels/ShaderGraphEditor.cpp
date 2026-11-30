@@ -47,7 +47,7 @@ ShaderGraphEditor::ShaderGraphEditor(QWidget* parent)
 		setStyleSheet(QString::fromUtf8(style.readAll()));
 	connect(m_create, &QPushButton::clicked, this, [this] {
 		if (m_projectEpoch && !m_graphUid)
-			emit createRequested(GraphDocumentCreateRequested{*m_projectEpoch});
+			emit createRequested(editor::intent::CreateGraphDocument{*m_projectEpoch});
 	});
 	connect(m_canvas, &NodeEditor::nodeSelected, this, [this](QtNodes::NodeId id) {
 		const auto name = id == QtNodes::InvalidNodeId ? QString{} : m_model->Name(id);

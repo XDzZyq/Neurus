@@ -11,7 +11,7 @@
  * upload happens once per frame instead of once per pass that wants the data.
  *
  * Why host-visible memory (CPUBuffer) and not a device-local GPUBuffer: the
- * Editor re-flattens the list on every `RenderResetEvent`, and CameraController
+ * Editor re-flattens the list on every `editor::event::RenderInvalidated`, and CameraController
  * raises one on every camera change, so a drag re-uploads on every frame. Each
  * GPUBuffer write is a staging copy plus a queue submit plus a wait on that
  * submission (`SharedQueue::SubmitAndWait`), and one such wait costs more than

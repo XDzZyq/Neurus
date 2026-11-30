@@ -6,19 +6,19 @@
 
 `RenderCache` owns cross-frame mutable GPU resources beyond framebuffer attachments. These resources separate GPU ownership from the Vulkan-free scene and asset layers.
 
-**Scene-scoped eviction.** Mesh, environment and light entries - plus the shadow-layer / SSBO-index maps and the shadow intensity array derived from them - are dropped together by `RenderCache::RemoveSceneResources()`. The renderer calls it when it executes a `DropSceneResourcesRequest`, which the Editor posts whenever it replaces the scene (from `BeginLoad()` and `NewScene()`); the executor drains the in-flight frames first, since the entries own `vk::raii` resources the last frame may still read. Keying by object UID makes this necessary rather than tidy: the resource factory restores the UID from its pool key, so an entry left behind by the previous scene shadows whatever returns under the same id. FIFO ordering is what makes the drop safe across a replacement - the Editor posts the drop before the new scene's upload requests, so the old cache is evicted before the new scene uploads. Screen-space attachments, the pipeline cache and the `LightingCache` survive it - they are recreated lazily, versioned, or owned by `UploadManager` rather than by the scene.
+**Scene-scoped eviction.** Mesh, environment and light entries - plus the shadow-layer / SSBO-index maps and the shadow intensity array derived from them - are dropped together by `RenderCache::RemoveSceneResources()`. The renderer calls it when it executes a `render::DropSceneResourcesRequest`, which the Editor posts whenever it replaces the scene (from `BeginLoad()` and `NewScene()`); the executor drains the in-flight frames first, since the entries own `vk::raii` resources the last frame may still read. Keying by object UID makes this necessary rather than tidy: the resource factory restores the UID from its pool key, so an entry left behind by the previous scene shadows whatever returns under the same id. FIFO ordering is what makes the drop safe across a replacement - the Editor posts the drop before the new scene's upload requests, so the old cache is evicted before the new scene uploads. Screen-space attachments, the pipeline cache and the `LightingCache` survive it - they are recreated lazily, versioned, or owned by `UploadManager` rather than by the scene.
 
 ## Shader GPU resources
 
-CPU `MakeUploadShaderRequest` copies a shader UID, compile version, primary type,
-and per-stage `ShaderStageUpload{spv, parsed}` values. `UploadManager` constructs
+CPU `render::MakeUploadShaderRequest` copies a shader UID, compile version, primary type,
+and per-stage `render::ShaderStageUpload{spv, parsed}` values. `UploadManager` constructs
 `ShaderGPU` modules carrying the uploaded stages and reflection metadata;
 `RenderCache` owns and indexes them. Port contracts stay on the CPU side and are
 never read from the render thread. This copy isolates queued uploads from
 subsequent Editor edits. No source code or source paths cross the upload boundary.
 
 Shader uploads precede graph compilation and pipeline selection in the FIFO.
-`EnsurePipelineRequest` selects an uploaded shader by identity and version;
+`render::EnsurePipelineRequest` selects an uploaded shader by identity and version;
 passes use cached GPU modules and own pass-specific pipelines. A published graph
 carries plain `{uid, version}` identities for selected shaders; the mapper
 resolves them against the cache and the uploader's GPU-only guard confirms the
@@ -38,8 +38,8 @@ or deciding who owns its payload.
 
 | Use case | CPU producer and handoff | Render-side consumer |
 | --- | --- | --- |
-| Upload one resource | `PostMeshUpload` in `src/editor/Editor.cpp` posts `UploadMeshRequest` with the object UID and a `shared_ptr<const MeshData>`. The request keeps the geometry alive through the handoff. | `RenderRequestExecutor::handle(const UploadMeshRequest&)` checks residency, uploads the geometry through `UploadManager` and stores the result in `RenderCache`. |
-| Publish a graph with shader dependencies | `RenderManager::Publish` validates the authored document on the CPU, builds an owned clone through `MakeCompileRenderGraphRequest`, posts a shader upload for each distinct referenced shader UID, then posts that compile request. Each shader request owns its bytecode and metadata; the compile request owns its clone and a plain `{uid, version}` map. | `RenderRequestProcessor` passes the request to `GraphUploader`. When compiling, the mapper resolves the published shader identities against the GPU cache populated by the preceding uploads and rejects a mismatch in version, type or stage set. |
+| Upload one resource | `PostMeshUpload` in `src/editor/Editor.cpp` posts `render::UploadMeshRequest` with the object UID and a `shared_ptr<const MeshData>`. The request keeps the geometry alive through the handoff. | `RenderRequestExecutor::handle(const render::UploadMeshRequest&)` checks residency, uploads the geometry through `UploadManager` and stores the result in `RenderCache`. |
+| Publish a graph with shader dependencies | `RenderManager::Publish` validates the authored document on the CPU, builds an owned clone through `render::MakeCompileRenderGraphRequest`, posts a shader upload for each distinct referenced shader UID, then posts that compile request. Each shader request owns its bytecode and metadata; the compile request owns its clone and a plain `{uid, version}` map. | `RenderRequestProcessor` passes the request to `GraphUploader`. When compiling, the mapper resolves the published shader identities against the GPU cache populated by the preceding uploads and rejects a mismatch in version, type or stage set. |
 
 ## Render request path
 
@@ -48,29 +48,29 @@ on none of them and writes none of the `RenderCache` resource maps. Everything i
 used to do to them directly - upload a mesh, allocate a light's shadow maps,
 (re)generate IBL, rewrite the light SSBOs, warm a per-mesh pipeline, drop the
 outgoing scene, reset accumulation - is posted instead as a typed
-`RenderRequest` value and executed by the renderer on the thread that submits.
+`render::RenderRequest` value and executed by the renderer on the thread that submits.
 
-Request values and `RenderRequestSink` live in the Qt-free, Vulkan-free
+Request values and `render::RenderRequestSink` live in the Qt-free, Vulkan-free
 `render_api` target. Light updates carry owned `LightSnapshot` values;
 `RenderRequestExecutor` converts them through `UploadManager` into GPU buffer
 layouts on the render side. The Editor neither includes `UploadManager` nor
 constructs renderer lighting structs.
 
-- **Queue and drain.** The Editor holds a `RenderRequestSink*` (Post only).
+- **Queue and drain.** The Editor holds a `render::RenderRequestSink*` (Post only).
   With `RenderThread` driving the renderer, `Post` appends to the thread's posting
   queue and the request rides the next published frame (ordering below); the loop
-  hands it to `DeferredRenderer::Post(RenderRequest&&)`, which forwards to
+  hands it to `DeferredRenderer::Post(render::RenderRequest&&)`, which forwards to
   `RenderRequestProcessor::Post`. The processor owns the mutex-guarded FIFO
-  (`BatchQueue<RenderRequest>`) and the executor.
+  (`BatchQueue<render::RenderRequest>`) and the executor.
   `DrawFrame()` calls `Drain()` once, which takes the whole batch
   with `TakeAll()` *after* the frame-slot fence wait and *before* swapchain
   acquire (and before the no-camera early-out). The processor applies the two
-  renderer-state requests itself - `ResetAccumulationRequest` and
-  `RedrawOverlaysRequest` - and passes every GPU request to
+  renderer-state requests itself - `render::ResetAccumulationRequest` and
+  `render::RedrawOverlaysRequest` - and passes every GPU request to
   `RenderRequestExecutor`, which runs it against the device, cache,
   `UploadManager` and `GeometryPass`. Every GPU request restarts accumulation
   (`r_iteration = 0`) before it reaches the executor, so the next frame samples
-  from scratch. `RedrawOverlaysRequest` is the one exception - it marks the
+  from scratch. `render::RedrawOverlaysRequest` is the one exception - it marks the
   overlays stale and keeps the converged scene image, which is the whole reason
   it exists. Requests posted inside one `Editor::Edit()` therefore execute for
   that tick, with no one-frame delay while the render thread keeps up.
@@ -79,7 +79,7 @@ constructs renderer lighting structs.
   frame may still read drains every in-flight frame fence first
   (`DeferredRenderer::DrainInFlightFrames`, injected into the executor; it waits
   each fence with `kFenceTimeoutNs` and idles the graphics queue if the wait
-  fails). That is the pipeline replacement in `EnsurePipelineRequest`, light-SSBO
+  fails). That is the pipeline replacement in `render::EnsurePipelineRequest`, light-SSBO
   growth in `UpdateLighting` (a kind's count exceeds its allocation, so
   `ArrayBuffer::Upload` resizes the old buffer away; a first allocation destroys
   nothing), and the scene drop - so none of the three depends on the frame count.
@@ -96,7 +96,7 @@ constructs renderer lighting structs.
   the slot the next frame would reuse and so holds only with one frame in flight.
 
 - **FIFO ordering is a contract.** Within a batch, append order is execution
-  order. An upload posted after `DropSceneResourcesRequest` lands in the new
+  order. An upload posted after `render::DropSceneResourcesRequest` lands in the new
   scene; one posted before it is discarded with the old one. This is exactly what
   makes a scene replacement safe (see scene-scoped eviction above).
 
@@ -178,10 +178,10 @@ The shadow intensity array (R8_UNORM, layered 2D_ARRAY) is created via `RenderCa
 
 `MeshGPU` (`src/render/resources/MeshGPU.hpp`) holds device-local `VertexBuffer` + `IndexBuffer` for a mesh, plus vertex/index counts.
 
-- Uploaded by `UploadManager::UploadMeshData()` and registered with `RenderCache::UseMeshGPU(objectId, std::move(meshGPU))`, which installs a fresh `shared_ptr<const MeshTable>` with the entry added. `UploadMeshRequest` carries the `MeshData`; the request executor is the caller.
+- Uploaded by `UploadManager::UploadMeshData()` and registered with `RenderCache::UseMeshGPU(objectId, std::move(meshGPU))`, which installs a fresh `shared_ptr<const MeshTable>` with the entry added. `render::UploadMeshRequest` carries the `MeshData`; the request executor is the caller.
 - Read through `RenderCache::GetMeshGPU(objectId)`, a const lookup that returns a borrowed pointer or nullptr from the live table. It stays valid only until the table is next written; the table the frame holds (see `DeferredRenderer::HeldTables`) is what keeps the entry it recorded against alive after a replace.
 - `RenderCache::RemoveMeshGPU(objectId)` and `RenderCache::Clean()` install a table without the entry. Neither destroys the `MeshGPU`: any table a submitted frame still holds keeps it alive, and the last of them releases it.
-- The scene layer never owns GPU buffers, and nothing in it uploads: the Editor posts one `UploadMeshRequest` per mesh it needs resident.
+- The scene layer never owns GPU buffers, and nothing in it uploads: the Editor posts one `render::UploadMeshRequest` per mesh it needs resident.
 
 ### MeshPushConstants
 

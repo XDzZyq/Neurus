@@ -1,20 +1,21 @@
 # Events
 
-Neurus's event system enforces layer isolation with a two-tier design: UI panels
-emit Qt signals, a bridge in Application converts them to typed event structs, and
-the Editor handles them through an internal `EventQueue`.
+Neurus distinguishes public Editor input, internal Editor communication and
+renderer work through their namespaces. UI, CLI and Script submit typed input
+contracts; Editor dispatches them and internal events through `EventQueue`.
+Renderer work travels separately through `render::RenderRequestSink`.
 
 ## Overview
 
-UI panels emit Qt signals; a template bridge in Application converts these to
-typed event structs; the Editor subscribes and handles them through an internal
-`EventQueue`. The result: panels never include Editor headers, the Editor has
-zero Qt dependencies, and all cross-layer wiring is auditable in one file.
+UI panels emit Qt signals carrying public Editor payloads. Application bridges
+those signals to `Editor::OnUIEvent`, which queues the payload for the next
+`Edit()`. Panels may include the public input contracts; Editor has no Qt
+dependency. CLI and Script emit their edits synchronously on the main thread.
 
 ```mermaid
 flowchart TD
     signal["Panel Qt signal<br/>pure input intent"]
-    bridge["Application::ConnectUIEvent(Outliner, ObjectClicked)"]
+    bridge["Application::ConnectUIEvent(Outliner, editor::intent::ObjectClicked)"]
     onui["Editor::OnUIEvent(e)"]
     enqueue["Enqueue<br/>the only deferred step"]
     process["EventQueue::Process() in the next Edit()"]
@@ -72,51 +73,68 @@ later frame.
 Dispatch order is registration order within a type. Two places depend on it, and
 both hold because their subscribers sit in the same `Dispatch` call:
 
-- `SceneObjectDeleteRequested`: `SceneController` removes the objects first, then
+- `editor::event::SceneObjectDeleteRequested`: `SceneController` removes the objects first, then
   the Editor's own subscription re-syncs the viewport camera, in the same
   dispatch. Without that order the viewport would hold a dangling pointer until
   the next `Edit()`.
-- `ObjectSelected`, `ObjectDeselected` and `SelectionChanged`: `SceneController`
+- `editor::intent::SelectObject`, `editor::intent::DeselectObject` and `editor::event::SelectionRestoreRequested`: `SceneController`
   records the operation, then the Editor marks the gizmo dirty.
 
 One pair that shares an event is deliberately order-independent:
-`TransformGizmoController` handles `MouseMoveEvent` before the Editor does, and
+`TransformGizmoController` handles `editor::intent::MouseMove` before the Editor does, and
 reads the cursor from `e.position` rather than from `EditorViewport::Cursor()`, so
 it does not matter that the Editor has not pushed the cursor into the viewport
 yet. `CameraController` shares no event type with the gizmo at all - the gizmo
-takes `MouseMoveEvent`, the camera controller the `Camera*` events the Editor
+takes `editor::intent::MouseMove`, the camera controller the `Camera*` events the Editor
 derives from it - so their registration order has no dispatch consequence either.
 
-A separate consequence of synchronous dispatch is that GPU uploads run inside the
-handler that mutated the object rather than later in a drain. The queue never
-deduplicated, so the amount of work is unchanged; only its interleaving is.
-Notification chains terminate (a `RenderResetEvent`, `SceneModified` or
-`LightGpuChanged` handler emits nothing), which is why the depth guard is a
-backstop rather than a routine outcome.
+Synchronous dispatch prepares and posts renderer requests inside the mutation's
+consequence chain. The renderer performs the GPU work later, when it drains the
+requests with their published frame. Notification chains terminate (an
+`editor::event::RenderInvalidated`, `editor::event::SceneModified` or
+`editor::event::LightDataInvalidated` handler emits no further Editor message),
+so the depth guard is a backstop rather than a routine outcome.
 
 ### Event domains
 
-The three groups below differ in **who wraps** the event and **where it is
-resolved**, not in when it is dispatched:
+Namespaces distinguish the three communication contracts. The prefixes below are
+relative to `neurus`; domain headers such as `SceneEvents.hpp` and
+`ShaderEvents.hpp` continue to group related payloads.
 
-1. UI to Editor pure intents (`InputEvents.hpp`): the raw input stream, mouse
-   move/press/release/scroll plus `ObjectClicked { int objectUid; int modifiers; }`
-   and `DeleteRequested { }`. These carry no scene; the UI does not hold or stamp
-   the scene (`m_scene` is gone from the panels).
-2. UI to Controller editing events (`SceneEvents.hpp`, `ShaderEvents.hpp`): complete
-   scene mutations (selection, transform, visibility, property edits, shader
-   edits) carrying `int objectUid`. Panels emit these with the active object's
-   integer UID; `Editor::OnUIEvent` enqueues them unchanged and controllers
-   resolve the UID via their `ControllerContext`.
-3. Editor to Controller wrapped events: `ObjectSelected` (the Editor subscribes
-   to `ObjectClicked` and forwards `ObjectSelected{ objectUid, modifiers }`, and
-   the Application emits it for the viewport IDBuffer pick), `DeleteObjectsRequested`
-   (the Editor subscribes to `DeleteRequested` and stamps it with the current
-   selection's UIDs), the membership events (`SceneObjectAddRequested` /
-   `SceneObjectDeleteRequested`), the content-creation requests
-   (`MeshImportRequested`, `CameraAddRequested`, `ObjectDuplicateRequested`), and
-   the replay/restore events. `CameraEvents` carry `int camId` (resolved by the
-   controller).
+| Path | Naming | Examples |
+| --- | --- | --- |
+| UI / CLI / Script to Editor | `editor::intent::<Action>` | `SetPosition`, `SelectObject`, `Undo`, `CompileShaderUnit` |
+| Editor to Renderer | `render::<Action>Request` | `UploadMeshRequest`, `UpdateLightRequest`, `ResetAccumulationRequest` |
+| Within Editor | `editor::event::<FactOrRequest>` | `SceneModified`, `LightingInvalidated`, `GraphCommitRequested`, `SelectionRestoreRequested` |
+
+An edit intent names an action to apply, so `editor::intent::SetPosition` is
+handled before the position changes. Internal events distinguish completed facts
+(`SceneModified`, `ShaderCompiled`), invalidated state (`RenderInvalidated`,
+`LightDataInvalidated`) and work still to perform (`ShaderCodeSetRequested`,
+`GraphCommitRequested`). Renderer requests are owned values posted through
+`render::RenderRequestSink::Post`; they never enter `EventQueue`.
+
+The namespaces describe the contract rather than an exclusive sender:
+
+- Raw input belongs to the public `editor::intent` contract. Names such as
+  `ObjectClicked`, `ViewportFocusLost` and `ViewportExposed` describe received
+  input facts; editing actions use imperative names.
+- Editor may derive another public intent from input, such as `SelectObject`
+  from `ObjectClicked` or `DeleteObjects` from `DeleteSelection`.
+- Undo/redo may dispatch public intents again. `SetPositionOp`, for example,
+  emits `editor::intent::SetPosition`; the operation system suppresses duplicate
+  history recording. Internal absolute mutation requests are also shared by
+  forward editing and replay. `SelectionRestoreRequested` specifically restores
+  the complete selection during replay.
+- `editor::event::ScriptRunStarted` and `ScriptRunFinished` describe lifecycle
+  facts even though the Script host emits them.
+
+Dispatch timing is independent of these names: the UI boundary queues input,
+while CLI, Script and internal Editor dispatch are synchronous. Operation class
+names and persisted history identities are unchanged. Shared helper data,
+enums and reply slots such as `ShaderSection`, `GraphDocumentTarget` and
+`ObjectCreateResult` remain in `neurus`. The existing CLI/IPC command system
+keeps its own command terminology.
 
 ## Location
 
@@ -124,15 +142,16 @@ resolved**, not in when it is dispatched:
 |------|---------|
 | `src/editor/events/IEventQueue.hpp` | The only dispatch surface controllers and scripts see: `Subscribe` and synchronous `Emit` - no deferral |
 | `src/editor/events/SceneEvents.hpp` | Scene-domain events (selection, transform, visibility, camera/mesh/light/env/debug property changes) - ephemeral, carry `int objectUid` |
-| `src/editor/events/EditorEvents.hpp` | Cross-component events only (`RenderResetEvent`, `EnvironmentChanged`, `SceneModified`, `LightGpuChanged`, `LightingRebuild`, `SceneObjectGpuUploadRequested`) - pure data, no Qt |
-| `src/editor/events/ScriptEvents.hpp` | Script run boundaries (`ScriptRunStarted`, `ScriptRunFinished`) that bound one run to one undo step |
-| `src/editor/events/CameraEvents.hpp` | Camera input events (rotate, push, slide, zoom, resize) |
+| `src/editor/events/EditorEvents.hpp` | Cross-component events only (`editor::event::RenderInvalidated`, `editor::event::EnvironmentChanged`, `editor::event::SceneModified`, `editor::event::LightDataInvalidated`, `editor::event::LightingInvalidated`, `editor::event::SceneObjectGpuUploadRequested`) - pure data, no Qt |
+| `src/editor/events/ScriptEvents.hpp` | Script run boundaries (`editor::event::ScriptRunStarted`, `editor::event::ScriptRunFinished`) that bound one run to one undo step |
+| `src/editor/events/CameraEvents.hpp` | Internal `editor::event` requests derived from camera input (rotate, push, slide, zoom, resize) |
 | `src/editor/events/InputEvents.hpp` | Viewport raw input events (mouse move, press, release, scroll) |
 | `src/editor/events/ProjectEvents.hpp` | Project lifecycle events (new, open, save, saveAs) |
 | `src/editor/events/AssetEvents.hpp` | Asset import events (mesh import, shader import, camera/light add) |
-| `src/editor/events/OperationEvents.hpp` | Undo/redo request events (`UndoRequested`, `RedoRequested`) |
+| `src/editor/events/OperationEvents.hpp` | Undo/redo request events (`editor::intent::Undo`, `editor::intent::Redo`) |
 | `src/editor/events/ConfigEvents.hpp` | Render config change events |
 | `src/editor/events/ShaderEvents.hpp` | Shader editor events (create, compile, code/struct edit, field add) |
+| `src/editor/events/GraphEvents.hpp` | Public graph intents and internal graph mutation/publication requests |
 | `src/editor/events/GizmoEvents.hpp` | Modal transform intents (arm, constrain, confirm, cancel) + the shared `GizmoMode`/`GizmoAxis` enums |
 | `src/ui/events/UIEvents.hpp` | QObject singleton - Qt signal definitions for UI-to-Editor dispatch |
 | `src/editor/events/EventBus.hpp` | The concrete `EventQueue`: `IEventQueue` plus the deferred `Enqueue`/`Process` pair the UI boundary uses (zero Qt dependency) |
@@ -153,90 +172,116 @@ in events: scene-scoped handlers obtain the current `Scene` from their
 lookup) and mutate the object directly.
 
 ```cpp
+namespace neurus {
+
+namespace editor::intent {
 // Selection
-struct ObjectSelected {
+struct SelectObject {
     int objectUid = 0;          // Selected object UID (0 = background click)
     int modifiers = 0;          // Input::Modifiers bitmask
 };
 
-struct ObjectDeselected {
+struct DeselectObject {
     int objectUid = 0;          // Object UID to deselect
 };
 
+} // namespace editor::intent
+
+namespace editor::event {
+
 // Selection replay (dispatched only by SetSelectionOp on undo/redo): absolute
 // selection-set restore by UID. Live selection uses the incremental events above.
-struct SelectionChanged {
+struct SelectionRestoreRequested {
     std::vector<int> selectedUids;      // Ordered selected object UIDs
     int              activeUid = 0;     // Active object UID (0 = none)
 };
 
+} // namespace editor::event
+
+namespace editor::intent {
+
 // Visibility
-struct VisibilityChanged {
+struct SetVisibility {
     int objectUid = 0;
     bool viewportVisible = true;
     bool renderVisible   = true;
 };
 
 // Transform
-struct PositionChanged { int objectUid; float posX, posY, posZ; };
-struct RotationChanged { int objectUid; float rotX, rotY, rotZ; };
-struct ScaleChanged    { int objectUid; float sclX, sclY, sclZ; };
+struct SetPosition { int objectUid; float posX, posY, posZ; };
+struct SetRotation { int objectUid; float rotX, rotY, rotZ; };
+struct SetScale    { int objectUid; float sclX, sclY, sclZ; };
 
 // Camera properties
-struct CameraTargetChanged { int objectUid; float targetX, targetY, targetZ; };
-struct CameraFovChanged    { int objectUid; float fov; };
+struct SetCameraTarget { int objectUid; float targetX, targetY, targetZ; };
+struct SetCameraFov    { int objectUid; float fov; };
 // Absolute camera pose (position + target), dispatched by CameraTransformOp on
 // undo/redo and by a live script write of Camera.position (live navigation
 // carries relative deltas instead).
-struct CameraPoseChanged   { int objectUid; float posX, posY, posZ, tarX, tarY, tarZ; };
+struct SetCameraPose   { int objectUid; float posX, posY, posZ, tarX, tarY, tarZ; };
 // Which SCENE camera the viewport looks through; 0 = none, which hands the view
 // back to the viewport's own camera. Scene state, deliberately independent of
 // selection. One event for both the PropertyPanel checkbox and SetActiveCameraOp
 // replay. The handler activates/deactivates, records the op only when the value
 // actually changed; the Editor republishes the active camera after the dispatch
-// and emits the CameraResizeEvent that frames it.
-struct ActiveCameraChanged { int camUid; };
+// and emits the editor::event::CameraResizeRequested that frames it.
+struct SetActiveCamera { int camUid; };
 
 // Mesh properties
-struct MeshShadowChanged  { int objectUid; bool enabled; };
-struct MeshMaterialChanged { int objectUid; bool enabled; };
+struct SetMeshShadow  { int objectUid; bool enabled; };
+struct SetMeshMaterial { int objectUid; bool enabled; };
 
 // Mesh shader (UI intent: the Editor supplies the default G-buffer pair)
-struct ShaderCreateEvent { int objectUid; };
+struct CreateDefaultMeshShader { int objectUid; };
 
 // Light properties
-struct LightPowerChanged      { int objectUid; float power; };
-struct LightColorChanged      { int objectUid; float r, g, b; };
-struct LightRadiusChanged     { int objectUid; float radius; };
-struct LightShadowChanged     { int objectUid; bool enabled; };
-struct LightCutoffChanged     { int objectUid; float cutoff; };
-struct LightOuterCutoffChanged { int objectUid; float outerCutoff; };
+struct SetLightPower      { int objectUid; float power; };
+struct SetLightColor      { int objectUid; float r, g, b; };
+struct SetLightRadius     { int objectUid; float radius; };
+struct SetLightShadow     { int objectUid; bool enabled; };
+struct SetLightCutoff     { int objectUid; float cutoff; };
+struct SetLightOuterCutoff { int objectUid; float outerCutoff; };
 
 // Environment properties
-struct EnvironmentIntensityChanged { int objectUid; float intensity; };
-struct EnvironmentRotationChanged  { int objectUid; float rotation; };
+struct SetEnvironmentIntensity { int objectUid; float intensity; };
+struct SetEnvironmentRotation  { int objectUid; float rotation; };
 
 // Debug object properties - ONE set for all three debug types
-struct DebugColorChanged   { int objectUid; float r, g, b, a; };  // debug tints are vec4
-struct DebugOpacityChanged { int objectUid; float opacity; };
-struct DebugXRayChanged    { int objectUid; bool xray; };
-struct DebugLineWidthChanged   { int objectUid; float width; };
-struct DebugLineStippleChanged { int objectUid; bool stipple; };          // smoothing follows it: solid = AA, dashed = none
-struct DebugPointTypeChanged      { int objectUid; int pointType; };      // DebugPoints::PointType value
-struct DebugPointScaleChanged     { int objectUid; float scale; };
-struct DebugProjectionModeChanged { int objectUid; int projectionMode; }; // 0 = screen, 1 = world
-struct DebugPositionsChanged { int objectUid; std::vector<float> xyz; };  // whole list, 3 floats/position
+struct SetDebugColor   { int objectUid; float r, g, b, a; };  // debug tints are vec4
+struct SetDebugOpacity { int objectUid; float opacity; };
+struct SetDebugXRay    { int objectUid; bool xray; };
+struct SetDebugLineWidth   { int objectUid; float width; };
+struct SetDebugLineStipple { int objectUid; bool stipple; };          // smoothing follows it: solid = AA, dashed = none
+struct SetDebugPointType      { int objectUid; int pointType; };      // DebugPoints::PointType value
+struct SetDebugPointScale     { int objectUid; float scale; };
+struct SetDebugProjectionMode { int objectUid; int projectionMode; }; // 0 = screen, 1 = world
+struct SetDebugPositions { int objectUid; std::vector<float> xyz; }; // whole list, 3 floats/position
+
+} // namespace editor::intent
+
+namespace editor::event {
 
 // Scene membership (Add / Delete) - UID-carrying (replay-safe; see below)
 struct SceneObjectAddRequested { int objectUid; };                          // forward (Editor import) + replay
-struct SceneObjectDeleteRequested { std::vector<int> uids; };               // single BATCHED removal path (gesture + replay)
-struct DeleteObjectsRequested { std::vector<int> uids; };                   // Delete key + command/script gesture, FORWARD-ONLY
+struct SceneObjectDeleteRequested { std::vector<int> uids; }; // single BATCHED removal path (gesture + replay)
+
+} // namespace editor::event
+
+namespace editor::intent {
+struct DeleteObjects { std::vector<int> uids; }; // Delete key + command/script gesture, FORWARD-ONLY
+
+} // namespace editor::intent
 
 // Content creation (script / command requests) - Editor fills the reply slot
 struct ObjectCreateResult { int uid; std::string error; };
-struct MeshImportRequested { std::string path, name; ObjectCreateResult* result; };
-struct CameraAddRequested { std::string name; ObjectCreateResult* result; };
-struct ObjectDuplicateRequested { int sourceUid; std::string name; ObjectCreateResult* result; };
+
+namespace editor::intent {
+struct ImportMesh { std::string path, name; ObjectCreateResult* result; };
+struct AddCamera { std::string name; ObjectCreateResult* result; };
+struct DuplicateObject { int sourceUid; std::string name; ObjectCreateResult* result; };
+} // namespace editor::intent
+
+} // namespace neurus
 ```
 
 Scene events carry integer UIDs. Scene-domain events follow the system-wide
@@ -254,10 +299,10 @@ the handler resolves the UID against whichever pool holds it (`ObjectController`
 `ForDebugObject`) instead of the event naming a type. A type-specific knob (line
 width, point shape) simply never reaches an object that has no such property; an
 unknown UID is ignored and records nothing. Every handler ends in `Mutated()`,
-which emits `RenderResetEvent` and so marks `DebugDrawBuilder` dirty: a debug
+which emits `editor::event::RenderInvalidated` and so marks `DebugDrawBuilder` dirty: a debug
 property edit is only visible after a reflatten.
 
-`DebugPositionsChanged` is absolute: it carries the whole position list, so one
+`editor::intent::SetDebugPositions` is absolute: it carries the whole position list, so one
 event and one op cover editing a coordinate, adding a row and removing a row
 alike (a structural change cannot be expressed per index). It is flattened to xyz
 triples because this header stays glm-free; `PropertyPanel` flattens on the way
@@ -276,13 +321,13 @@ live edits; the handler's `Submit` is muted by `OperationManager`'s
 `Phase::Replaying` guard, so playback does not re-record (the expected "Submit
 suppressed during replay" LOG).
 
-`DeleteObjectsRequested` is the delete gesture for an explicit UID list. It is
-forward-only (the recorded composite replays via `SceneObjectDeleteRequested`,
+`editor::intent::DeleteObjects` is the delete gesture for an explicit UID list. It is
+forward-only (the recorded composite replays via `editor::event::SceneObjectDeleteRequested`,
 never this gesture event). Two producers, one handler: the Editor subscribes to
-the pure `DeleteRequested` intent (Delete key in Outliner/Viewport) and stamps it
+the pure `editor::intent::DeleteSelection` intent (Delete key in Outliner/Viewport) and stamps it
 with the current selection's UIDs, and a CLI/script command emits it directly.
 The `SceneController` removes exactly the listed objects through one batched
-`SceneObjectDeleteRequested` - the removal runs synchronously inside that emit -
+`editor::event::SceneObjectDeleteRequested` - the removal runs synchronously inside that emit -
 so the batched handler is the single removal path shared by the gesture and by
 undo/redo replay (no replay-only handling), and records one composite
 (`CompositeOp[SetSelectionOp(before->after), SceneObjectAddOp(uids,false)]`: a
@@ -292,14 +337,14 @@ selection after the objects are re-added). The forward add path records
 `CompositeOp[SceneObjectAddOp({u},true), SetSelectionOp(before->{u})]`: add and
 select collapse to one undo entry.
 
-Content creation requests (`MeshImportRequested`, `CameraAddRequested`,
-`ObjectDuplicateRequested`) are the one place an event carries a pointer, and it
+Content creation requests (`editor::intent::ImportMesh`, `editor::intent::AddCamera`,
+`editor::intent::DuplicateObject`) are the one place an event carries a pointer, and it
 is a deliberately non-owning reply slot: the emitter allocates an
 `ObjectCreateResult` on its stack, the Editor (which owns the pool) creates the
 object, fills it, and the emitter reads it after the synchronous dispatch
 returns. It is valid only during that dispatch and may be null, in which case the
 outcome is only logged. Creation still lands as the usual
-`SceneObjectAddRequested`, so the undo entry is unchanged. This is how the script
+`editor::event::SceneObjectAddRequested`, so the undo entry is unchanged. This is how the script
 layer creates content without including or calling the Editor.
 
 ### EditorEvents.hpp
@@ -309,55 +354,70 @@ the emitter (controller to Editor, Editor to Renderer). Scene-domain events
 live in `SceneEvents.hpp`.
 
 ```cpp
+namespace neurus {
+
+namespace editor::event {
 // Cross-component events (controllers -> Editor, Editor -> Renderer)
 struct SceneModified {};                       // mark project dirty
-struct LightGpuChanged { int objectUid; };     // single light SSBO update
-struct LightingRebuild {};                     // full light SSBO dict rebuild
+struct LightDataInvalidated { int objectUid; };     // single light SSBO update
+struct LightingInvalidated {};                     // full light SSBO dict rebuild
 struct SceneObjectGpuUploadRequested { int objectUid; };  // on-demand MeshGPU/LightGPU/EnvironmentGPU upload (scene add + shadow toggle)
-struct RenderResetEvent {};                    // temporal accumulation reset
+struct RenderInvalidated {};                    // temporal accumulation reset
+} // namespace editor::event
+
+} // namespace neurus
 ```
 
 ### CameraEvents.hpp
 
 ```cpp
-struct CameraRotateEvent  { int camId; float mouse_delta_x, mouse_delta_y; };
-struct CameraZoomEvent    { int camId; float scroll_dir; };
-struct CameraPushEvent    { int camId; float mouse_delta_x, mouse_delta_y; };
-struct CameraSlideEvent   { int camId; float mouse_delta_x, mouse_delta_y; };
-struct CameraSpinEvent    { int camId; float mouse_delta_x, mouse_delta_y; };
-struct CameraResizeEvent  { int camId; int width; int height; };
+namespace neurus {
+
+namespace editor::event {
+struct CameraRotateRequested  { int camId; float mouse_delta_x, mouse_delta_y; };
+struct CameraZoomRequested    { int camId; float scroll_dir; };
+struct CameraPushRequested    { int camId; float mouse_delta_x, mouse_delta_y; };
+struct CameraSlideRequested   { int camId; float mouse_delta_x, mouse_delta_y; };
+struct CameraSpinRequested    { int camId; float mouse_delta_x, mouse_delta_y; };
+struct CameraResizeRequested  { int camId; int width; int height; };
 
 // Drag-gesture boundaries - bracket a continuous orbit/pan/dolly manipulation
 // so it collapses to ONE undo entry (controller-owned gesture, see
 // Controllers). CameraController captures the "before" pose on begin, mutates
 // live during the drag WITHOUT recording, and records one CameraTransformOp on
 // end.
-struct CameraDragBegin { int camId; };
-struct CameraDragEnd   { int camId; };
+struct CameraDragBeginRequested { int camId; };
+struct CameraDragEndRequested   { int camId; };
+} // namespace editor::event
+
+} // namespace neurus
 ```
 
 Camera events carry the camera's integer UID (never a raw `Camera*`, since the
 camera could be deleted mid-drag; a UID stays stable). `CameraController` resolves
 `camId` through the resource pool, not the scene's `cam_list`, so the pooled
 viewport camera (which is never scene content) is navigated by the same events.
-Scroll zoom has no press/release, so it is not bracketed: `CameraZoomEvent`
+Scroll zoom has no press/release, so it is not bracketed: `editor::event::CameraZoomRequested`
 records per-event and relies on `CameraZoomOp::MergeKey()` to coalesce a scroll
 burst into one undo step.
 
 ### InputEvents.hpp
 
 ```cpp
-struct MouseMoveEvent   { glm::vec2 position, delta; Modifiers mods; bool left/middle/rightHeld; };
-struct MousePressEvent  { MouseButton button; glm::vec2 position; Modifiers mods; };
-struct MouseReleaseEvent{ MouseButton button; glm::vec2 position; Modifiers mods; };
-struct MouseScrollEvent { float delta; glm::vec2 position; Modifiers mods; bool ...Held; };
+namespace neurus {
+
+namespace editor::intent {
+struct MouseMove   { glm::vec2 position, delta; Modifiers mods; bool left/middle/rightHeld; };
+struct MousePress  { MouseButton button; glm::vec2 position; Modifiers mods; };
+struct MouseRelease{ MouseButton button; glm::vec2 position; Modifiers mods; };
+struct MouseScroll { float delta; glm::vec2 position; Modifiers mods; bool ...Held; };
 
 // Keyboard. `key` is an Input::Key, never a raw Qt code, so an unmapped key arrives
 // as Key_Unknown and no handler can act on a stray number. Auto-repeat is filtered at
 // the Qt boundary (Viewport::keyPressEvent): a modal operator reacts to a press, not
 // to the OS repeat rate. There is deliberately no KeyReleaseEvent - nothing is chorded
 // on a held key, and the modal operators are press-to-enter / press-to-leave.
-struct KeyPressEvent    { Input::Key key; Modifiers mods; };
+struct KeyPress    { Input::Key key; Modifiers mods; };
 
 // A raw viewport fact, not a transform intent, which is why it lives here and not in
 // GizmoEvents.hpp: any controller holding a modal state machine must abandon it when the
@@ -366,65 +426,85 @@ struct ViewportFocusLost { };
 
 // Pure UI->Editor intents (no scene pointer - the Editor wraps them):
 struct ObjectClicked    { int objectUid; int modifiers; };  // Outliner row click
-struct DeleteRequested  { };                                 // Delete key (Outliner/Viewport)
+struct DeleteSelection  { };                                 // Delete key (Outliner/Viewport)
+} // namespace editor::intent
+
+} // namespace neurus
 ```
 
 ### ConfigEvents.hpp
 
 ```cpp
+namespace neurus {
+
+namespace editor::intent {
 // Whole-config change (UI panel emits it; SetRenderConfigOp replays it).
-struct RenderConfigChangedEvent { RenderConfig config; };
+struct SetRenderConfig { RenderConfig config; };
 
 // Slider-drag boundaries - same controller-owned gesture pattern as the camera
 // drag (see Controllers). RenderConfigController captures the "before" config on
 // begin, applies intermediate values live WITHOUT recording, and records one
 // SetRenderConfigOp on end. Discrete edits (checkbox, combo box) arrive with no
 // gesture and are recorded immediately, one op each.
-struct ConfigEditBegin {};
-struct ConfigEditEnd   {};
+struct BeginConfigEdit {};
+struct EndConfigEdit   {};
+} // namespace editor::intent
+
+} // namespace neurus
 ```
 
 ### ShaderEvents.hpp
 
-Events for the shader editor pipeline (UI to Editor to ShaderController). All
-events carry an `int objectUid` (the target mesh's UID, resolved once by the
-`ShaderEditorPanel` from the active scene selection). `ShaderSection` identifies
-which `ShaderStruct` container is edited. `ShaderImportRequested` is the one
-exception and lives in `AssetEvents.hpp`, because importing an asset never names a
-mesh.
+The shader pipeline separates captured UI intentions from resolved internal
+edits. Public `editor::intent` payloads use a `ShaderEditorTarget` for panel
+actions, a mesh UID for mesh shader assignment, or a shader UID for pooled stage
+edits. Internal `editor::event` mutation requests identify the pooled shader and
+stage. `ShaderSection` identifies the edited `ShaderStruct` container.
+`editor::intent::ImportShader` lives in `AssetEvents.hpp` because it imports a
+pooled asset without naming a mesh.
 
 ```cpp
+namespace neurus {
 enum class ShaderSection : int {
     Attributes = 0, PassOutputs = 1, Inputs = 2, Outputs = 3,
     Uniforms = 4, StructDefs = 5, Functions = 6, PushConstants = 7
 };
 
-struct ShaderCreateRequested  { int objectUid;
+namespace editor::intent {
+
+struct CreateMeshShader  { int objectUid;
                                 std::string vertexPath, fragmentPath;      // empty = default G-buffer source
                                 int vertexSourceUid, fragmentSourceUid; };  // 0 = use the path
 // User intentions carry the captured UI context; Editor resolves the concrete shader edit.
-struct ShaderEditorCreateRequested { ShaderEditorTarget target; };
-struct ShaderEditorCodeEdited { ShaderEditorTarget target; ShaderType stage; std::string code; };
-struct ShaderEditorStructEdited { ShaderEditorTarget target; ShaderType stage; ShaderSection section;
+struct CreateEditorShader { ShaderEditorTarget target; };
+struct SetEditorShaderCode { ShaderEditorTarget target; ShaderType stage; std::string code; };
+struct SetEditorShaderField { ShaderEditorTarget target; ShaderType stage; ShaderSection section;
                                   int fieldIndex, subFieldIndex; std::string field, value; };
-struct ShaderEditorFieldAdded { ShaderEditorTarget target; ShaderType stage; ShaderSection section;
+struct AddEditorShaderField { ShaderEditorTarget target; ShaderType stage; ShaderSection section;
                                 int subFieldIndex; };
-struct ShaderEditorEditBegin { ShaderEditorTarget target; ShaderType stage; };
-struct ShaderEditorEditEnd { ShaderEditorTarget target; ShaderType stage; };
-struct ShaderEditorCompileRequested { ShaderEditorTarget target; ShaderType stage; bool fromStructure; };
+struct BeginEditorShaderEdit { ShaderEditorTarget target; ShaderType stage; };
+struct EndEditorShaderEdit { ShaderEditorTarget target; ShaderType stage; };
+struct CompileEditorShader { ShaderEditorTarget target; ShaderType stage; bool fromStructure; };
+
+} // namespace editor::intent
+
+namespace editor::event {
 
 // Concrete changes, shared by forward editing and history, identify pooled shader UID and stage.
-struct ShaderCodeChanged { int shaderUid; ShaderType stage; std::string code; };
-struct ShaderFieldChanged { int shaderUid; ShaderType stage; ShaderSection section;
+struct ShaderCodeSetRequested { int shaderUid; ShaderType stage; std::string code; };
+struct ShaderFieldSetRequested { int shaderUid; ShaderType stage; ShaderSection section;
                                   int fieldIndex, subFieldIndex; std::string field;
                                   ShaderFieldValue value; };
-struct ShaderElementChanged { int shaderUid; ShaderType stage; ShaderSection section;
+struct ShaderElementSetRequested { int shaderUid; ShaderType stage; ShaderSection section;
                                     int parentIndex, index; ShaderElement element; bool insert; };
 // Editor lifecycle intentions; the controller keeps gesture state private.
-struct ShaderEditingFinished {};
-struct ShaderEditingCancelled {};
+struct ShaderEditingFinishRequested {};
+struct ShaderEditingCancelRequested {};
 struct ShaderCompiled { int shaderObjectId; bool uploaded; };
-struct ObjectShaderChanged { int objectUid; int shaderId; }; // shaderId zero unassigns
+struct ObjectShaderSetRequested { int objectUid; int shaderId; }; // shaderId zero unassigns
+} // namespace editor::event
+
+} // namespace neurus
 ```
 
 `ShaderController` handles both panel and pooled scripting requests. Panel edits operate on
@@ -444,7 +524,8 @@ structure even after a failed compile. Only the operation system distinguishes r
 suppress duplicate history. Explicit Compile uses the
 existing transactional stage operation, publishing only on success and preserving the last
 working GPU shader on failure while retaining the edited CPU source and structure. Successful compilation supports undo/redo. Synchronous pooled
-`ShaderUnit*` requests retain their existing scripting semantics. See [Operations](operations.md).
+`editor::intent::SetShaderUnitCode`, `SetShaderUnitStruct` and `CompileShaderUnit`
+retain their existing scripting semantics. See [Operations](operations.md).
 
 ### GizmoEvents.hpp
 
@@ -455,19 +536,25 @@ both enums are shared vocabulary between the events, the state machine and the
 draw builder.
 
 ```cpp
+namespace neurus {
 enum class GizmoMode { None = 0, Move, Rotate, Scale };   // G / R / S
-enum class GizmoAxis { None = 0, X, Y, Z };               // X / Y / Z, None = screen space
+enum class GizmoAxis { None = 0, X, Y, Z }; // X / Y / Z, None = screen space
 
-struct GizmoModeRequested { int objectUid; GizmoMode mode; };  // only this one carries a uid
-struct GizmoAxisRequested { GizmoAxis axis; };
-struct GizmoConfirmed     { };   // LMB or Return
-struct GizmoCancelled     { };   // Esc, RMB, or viewport focus loss
+namespace editor::intent {
+
+struct SetGizmoMode { int objectUid; GizmoMode mode; };  // only this one carries a uid
+struct SetGizmoAxis { GizmoAxis axis; };
+struct ConfirmGizmo     { };   // LMB or Return
+struct CancelGizmo     { };   // Esc, RMB, or viewport focus loss
+} // namespace editor::intent
+
+} // namespace neurus
 ```
 
 `GizmoAxis::None` is a live state, not an absent one. It means the view plane for
 Move, uniform for Scale and the view axis for Rotate, both the state a bare
 G/R/S leaves behind and the state `W` returns to. So `W` emits
-`GizmoAxisRequested{GizmoAxis::None}`; there is no separate "unconstrain" event.
+`editor::intent::SetGizmoAxis{GizmoAxis::None}`; there is no separate "unconstrain" event.
 
 Every branch of the Editor's key handler emits unconditionally. Nothing in the
 Editor reads gizmo state to decide whether to emit, and the controller drops what
@@ -478,7 +565,7 @@ gate in the Editor would silently swallow an axis key that arrived in the same
 frame as its mode key.
 
 Cursor motion is not a gizmo event. The controller subscribes to the existing
-`MouseMoveEvent` and ignores it while nothing is armed, reading `e.position`
+`editor::intent::MouseMove` and ignores it while nothing is armed, reading `e.position`
 rather than `EditorViewport::Cursor()`: the Editor's own subscription is what
 pushes the cursor into the viewport, and dispatch is registration-ordered, so
 reading it back would consume a one-frame-stale cursor if the two subscriptions
@@ -508,10 +595,10 @@ public:
 // copy).
 //
 // Panel signals (defined on the panel itself, not UIEvents):
-//   Outliner::objectClicked(const ObjectClicked& e)
-//   Outliner::visibilityChanged(const VisibilityChanged& e)
-//   RenderConfigPanel::configValueChanged(const RenderConfigChangedEvent& e)
-//   Viewport::mouseMoved(const MouseMoveEvent& e)
+//   Outliner::objectClicked(const editor::intent::ObjectClicked& e)
+//   Outliner::visibilityChanged(const editor::intent::SetVisibility& e)
+//   RenderConfigPanel::configValueChanged(const editor::intent::SetRenderConfig& e)
+//   Viewport::mouseMoved(const editor::intent::MouseMove& e)
 //   ...
 ```
 
@@ -532,15 +619,15 @@ never through an event. Two surfaces share one implementation:
 
 ```cpp
 // Subscribe to typed events
-eventBus.Subscribe<LightGpuChanged>([](const LightGpuChanged& e) {
+eventBus.Subscribe<editor::event::LightDataInvalidated>([](const editor::event::LightDataInvalidated& e) {
     uploadSingleLight(/* resolve e.objectUid via the pool */);
 });
 
 // Emit synchronously: every handler has run on return
-ctx.events.Emit(PositionChanged{uid, x, y, z});
+ctx.events.Emit(editor::intent::SetPosition{uid, x, y, z});
 
 // Defer to the next Process() - the UI boundary only
-eventBus.Enqueue(ObjectClicked{uid, modifiers});
+eventBus.Enqueue(editor::intent::ObjectClicked{uid, modifiers});
 
 // Drain the deferred queue (Editor::Edit(), once per frame)
 eventBus.Process();
@@ -571,9 +658,9 @@ template helpers in `Application`.
 
 ```cpp title="Outliner.hpp"
 signals:
-    void objectClicked(const ObjectClicked& e);
-    void visibilityChanged(const VisibilityChanged& e);
-    void deleteRequested(const DeleteRequested& e);
+    void objectClicked(const editor::intent::ObjectClicked& e);
+    void visibilityChanged(const editor::intent::SetVisibility& e);
+    void deleteRequested(const editor::intent::DeleteSelection& e);
 ```
 
 ### Step 2 - Application wires via ConnectUIEvent
@@ -612,33 +699,33 @@ void OnUIEvent(const Event& e) {
 
 ```cpp
 // SceneController::Init() - selection and membership via free-function handlers
-ctx.events.Subscribe<ObjectSelected>([ctx](const ObjectSelected& e) {
-    OnObjectSelected(e, ctx);
+ctx.events.Subscribe<editor::intent::SelectObject>([ctx](const editor::intent::SelectObject& e) {
+    OnSelectObject(e, ctx);
 });
-ctx.events.Subscribe<SceneObjectDeleteRequested>([ctx](const SceneObjectDeleteRequested& e) {
+ctx.events.Subscribe<editor::event::SceneObjectDeleteRequested>([ctx](const editor::event::SceneObjectDeleteRequested& e) {
     OnSceneObjectDeleteRequested(e, ctx);
 });
 // The forward delete gesture: an explicit UID list (Delete key / command / script)
-ctx.events.Subscribe<DeleteObjectsRequested>([ctx](const DeleteObjectsRequested& e) {
-    OnDeleteObjectsRequested(e, ctx);
+ctx.events.Subscribe<editor::intent::DeleteObjects>([ctx](const editor::intent::DeleteObjects& e) {
+    OnDeleteObjects(e, ctx);
 });
 
 // ObjectController::Init() - property writes, resolved through the pool
-ctx.events.Subscribe<PositionChanged>([ctx](const PositionChanged& e) {
-    OnPositionChanged(e, ctx);
+ctx.events.Subscribe<editor::intent::SetPosition>([ctx](const editor::intent::SetPosition& e) {
+    OnSetPosition(e, ctx);
 });
 
 // Editor::Initialize() - handles cross-component GPU-sync events
-ed_eventBus.Subscribe<LightGpuChanged>([this](const LightGpuChanged& e) {
+ed_eventBus.Subscribe<editor::event::LightDataInvalidated>([this](const editor::event::LightDataInvalidated& e) {
     auto light = ed_resources->Get<Light>(e.objectUid);
     if (!light) return;
-    // Pure CPU conversion here; the renderer rewrites the one SSBO entry.
-    ed_renderer->Post(UpdateLightRequest{e.objectUid, UploadManager::UploadLighting(*light)});
+    // Snapshot CPU values; the renderer converts and rewrites the SSBO entry.
+    ed_renderer->Post(render::UpdateLightRequest{e.objectUid, render::MakeLightSnapshot(*light)});
 });
-ed_eventBus.Subscribe<LightingRebuild>([this](const LightingRebuild&) {
+ed_eventBus.Subscribe<editor::event::LightingInvalidated>([this](const editor::event::LightingInvalidated&) {
     UploadLighting();
 });
-ed_eventBus.Subscribe<SceneModified>([this](const SceneModified&) {
+ed_eventBus.Subscribe<editor::event::SceneModified>([this](const editor::event::SceneModified&) {
     ed_dirty = true;
 });
 ```
@@ -663,20 +750,29 @@ a second queue.
 
 ## Adding a new event
 
-1. Define the event struct in the appropriate `src/editor/events/*.hpp` file (pure
-   data, no Qt includes).
-2. Emit it from the panel as a Qt signal.
-3. Wire it in Application with one `ConnectUIEvent` call.
-4. Subscribe in Editor with one `eventBus.Subscribe<T>()` call.
+1. Choose the contract: public `editor::intent`, internal `editor::event`, or
+   a renderer request in `render_api/`. Use an action, fact, invalidation or
+   request name according to its meaning.
+2. Place an Editor payload in the matching domain header under
+   `src/editor/events/` (pure data, no Qt includes). Keep shared helper types
+   outside the message namespaces.
+3. For UI input, emit the public payload through a panel signal and connect it
+   in Application with `ConnectUIEvent`. CLI and Script use synchronous dispatch.
+4. Subscribe in the owning Editor component with `Subscribe<T>()`. Controllers
+   record edits through `IOperationSink`; only Editor posts renderer requests.
 
-That is four changes, all in different layers, no cross-layer includes needed.
-
-## RenderResetEvent
+## editor::event::RenderInvalidated
 
 ```cpp
-struct RenderResetEvent
+namespace neurus {
+
+namespace editor::event {
+struct RenderInvalidated
 {
 };
+} // namespace editor::event
+
+} // namespace neurus
 ```
 
 An empty marker event emitted whenever the scene state changes in a way that
@@ -686,14 +782,14 @@ shader create/compile). Camera movement events are emitted by `CameraController`
 after each frame handler (Zoom, Rotate, Push, Slide, Resize). Shader create and
 compile events are emitted by `ShaderController` after the shader version bumps.
 Scene property writes are handled by `ObjectController`, scene membership by
-`SceneController`; both emit `RenderResetEvent{}` through the shared
+`SceneController`; both emit `editor::event::RenderInvalidated{}` through the shared
 `neurus::notify` helpers after every mutation.
 
 Subscribers listen for this event to reset per-frame history:
 
-- The Editor posts a `ResetAccumulationRequest`; the renderer restarts its
+- The Editor posts a `render::ResetAccumulationRequest`; the renderer restarts its
   accumulation at the per-frame drain. Every other request restarts it too - only
-  `RedrawOverlaysRequest` keeps the accumulated image - so the reset request is
+  `render::RedrawOverlaysRequest` keeps the accumulated image - so the reset request is
   the explicit way to ask for a restart, not the only one.
 - Future: SSAO temporal accumulation, SSR temporal accumulation, TAA jitter reset.
 
@@ -705,30 +801,31 @@ Scene mutations that affect GPU resources follow a three-tier event pattern:
 flowchart TD
     handler["Controllers<br/>resolve the UID and mutate"]
 
-    handler --> modified["SceneModified"]
-    handler --> reset["RenderResetEvent"]
-    handler --> upload["GpuUploadRequested<br/>object added / shadow on"]
-    handler --> lightGpu["LightGpuChanged<br/>a light property changed"]
-    handler --> rebuild["LightingRebuild<br/>transform or visibility"]
+    handler --> modified["editor::event::SceneModified"]
+    handler --> reset["editor::event::RenderInvalidated"]
+    handler --> upload["editor::event::SceneObjectGpuUploadRequested<br/>object added / shadow on"]
+    handler --> lightGpu["editor::event::LightDataInvalidated<br/>a light property changed"]
+    handler --> rebuild["editor::event::LightingInvalidated<br/>transform or visibility"]
 
     modified --> dirty["Editor marks the project dirty"]
-    reset --> accumulation["DeferredRenderer resets temporal accumulation"]
+    reset --> resetRequest["Editor posts render::ResetAccumulationRequest"]
+    resetRequest --> accumulation["Renderer resets accumulation at its drain"]
 
     upload --> uploadHandler["Editor handler<br/>resolves the object"]
-    uploadHandler --> uploadRequest["posts the matching RenderRequest"]
+    uploadHandler --> uploadRequest["posts the matching render::RenderRequest"]
     uploadRequest --> uploadRun["the renderer runs it skip-if-cached at its drain"]
 
-    lightGpu --> lightHandler["Editor::LightGpuChanged<br/>converts the light, pure CPU"]
-    lightHandler --> updateRequest["posts UpdateLightRequest(uid, struct)"]
+    lightGpu --> lightHandler["Editor handler<br/>snapshots CPU light values"]
+    lightHandler --> updateRequest["posts render::UpdateLightRequest(uid, struct)"]
     updateRequest --> ssbo["the renderer rewrites the single SSBO entry"]
 
-    rebuild --> rebuildHandler["LightingRebuild handler<br/>full light dict"]
-    rebuildHandler --> rebuildRequest["posts UpdateLightingRequest(full light dict)"]
+    rebuild --> rebuildHandler["editor::event::LightingInvalidated handler<br/>full light dict"]
+    rebuildHandler --> rebuildRequest["posts render::UpdateLightingRequest(full light dict)"]
     rebuildRequest --> ssbos["the renderer rebuilds all light SSBOs"]
 ```
 
 The key invariant: controllers never touch GPU resources. They mutate scene
-objects and emit `EditorEvents`. The Editor turns them into `RenderRequest`
+objects and emit `EditorEvents`. The Editor turns them into `render::RenderRequest`
 values and posts them; the renderer performs every GPU operation at its per-frame
 drain. Dispatch inside the editor is synchronous, so a mutation is visible when
 its handler returns, and because posts are FIFO the GPU work executes with the

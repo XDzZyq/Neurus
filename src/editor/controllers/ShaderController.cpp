@@ -166,12 +166,12 @@ bool EditPassStage(const neurus::ControllerContext& ctx, int uid, int stage, neu
 		write(draft);
 		auto edit = std::make_unique<neurus::SetPassShaderStageOp>(
 			uid, static_cast<neurus::ShaderType>(stage), live, draft, source);
-		ctx.events.Emit(neurus::PassShaderStageChanged{uid, static_cast<neurus::ShaderType>(stage), draft, false});
+		ctx.events.Emit(neurus::editor::event::PassShaderStageSetRequested{uid, static_cast<neurus::ShaderType>(stage), draft, false});
 		ctx.ops.Submit(std::move(edit));
 	}
 	catch (const std::exception& failure)
 	{
-		ctx.events.Emit(neurus::OperationRejected{failure.what()});
+		ctx.events.Emit(neurus::editor::event::OperationRejected{failure.what()});
 		if (!error)
 			throw;
 		*error = failure.what();
@@ -191,12 +191,12 @@ neurus::ShaderUnit* FindUnit(const neurus::ControllerContext& ctx, int uid, int 
 }
 
 /**
- * @brief Handles ShaderUnitCodeSet: assigns a stage's code and records one op.
+ * @brief Handles editor::intent::SetShaderUnitCode: assigns a stage's code and records one op.
  *
  * Addresses the pooled ShaderData UID, so it works for a mesh shader and for a
  * standalone ComputeShader. The unit version bumps so the panel refreshes.
  */
-void OnUnitCodeSet(const neurus::ShaderUnitCodeSet& e, const neurus::ControllerContext& ctx)
+void OnUnitCodeSet(const neurus::editor::intent::SetShaderUnitCode& e, const neurus::ControllerContext& ctx)
 {
 	auto* unit = FindUnit(ctx, e.shaderUid, e.stage, e.error);
 	if (!unit || unit->code == e.code) return;
@@ -205,15 +205,15 @@ void OnUnitCodeSet(const neurus::ShaderUnitCodeSet& e, const neurus::ControllerC
 		return;
 
 	std::string before = unit->code;
-	ctx.events.Emit(neurus::ShaderUnitCodeChanged{e.shaderUid, e.stage, e.code});
+	ctx.events.Emit(neurus::editor::event::ShaderUnitCodeSetRequested{e.shaderUid, e.stage, e.code});
 	ctx.ops.Submit(std::make_unique<neurus::SetShaderUnitCodeOp>(
 		e.shaderUid, e.stage, std::move(before), e.code));
 }
 
 /**
- * @brief Handles ShaderUnitStructSet: assigns a stage's whole IR and records one op.
+ * @brief Handles editor::intent::SetShaderUnitStruct: assigns a stage's whole IR and records one op.
  */
-void OnUnitStructSet(const neurus::ShaderUnitStructSet& e, const neurus::ControllerContext& ctx)
+void OnUnitStructSet(const neurus::editor::intent::SetShaderUnitStruct& e, const neurus::ControllerContext& ctx)
 {
 	auto* unit = FindUnit(ctx, e.shaderUid, e.stage, e.error);
 	if (!unit) return;
@@ -222,19 +222,19 @@ void OnUnitStructSet(const neurus::ShaderUnitStructSet& e, const neurus::Control
 		return;
 
 	neurus::ShaderStruct before = unit->parsed;
-	ctx.events.Emit(neurus::ShaderUnitStructChanged{e.shaderUid, e.stage, e.parsed});
+	ctx.events.Emit(neurus::editor::event::ShaderUnitStructSetRequested{e.shaderUid, e.stage, e.parsed});
 	ctx.ops.Submit(std::make_unique<neurus::SetShaderUnitStructOp>(
 		e.shaderUid, e.stage, std::move(before), e.parsed));
 }
 
 /**
- * @brief Handles ShaderUnitCompileRequested: parses/generates and compiles a stage.
+ * @brief Handles editor::intent::CompileShaderUnit: parses/generates and compiles a stage.
  *
  * Returns compiler diagnostics through the request. For a pass shader, this
- * also flushes earlier edits in the current group. ShaderCompiled identifies
+ * also flushes earlier edits in the current group. editor::event::ShaderCompiled identifies
  * the pooled resource when its compiled version becomes available.
  */
-void OnUnitCompile(const neurus::ShaderUnitCompileRequested& e,
+void OnUnitCompile(const neurus::editor::intent::CompileShaderUnit& e,
                    const neurus::ControllerContext& ctx)
 {
 	if (e.result)
@@ -258,7 +258,7 @@ void OnUnitCompile(const neurus::ShaderUnitCompileRequested& e,
 		{
 			if (error && !error->empty())
 				return;
-			ctx.events.Emit(neurus::RenderGraphFlushRequested{nullptr, error});
+			ctx.events.Emit(neurus::editor::event::GraphFlushRequested{nullptr, error});
 			if (e.result)
 				e.result->ok = e.result->error.empty();
 			return;
@@ -272,7 +272,7 @@ void OnUnitCompile(const neurus::ShaderUnitCompileRequested& e,
 		neurus::notify::Mutated(ctx.events);
 
 		shader->BumpVersion();
-		ctx.events.Emit(neurus::ShaderCompiled{ shader->GetObjectID() });
+		ctx.events.Emit(neurus::editor::event::ShaderCompiled{ shader->GetObjectID() });
 
 		if (e.result != nullptr) e.result->ok = true;
 		NEURUS_LOG("[ShaderController] Unit compiled: shader=" << e.shaderUid
@@ -307,13 +307,13 @@ void applyUnitEdit(const neurus::ControllerContext& ctx, int uid, int stage, Pas
 	try
 	{
 		write(*live);
-		ctx.events.Emit(neurus::PassShaderDraftCompileRequested{uid, type, source, before, changed, portsChanged});
+		ctx.events.Emit(neurus::editor::event::PassShaderDraftCompileRequested{uid, type, source, before, changed, portsChanged});
 		if (changed)
-			ctx.events.Emit(neurus::RenderGraphCommitRequested{portsChanged, {uid}});
+			ctx.events.Emit(neurus::editor::event::GraphCommitRequested{portsChanged, {uid}});
 	}
 	catch (...)
 	{
-		ctx.events.Emit(neurus::PassShaderStageChanged{uid, type, before, portsChanged});
+		ctx.events.Emit(neurus::editor::event::PassShaderStageSetRequested{uid, type, before, portsChanged});
 		throw;
 	}
 }
@@ -409,7 +409,7 @@ void refreshShaderStructure(const ControllerContext& ctx, int shaderUid)
 	}
 }
 
-void CompileDraft(const ControllerContext& ctx, const PassShaderDraftCompileRequested& e)
+void CompileDraft(const ControllerContext& ctx, const editor::event::PassShaderDraftCompileRequested& e)
 {
 	e.changed = nullptr;
 	e.portsChanged = false;
@@ -461,7 +461,7 @@ void CompileDraft(const ControllerContext& ctx, const PassShaderDraftCompileRequ
 	}
 }
 
-void SetPassShaderStage(const ControllerContext& ctx, const PassShaderStageChanged& event)
+void SetPassShaderStage(const ControllerContext& ctx, const editor::event::PassShaderStageSetRequested& event)
 {
 	auto& shader = RequireShader(ctx, event.shaderUid, event.stage);
 	auto& live = shader.GetStage(event.stage);
@@ -508,9 +508,9 @@ void ShaderController::FinishEditing(const ControllerContext& ctx)
 
 void ShaderController::Init(ControllerContext& ctx)
 {
-	ctx.events.Subscribe<ShaderEditingFinished>([this, ctx](const auto&) { FinishEditing(ctx); });
-	ctx.events.Subscribe<ShaderEditingCancelled>([this](const auto&) { m_gesture.reset(); });
-	ctx.events.Subscribe<ShaderEditBegin>([this, ctx](const auto& e) {
+	ctx.events.Subscribe<editor::event::ShaderEditingFinishRequested>([this, ctx](const auto&) { FinishEditing(ctx); });
+	ctx.events.Subscribe<editor::event::ShaderEditingCancelRequested>([this](const auto&) { m_gesture.reset(); });
+	ctx.events.Subscribe<editor::event::ShaderEditBeginRequested>([this, ctx](const auto& e) {
 		if (auto* unit = FindUnit(ctx, e.shaderUid, static_cast<int>(e.stage)))
 		{
 			if (IsEditing(e.shaderUid, e.stage)) return;
@@ -518,10 +518,10 @@ void ShaderController::Init(ControllerContext& ctx)
 			m_gesture = Gesture{e.shaderUid, e.stage, unit->code};
 		}
 	});
-	ctx.events.Subscribe<ShaderEditEnd>([this, ctx](const auto& e) {
+	ctx.events.Subscribe<editor::event::ShaderEditEndRequested>([this, ctx](const auto& e) {
 		if (IsEditing(e.shaderUid, e.stage)) FinishEditing(ctx);
 	});
-	ctx.events.Subscribe<ShaderCodeChanged>([this, ctx](const auto& e) {
+	ctx.events.Subscribe<editor::event::ShaderCodeSetRequested>([this, ctx](const auto& e) {
 		if (auto* unit = FindUnit(ctx, e.shaderUid, static_cast<int>(e.stage)))
 		{
 			if (!IsEditing(e.shaderUid, e.stage))
@@ -531,12 +531,12 @@ void ShaderController::Init(ControllerContext& ctx)
 			auto before = unit->code;
 			unit->code = e.code;
 			unit->BumpVersion();
-			ctx.events.Emit(SceneModified{});
+			ctx.events.Emit(editor::event::SceneModified{});
 			if (!IsEditing(e.shaderUid, e.stage))
 				ctx.ops.Submit(std::make_unique<SetShaderCodeOp>(e.shaderUid, e.stage, std::move(before), e.code));
 		}
 	});
-	ctx.events.Subscribe<ShaderFieldChanged>([this, ctx](const auto& e) {
+	ctx.events.Subscribe<editor::event::ShaderFieldSetRequested>([this, ctx](const auto& e) {
 		if (auto* unit = FindUnit(ctx, e.shaderUid, static_cast<int>(e.stage)))
 		{
 			FinishEditing(ctx);
@@ -565,28 +565,28 @@ void ShaderController::Init(ControllerContext& ctx)
 			{
 				unit->BumpVersion();
 				refreshShaderStructure(ctx, e.shaderUid);
-				ctx.events.Emit(SceneModified{});
+				ctx.events.Emit(editor::event::SceneModified{});
 				ctx.ops.Submit(std::make_unique<SetShaderFieldOp>(e.shaderUid, e.stage,
 					e.section, e.fieldIndex, e.subFieldIndex, e.field, std::move(before), std::move(after)));
 			}
 		}
 	});
-	ctx.events.Subscribe<ShaderFieldAddRequested>([ctx](const auto& e) {
+	ctx.events.Subscribe<editor::event::ShaderFieldAddRequested>([ctx](const auto& e) {
 		if (auto* unit = FindUnit(ctx, e.shaderUid, static_cast<int>(e.stage)))
 		{
 			const int parentIndex = e.section == ShaderSection::StructDefs ? e.subFieldIndex : -1;
 			visitShaderList(unit->parsed, e.section, parentIndex, [&](auto& list) {
-				ctx.events.Emit(ShaderElementChanged{e.shaderUid, e.stage, e.section, parentIndex,
+				ctx.events.Emit(editor::event::ShaderElementSetRequested{e.shaderUid, e.stage, e.section, parentIndex,
 					static_cast<int>(list.size()), makeShaderElement(e.section, list), true});
 				return true;
 			});
 		}
 	});
-	ctx.events.Subscribe<ShaderCompileRequested>([this, ctx](const auto& e) {
+	ctx.events.Subscribe<editor::event::ShaderCompileRequested>([this, ctx](const auto& e) {
 		FinishEditing(ctx);
 		compileEditorShader(ctx, e.shaderUid, e.stage, e.fromStructure);
 	});
-	ctx.events.Subscribe<ShaderElementChanged>([this, ctx](const auto& e) {
+	ctx.events.Subscribe<editor::event::ShaderElementSetRequested>([this, ctx](const auto& e) {
 		if (auto* unit = FindUnit(ctx, e.shaderUid, static_cast<int>(e.stage)))
 		{
 			FinishEditing(ctx);
@@ -609,7 +609,7 @@ void ShaderController::Init(ControllerContext& ctx)
 				}
 				unit->BumpVersion();
 				refreshShaderStructure(ctx, e.shaderUid);
-				ctx.events.Emit(SceneModified{});
+				ctx.events.Emit(editor::event::SceneModified{});
 				ctx.ops.Submit(std::make_unique<InsertShaderElementOp>(e.shaderUid, e.stage,
 					e.section, e.parentIndex, e.index, std::move(changedElement), e.insert));
 				return true;
@@ -618,25 +618,25 @@ void ShaderController::Init(ControllerContext& ctx)
 	});
 
 	// A pooled shader can be shared by meshes and graph passes.
-	ctx.events.Subscribe<ShaderUnitCodeSet>(
-		[ctx](const ShaderUnitCodeSet& e) { OnUnitCodeSet(e, ctx); });
-	ctx.events.Subscribe<ShaderUnitStructSet>(
-		[ctx](const ShaderUnitStructSet& e) { OnUnitStructSet(e, ctx); });
-	ctx.events.Subscribe<ShaderUnitCompileRequested>(
-		[ctx](const ShaderUnitCompileRequested& e) { OnUnitCompile(e, ctx); });
-	ctx.events.Subscribe<ShaderUnitCodeChanged>(
-		[ctx](const ShaderUnitCodeChanged& e) {
+	ctx.events.Subscribe<editor::intent::SetShaderUnitCode>(
+		[ctx](const editor::intent::SetShaderUnitCode& e) { OnUnitCodeSet(e, ctx); });
+	ctx.events.Subscribe<editor::intent::SetShaderUnitStruct>(
+		[ctx](const editor::intent::SetShaderUnitStruct& e) { OnUnitStructSet(e, ctx); });
+	ctx.events.Subscribe<editor::intent::CompileShaderUnit>(
+		[ctx](const editor::intent::CompileShaderUnit& e) { OnUnitCompile(e, ctx); });
+	ctx.events.Subscribe<editor::event::ShaderUnitCodeSetRequested>(
+		[ctx](const editor::event::ShaderUnitCodeSetRequested& e) {
 			applyUnitEdit(ctx, e.shaderUid, e.stage, PassShaderEditSource::Code, [&](auto& live) { live.code = e.code; });
 		});
-	ctx.events.Subscribe<ShaderUnitStructChanged>(
-		[ctx](const ShaderUnitStructChanged& e) {
+	ctx.events.Subscribe<editor::event::ShaderUnitStructSetRequested>(
+		[ctx](const editor::event::ShaderUnitStructSetRequested& e) {
 			applyUnitEdit(ctx, e.shaderUid, e.stage, PassShaderEditSource::Structure, [&](auto& live) { live.parsed = e.parsed; });
 		});
 
-	ctx.events.Subscribe<PassShaderDraftCompileRequested>(
-		[ctx](const PassShaderDraftCompileRequested& e) { CompileDraft(ctx, e); });
-	ctx.events.Subscribe<PassShaderStageChanged>(
-		[ctx](const PassShaderStageChanged& e) { SetPassShaderStage(ctx, e); });
+	ctx.events.Subscribe<editor::event::PassShaderDraftCompileRequested>(
+		[ctx](const editor::event::PassShaderDraftCompileRequested& e) { CompileDraft(ctx, e); });
+	ctx.events.Subscribe<editor::event::PassShaderStageSetRequested>(
+		[ctx](const editor::event::PassShaderStageSetRequested& e) { SetPassShaderStage(ctx, e); });
 }
 
 } // namespace neurus

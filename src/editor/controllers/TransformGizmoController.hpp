@@ -11,7 +11,7 @@
  * path, this controller emits the dirty/GPU/repaint notifications itself.
  *
  * Registration order next to CameraController does not matter: the two share no
- * event type, and the drag reads the cursor from the `MouseMoveEvent` payload
+ * event type, and the drag reads the cursor from the `editor::intent::MouseMove` payload
  * rather than from the viewport.
  */
 
@@ -36,7 +36,7 @@ public:
 	 * @brief Subscribes to the gizmo and input events that drive the gesture.
 	 *
 	 * Order next to CameraController::Init() does not matter: the two share no
-	 * event type, and the drag reads the cursor from the MouseMoveEvent payload
+	 * event type, and the drag reads the cursor from the editor::intent::MouseMove payload
 	 * rather than from the viewport.
 	 */
 	void Init(ControllerContext& ctx) override;

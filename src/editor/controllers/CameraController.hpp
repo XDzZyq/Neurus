@@ -4,8 +4,8 @@
  *
  * Translates discrete camera events (zoom, rotate, push, slide) into camera
  * transform updates. A continuous drag is bounded by a controller-owned gesture:
- * CameraDragBegin captures the before pose, the drag handlers mutate live
- * without recording, and CameraDragEnd submits a single non-mergeable op. Scroll
+ * editor::event::CameraDragBeginRequested captures the before pose, the drag handlers mutate live
+ * without recording, and editor::event::CameraDragEndRequested submits a single non-mergeable op. Scroll
  * zoom has no press/release, so it records a mergeable per-camera op instead.
  *
  * @note Does not own the camera; each event carries a UID, resolved by the
@@ -49,7 +49,7 @@ public:
 	void Init(ControllerContext& ctx) override;
 
 private:
-	bool m_dragging = false;   ///< True between CameraDragBegin and CameraDragEnd.
+	bool m_dragging = false;   ///< True between editor::event::CameraDragBeginRequested and editor::event::CameraDragEndRequested.
 	int m_camId = 0;           ///< Camera UID captured at drag start.
 	CameraPose m_before{};     ///< Pose captured at drag start (undo endpoint).
 };

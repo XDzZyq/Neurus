@@ -41,7 +41,7 @@ uses stable shader UIDs to resolve the uploaded GPU resources.
 - Consumes the per-frame RenderContext (the renderer's view of the frame: the
   Editor's owned frame snapshot plus the frame half `recordFrame()` stamps) for
   pass dispatch
-- Drains posted `RenderRequest` values per frame through
+- Drains posted `render::RenderRequest` values per frame through
   `RenderRequestProcessor` and `RenderRequestExecutor`: the Editor requests GPU
   work, it never submits
 - Centralized image barrier management via `Barrier::Transition` (ImageState ->
@@ -72,7 +72,7 @@ uses stable shader UIDs to resolve the uploaded GPU resources.
   Null graph and config pointers select built-in defaults and omit their respective
   project keys on save. Reads preserve this state
 - Prepares owned shader upload requests on the CPU, then publishes optional
-  cloned graph topology through `MakeCompileRenderGraphRequest` in FIFO order.
+  cloned graph topology through `render::MakeCompileRenderGraphRequest` in FIFO order.
   Live nodes own pooled shader references; the request strips them and carries
   plain `{uid, version}` values that graph mapping resolves to cached GPU shaders. Built-in CPU preparation stays outside
   the project pool; Renderer owns the compiled graph and GPU resources
@@ -94,7 +94,7 @@ uses stable shader UIDs to resolve the uploaded GPU resources.
   (`Edit()`) for events that originated at the UI boundary; everything else in
   the editor dispatches synchronously through `Emit`
 - Communicates with the Renderer via Context (read-only frame snapshot) and typed
-  `RenderRequest`s posted through a `RenderRequestSink*`
+  `render::RenderRequest`s posted through a `render::RenderRequestSink*`
 - Must NOT directly manipulate GPU resources
 - Owns the project adapters for undo history and viewport state under
   `editor/components/`; asset persistence does not include Editor internals
@@ -215,7 +215,7 @@ they do not depend on the Shader module.
   structure
 - GPU resources (VertexBuffer, IndexBuffer) are separated into `MeshGPU` held by
   RenderCache
-- Scene objects never upload: the Editor posts an `UploadMeshRequest` carrying the
+- Scene objects never upload: the Editor posts an `render::UploadMeshRequest` carrying the
   `MeshData`, and the renderer owns the result
 
 ## Command Layer (`src/command/`, `src/ipc/`, `src/cli/`)
