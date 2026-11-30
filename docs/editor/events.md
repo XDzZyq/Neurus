@@ -402,7 +402,7 @@ enum class ShaderSection : int {
 struct ShaderCreateRequested  { int objectUid;
                                 std::string vertexPath, fragmentPath;      // empty = default G-buffer source
                                 int vertexSourceUid, fragmentSourceUid; };  // 0 = use the path
-// Panel requests share a captured owner + shader target for mesh and graph editing.
+// User intentions carry the captured UI context; Editor resolves the concrete shader edit.
 struct ShaderEditorCreateRequested { ShaderEditorTarget target; };
 struct ShaderEditorCodeEdited { ShaderEditorTarget target; ShaderType stage; std::string code; };
 struct ShaderEditorStructEdited { ShaderEditorTarget target; ShaderType stage; ShaderSection section;
@@ -413,27 +413,29 @@ struct ShaderEditorEditBegin { ShaderEditorTarget target; ShaderType stage; };
 struct ShaderEditorEditEnd { ShaderEditorTarget target; ShaderType stage; };
 struct ShaderEditorCompileRequested { ShaderEditorTarget target; ShaderType stage; bool fromStructure; };
 
-// Synchronous draft replay, addressed by pooled shader UID and stage.
-struct ShaderDraftCodeRestored { int shaderUid; ShaderType stage; std::string code; };
-struct ShaderDraftFieldRestored { int shaderUid; ShaderType stage; ShaderSection section;
+// Concrete changes, shared by forward editing and history, identify pooled shader UID and stage.
+struct ShaderDraftCodeChanged { int shaderUid; ShaderType stage; std::string code; };
+struct ShaderDraftFieldChanged { int shaderUid; ShaderType stage; ShaderSection section;
                                   int fieldIndex, subFieldIndex; std::string field;
                                   ShaderDraftFieldValue value; };
-struct ShaderDraftElementRestored { int shaderUid; ShaderType stage; ShaderSection section;
+struct ShaderDraftElementChanged { int shaderUid; ShaderType stage; ShaderSection section;
                                     int parentIndex, index; ShaderDraftElement element; bool insert; };
 struct ShaderCompiled { int shaderObjectId; bool uploaded; };
-struct ShaderLinkRestored { int objectUid; int shaderId; };
-struct ShaderUnlinkRestored { int objectUid; };
+struct ObjectShaderChanged { int objectUid; int shaderId; }; // shaderId zero unassigns
 ```
 
 `ShaderController` handles both panel and pooled scripting requests. Panel edits operate on
-passive Editor-owned draft buffers keyed by shader UID and stage. The shared target resolver
-validates project epoch and owner assignment, so queued edits cannot follow a later selection
-or edit a replacement project. Creation uses the existing mesh or graph creation request.
+passive Editor-owned draft buffers keyed by shader UID and stage. Editor validates each user
+intention's project epoch and owner assignment before emitting the concrete change. The controller receives only
+shader UID, stage and edit values, independently of scene or graph ownership. Editor also
+routes creation to the existing mesh or graph creation request.
 
 A bounded code gesture records one `SetShaderDraftCodeOp`. Property changes record
 `SetShaderDraftFieldOp`, preserving only the addressed value (including paired type metadata).
 Additions record `InsertShaderDraftElementOp`, preserving the exact element and insertion index;
-`parentIndex` is -1 for a top-level list or the struct index for a member list. Replay restores editable content without compiling. Explicit Compile uses the
+`parentIndex` is -1 for a top-level list or the struct index for a member list. Forward editing
+and history use the same concrete mutation handlers without compiling;
+only the operation system distinguishes replay to suppress duplicate history. Explicit Compile uses the
 existing transactional stage operation, publishing only on success and preserving the last
 working shader on failure. Successful compilation supports undo/redo. Synchronous pooled
 `ShaderUnit*` requests retain their existing scripting semantics. See [Operations](operations.md).

@@ -1,7 +1,7 @@
 #pragma once
 
-#include "editor/ShaderEditorView.hpp"
 #include "asset/data/shader/ShaderUnit.hpp"
+#include "asset/data/shader/ShaderStage.hpp"
 
 #include <map>
 #include <optional>
@@ -20,12 +20,10 @@ struct ShaderEditingState
 	std::map<Key, Draft> drafts;
 	std::optional<Gesture> gesture;
 	int revision = 0;
-	std::vector<std::pair<ShaderEditorTarget, std::string>> errors;
+	std::map<int, std::string> errors;
 };
 
 ShaderUnit& GetShaderEditorDraft(ShaderEditingState& state, const ShaderData& shader, ShaderType stage);
-std::string GetShaderEditorError(const ShaderEditingState& state, const ShaderEditorTarget& target);
-void SetShaderEditorError(ShaderEditingState& state, const ShaderEditorTarget& target, std::string error);
 void FinishShaderEditing(const ControllerContext& ctx);
 
 } // namespace neurus

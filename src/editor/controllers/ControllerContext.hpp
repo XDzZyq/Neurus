@@ -74,7 +74,6 @@ struct ControllerContext
 	RenderManager* render = nullptr;
 	/// Passive editing buffers owned by Editor, optional for document-only callers.
 	ShaderEditingState* shaderEditing = nullptr;
-	std::function<std::uint64_t()> projectEpoch;
 };
 
 } // namespace neurus

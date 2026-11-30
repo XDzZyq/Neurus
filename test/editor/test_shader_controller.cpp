@@ -71,7 +71,6 @@ protected:
 	void SetUp() override
 	{
 		m_ctx.shaderEditing = &m_editing;
-		m_ctx.projectEpoch = [] { return std::uint64_t{1}; };
 		m_controller.Init(m_ctx);
 
 		// Build a mesh with a CPU-only shader carrying seeded vertex+fragment
@@ -90,7 +89,6 @@ protected:
 	/** @brief The editable vertex draft for assertions. */
 	ShaderUnit& VertexUnit() { return GetShaderEditorDraft(m_editing, *m_mesh->o_shader, kStage); }
 	ShaderUnit& LiveVertexUnit() { return m_mesh->o_shader->GetStage(kStage); }
-	ShaderEditorTarget Target() const { return {1, MeshObj(), 0, {}, ShaderUid()}; }
 
 	/** @brief The mesh's UID, used as the event payload. */
 	int MeshObj() const { return m_mesh->GetObjectID(); }
@@ -118,17 +116,32 @@ TEST_F(ShaderControllerTest, UnchangedCodeGesturesLeaveHistoryEmpty)
 	for (bool editThenRestore : { false, true })
 	{
 		SCOPED_TRACE(editThenRestore);
-		m_eventBus.Enqueue(ShaderEditorEditBegin{ Target(), kStage });
+		m_eventBus.Enqueue(ShaderDraftEditBegin{ ShaderUid(), kStage });
 		if (editThenRestore)
 		{
-			m_eventBus.Enqueue(ShaderEditorCodeEdited{ Target(), kStage, "VERT_TEMP" });
-			m_eventBus.Enqueue(ShaderEditorCodeEdited{ Target(), kStage, "VERT_V0" });
+			m_eventBus.Enqueue(ShaderDraftCodeChanged{ ShaderUid(), kStage, "VERT_TEMP" });
+			m_eventBus.Enqueue(ShaderDraftCodeChanged{ ShaderUid(), kStage, "VERT_V0" });
 		}
-		m_eventBus.Enqueue(ShaderEditorEditEnd{ Target(), kStage });
+		m_eventBus.Enqueue(ShaderDraftEditEnd{ ShaderUid(), kStage });
 		Process();
 		EXPECT_EQ(VertexUnit().code, "VERT_V0");
 		EXPECT_FALSE(m_operations.CanUndo());
 	}
+}
+
+TEST_F(ShaderControllerTest, DraftEditingNeedsOnlyAPooledShaderUid)
+{
+	auto shader = m_resources.Load<RenderShader>("Unassigned", "v.vert.glsl", "f.frag.glsl");
+	shader->GetStage(kStage).code = "original";
+	const int uid = shader->GetObjectID();
+	m_eventBus.Emit(ShaderDraftCodeChanged{uid, kStage, "uncompiled draft"});
+	auto& draft = GetShaderEditorDraft(m_editing, *shader, kStage);
+	EXPECT_EQ(draft.code, "uncompiled draft");
+	EXPECT_EQ(shader->GetStage(kStage).code, "original");
+	m_operations.Undo();
+	EXPECT_EQ(draft.code, "original");
+	m_operations.Redo();
+	EXPECT_EQ(draft.code, "uncompiled draft");
 }
 
 // --- Discrete struct-field edit ---------------------------------------------
@@ -136,8 +149,8 @@ TEST_F(ShaderControllerTest, UnchangedCodeGesturesLeaveHistoryEmpty)
 TEST_F(ShaderControllerTest, ShaderFieldRenameRecordsOnlyValidTargets)
 {
 	// fieldIndex out of range: VisitElement returns false, no op recorded.
-	m_eventBus.Enqueue(ShaderEditorStructEdited{
-		Target(), kStage, ShaderSection::Attributes, /*fieldIndex*/ 5,
+	m_eventBus.Enqueue(ShaderDraftFieldChanged{
+		ShaderUid(), kStage, ShaderSection::Attributes, /*fieldIndex*/ 5,
 		/*subFieldIndex*/ -1, /*field*/ "name", /*value*/ "x" });
 	Process();
 
@@ -147,8 +160,8 @@ TEST_F(ShaderControllerTest, ShaderFieldRenameRecordsOnlyValidTargets)
 	VertexUnit().parsed.AB_list.push_back(
 		S_IO{ 0, "orig", ParaType::FLOAT, "", Interp::Smooth });
 
-	m_eventBus.Enqueue(ShaderEditorStructEdited{
-		Target(), kStage, ShaderSection::Attributes, /*fieldIndex*/ 0,
+	m_eventBus.Enqueue(ShaderDraftFieldChanged{
+		ShaderUid(), kStage, ShaderSection::Attributes, /*fieldIndex*/ 0,
 		/*subFieldIndex*/ -1, /*field*/ "name", /*value*/ "renamed" });
 	Process();
 
@@ -236,8 +249,8 @@ void SeedRealisticIR(neurus::ShaderStruct& parsed)
 TEST_F(ShaderControllerTest, FieldReplayPreservesOtherPropertiesAndDraftCode)
 {
 	SeedRealisticIR(VertexUnit().parsed);
-	m_eventBus.Emit(ShaderEditorStructEdited{
-		Target(), kStage, ShaderSection::Attributes, 0, -1, "name", "renamed"});
+	m_eventBus.Emit(ShaderDraftFieldChanged{
+		ShaderUid(), kStage, ShaderSection::Attributes, 0, -1, "name", "renamed"});
 	// Change unrelated state after capture to detect an accidental element/stage snapshot.
 	VertexUnit().parsed.AB_list[0].location = 7;
 	VertexUnit().parsed.AB_list[0].interpolation = Interp::Flat;
@@ -257,10 +270,10 @@ TEST_F(ShaderControllerTest, FieldReplayPreservesOtherPropertiesAndDraftCode)
 TEST_F(ShaderControllerTest, CodeGestureReplayPreservesUnrelatedStructure)
 {
 	SeedRealisticIR(VertexUnit().parsed);
-	m_eventBus.Emit(ShaderEditorEditBegin{Target(), kStage});
-	m_eventBus.Emit(ShaderEditorCodeEdited{Target(), kStage, "first edit"});
-	m_eventBus.Emit(ShaderEditorCodeEdited{Target(), kStage, "final edit"});
-	m_eventBus.Emit(ShaderEditorEditEnd{Target(), kStage});
+	m_eventBus.Emit(ShaderDraftEditBegin{ShaderUid(), kStage});
+	m_eventBus.Emit(ShaderDraftCodeChanged{ShaderUid(), kStage, "first edit"});
+	m_eventBus.Emit(ShaderDraftCodeChanged{ShaderUid(), kStage, "final edit"});
+	m_eventBus.Emit(ShaderDraftEditEnd{ShaderUid(), kStage});
 	VertexUnit().parsed.AB_list[0].name = "independent attribute";
 	VertexUnit().parsed.Main = "independent main";
 	m_operations.Undo();
@@ -280,7 +293,7 @@ TEST_F(ShaderControllerTest, TypeReplayRestoresEmptySpellingAndPairedEnum)
 	for (const auto section : {ShaderSection::Attributes, ShaderSection::Uniforms})
 	{
 		SCOPED_TRACE(static_cast<int>(section));
-		m_eventBus.Emit(ShaderEditorStructEdited{Target(), kStage, section, 0, -1, "type", "vec4"});
+		m_eventBus.Emit(ShaderDraftFieldChanged{ShaderUid(), kStage, section, 0, -1, "type", "vec4"});
 		m_operations.Undo();
 		EXPECT_TRUE(VertexUnit().parsed.AB_list[0].typeName.empty());
 		EXPECT_EQ(VertexUnit().parsed.AB_list[0].type, ParaType::VEC3);
@@ -345,7 +358,7 @@ TEST_F(ShaderControllerTest, NestedInsertionReplayPreservesIndexValueAndNeighbor
 TEST_F(ShaderControllerTest, NestedAdditionRedoUsesCapturedValue)
 {
 	SeedRealisticIR(VertexUnit().parsed);
-	m_eventBus.Emit(ShaderEditorFieldAdded{Target(), kStage, ShaderSection::StructDefs, 1});
+	m_eventBus.Emit(ShaderDraftFieldAddRequested{ShaderUid(), kStage, ShaderSection::StructDefs, 1});
 	const auto added = VertexUnit().parsed.struct_def_list[1].fields.back();
 	m_operations.Undo();
 	// A regenerated default would now choose a suffixed name instead of the saved one.
@@ -359,12 +372,12 @@ TEST_F(ShaderControllerTest, NoOpAndInvalidFieldRequestsDoNotRecordHistory)
 {
 	SeedRealisticIR(VertexUnit().parsed);
 	for (const auto& event : {
-		ShaderEditorStructEdited{Target(), kStage, ShaderSection::Attributes, 0, -1, "name", "aPosition"},
-		ShaderEditorStructEdited{Target(), kStage, ShaderSection::Attributes, 0, -1, "unknown", "value"},
-		ShaderEditorStructEdited{Target(), kStage, ShaderSection::Attributes, -1, -1, "name", "value"},
-		ShaderEditorStructEdited{Target(), kStage, ShaderSection::StructDefs, 0, 99, "name", "value"}})
+		ShaderDraftFieldChanged{ShaderUid(), kStage, ShaderSection::Attributes, 0, -1, "name", "aPosition"},
+		ShaderDraftFieldChanged{ShaderUid(), kStage, ShaderSection::Attributes, 0, -1, "unknown", "value"},
+		ShaderDraftFieldChanged{ShaderUid(), kStage, ShaderSection::Attributes, -1, -1, "name", "value"},
+		ShaderDraftFieldChanged{ShaderUid(), kStage, ShaderSection::StructDefs, 0, 99, "name", "value"}})
 		m_eventBus.Emit(event);
-	m_eventBus.Emit(ShaderEditorFieldAdded{Target(), kStage, ShaderSection::StructDefs, 99});
+	m_eventBus.Emit(ShaderDraftFieldAddRequested{ShaderUid(), kStage, ShaderSection::StructDefs, 99});
 	EXPECT_FALSE(m_operations.CanUndo());
 	EXPECT_EQ(VertexUnit().parsed.AB_list[0].name, "aPosition");
 	EXPECT_EQ(VertexUnit().parsed.struct_def_list[0].fields.size(), 2u);
@@ -378,8 +391,8 @@ TEST_F(ShaderControllerTest, FieldAdd_TwoDifferentStructDefs_UndoRestoresBoth)
 	const size_t b = sd[1].fields.size();
 
 	// Add a member field to struct 0, then a member to struct 1.
-	m_eventBus.Enqueue(ShaderEditorFieldAdded{ Target(), kStage, ShaderSection::StructDefs, 0 });
-	m_eventBus.Enqueue(ShaderEditorFieldAdded{ Target(), kStage, ShaderSection::StructDefs, 1 });
+	m_eventBus.Enqueue(ShaderDraftFieldAddRequested{ ShaderUid(), kStage, ShaderSection::StructDefs, 0 });
+	m_eventBus.Enqueue(ShaderDraftFieldAddRequested{ ShaderUid(), kStage, ShaderSection::StructDefs, 1 });
 	Process();
 
 	ASSERT_EQ(sd[0].fields.size(), a + 1);
@@ -400,13 +413,13 @@ TEST_F(ShaderControllerTest, FieldAdd_MixedAdds_ThenCodeEdit_UndoKeepsWorking)
 	const size_t attrs = VertexUnit().parsed.AB_list.size();
 
 	// Two adds in different sections, then a code-edit gesture on top.
-	m_eventBus.Enqueue(ShaderEditorFieldAdded{ Target(), kStage, ShaderSection::Attributes, -1 });
-	m_eventBus.Enqueue(ShaderEditorFieldAdded{ Target(), kStage, ShaderSection::Uniforms, -1 });
+	m_eventBus.Enqueue(ShaderDraftFieldAddRequested{ ShaderUid(), kStage, ShaderSection::Attributes, -1 });
+	m_eventBus.Enqueue(ShaderDraftFieldAddRequested{ ShaderUid(), kStage, ShaderSection::Uniforms, -1 });
 	Process();
 
-	m_eventBus.Enqueue(ShaderEditorEditBegin{ Target(), kStage });
-	m_eventBus.Enqueue(ShaderEditorCodeEdited{ Target(), kStage, "VERT_V1" });
-	m_eventBus.Enqueue(ShaderEditorEditEnd{ Target(), kStage });
+	m_eventBus.Enqueue(ShaderDraftEditBegin{ ShaderUid(), kStage });
+	m_eventBus.Enqueue(ShaderDraftCodeChanged{ ShaderUid(), kStage, "VERT_V1" });
+	m_eventBus.Enqueue(ShaderDraftEditEnd{ ShaderUid(), kStage });
 	Process();
 	ASSERT_EQ(VertexUnit().code, "VERT_V1");
 
@@ -435,8 +448,8 @@ TEST_F(ShaderControllerTest, StructEdit_TypeEditOnRealisticIR_UndoRestores)
 	SeedRealisticIR(VertexUnit().parsed);
 
 	// Change the attribute's type from vec3 to vec4 (as the type combo delivers).
-	m_eventBus.Enqueue(ShaderEditorStructEdited{
-		Target(), kStage, ShaderSection::Attributes, /*fieldIndex*/ 0,
+	m_eventBus.Enqueue(ShaderDraftFieldChanged{
+		ShaderUid(), kStage, ShaderSection::Attributes, /*fieldIndex*/ 0,
 		/*subFieldIndex*/ -1, /*field*/ "type", /*value*/ "vec4" });
 	Process();
 
@@ -456,8 +469,8 @@ TEST_F(ShaderControllerTest, StructEdit_StructMemberEdit_UndoRestores)
 	SeedRealisticIR(VertexUnit().parsed);
 
 	// Rename struct 0's member 1 (fieldIndex=struct, subFieldIndex=member).
-	m_eventBus.Enqueue(ShaderEditorStructEdited{
-		Target(), kStage, ShaderSection::StructDefs, /*fieldIndex*/ 0,
+	m_eventBus.Enqueue(ShaderDraftFieldChanged{
+		ShaderUid(), kStage, ShaderSection::StructDefs, /*fieldIndex*/ 0,
 		/*subFieldIndex*/ 1, /*field*/ "name", /*value*/ "diffuse" });
 	Process();
 
@@ -496,8 +509,8 @@ TEST_F(ShaderControllerTest, FieldAdd_RealGbufferVert_AttributesAndPassOutputs_U
 	ASSERT_GT(pass, 0u);
 
 	// The reported combo: one add into Attributes, one into Pass Outputs.
-	m_eventBus.Enqueue(ShaderEditorFieldAdded{ Target(), kStage, ShaderSection::Attributes, -1 });
-	m_eventBus.Enqueue(ShaderEditorFieldAdded{ Target(), kStage, ShaderSection::PassOutputs, -1 });
+	m_eventBus.Enqueue(ShaderDraftFieldAddRequested{ ShaderUid(), kStage, ShaderSection::Attributes, -1 });
+	m_eventBus.Enqueue(ShaderDraftFieldAddRequested{ ShaderUid(), kStage, ShaderSection::PassOutputs, -1 });
 	Process();
 
 	ASSERT_EQ(VertexUnit().parsed.AB_list.size(), attrs + 1);
@@ -528,22 +541,17 @@ protected:
 	{
 		// Pooled mesh registered in a real scene (so the op's stored UID
 		// resolves at replay) + a pooled RenderShader the restore handlers
-		// relink by UID. Subscriptions mirror Editor::Initialize's
-		// ShaderLinkRestored / ShaderUnlinkRestored handlers (RenderResetEvent
+		// relink by UID. Subscriptions mirror the ObjectShaderChanged
+		// assignment handler (RenderResetEvent
 		// omitted - not needed in a unit test).
 		m_mesh = m_pool.Load<Mesh>();
 		m_scene.UseMesh(m_mesh);
 		m_shader = m_pool.Load<RenderShader>("MeshShader_1", "v.vert.glsl", "f.frag.glsl");
 
-		m_eventBus.Subscribe<ShaderLinkRestored>([this](const ShaderLinkRestored& e) {
+		m_eventBus.Subscribe<ObjectShaderChanged>([this](const ObjectShaderChanged& e) {
 			auto mesh = m_pool.Get<Mesh>(e.objectUid);
 			if (!mesh) return;
-			mesh->SetObjShader(m_pool.Get<RenderShader>(e.shaderId));
-		});
-		m_eventBus.Subscribe<ShaderUnlinkRestored>([this](const ShaderUnlinkRestored& e) {
-			auto mesh = m_pool.Get<Mesh>(e.objectUid);
-			if (!mesh) return;
-			mesh->SetObjShader(nullptr);
+			mesh->SetObjShader(e.shaderId ? m_pool.Get<RenderShader>(e.shaderId) : nullptr);
 		});
 	}
 

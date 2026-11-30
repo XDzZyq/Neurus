@@ -155,8 +155,8 @@ TEST_F(ActiveShaderTest, GranularDraftHistoryDoesNotPublishOrCompile)
 	const auto history = editor.GetHistory().undo.size();
 	sink.requests.clear();
 	editor.OnUIEvent(neurus::ShaderEditorFieldAdded{target, stage, neurus::ShaderSection::Uniforms, -1});
-	editor.OnUIEvent(neurus::ShaderEditorStructEdited{
-		target, stage, neurus::ShaderSection::Uniforms, static_cast<int>(count), -1, "name", "draftUniform"});
+	editor.OnUIEvent(neurus::ShaderEditorStructEdited{target, stage, neurus::ShaderSection::Uniforms,
+			static_cast<int>(count), -1, "name", "draftUniform"});
 	Code(target, stage, "incomplete source");
 	EXPECT_EQ(editor.GetHistory().undo.size(), history + 3);
 	for (int i = 0; i < 3; ++i)
@@ -218,6 +218,45 @@ TEST_F(ActiveShaderTest, MeshCompileUsesTheSameDraftFlowAndWarmsItsPipeline)
 	}));
 	editor.GetOperations().Undo();
 	EXPECT_EQ(shader->GetStage(stage).spv, before.spv);
+}
+
+TEST_F(ActiveShaderTest, MismatchedOwnerCannotEditAnotherShader)
+{
+	auto target = Create().target;
+	Select("fxaa");
+	const auto other = Create();
+	target.shaderUid = other.target.shaderUid;
+	const auto source = other.stages.front().unit->code;
+	const auto history = editor.GetHistory().undo.size();
+	editor.OnUIEvent(neurus::ShaderEditorCodeEdited{
+		target, neurus::ShaderType::COMPUTE, "wrong shader"});
+	editor.Edit();
+	EXPECT_EQ(editor.GetActiveShaderView().stages.front().unit->code, source);
+	EXPECT_EQ(editor.GetHistory().undo.size(), history);
+}
+
+TEST_F(ActiveShaderTest, SharedShaderOwnersSeeTheSameDraftAndDiagnostics)
+{
+	auto first = editor.GetResourceManager().Load<neurus::Mesh>();
+	editor.GetScene().UseMesh(first);
+	editor.GetEventQueue().Emit(neurus::ObjectSelected{first->GetObjectID(), 0});
+	const auto target = Create().target;
+	auto second = editor.GetResourceManager().Load<neurus::Mesh>();
+	second->o_shader = first->o_shader;
+	editor.GetScene().UseMesh(second);
+	const auto stage = neurus::ShaderType::VERTEX;
+	Code(target, stage, "invalid shared shader source");
+	editor.OnUIEvent(neurus::ShaderEditorCompileRequested{target, stage, false});
+	editor.Edit();
+	const auto error = editor.GetActiveShaderView().error;
+	ASSERT_FALSE(error.empty());
+	editor.GetEventQueue().Emit(neurus::ObjectSelected{second->GetObjectID(), 0});
+	const auto view = editor.GetActiveShaderView();
+	EXPECT_EQ(view.target.objectUid, second->GetObjectID());
+	EXPECT_EQ(view.target.shaderUid, target.shaderUid);
+	EXPECT_EQ(view.error, error);
+	ASSERT_FALSE(view.stages.empty());
+	EXPECT_EQ(view.stages.front().unit->code, "invalid shared shader source");
 }
 
 TEST_F(ActiveShaderTest, SelectionFinishesTheOldDraftBeforeRecordingItsOwnHistory)

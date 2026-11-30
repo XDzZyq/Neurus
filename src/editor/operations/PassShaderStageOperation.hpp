@@ -37,7 +37,7 @@ public:
 	void Apply(OperationContext& ctx) override
 	{
 		if (!m_noOp)
-			ctx.events.Emit(PassShaderStageChanged{m_uid, m_stage, m_after, !m_draft.has_value(), m_portsChanged, ctx.historyReplay});
+			ctx.events.Emit(PassShaderStageChanged{m_uid, m_stage, m_after, !m_draft.has_value(), m_portsChanged});
 	}
 
 	std::unique_ptr<Operation> Inverse() const override

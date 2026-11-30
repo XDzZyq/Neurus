@@ -119,7 +119,6 @@ protected:
 	void SetUp() override
 	{
 		m_ctx.shaderEditing = &m_editing;
-		m_ctx.projectEpoch = [] { return std::uint64_t{1}; };
 		m_controller.Init(m_ctx);
 
 		m_mesh = m_resources.Load<Mesh>();
@@ -140,15 +139,16 @@ protected:
 			{ShaderType::VERTEX, &GetShaderEditorDraft(m_editing, *shader, ShaderType::VERTEX)},
 			{ShaderType::FRAGMENT, &GetShaderEditorDraft(m_editing, *shader, ShaderType::FRAGMENT)}};
 
-		// Wire the panel exactly like Application::ConnectUIEvent: Qt signal
-		// -> EventQueue (deferred to the next Process()).
+		// This controller-only fixture translates the UI intent; real Editor tests
+		// below also exercise owner validation before dispatch.
 		QObject::connect(&m_panel, &ShaderEditorPanel::fieldAdded,
 		                 [this](const ShaderEditorFieldAdded& e) {
-				m_bus.Enqueue(e);
+				m_bus.Enqueue(ShaderDraftFieldAddRequested{e.target.shaderUid, e.stage, e.section, e.subFieldIndex});
 			});
 		QObject::connect(&m_panel, &ShaderEditorPanel::structEdited,
 		                 [this](const ShaderEditorStructEdited& e) {
-				m_bus.Enqueue(e);
+				m_bus.Enqueue(ShaderDraftFieldChanged{e.target.shaderUid, e.stage, e.section,
+					e.fieldIndex, e.subFieldIndex, e.field, e.value});
 			});
 
 		// Show the panel so the tree lays out and visualRect works for the

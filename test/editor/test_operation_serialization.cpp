@@ -191,17 +191,7 @@ TEST_F(OperationSerializationTest, SceneObjectAddOp_RoundTrip)
 
 TEST_F(OperationSerializationTest, ShaderLinkOp_RoundTrip)
 {
-	// Editor-style restore handlers (mirror Editor::Initialize).
-	m_eventBus.Subscribe<ShaderLinkRestored>([this](const ShaderLinkRestored& e) {
-		auto mesh = m_resources.Get<Mesh>(e.objectUid);
-		if (!mesh) return;
-		mesh->SetObjShader(m_resources.Get<RenderShader>(e.shaderId));
-	});
-	m_eventBus.Subscribe<ShaderUnlinkRestored>([this](const ShaderUnlinkRestored& e) {
-		auto mesh = m_resources.Get<Mesh>(e.objectUid);
-		if (!mesh) return;
-		mesh->SetObjShader(nullptr);
-	});
+	// The fixture uses the real SceneController assignment handler.
 
 	auto shader = m_resources.Load<RenderShader>("MeshShader_2", "v.vert.glsl", "f.frag.glsl");
 	const int shaderId = shader->GetObjectID();

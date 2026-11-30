@@ -10,7 +10,7 @@ namespace neurus {
 
 struct ShaderUnit;
 
-/// Stable owner and resource identity captured by a UI edit, never a selection lookup at dispatch.
+/// UI-to-Editor identity for stale-request checks and creation routing; never passed to controllers.
 struct ShaderEditorTarget
 {
 	std::uint64_t projectEpoch = 0;

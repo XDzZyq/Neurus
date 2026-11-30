@@ -18,7 +18,7 @@ namespace neurus {
  * @brief Undoable replace of one shader unit's GLSL code (shader-keyed).
  *
  * Addresses the pooled ShaderData UID, so it works for a mesh shader and for a
- * standalone ComputeShader. Replays by dispatching ShaderUnitCodeRestored.
+ * standalone ComputeShader. Replays by dispatching ShaderUnitCodeChanged.
  */
 class SetShaderUnitCodeOp : public Operation
 {
@@ -35,7 +35,7 @@ public:
 
 	void Apply(OperationContext& ctx) override
 	{
-		ctx.events.Emit(ShaderUnitCodeRestored{ m_shaderUid, m_stage, m_after });
+		ctx.events.Emit(ShaderUnitCodeChanged{ m_shaderUid, m_stage, m_after });
 	}
 
 	std::unique_ptr<Operation> Inverse() const override
@@ -66,7 +66,7 @@ private:
  * @brief Undoable replace of one shader unit's parsed IR (shader-keyed).
  *
  * Carries the whole ShaderStruct before and after. Replays by dispatching
- * ShaderUnitStructRestored, and inverts by swapping the endpoints.
+ * ShaderUnitStructChanged, and inverts by swapping the endpoints.
  */
 class SetShaderUnitStructOp : public Operation
 {
@@ -83,7 +83,7 @@ public:
 
 	void Apply(OperationContext& ctx) override
 	{
-		ctx.events.Emit(ShaderUnitStructRestored{ m_shaderUid, m_stage, m_after });
+		ctx.events.Emit(ShaderUnitStructChanged{ m_shaderUid, m_stage, m_after });
 	}
 
 	std::unique_ptr<Operation> Inverse() const override
@@ -131,10 +131,7 @@ public:
 
 	void Apply(OperationContext& ctx) override
 	{
-		if (m_oldShaderId != 0)
-			ctx.events.Emit(ShaderUnlinkRestored{ m_uid });
-		if (m_newShaderId != 0)
-			ctx.events.Emit(ShaderLinkRestored{ m_uid, m_newShaderId });
+		ctx.events.Emit(ObjectShaderChanged{m_uid, m_newShaderId});
 	}
 
 	std::unique_ptr<Operation> Inverse() const override
@@ -167,10 +164,9 @@ private:
  * @brief Undoable Create Shader - a pool-preserving membership toggle.
  *
  * Stores the target mesh UID + the pooled RenderShader UID + a direction flag.
- * Apply() dispatches a dedicated restore event so replay NEVER re-enters the
- * forward create handler (which would reload, re-parse, recompile and mint a NEW
- * pooled shader). The pooled shader is never removed - undo only drops the
- * mesh's reference, so redo relinks the SAME object.
+ * Apply() dispatches the same assignment event as a live edit. Resource creation
+ * is a separate intention: assigning a pooled shader never reloads or recompiles it.
+ * The pooled shader stays alive when the mesh drops its reference.
  */
 class ShaderLinkOp : public Operation
 {
@@ -191,12 +187,7 @@ public:
 
 	void Apply(OperationContext& ctx) override
 	{
-		// Replayed events carry the mesh UID + pooled shader UID; the Editor
-		// resolves them and no-ops stale ids.
-		if (m_add)
-			ctx.events.Emit(ShaderLinkRestored{ m_uid, m_shaderId });
-		else
-			ctx.events.Emit(ShaderUnlinkRestored{ m_uid });
+		ctx.events.Emit(ObjectShaderChanged{m_uid, m_add ? m_shaderId : 0});
 	}
 
 	std::unique_ptr<Operation> Inverse() const override

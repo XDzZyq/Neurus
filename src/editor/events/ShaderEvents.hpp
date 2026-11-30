@@ -2,7 +2,7 @@
  * @file ShaderEvents.hpp
  * @brief Event structs for the shader editor pipeline (UI -> Editor -> ShaderController).
  *
- * Panel events capture their owner and shader identity. Panel drafts compile
+ * User intentions capture their owner; concrete edits identify only a pooled shader. Drafts compile
  * only on an explicit request. Synchronous mesh and pooled-unit contracts
  * remain available to scripts and other Editor handlers.
  */
@@ -40,7 +40,7 @@ enum class ShaderSection : int
 	PushConstants = 7,  ///< push_constants   (S_PushConstant)- push-constant members
 };
 
-// Queued panel requests own their values; pooled script requests below remain synchronous.
+// User intentions: Editor resolves and validates the captured UI context.
 struct ShaderEditorCreateRequested { ShaderEditorTarget target; };
 struct ShaderEditorCodeEdited { ShaderEditorTarget target; ShaderType stage; std::string code; };
 struct ShaderEditorStructEdited
@@ -62,13 +62,25 @@ struct ShaderEditorEditBegin { ShaderEditorTarget target; ShaderType stage; };
 struct ShaderEditorEditEnd { ShaderEditorTarget target; ShaderType stage; };
 struct ShaderEditorCompileRequested { ShaderEditorTarget target; ShaderType stage; bool fromStructure = false; };
 
+// Resolved editing actions identify pooled shaders, independently of their owners.
+struct ShaderDraftEditBegin { int shaderUid; ShaderType stage; };
+struct ShaderDraftEditEnd { int shaderUid; ShaderType stage; };
+struct ShaderDraftCompileRequested { int shaderUid; ShaderType stage; bool fromStructure = false; };
+struct ShaderDraftFieldAddRequested
+{
+	int shaderUid;
+	ShaderType stage;
+	ShaderSection section;
+	int subFieldIndex = -1;
+};
+
 /// Exact editable property value, including the enum and spelling of a type.
 using ShaderDraftFieldValue = std::variant<std::string, ParaType, std::pair<ParaType, std::string>>;
 using ShaderDraftElement = std::variant<S_IO, S_Uniform, S_Func, S_PushConstant, S_StructDef>;
 
-/// Synchronous draft replay events; these never upload or compile.
-struct ShaderDraftCodeRestored { int shaderUid; ShaderType stage; std::string code; };
-struct ShaderDraftFieldRestored
+/// Concrete draft changes, shared by forward editing and history; these never upload or compile.
+struct ShaderDraftCodeChanged { int shaderUid; ShaderType stage; std::string code; };
+struct ShaderDraftFieldChanged
 {
 	int shaderUid;
 	ShaderType stage;
@@ -77,7 +89,7 @@ struct ShaderDraftFieldRestored
 	std::string field;
 	ShaderDraftFieldValue value;
 };
-struct ShaderDraftElementRestored
+struct ShaderDraftElementChanged
 {
 	int shaderUid;
 	ShaderType stage;
@@ -141,29 +153,11 @@ struct ShaderCompiled
 	bool uploaded = false;
 };
 
-/**
- * @brief Relinks a mesh to its pooled shader by UID (redo of Create Shader).
- *
- * The Editor resolves the pooled RenderShader by UID and links it - no reload,
- * no recompile, no new pooled object. The shader panel refresh is driven by the
- * version dirty check, and the per-mesh pipeline cache is keyed by
- * (objectId, shader version), so the relinked shader reuses its pipeline.
- */
-struct ShaderLinkRestored
+/// Assigns a pooled shader to a mesh; zero clears the assignment. Shared by edits and history.
+struct ObjectShaderChanged
 {
-	int objectUid = 0;   ///< Mesh UID to relink to its pooled shader.
-	int shaderId = 0;    ///< Pooled RenderShader UID to relink.
-};
-
-/**
- * @brief Drops a mesh's shader reference (undo of Create Shader).
- *
- * The pooled RenderShader stays in the pool for redo, and the mesh falls back
- * to the default pass shader.
- */
-struct ShaderUnlinkRestored
-{
-	int objectUid = 0;   ///< Mesh UID whose shader reference is dropped.
+	int objectUid = 0;
+	int shaderId = 0;
 };
 
 // ---------------------------------------------------------------------------
@@ -212,8 +206,8 @@ struct ShaderUnitCompileRequested
 	ShaderCompileResult* result = nullptr;  ///< Optional reply slot, borrowed.
 };
 
-/** @brief Restores a stage's GLSL code (undo/redo replay). */
-struct ShaderUnitCodeRestored
+/** @brief Sets a stage's GLSL code, shared by forward editing and history. */
+struct ShaderUnitCodeChanged
 {
 	int         shaderUid = 0;
 	int         stage = 0;
@@ -242,11 +236,10 @@ struct PassShaderStageChanged
 	const ShaderUnit& unit;
 	bool compiled;
 	bool portsChanged;
-	bool refreshVersion; ///< Advance the inspector revision when the restored stage becomes visible.
 };
 
-/** @brief Restores a stage's parsed IR (undo/redo replay). */
-struct ShaderUnitStructRestored
+/** @brief Sets a stage's parsed IR, shared by forward editing and history. */
+struct ShaderUnitStructChanged
 {
 	int          shaderUid = 0;
 	int          stage = 0;

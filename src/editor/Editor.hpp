@@ -339,6 +339,8 @@ private:
 	void OnSunLightAdd();
 	void OnSpotLightAdd();
 	// --- Shader lifecycle ---
+	void InitializeShaderEditing();
+	bool MatchesShaderTarget(const ShaderEditorTarget& target) const;
 	// The Editor owns the pool: it creates/imports shaders here and emits
 	// ObjectShaderAddRequested for SceneController to link. Stage resolution
 	// and content edits live on the shader classes and ShaderController.
@@ -401,6 +403,7 @@ private:
 	 */
 	std::unique_ptr<RenderManager> ed_renderManager;
 	std::unique_ptr<ShaderEditingState> ed_shaderEditing;
+	std::optional<std::pair<ShaderEditorTarget, std::string>> ed_shaderCreateError;
 
 	bool                  ed_dirty = false;
 	std::uint64_t         ed_projectEpoch = 0;

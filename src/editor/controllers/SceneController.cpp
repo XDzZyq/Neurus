@@ -238,38 +238,19 @@ void OnSceneObjectAddRequested(const neurus::SceneObjectAddRequested& e,
 	ctx.ops.Submit(std::make_unique<neurus::CompositeOp>(std::move(seq)));
 }
 
-/**
- * @brief Links a shader the Editor already imported into the pool.
- *
- * The pool write happened in the Editor (like MeshImport); this handler only
- * resolves the pooled shader through the read-only lookup, links the mesh and
- * records the replace. It never calls Load/Remove/SetName.
- */
-void OnObjectShaderAddRequested(const neurus::ObjectShaderAddRequested& e,
-                                const neurus::ControllerContext& ctx)
+/** @brief Sets a mesh's pooled shader reference for both live edits and history. */
+void OnObjectShaderChanged(const neurus::ObjectShaderChanged& e,
+                           const neurus::ControllerContext& ctx)
 {
 	auto mesh = ctx.resources.Get<neurus::Mesh>(e.objectUid);
-	auto shader = ctx.resources.Get<neurus::ShaderData>(e.shaderId);
-	if (!mesh || !shader) return;
+	if (!mesh || mesh->o_shader.id() == e.shaderId) return;
+	auto shader = e.shaderId ? ctx.resources.Get<neurus::ShaderData>(e.shaderId) : nullptr;
+	if (e.shaderId && !shader) return;
 
 	const int oldShaderId = mesh->o_shader.id();
 	mesh->SetObjShader(shader);
 	ctx.ops.Submit(std::make_unique<neurus::ShaderReplaceOp>(
 		e.objectUid, oldShaderId, e.shaderId));
-	neurus::notify::Mutated(ctx.events);
-}
-
-/** @brief Drops a mesh's shader reference; the pooled shader stays for undo. */
-void OnShaderRemoveRequested(const neurus::ShaderRemoveRequested& e,
-                             const neurus::ControllerContext& ctx)
-{
-	auto mesh = ctx.resources.Get<neurus::Mesh>(e.objectUid);
-	if (!mesh || !mesh->o_shader) return;
-
-	const int oldShaderId = mesh->o_shader.id();
-	mesh->SetObjShader(nullptr);
-	ctx.ops.Submit(std::make_unique<neurus::ShaderReplaceOp>(
-		e.objectUid, oldShaderId, 0));
 	neurus::notify::Mutated(ctx.events);
 }
 
@@ -389,11 +370,14 @@ void SceneController::Init(ControllerContext& ctx)
 	});
 
 	// --- Mesh shader link/remove (Editor imports the pool asset first) ---
+	ctx.events.Subscribe<ObjectShaderChanged>([ctx](const ObjectShaderChanged& e) {
+		OnObjectShaderChanged(e, ctx);
+	});
 	ctx.events.Subscribe<ObjectShaderAddRequested>([ctx](const ObjectShaderAddRequested& e) {
-		OnObjectShaderAddRequested(e, ctx);
+		ctx.events.Emit(ObjectShaderChanged{e.objectUid, e.shaderId});
 	});
 	ctx.events.Subscribe<ShaderRemoveRequested>([ctx](const ShaderRemoveRequested& e) {
-		OnShaderRemoveRequested(e, ctx);
+		ctx.events.Emit(ObjectShaderChanged{e.objectUid, 0});
 	});
 }
 

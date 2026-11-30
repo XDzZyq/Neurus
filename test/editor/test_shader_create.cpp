@@ -161,6 +161,7 @@ TEST_F(ShaderCreateTest, ReplaceIsOneUndoEntryAndRestoresTheOldShader)
 	EXPECT_FALSE(mesh->o_shader->GetStage(neurus::ShaderType::FRAGMENT).spv.empty());
 	EXPECT_TRUE(m_editor.IsDirty());
 
+	const auto history = m_editor.GetHistory().undo.size();
 	neurus::ShaderRequestResult second;
 	m_editor.GetEventQueue().Emit(neurus::ShaderCreateRequested{
 		GroundUid(), "res/shaders/render/gbuffer.vert.glsl", "res/shaders/render/gbuffer.frag.glsl", 0, 0, &second});
@@ -174,11 +175,14 @@ TEST_F(ShaderCreateTest, ReplaceIsOneUndoEntryAndRestoresTheOldShader)
 	          second.shaderUid);
 	EXPECT_TRUE(m_editor.GetResourceManager().Get<neurus::RenderShader>(first.shaderUid));
 
+	EXPECT_EQ(m_editor.GetHistory().undo.size(), history + 1);
 	m_editor.GetEventQueue().Emit(neurus::UndoRequested{});
+	EXPECT_EQ(m_editor.GetHistory().undo.size(), history);
 	EXPECT_EQ(m_editor.GetResourceManager().Get<neurus::Mesh>(GroundUid())->o_shader.id(),
 	          first.shaderUid);
 
 	m_editor.GetEventQueue().Emit(neurus::RedoRequested{});
+	EXPECT_EQ(m_editor.GetHistory().undo.size(), history + 1);
 	EXPECT_EQ(m_editor.GetResourceManager().Get<neurus::Mesh>(GroundUid())->o_shader.id(),
 	          second.shaderUid);
 }

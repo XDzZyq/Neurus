@@ -63,10 +63,13 @@ Queued UI move requests identify one graph and one node, and own their payloads.
 UI also consumes the read-only `HistoryView`, `RenderGraphView` and `ShaderEditorView`. Application
 sets `UIContext::activeShader` from Editor's resolved target; the shader panel must not choose
 its own owner from scene or graph selection. Queued shader editor requests capture the project
-epoch, owner identity and shader UID. ShaderController owns the editing event path;
-ShaderEditingState is passive Editor-owned data supplied through ControllerContext.
-The shared shader target resolver handles mesh and graph ownership. Draft buffers remain separate from compiled
-shader resources until explicit Compile succeeds. Scene and graph selection are mutually exclusive;
+epoch, owner identity and shader UID as user intentions. Editor validates that context
+and emits concrete UID-based change events; ShaderController resolves only pooled shader
+UID and stage. Forward editing, undo and redo use the same concrete mutation events and
+handlers; only the operation system distinguishes replay to suppress duplicate history. Editor owns mesh/graph shader selection and creation routing.
+ShaderEditingState is passive Editor-owned data supplied through ControllerContext;
+drafts and compile diagnostics are keyed by pooled shader identity. Draft buffers remain
+separate from compiled shader resources until explicit Compile succeeds. Scene and graph selection are mutually exclusive;
 one selection operation records both domains, and selection alone never requests compilation.
 Script uses `IEventQueue` for
 dispatch. Concrete headers such as `Editor.hpp`, `EventBus.hpp` and controller

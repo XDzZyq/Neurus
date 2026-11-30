@@ -21,7 +21,6 @@
 #include "editor/controllers/RenderGraphController.hpp"
 #include "editor/controllers/ScriptController.hpp"
 #include "editor/controllers/ShaderController.hpp"
-#include "editor/controllers/ShaderTarget.hpp"
 #include "editor/controllers/SceneController.hpp"
 #include "editor/controllers/TransformGizmoController.hpp"
 #include "editor/events/EventBus.hpp"
@@ -209,7 +208,6 @@ Editor::Editor(RenderRequestSink* renderer, std::shared_ptr<const BuiltInRenderD
 	ed_ctx.render = ed_renderManager.get();
 	ed_shaderEditing = std::make_unique<ShaderEditingState>();
 	ed_ctx.shaderEditing = ed_shaderEditing.get();
-	ed_ctx.projectEpoch = [this] { return ed_projectEpoch; };
 }
 
 Editor::~Editor()
@@ -272,31 +270,6 @@ void Editor::Initialize()
 	ed_eventBus.Subscribe<ObjectDuplicateRequested>([this](const ObjectDuplicateRequested& e) {
 		OnObjectDuplicateRequested(e);
 		neurus::notify::Repaint(ed_eventBus);
-	});
-
-	// Shader creation, loading and removal are handled by ShaderController via
-	// the event bus; the Editor supplies the mutable pool in ControllerContext.
-
-	// Undo/redo of Create Shader: redo relinks the pooled RenderShader by UID;
-	// undo drops the reference (the pool keeps the shader). No version bump: the
-	// per-mesh (objectId, version) pipeline cache handles the relink.
-	ed_eventBus.Subscribe<ShaderLinkRestored>([this](const ShaderLinkRestored& e) {
-		auto mesh = ed_resources->Get<Mesh>(e.objectUid);
-		if (!mesh) return;
-		auto shader = ed_resources->Get<RenderShader>(e.shaderId);
-		if (!shader)
-		{
-			NEURUS_ERR("[Editor] ShaderLinkRestored: shader " << e.shaderId << " not pooled");
-			return;
-		}
-		mesh->SetObjShader(shader);
-		neurus::notify::Mutated(ed_eventBus);
-	});
-	ed_eventBus.Subscribe<ShaderUnlinkRestored>([this](const ShaderUnlinkRestored& e) {
-		auto mesh = ed_resources->Get<Mesh>(e.objectUid);
-		if (!mesh) return;
-		mesh->SetObjShader(nullptr);
-		neurus::notify::Mutated(ed_eventBus);
 	});
 
 	// Undo/redo replay their inverse events synchronously (never queued), so
@@ -379,6 +352,8 @@ void Editor::Initialize()
 		ed_operations.Redo();
 	});
 
+
+	InitializeShaderEditing();
 
 	// --- Register controllers ---
 	// Controllers take only the ControllerContext, which carries the event dispatch,
@@ -693,11 +668,6 @@ RenderGraphView Editor::GetRenderGraphView() const
 	return ed_renderManager->GraphView(ed_projectEpoch);
 }
 
-ShaderEditorView Editor::GetActiveShaderView()
-{
-	return ResolveActiveShaderTarget(ed_ctx, ed_projectEpoch);
-}
-
 RenderManager& Editor::GetRenderManager()
 {
 	return *ed_renderManager;
@@ -937,6 +907,7 @@ void Editor::UpdateScriptContext(ScriptContext& ctx)
 void Editor::NewScene()
 {
 	++ed_projectEpoch;
+	ed_shaderCreateError.reset();
 	try
 	{
 		// The outgoing scene's GPU resources go with it (this drains the device
@@ -1090,6 +1061,7 @@ void Editor::AddDefaultDebugObjects(const std::shared_ptr<MeshData>& meshData)
 void Editor::BeginLoad()
 {
 	++ed_projectEpoch;
+	ed_shaderCreateError.reset();
 	// The outgoing scene's GPU resources go with it (this drains the device
 	// first); the project's own objects are uploaded by FinishLoad().
 	ed_operations.Clear(); // Finish any pending edits against the outgoing resources.

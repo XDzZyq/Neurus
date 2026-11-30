@@ -327,12 +327,20 @@ Design:
 
 ## ShaderController
 
-`ShaderController` owns both mesh and graph shader editing. Structure-edit helpers
-are private to `ShaderController.cpp`. The shared panel emits
-`ShaderEditor*` requests with the captured project epoch, owner and shader UID. The
-`ShaderTarget` resolver checks those identities independently of current selection and
-resolves the active default/custom shader for `ShaderEditorView`. Application supplies
-that view through `UIContext`; the panel does not resolve scene ownership itself.
+`ShaderController` edits pooled shaders by UID and stage. Structure-edit helpers are
+private to `ShaderController.cpp`; the controller does not resolve scene or graph ownership.
+Editor resolves the active default/custom shader for `ShaderEditorView` and routes Create
+Shader to the mesh or graph creation contract. Application supplies that view through
+`UIContext`; the panel does not resolve scene ownership itself.
+
+The panel emits user intentions with a captured project epoch and owner assignment.
+Editor validates that context and emits concrete UID-based events: `ShaderDraftCodeChanged`,
+`ShaderDraftFieldChanged`, and the resolved gesture/compile actions. Adding a field resolves
+the default value once, then emits `ShaderDraftElementChanged` with its exact value and index.
+The same change events and mutation handlers serve forward edits, undo and redo;
+`OperationManager` alone suppresses history recording during replay. Controllers have no
+owner or replay-specific dispatch path. Delayed UI intentions cannot follow a later selection
+or reach a replacement project. Draft buffers and compile diagnostics use pooled shader identity.
 
 | Request | Operation and compile behavior |
 | --- | --- |
@@ -344,15 +352,15 @@ that view through `UIContext`; the panel does not resolve scene ownership itself
 `ShaderEditingState` is passive Editor-owned storage passed through `ControllerContext`.
 It contains draft buffers, one pending gesture, display revisions and diagnostics. It has
 no event subscriptions or compilation service. Handler functions in `ShaderController`
-mutate it and submit operations through `IOperationSink`. Selection changes finish the
-current gesture before recording their own history; New/Open clears the buffers.
+mutate it and submit operations through `IOperationSink`. Editor finishes the current
+gesture before selection changes record their history;
+New/Open clears the buffers.
 
 Draft changes do not affect the compiled resource. Invalid source remains editable while
 the last working pipeline continues rendering. History replay restores editable drafts
 without compilation, or restores a successfully compiled stage and reconciles its ports.
 
-The controller routes Create Shader to the existing mesh/graph creation requests.
-Editor retains resource pooling and renderer publication. The graph assignment overrides
+Editor retains shader creation routing, resource pooling and renderer publication. The graph assignment overrides
 only a pass's primary shader when that pass owns several recipes.
 
 ## RenderConfigController

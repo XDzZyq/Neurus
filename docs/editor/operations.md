@@ -118,11 +118,10 @@ label is the same in the undo list, the redo list and after a save/reload. See a
   never removes the pooled resource, it only drops the scene reference, so undo
   re-registers from the pool without any reload from disk, and the operation
   survives project save/load (pool + history both persist).
-  - Design note: replay re-enters the forward handler (harmless, since `Submit` is
-    muted). If a handler carries gesture side effects (selection, gesture state)
-    that must not re-run on replay, give it a dedicated restore event (the
-    `ShaderDraftCodeRestored` convention) instead of the forward event, but keep ops
-    minimal by default.
+  - Design note: user intentions may expand into several concrete edits. History
+    re-emits those concrete events through the same mutation handlers as forward
+    editing; `OperationManager` suppresses their `Submit` calls during replay.
+    Do not encode undo/redo in event names or introduce a separate mutation path.
 - Debug object ops (`SceneOperations.hpp`): nine `TransitionOp`s covering the debug
   property events: `SetDebugColorOp` (`glm::vec4`), `SetDebugOpacityOp`,
   `SetDebugXRayOp`, `SetDebugLineWidthOp`, `SetDebugStippleOp`,
@@ -184,13 +183,14 @@ emit `SceneModified` + `RenderResetEvent` itself, plus `LightGpuChanged` for a
 light, whose GPU position lives in an SSBO the transform write does not touch.
 
 For mesh shader creation, Editor pools the compiled resource and emits
-`ObjectShaderAddRequested`. SceneController records the assignment with
-`ShaderReplaceOp`: undo restores the previous reference, and redo relinks the
+`ObjectShaderAddRequested`. SceneController applies `ObjectShaderChanged` for creation, removal
+and history, recording the assignment with `ShaderReplaceOp`: undo restores the previous reference, and redo relinks the
 pooled shader without re-importing it. Graph shader creation uses the existing
 graph assignment operation. Panel compilation is undoable through `SetPassShaderStageOp`.
 
-The shared Shader Editor panel uses `ShaderController` for both meshes and graph nodes.
-Editor owns passive `ShaderEditingState`; handlers access it through `ControllerContext`.
+Editor resolves the shared Shader Editor panel's mesh or graph owner and forwards edits by
+shader UID and stage. `ShaderController` resolves only pooled shaders. Editor owns passive
+`ShaderEditingState`; handlers access it through `ControllerContext`.
 Draft history records only the edited content, keyed by pooled shader UID and stage:
 
 - `SetShaderDraftCodeOp` stores before/after source text. A focus-bounded typing gesture
@@ -201,8 +201,11 @@ Draft history records only the edited content, keyed by pooled shader UID and st
 - `InsertShaderDraftElementOp` stores a container address, insertion index and exact element.
   Its inverse removes that element; redo reinserts the saved value without generating defaults.
 
-Dedicated `ShaderDraft*Restored` events replay those edits through the controller without
-compiling or publishing. Unchanged edits and invalid field addresses produce no operation.
+`ShaderDraftCodeChanged`, `ShaderDraftFieldChanged` and `ShaderDraftElementChanged`
+apply both forward edits and history through the same controller handlers without compiling
+or publishing. `OperationManager` suppresses history recording during replay; the controller
+does not distinguish undo/redo from a forward change. Unchanged edits and invalid field
+addresses produce no operation.
 Discrete structure edits record immediately. Drafts are retained by shader UID
 and stage while selection changes, and are cleared on project replacement. They are not the
 persisted shader resource. Explicit Compile submits a `SetPassShaderStageOp` through the existing

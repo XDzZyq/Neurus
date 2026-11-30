@@ -308,7 +308,7 @@ HistoryView OperationManager::GetHistoryView() const
 
 void OperationManager::Apply(Operation& op, bool historyReplay)
 {
-	// A synchronous restore handler may submit a record. Suppress it during
+	// A synchronous mutation handler may submit a record. Suppress it during
 	// both history replay and compensation, and restore the enclosing phase.
 	struct RestorePhase
 	{
@@ -317,7 +317,7 @@ void OperationManager::Apply(Operation& op, bool historyReplay)
 		~RestorePhase() { current = previous; }
 	} guard{op_phase, op_phase};
 	op_phase = Phase::Replaying;
-	OperationContext ctx{op_bus, historyReplay};
+	OperationContext ctx{op_bus};
 	op.Apply(ctx);
 	if (historyReplay)
 	{
