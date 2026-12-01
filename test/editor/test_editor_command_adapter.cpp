@@ -382,3 +382,24 @@ TEST_F(EditorCommandAdapterTest, HistoryUndoOnAnEmptyStackIsRejected)
 	EXPECT_FALSE(result.ok);
 	EXPECT_EQ(result.code, CommandErrorCode::InvalidArgument);
 }
+
+TEST_F(EditorCommandAdapterTest, AreaCreationAndRatioEditAreUndoable)
+{
+	const auto created = m_adapter->Execute({kObjectAdd, {{"type", "area-light"}, {"name", "Panel"}}});
+	ASSERT_TRUE(created.ok) << created.message;
+	const int uid = created.details["object"]["uid"];
+	auto light = m_editor->GetResourceManager().Get<Light>(uid);
+	ASSERT_TRUE(light);
+	EXPECT_EQ(light->light_type, AREALIGHT);
+	ASSERT_TRUE(m_adapter->Execute({kObjectSet, {{"uid", uid}, {"ratio", 2.0f}}}).ok);
+	EXPECT_FLOAT_EQ(light->area_ratio, 2.0f);
+	ASSERT_TRUE(m_adapter->Execute({kHistoryUndo, {}}).ok);
+	EXPECT_FLOAT_EQ(light->area_ratio, 1.0f);
+	ASSERT_TRUE(m_adapter->Execute({kHistoryUndo, {}}).ok);
+	EXPECT_EQ(m_editor->GetScene().GetObjectID(uid), nullptr);
+	ASSERT_TRUE(m_adapter->Execute({kHistoryRedo, {}}).ok);
+	EXPECT_NE(m_editor->GetScene().GetObjectID(uid), nullptr);
+	const auto invalid = m_adapter->Execute({kObjectSet, {{"uid", uid}, {"ratio", -1.0f}}});
+	EXPECT_FALSE(invalid.ok);
+	EXPECT_FLOAT_EQ(light->area_ratio, 1.0f);
+}

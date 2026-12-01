@@ -571,11 +571,12 @@ namespace
 		std::vector<std::pair<int, PointLightStruct>> points;
 		std::vector<std::pair<int, SunLightStruct>> suns;
 		std::vector<std::pair<int, SpotLightStruct>> spots;
+		std::vector<std::pair<int, AreaLightStruct>> areas;
 	};
 
 	LightPartition PartitionLights(
 		const std::unordered_map<int,
-			std::variant<PointLightStruct, SunLightStruct, SpotLightStruct>>& lightDict)
+			std::variant<PointLightStruct, SunLightStruct, AreaLightStruct, SpotLightStruct>>& lightDict)
 	{
 		LightPartition partition;
 
@@ -593,6 +594,10 @@ namespace
 			{
 				partition.spots.push_back({uid, *spot});
 			}
+			else if (const auto* area = std::get_if<AreaLightStruct>(&lightVariant))
+			{
+				partition.areas.push_back({uid, *area});
+			}
 		}
 
 		return partition;
@@ -600,7 +605,7 @@ namespace
 } // namespace
 
 void RenderCache::UpdateLighting(const std::unordered_map<int,
-                                 std::variant<PointLightStruct, SunLightStruct, SpotLightStruct>>& lightDict)
+                                 std::variant<PointLightStruct, SunLightStruct, AreaLightStruct, SpotLightStruct>>& lightDict)
 {
 	assert(rc_lightingCache && "InitLightingCache must be called before UpdateLighting");
 
@@ -613,12 +618,15 @@ void RenderCache::UpdateLighting(const std::unordered_map<int,
 	std::vector<std::pair<int, PointLightStruct>>& pointEntries = partition.points;
 	std::vector<std::pair<int, SunLightStruct>>& sunEntries = partition.suns;
 	std::vector<std::pair<int, SpotLightStruct>>& spotEntries = partition.spots;
+	std::vector<std::pair<int, AreaLightStruct>>& areaEntries = partition.areas;
 
 	std::sort(pointEntries.begin(), pointEntries.end(),
 	          [](const auto& a, const auto& b) { return a.first < b.first; });
 	std::sort(sunEntries.begin(), sunEntries.end(),
 	          [](const auto& a, const auto& b) { return a.first < b.first; });
 	std::sort(spotEntries.begin(), spotEntries.end(),
+	          [](const auto& a, const auto& b) { return a.first < b.first; });
+	std::sort(areaEntries.begin(), areaEntries.end(),
 	          [](const auto& a, const auto& b) { return a.first < b.first; });
 
 	// --- Build SSBO vectors and populate uid→index map ---
@@ -642,6 +650,12 @@ void RenderCache::UpdateLighting(const std::unordered_map<int,
 		rc_uidToSSBOIdx[spotEntries[i].first] = static_cast<uint32_t>(i);
 		spotVec.push_back(spotEntries[i].second);
 	}
+	std::vector<AreaLightStruct> areaVec;
+	for (size_t i = 0; i < areaEntries.size(); ++i)
+	{
+		rc_uidToSSBOIdx[areaEntries[i].first] = static_cast<uint32_t>(i);
+		areaVec.push_back(areaEntries[i].second);
+	}
 
 	// --- Assign shadow map indices (shared pool: point, then spot, then sun, max MAX_SHADOW_LAYERS) ---
 	uint32_t shadowIdx = 0;
@@ -651,6 +665,11 @@ void RenderCache::UpdateLighting(const std::unordered_map<int,
 		rc_uidToShadowLayer[uid] = shadowIdx++;
 	}
 	for (const auto& [uid, sp] : spotEntries)
+	{
+		if (shadowIdx >= MAX_SHADOW_LAYERS) break;
+		rc_uidToShadowLayer[uid] = shadowIdx++;
+	}
+	for (const auto& [uid, sp] : areaEntries)
 	{
 		if (shadowIdx >= MAX_SHADOW_LAYERS) break;
 		rc_uidToShadowLayer[uid] = shadowIdx++;
@@ -683,13 +702,21 @@ void RenderCache::UpdateLighting(const std::unordered_map<int,
 		spotVec[i].shadowMapIndex = (it != rc_uidToShadowLayer.end())
 			? static_cast<int32_t>(it->second) : -1;
 	}
+	for (size_t i = 0; i < areaEntries.size(); ++i)
+	{
+		const int uid = areaEntries[i].first;
+		auto it = rc_uidToShadowLayer.find(uid);
+		areaVec[i].shadowMapIndex = (it != rc_uidToShadowLayer.end())
+			? static_cast<int32_t>(it->second) : -1;
+	}
 
 	// --- Upload to GPU ---
 	rc_lightingCache->UpdatePointLights(pointVec);
 	rc_lightingCache->UpdateSunLights(sunVec);
 	rc_lightingCache->UpdateSpotLights(spotVec);
+	rc_lightingCache->UpdateAreaLights(areaVec);
 
-	const size_t lightCount = pointVec.size() + sunVec.size() + spotVec.size();
+	const size_t lightCount = pointVec.size() + sunVec.size() + spotVec.size() + areaVec.size();
 	if (rc_uidToShadowLayer.size() < lightCount)
 	{
 		NEURUS_LOG("[RenderCache] " << (lightCount - rc_uidToShadowLayer.size())
@@ -705,7 +732,7 @@ void RenderCache::UpdateLighting(const std::unordered_map<int,
 
 bool RenderCache::UpdateLightingReallocates(const std::unordered_map<int,
                                             std::variant<PointLightStruct, SunLightStruct,
-                                                         SpotLightStruct>>& lightDict) const
+                                                         AreaLightStruct, SpotLightStruct>>& lightDict) const
 {
 	// No lighting storage means the rebuild asserts; nothing can be replaced.
 	if (!rc_lightingCache)
@@ -723,11 +750,12 @@ bool RenderCache::UpdateLightingReallocates(const std::unordered_map<int,
 	const LightPartition partition = PartitionLights(lightDict);
 	return grows(partition.points.size(), rc_lightingCache->GetPointLightCapacity())
 	    || grows(partition.suns.size(), rc_lightingCache->GetSunLightCapacity())
-	    || grows(partition.spots.size(), rc_lightingCache->GetSpotLightCapacity());
+	    || grows(partition.spots.size(), rc_lightingCache->GetSpotLightCapacity())
+	    || grows(partition.areas.size(), rc_lightingCache->GetAreaLightCapacity());
 }
 
 void RenderCache::UpdateLight(int lightUID,
-                              const std::variant<PointLightStruct, SunLightStruct, SpotLightStruct>& light)
+                              const std::variant<PointLightStruct, SunLightStruct, AreaLightStruct, SpotLightStruct>& light)
 {
 	assert(rc_lightingCache && "InitLightingCache must be called before UpdateLight");
 
@@ -766,6 +794,18 @@ void RenderCache::UpdateLight(int lightUID,
 			? static_cast<int32_t>(shadowIt->second) : -1;
 
 		rc_lightingCache->UpdateSpotLight(updated, it->second);
+	}
+	else if (std::holds_alternative<AreaLightStruct>(light))
+	{
+		auto it = rc_uidToSSBOIdx.find(lightUID);
+		if (it == rc_uidToSSBOIdx.end()) return;
+
+		AreaLightStruct updated = std::get<AreaLightStruct>(light);
+		auto shadowIt = rc_uidToShadowLayer.find(lightUID);
+		updated.shadowMapIndex = (shadowIt != rc_uidToShadowLayer.end())
+			? static_cast<int32_t>(shadowIt->second) : -1;
+
+		rc_lightingCache->UpdateAreaLight(updated, it->second);
 	}
 }
 

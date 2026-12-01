@@ -157,11 +157,11 @@ TEST(ShaderReflection, LightingInterface)
 	ASSERT_TRUE(shader);
 
 	const std::array<const neurus::ShaderData*, 1> shaders = {shader.get()};
-	const std::array<uint32_t, 3> optional = {5, 6, 11};
+	const std::array<uint32_t, 4> optional = {5, 6, 11, 12};
 	const ReflectedDescriptorLayout layout =
 		neurus::ReflectDescriptorLayout(shaders, optional);
 
-	ASSERT_EQ(layout.bindings.size(), 12u);
+	ASSERT_EQ(layout.bindings.size(), 15u);
 
 	for (uint32_t binding = 0; binding <= 3; ++binding)
 		ExpectBinding(layout, binding, vk::DescriptorType::eCombinedImageSampler, kCompute);
@@ -174,6 +174,9 @@ TEST(ShaderReflection, LightingInterface)
 		ExpectBinding(layout, binding, vk::DescriptorType::eCombinedImageSampler, kCompute);
 
 	ExpectBinding(layout, 11, vk::DescriptorType::eStorageBuffer, kCompute);
+	ExpectBinding(layout, 12, vk::DescriptorType::eStorageBuffer, kCompute);
+	ExpectBinding(layout, 13, vk::DescriptorType::eCombinedImageSampler, kCompute);
+	ExpectBinding(layout, 14, vk::DescriptorType::eCombinedImageSampler, kCompute);
 
 	EXPECT_NE(FlagsFor(layout, 5) & vk::DescriptorBindingFlagBits::ePartiallyBound,
 	          vk::DescriptorBindingFlags{});
@@ -181,6 +184,11 @@ TEST(ShaderReflection, LightingInterface)
 	          vk::DescriptorBindingFlags{});
 	EXPECT_NE(FlagsFor(layout, 11) & vk::DescriptorBindingFlagBits::ePartiallyBound,
 	          vk::DescriptorBindingFlags{});
+	EXPECT_NE(FlagsFor(layout, 12) & vk::DescriptorBindingFlagBits::ePartiallyBound,
+	          vk::DescriptorBindingFlags{});
+	// LTC tables are always resident, even with zero area lights.
+	EXPECT_EQ(FlagsFor(layout, 13), vk::DescriptorBindingFlags{});
+	EXPECT_EQ(FlagsFor(layout, 14), vk::DescriptorBindingFlags{});
 	EXPECT_EQ(FlagsFor(layout, 0), vk::DescriptorBindingFlags{});
 	EXPECT_EQ(FlagsFor(layout, 4), vk::DescriptorBindingFlags{});
 

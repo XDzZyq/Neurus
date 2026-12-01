@@ -1001,6 +1001,7 @@ void DeferredRenderer::recordFrame(const vk::raii::CommandBuffer& cmdBuf, uint32
 			float x = 2.0f * HaltonSequence::Halton2(r_haltonIndex) - 1.0f;
 			float y = 2.0f * HaltonSequence::Halton3(r_haltonIndex) - 1.0f;
 			float z = 2.0f * HaltonSequence::Halton5(r_haltonIndex) - 1.0f;
+			ctx.planeJitter = glm::vec2(x, y);
 			float len = std::sqrt(x * x + y * y + z * z);
 			ctx.jitter = (len > 1e-6f) ? glm::vec3(x / len, y / len, z / len) : glm::vec3(0.0f, 0.0f, 1.0f);
 		}

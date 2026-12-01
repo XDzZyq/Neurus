@@ -297,6 +297,7 @@ void Application::PanelSignals(neurus::UIEvents& uiEvents)
 	ConnectUIEvent(&uiEvents, &neurus::UIEvents::lightAddRequested);
 	ConnectUIEvent(&uiEvents, &neurus::UIEvents::sunLightAddRequested);
 	ConnectUIEvent(&uiEvents, &neurus::UIEvents::spotLightAddRequested);
+	ConnectUIEvent(&uiEvents, &neurus::UIEvents::areaLightAddRequested);
 
 	// --- Undo/redo (Edit menu + shortcuts) → Editor ---
 	ConnectUIEvent(&uiEvents, &neurus::UIEvents::undoRequested);
@@ -473,6 +474,7 @@ void Application::PanelSignals(neurus::UIEvents& uiEvents)
 		ConnectUIEvent(propPanel, &neurus::PropertyPanel::lightShadowChanged);
 		ConnectUIEvent(propPanel, &neurus::PropertyPanel::lightCutoffChanged);
 		ConnectUIEvent(propPanel, &neurus::PropertyPanel::lightOuterCutoffChanged);
+		ConnectUIEvent(propPanel, &neurus::PropertyPanel::lightRatioChanged);
 
 		// Environment properties
 		ConnectUIEvent(propPanel, &neurus::PropertyPanel::envIntensityChanged);

@@ -147,3 +147,18 @@ TEST(RenderRequestValues, CompiledGraphRequestStripsShaderReferencesAndKeepsIden
 }
 
 } // namespace neurus
+
+TEST(RenderRequestValues, AreaRectangleOwnsScaledRotatedBasis)
+{
+	neurus::Light light(neurus::AREALIGHT);
+	light.SetScale(glm::vec3(2.0f, 3.0f, 4.0f));
+	light.SetRatio(1.5f);
+	light.SetRotation(glm::vec3(-90.0f, 0.0f, 0.0f));
+	const auto snapshot = neurus::render::MakeLightSnapshot(light);
+	EXPECT_NEAR(glm::length(snapshot.areaRight), 3.0f, 1e-5f);
+	EXPECT_NEAR(glm::length(snapshot.areaUp), 4.0f, 1e-5f);
+	EXPECT_NEAR(glm::dot(snapshot.areaRight, snapshot.areaUp), 0.0f, 1e-5f);
+	EXPECT_GT(glm::dot(glm::normalize(glm::cross(snapshot.areaRight, snapshot.areaUp)), light.GetDirection()), 0.999f);
+	light.SetScale(glm::vec3(8.0f));
+	EXPECT_NEAR(glm::length(snapshot.areaRight), 3.0f, 1e-5f);
+}

@@ -230,6 +230,12 @@ struct SetLightCutoff
 	float cutoff = 0.9f;
 };
 
+struct SetLightRatio
+{
+	int objectUid = 0;
+	float ratio = 1.0f;
+};
+
 struct SetLightOuterCutoff
 {
 	int objectUid = 0;

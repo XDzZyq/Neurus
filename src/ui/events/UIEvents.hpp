@@ -104,6 +104,8 @@ signals:
 	/** @brief Emitted when a new sun light should be added to the scene. */
 	void sunLightAddRequested(const editor::intent::AddSunLight& e);
 
+	/** @brief Emitted when a rectangular area light should be added. */
+	void areaLightAddRequested(const editor::intent::AddAreaLight& e);
 	/** @brief Emitted when a new spot light should be added to the scene. */
 	void spotLightAddRequested(const editor::intent::AddSpotLight& e);
 
@@ -177,6 +179,7 @@ public:
 	void requestCameraAdd() { emit cameraAddRequested(editor::intent::AddDefaultCamera{}); }
 	void requestLightAdd() { emit lightAddRequested(editor::intent::AddPointLight{}); }
 	void requestSunLightAdd() { emit sunLightAddRequested(editor::intent::AddSunLight{}); }
+	void requestAreaLightAdd() { emit areaLightAddRequested(editor::intent::AddAreaLight{}); }
 	void requestSpotLightAdd() { emit spotLightAddRequested(editor::intent::AddSpotLight{}); }
 
 	void requestUndo() { emit undoRequested(editor::intent::Undo{}); }

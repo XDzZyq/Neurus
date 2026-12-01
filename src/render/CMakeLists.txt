@@ -57,6 +57,7 @@ add_library(neurus_render STATIC
 	Texture.cpp
 	PipelineBuilder.hpp
 	PipelineBuilder.cpp
+	ShadowSampling.hpp
 	RenderCache.hpp
 	RenderCache.cpp
 	FrameMailbox.hpp

@@ -16,6 +16,9 @@ msgstr "关于 Neurus(&A)"
 msgid "&Add"
 msgstr "添加(&A)"
 
+msgid "&Area Light"
+msgstr "面光源(&A)"
+
 msgid "&Camera"
 msgstr "摄像机(&C)"
 
@@ -99,6 +102,9 @@ msgstr "抗锯齿"
 
 msgid "Area Light"
 msgstr "面光源"
+
+msgid "Aspect Ratio"
+msgstr "宽高比"
 
 msgid "Asset"
 msgstr "资源"

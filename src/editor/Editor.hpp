@@ -337,6 +337,7 @@ private:
 	void OnLightAdd();
 	void OnSunLightAdd();
 	void OnSpotLightAdd();
+	void OnAreaLightAdd();
 	// --- Shader lifecycle ---
 	void InitializeShaderEditing();
 	bool MatchesShaderTarget(const ShaderEditorTarget& target) const;

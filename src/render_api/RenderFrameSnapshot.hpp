@@ -134,6 +134,10 @@ struct LightSnapshot
 	/// @brief Width/height of the rectangle (area lights).
 	float areaRatio = 1.0f;
 
+	/// @brief Scaled rectangle half-axes; their cross product is the emitting normal.
+	glm::vec3 areaRight{1.0f, 0.0f, 0.0f};
+	glm::vec3 areaUp{0.0f, 0.0f, -1.0f};
+
 	/// @brief Light::use_shadow - false skips every shadow path for this light.
 	bool useShadow = true;
 

@@ -8,6 +8,8 @@
  */
 
 #include "editor/controllers/ObjectController.hpp"
+#include <cmath>
+#include "core/Log.hpp"
 
 #include <string>
 #include <vector>
@@ -264,6 +266,21 @@ void OnSetLightCutoff(const neurus::editor::intent::SetLightCutoff& e, const neu
 	neurus::notify::LightStructChanged(e.objectUid, ctx.events);
 }
 
+void OnSetLightRatio(const neurus::editor::intent::SetLightRatio& e, const neurus::ControllerContext& ctx)
+{
+	auto light = ctx.resources.Get<neurus::Light>(e.objectUid);
+	if (!light || light->light_type != neurus::AREALIGHT) return;
+	if (!std::isfinite(e.ratio) || e.ratio <= 0.0f)
+	{
+		NEURUS_ERR("Area light ratio must be finite and positive");
+		return;
+	}
+	const float before = light->area_ratio;
+	light->SetRatio(e.ratio);
+	ctx.ops.Submit(std::make_unique<neurus::SetLightRatioOp>(light->GetObjectID(), before, e.ratio));
+	neurus::notify::LightStructChanged(e.objectUid, ctx.events);
+}
+
 void OnSetLightOuterCutoff(const neurus::editor::intent::SetLightOuterCutoff& e, const neurus::ControllerContext& ctx)
 {
 	auto light = ctx.resources.Get<neurus::Light>(e.objectUid);
@@ -484,6 +501,8 @@ void ObjectController::Init(ControllerContext& ctx)
 	ctx.events.Subscribe<editor::intent::SetLightRadius>([ctx](const editor::intent::SetLightRadius& e) { OnSetLightRadius(e, ctx); });
 	ctx.events.Subscribe<editor::intent::SetLightShadow>([ctx](const editor::intent::SetLightShadow& e) { OnSetLightShadow(e, ctx); });
 	ctx.events.Subscribe<editor::intent::SetLightCutoff>([ctx](const editor::intent::SetLightCutoff& e) { OnSetLightCutoff(e, ctx); });
+	ctx.events.Subscribe<editor::intent::SetLightRatio>(
+		[ctx](const editor::intent::SetLightRatio& e) { OnSetLightRatio(e, ctx); });
 	ctx.events.Subscribe<editor::intent::SetLightOuterCutoff>(
 		[ctx](const editor::intent::SetLightOuterCutoff& e) { OnSetLightOuterCutoff(e, ctx); });
 	ctx.events.Subscribe<editor::intent::SetEnvironmentIntensity>(

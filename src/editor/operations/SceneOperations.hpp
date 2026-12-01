@@ -198,6 +198,18 @@ public:
 	}
 };
 
+/** @brief Absolute area-light aspect ratio edit. */
+class SetLightRatioOp : public TransitionOp<SetLightRatioOp, editor::intent::SetLightRatio, float>
+{
+public:
+	using TransitionOp::TransitionOp;
+	static constexpr const char* kLabel = "Set Light Ratio";
+	editor::intent::SetLightRatio MakeEvent(int o, const float& v) const
+	{
+		return editor::intent::SetLightRatio{o, v};
+	}
+};
+
 /** @brief Absolute mesh shadow-casting toggle. */
 class SetMeshShadowOp : public TransitionOp<SetMeshShadowOp, editor::intent::SetMeshShadow, bool>
 {

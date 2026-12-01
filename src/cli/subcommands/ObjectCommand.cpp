@@ -248,7 +248,7 @@ void ObjectCommand::Register(CLI::App& parent, const GlobalOptions& globals)
 	AddCommonOptions(*m_loadApp, m_loadSession, m_loadFormat, m_loadTimeout);
 
 	m_addApp = m_app->add_subcommand("add", "Create an object in the scene.");
-	m_addApp->add_option("--type", m_addType, "Object type. Currently only camera is supported.");
+	m_addApp->add_option("--type", m_addType, "Object type: camera or area-light.");
 	m_addApp->add_option("--name", m_addName, "Display name for the new object.");
 	m_addApp->add_option("--position", m_addPosition, "Position: x,y,z.");
 	m_addApp->add_option("--target", m_addTarget, "Camera look-at target: x,y,z.");
@@ -284,6 +284,7 @@ void ObjectCommand::Register(CLI::App& parent, const GlobalOptions& globals)
 	m_setApp->add_option("--color", m_setColor, "Light color: r,g,b.");
 	m_setApp->add_option("--radius", m_setRadius, "Light radius.");
 	m_setApp->add_option("--cutoff", m_setCutoff, "Spot inner cutoff cosine.");
+	m_setApp->add_option("--ratio", m_setRatio, "Area light width/height aspect ratio.");
 	m_setApp->add_option("--outer-cutoff", m_setOuterCutoff, "Spot outer cutoff cosine.");
 	m_setApp->add_option("--shadow", m_setShadow, "Shadow casting: true|false.");
 	m_setApp->add_option("--material", m_setMaterial, "Material shading: true|false.");
@@ -541,6 +542,7 @@ CliExit ObjectCommand::ExecuteSet()
 		&& setNumber("radius", m_setRadius)
 		&& setNumber("cutoff", m_setCutoff)
 		&& setNumber("outer_cutoff", m_setOuterCutoff)
+		&& setNumber("ratio", m_setRatio)
 		&& setNumber("intensity", m_setIntensity)
 		&& setNumber("environment_rotation", m_setEnvironmentRotation)
 		&& setBool("visible", m_setVisible)

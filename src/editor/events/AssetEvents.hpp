@@ -49,6 +49,7 @@ struct AddSunLight {};
 
 /** @brief Emitted when a new spot light should be added to the scene. */
 struct AddSpotLight {};
+struct AddAreaLight {};
 
 } // namespace editor::intent
 

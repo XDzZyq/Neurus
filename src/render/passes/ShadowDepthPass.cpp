@@ -17,6 +17,7 @@
 #include "../PipelineBuilder.hpp"
 #include "DescriptorLayout.hpp"
 #include "render/Barrier.hpp"
+#include "render/ShadowSampling.hpp"
 
 
 #include "scene/Light.hpp"
@@ -261,10 +262,12 @@ PassStats ShadowDepthPass::Record(vk::CommandBuffer cmdBuf, RenderCache& cache, 
 		if (!ls.visibleInViewport || !ls.rendered) continue;
 
 		if (ls.type != LightType::POINTLIGHT &&
-		    ls.type != LightType::SPOTLIGHT) continue;
+		    ls.type != LightType::SPOTLIGHT &&
+		    ls.type != LightType::AREALIGHT) continue;
 
-		const glm::vec3 lightPos = ls.position;
-		const float farPlane = (ls.type == LightType::SPOTLIGHT)
+		const glm::vec3 lightPos = ls.type == LightType::AREALIGHT
+			? AreaShadowSamplePosition(ls, ctx.planeJitter) : ls.position;
+		const float farPlane = (ls.type == LightType::SPOTLIGHT || ls.type == LightType::AREALIGHT)
 			? Light::spot_shadow_far
 			: Light::point_shadow_far;
 

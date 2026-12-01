@@ -6,9 +6,11 @@
 #include "render/resources/LightingCache.hpp"
 
 #include "core/Log.hpp"
+#include "asset/BuiltInImages.hpp"
 
 #include <cstdint>
 #include <vector>
+#include <stdexcept>
 
 namespace neurus {
 
@@ -26,7 +28,30 @@ LightingCache::LightingCache(const vk::raii::Device& device,
 	                 vk::BufferUsageFlagBits::eStorageBuffer, "SunLightSSBO")
 	, m_spotLightSSBO(device, physicalDevice, graphicsQueue, queueFamilyIndex,
 	                  vk::BufferUsageFlagBits::eStorageBuffer, "SpotLightSSBO")
+	, m_areaLightSSBO(device, physicalDevice, graphicsQueue, queueFamilyIndex,
+	                  vk::BufferUsageFlagBits::eStorageBuffer, "AreaLightSSBO")
 {
+	// LTC fits are sampled at LOD 0. Upload a single level so every subresource
+	// in the descriptor view has the read-only layout established by the upload.
+	const auto uploadTable = [&](unsigned table) {
+		const auto data = BuiltInImages::LoadLTC(table);
+		const std::string name = "LTC" + std::to_string(table);
+		auto image = std::make_unique<Image>(Image::FromImageData(
+			device, physicalDevice, graphicsQueue, queueFamilyIndex, *data, name.c_str()));
+		vk::SamplerCreateInfo sampler;
+		sampler.magFilter = vk::Filter::eLinear;
+		sampler.minFilter = vk::Filter::eLinear;
+		sampler.mipmapMode = vk::SamplerMipmapMode::eNearest;
+		sampler.addressModeU = vk::SamplerAddressMode::eClampToEdge;
+		sampler.addressModeV = vk::SamplerAddressMode::eClampToEdge;
+		sampler.addressModeW = vk::SamplerAddressMode::eClampToEdge;
+		sampler.maxLod = 0.0f;
+		return Texture::FromImage(std::move(image), vk::raii::Sampler(device, sampler));
+	};
+	m_ltc1 = uploadTable(1);
+	m_ltc2 = uploadTable(2);
+	if (!m_ltc1.IsValid() || !m_ltc2.IsValid())
+		throw std::runtime_error("Failed to upload LTC coefficient textures");
 	NEURUS_LOG("[LightingCache] Created");
 }
 
@@ -119,5 +144,18 @@ uint32_t LightingCache::GetSpotLightCapacity() const
 {
 	return m_spotLightSSBO.capacity();
 }
+
+void LightingCache::UpdateAreaLights(const std::vector<AreaLightStruct>& lights)
+{
+	m_areaLightSSBO.Upload(lights);
+}
+void LightingCache::UpdateAreaLight(const AreaLightStruct& light, uint32_t index)
+{
+	m_areaLightSSBO.Update(light, index);
+}
+const GPUBuffer* LightingCache::GetAreaLightSSBO() const { return m_areaLightSSBO.gpuBuffer(); }
+uint32_t LightingCache::GetAreaLightCount() const { return m_areaLightSSBO.size(); }
+uint32_t LightingCache::GetAreaLightCapacity() const { return m_areaLightSSBO.capacity(); }
+const Texture& LightingCache::GetLTC(unsigned table) const { return table == 1 ? m_ltc1 : m_ltc2; }
 
 } // namespace neurus

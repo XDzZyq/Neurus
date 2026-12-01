@@ -86,6 +86,9 @@ LightSnapshot MakeLightSnapshot(const Light& light)
 	snapshot.spotCutoff = light.spot_cutoff;
 	snapshot.spotOuterCutoff = light.spot_outer_cutoff;
 	snapshot.areaRatio = light.area_ratio;
+	const glm::mat4 model = light.GetModelMatrix();
+	snapshot.areaRight = glm::vec3(model[0]) * light.area_ratio;
+	snapshot.areaUp = -glm::vec3(model[2]);
 	snapshot.useShadow = light.use_shadow;
 	snapshot.visibleInViewport = light.is_viewport;
 	snapshot.rendered = light.is_rendered;

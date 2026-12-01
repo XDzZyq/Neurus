@@ -335,6 +335,10 @@ void UIManager::CreateMenus()
 		neurus::UIEvents::instance().requestSunLightAdd();
 	});
 
+	auto* areaLightAction = trAction(lightSubmenu, N_("&Area Light"));
+	connect(areaLightAction, &QAction::triggered, []() {
+		neurus::UIEvents::instance().requestAreaLightAdd();
+	});
 	auto* spotLightAction = trAction(lightSubmenu, N_("Spo&t Light"));
 	connect(spotLightAction, &QAction::triggered, []() {
 		neurus::UIEvents::instance().requestSpotLightAdd();

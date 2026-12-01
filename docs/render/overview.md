@@ -241,3 +241,5 @@ This path has since been superseded by the deferred pipeline in [Passes](passes.
 - Threaded command buffer recording - see issues #35 / #37
 - Pipeline cache for faster startup
 - Render graph abstraction - done (see [Render Graph](render-graph.md)); graph-owned resources, barriers and descriptors are tracked in issue #32
+
+Rectangular emitters are described in [Area lights](area-lights.md).

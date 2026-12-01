@@ -20,6 +20,8 @@
 #include <vulkan/vulkan_raii.hpp>
 
 #include <cstdint>
+#include <cstddef>
+#include "render/Texture.hpp"
 #include <vector>
 
 namespace neurus {
@@ -84,6 +86,33 @@ struct alignas(16) SpotLightStruct
 };
 static_assert(sizeof(SpotLightStruct) == 64, "SpotLightStruct must be 64 bytes (std140)");
 
+/** @brief Rectangular emitter, matching the GLSL std140 layout. */
+struct alignas(16) AreaLightStruct
+{
+	float posX, posY, posZ, power;
+	float rightX, rightY, rightZ, pad0;
+	float upX, upY, upZ, pad1;
+	float colorR, colorG, colorB;
+	int32_t shadowMapIndex = -1;
+};
+static_assert(sizeof(AreaLightStruct) == 64);
+static_assert(offsetof(AreaLightStruct, posX) == 0);
+static_assert(offsetof(AreaLightStruct, posY) == 4);
+static_assert(offsetof(AreaLightStruct, posZ) == 8);
+static_assert(offsetof(AreaLightStruct, power) == 12);
+static_assert(offsetof(AreaLightStruct, rightX) == 16);
+static_assert(offsetof(AreaLightStruct, rightY) == 20);
+static_assert(offsetof(AreaLightStruct, rightZ) == 24);
+static_assert(offsetof(AreaLightStruct, pad0) == 28);
+static_assert(offsetof(AreaLightStruct, upX) == 32);
+static_assert(offsetof(AreaLightStruct, upY) == 36);
+static_assert(offsetof(AreaLightStruct, upZ) == 40);
+static_assert(offsetof(AreaLightStruct, pad1) == 44);
+static_assert(offsetof(AreaLightStruct, colorR) == 48);
+static_assert(offsetof(AreaLightStruct, colorG) == 52);
+static_assert(offsetof(AreaLightStruct, colorB) == 56);
+static_assert(offsetof(AreaLightStruct, shadowMapIndex) == 60);
+
 /**
  * @brief Push constants for the PBR lighting compute shader.
  *
@@ -95,7 +124,7 @@ struct LightingPushConstants
 	int32_t  lightCount;            ///< Number of active point lights in SSBO
 	int32_t  sunLightCount;         ///< Number of active sun (directional) lights in SSBO
 	int32_t  spotLightCount;        ///< Number of active spot lights in SSBO
-	float    _pad0;                 ///< Padding to align cameraPos at offset 16
+	int32_t  areaLightCount;        ///< Number of rectangular emitters
 	float    camX, camY, camZ;      ///< Camera world-space position
 	float    _pad1;                 ///< Padding (vec4 → 16 bytes)
 	float    view[16];              ///< View matrix (for normal transform VS→WS)
@@ -105,6 +134,7 @@ struct LightingPushConstants
 	float    invProjView[16];       ///< Inverse of (projection * view) matrix for skybox ray
 };
 static_assert(sizeof(LightingPushConstants) == 176, "LightingPushConstants must be 176 bytes");
+static_assert(offsetof(LightingPushConstants, areaLightCount) == 12);
 
 // ---------------------------------------------------------------------------
 // LightingCache
@@ -208,6 +238,16 @@ public:
 	 */
 	void UpdateSpotLight(const SpotLightStruct& light, uint32_t index);
 
+	/** @brief Replaces the rectangle emitter buffer. */
+	void UpdateAreaLights(const std::vector<AreaLightStruct>& lights);
+	/** @brief Updates one rectangle emitter. */
+	void UpdateAreaLight(const AreaLightStruct& light, uint32_t index);
+	const GPUBuffer* GetAreaLightSSBO() const;
+	uint32_t GetAreaLightCount() const;
+	uint32_t GetAreaLightCapacity() const;
+	/** @brief Renderer-owned LTC coefficient texture, table 1 or 2. */
+	const Texture& GetLTC(unsigned table) const;
+
 	// --- Accessors ---
 
 	/** @brief Returns the point light SSBO, or nullptr when no lights exist. */
@@ -251,6 +291,9 @@ private:
 	ArrayBuffer<PointLightStruct> m_pointLightSSBO;
 	ArrayBuffer<SunLightStruct> m_sunLightSSBO;
 	ArrayBuffer<SpotLightStruct> m_spotLightSSBO;
+	ArrayBuffer<AreaLightStruct> m_areaLightSSBO;
+	Texture m_ltc1;
+	Texture m_ltc2;
 };
 
 } // namespace neurus

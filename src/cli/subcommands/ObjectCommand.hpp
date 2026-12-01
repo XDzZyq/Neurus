@@ -78,6 +78,7 @@ private:
 	std::string m_setRadius;
 	std::string m_setCutoff;
 	std::string m_setOuterCutoff;
+	std::string m_setRatio;
 	std::string m_setShadow;
 	std::string m_setMaterial;
 	std::string m_setIntensity;

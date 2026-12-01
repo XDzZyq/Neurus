@@ -61,7 +61,7 @@ struct PassKindInfo
 	std::span<const uint32_t>         optionalBindings; ///< PARTIALLY_BOUND bindings.
 };
 
-inline constexpr uint32_t kLightingOptionalBindings[] = {5, 6, 11};
+inline constexpr uint32_t kLightingOptionalBindings[] = {5, 6, 11, 12};
 
 inline constexpr DeclaredPort kGeometryDeclaredOutputs[] = {
 	{"depth", "d32_sfloat"},
@@ -81,6 +81,8 @@ inline constexpr DeclaredPort kShadowIntensityDeclaredInputs[] = {
 inline constexpr std::string_view kLightingExternalInputs[] = {
 	"U_Irradiance",
 	"U_Prefiltered",
+	"U_LTC1",
+	"U_LTC2",
 };
 
 inline constexpr PassShaderSource kGeometryShaders[] = {

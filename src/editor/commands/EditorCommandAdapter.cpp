@@ -226,6 +226,7 @@ Json ObjectJson(Scene& scene, ObjectID& object)
 		json["radius"] = light->light_radius;
 		json["cutoff"] = light->spot_cutoff;
 		json["outer_cutoff"] = light->spot_outer_cutoff;
+		json["ratio"] = light->area_ratio;
 		json["shadow"] = light->use_shadow;
 	}
 	else if (auto* camera = dynamic_cast<Camera*>(&object))
@@ -421,6 +422,8 @@ struct ObjectEdit
 	float radius = 0.01f;
 	bool  hasCutoff = false;
 	float cutoff = 0.9f;
+	bool hasRatio = false;
+	float ratio = 1.0f;
 	bool  hasOuterCutoff = false;
 	float outerCutoff = 0.8f;
 
@@ -438,7 +441,7 @@ struct ObjectEdit
 	{
 		return hasRename || hasPosition || hasRotation || hasScale || hasVisible
 			|| hasViewportVisible || hasRenderVisible || hasActive || hasFov || hasTarget
-			|| hasPower || hasColor || hasRadius || hasCutoff || hasOuterCutoff
+			|| hasPower || hasColor || hasRadius || hasCutoff || hasOuterCutoff || hasRatio
 			|| hasShadow || hasMaterial || hasIntensity || hasEnvironmentRotation;
 	}
 };
@@ -466,6 +469,7 @@ bool ReadEdit(const Json& args, ObjectEdit& edit, std::string& error)
 	    || !ReadVec3(args, "color", edit.color, edit.hasColor, error)
 	    || !ReadFloat(args, "radius", edit.radius, edit.hasRadius, error)
 	    || !ReadFloat(args, "cutoff", edit.cutoff, edit.hasCutoff, error)
+	    || !ReadFloat(args, "ratio", edit.ratio, edit.hasRatio, error)
 	    || !ReadFloat(args, "outer_cutoff", edit.outerCutoff, edit.hasOuterCutoff, error)
 	    || !ReadBool(args, "shadow", edit.shadow, edit.hasShadow, error)
 	    || !ReadBool(args, "material", edit.material, edit.hasMaterial, error)
@@ -492,6 +496,13 @@ bool ReadEdit(const Json& args, ObjectEdit& edit, std::string& error)
 
 bool ValidateEdit(ObjectID& object, const ObjectEdit& edit, std::string& error)
 {
+	if (edit.hasRatio && (!object.IsLight() || static_cast<const Light&>(object).light_type != AREALIGHT
+		|| edit.ratio <= 0.0f))
+	{
+		error = "A positive ratio is only valid for area lights.";
+		return false;
+	}
+
 	const bool hasTransformProps = edit.hasPosition || edit.hasRotation || edit.hasScale;
 	const bool isCamera = dynamic_cast<const Camera*>(&object) != nullptr;
 	const bool isLight = object.IsLight();
@@ -632,6 +643,8 @@ void ApplyEditProperties(Editor& editor, Scene& scene, ObjectID& object,
 		events.Emit(editor::intent::SetLightRadius{uid, edit.radius});
 	if (edit.hasCutoff)
 		events.Emit(editor::intent::SetLightCutoff{uid, edit.cutoff});
+	if (edit.hasRatio)
+		events.Emit(editor::intent::SetLightRatio{uid, edit.ratio});
 	if (edit.hasOuterCutoff)
 		events.Emit(editor::intent::SetLightOuterCutoff{uid, edit.outerCutoff});
 	if (edit.hasShadow)
@@ -1067,11 +1080,12 @@ command::CommandResult EditorCommandAdapter::ExecuteObjectAdd(const command::Jso
 			CommandErrorCode::InvalidArgument,
 			"Adding lights is disabled while issue #60 is open.");
 	}
-	if (type != "camera")
+	const bool isArea = type == "area" || type == "area-light" || type == "area_light";
+	if (type != "camera" && !isArea)
 	{
 		return CommandResult::Failure(CommandErrorCode::InvalidArgument,
 		                              "Unsupported object type: " + type
-		                                  + ". Only camera can be added.");
+		                                  + ". Supported types: camera, area-light.");
 	}
 
 	std::string name;
@@ -1086,17 +1100,28 @@ command::CommandResult EditorCommandAdapter::ExecuteObjectAdd(const command::Jso
 	// Validate before creating anything, so a rejected property cannot leave a
 	// half-configured object behind.
 	Camera probe;
-	if (!ValidateEdit(probe, edit, error))
+	Light areaProbe(AREALIGHT);
+	if (!ValidateEdit(isArea ? static_cast<ObjectID&>(areaProbe) : static_cast<ObjectID&>(probe), edit, error))
 		return CommandResult::Failure(CommandErrorCode::InvalidArgument, error);
 
 	CommandEditScope scope(m_editor.GetOperations(), "Add Object");
 	std::string addError;
-	const int uid = m_editor.AddCameraObject(name, addError);
+	int uid = 0;
+	if (isArea)
+	{
+		auto light = m_editor.GetResourceManager().Load<Light>(AREALIGHT, 10.0f, glm::vec3(1.0f));
+		light->SetPosition(glm::vec3(0.0f, 0.0f, 4.0f));
+		light->SetRotation(glm::vec3(-90.0f, 0.0f, 0.0f));
+		uid = light->GetObjectID();
+		m_editor.GetEventQueue().Emit(editor::event::SceneObjectAddRequested{uid});
+		if (!name.empty()) m_editor.GetEventQueue().Emit(editor::intent::RenameObject{uid, name});
+	}
+	else uid = m_editor.AddCameraObject(name, addError);
 	if (uid == 0)
 	{
 		return CommandResult::Failure(
 			CommandErrorCode::IoError,
-			addError.empty() ? "Creating the camera failed." : addError);
+			addError.empty() ? "Creating the object failed." : addError);
 	}
 
 	Scene& scene = m_editor.GetScene();
@@ -1104,7 +1129,7 @@ command::CommandResult EditorCommandAdapter::ExecuteObjectAdd(const command::Jso
 	if (object == nullptr)
 	{
 		return CommandResult::Failure(CommandErrorCode::Internal,
-		                              "The new camera did not enter the scene.");
+		                              "The new object did not enter the scene.");
 	}
 	if (edit.Any())
 		ApplyEditProperties(m_editor, scene, *object, edit);

@@ -31,6 +31,9 @@
 #include "scene/Scene.hpp"
 
 #include "asset/data/MeshData.hpp"
+#include "shared/TestReferenceImage.hpp"
+#include "render/Screenshot.hpp"
+#include <cmath>
 
 #include <glm/gtc/matrix_transform.hpp>
 
@@ -162,7 +165,12 @@ TEST_F(LightingPassTest, Constructor_CreatesValidPipeline)
 	}
 
 	ASSERT_NE(m_lightingPass, nullptr);
-	SUCCEED();
+	for (unsigned table = 1; table <= 2; ++table)
+	{
+		const Texture& ltc = m_renderCache->GetLightingCache()->GetLTC(table);
+		EXPECT_EQ(ltc.MipLevels(), 1u);
+		EXPECT_EQ(ltc.GetImage()->State(), ImageState::ColorShaderRead);
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -292,7 +300,7 @@ TEST_F(LightingPassTest, ZeroLights_PartiallyBoundDescriptor)
 
 	// --- Upload zero lights (empty variant map — SSBOs become null) ---
 	{
-		m_renderCache->UpdateLighting(std::unordered_map<int, std::variant<PointLightStruct, SunLightStruct, SpotLightStruct>>{});
+		m_renderCache->UpdateLighting(std::unordered_map<int, std::variant<PointLightStruct, SunLightStruct, AreaLightStruct, SpotLightStruct>>{});
 	}
 
 	// --- Record lighting pass with 0 lights (PARTIALLY_BOUND SSBO) ---
@@ -335,4 +343,54 @@ TEST_F(LightingPassTest, ZeroLights_PartiallyBoundDescriptor)
 		<< "Zero-light dispatch with PARTIALLY_BOUND SSBO should produce "
 		<< "valid output (ambient ~0.03) on the test triangle. "
 		<< "If the GPU crashed, the test harness would have caught it.";
+}
+
+TEST_F(LightingPassTest, AreaLightLTC_MatchesReferenceAndRejectsBackFace)
+{
+	if (!m_hasVulkan) GTEST_SKIP() << "No Vulkan-capable GPU found.";
+	RenderTestTriangle();
+	Scene scene;
+	auto light = m_resources.Load<Light>(AREALIGHT, 4.0f, glm::vec3(1.0f, 0.65f, 0.25f));
+	light->SetPosition(glm::vec3(0.0f, -2.0f, 0.0f));
+	light->SetScale(glm::vec3(0.8f));
+	light->SetRatio(1.5f);
+	light->use_shadow = false;
+	scene.UseLight(light);
+	auto camera = CreateTestCamera(kRenderWidth, kRenderHeight);
+	scene.UseCamera(camera);
+	scene.ActivateCamera(camera->GetObjectID());
+	auto render = [&]() {
+		m_renderCache->UpdateLighting(UploadManager::UploadLighting(scene.light_list));
+		auto& cmd = BeginCmd();
+		RenderFrameSnapshot snapshot;
+		RenderContext ctx{.width = kRenderWidth, .height = kRenderHeight};
+		PublishFrame(*m_renderCache, ctx, snapshot, &scene);
+		RecordPass(*m_lightingPass, *cmd, *m_renderCache, ctx);
+		EndSubmitWait(cmd);
+		return ReadbackHdrOutput(*m_device, PhysicalDevice(), *m_queue, m_graphicsQueueFamily,
+			*m_renderCache, kRenderWidth, kRenderHeight);
+	};
+	const auto front = render();
+	float frontEnergy = 0.0f;
+	for (size_t i = 0; i < front.size(); i += 4)
+	{
+		ASSERT_TRUE(std::isfinite(front[i]));
+		frontEnergy += front[i] + front[i + 1] + front[i + 2];
+	}
+	EXPECT_GT(frontEnergy, 10.0f);
+	const auto ref = test::ReferencePath::Make("area/AreaLTC_HDRColor.png");
+	ASSERT_TRUE(Screenshot::CaptureAttachment(*m_device, PhysicalDevice(), *m_queue, m_graphicsQueueFamily,
+		m_renderCache->GetAttachment(AttachmentName::HDRColor, {kRenderWidth, kRenderHeight}), ref + ".tmp"));
+	const int reference = test::CheckReferenceOrGenerate(ref, 2, 0.01);
+	light->SetRotation(glm::vec3(0.0f, 0.0f, 180.0f));
+	const auto back = render();
+	float backEnergy = 0.0f;
+	for (size_t i = 0; i < back.size(); i += 4) backEnergy += back[i] + back[i + 1] + back[i + 2];
+	EXPECT_GT(frontEnergy, backEnergy * 2.0f);
+	light->SetPower(0.0f);
+	const auto ambient = render();
+	for (size_t i = 0; i < back.size(); ++i)
+		EXPECT_NEAR(back[i], ambient[i], 1e-5f);
+	if (reference == -1) GTEST_SKIP() << "Area-light reference generated; rerun to compare.";
+	EXPECT_EQ(reference, 0);
 }

@@ -103,6 +103,20 @@ LightProperties::LightProperties(QWidget* parent)
 	}
 	groupLayout->addWidget(m_outerConeRow);
 
+	m_ratioRow = new QWidget();
+	{
+		auto* row = new QHBoxLayout(m_ratioRow);
+		row->setContentsMargins(0, 0, 0, 0);
+		m_ratioLabel = new QLabel("Aspect Ratio");
+		row->addWidget(m_ratioLabel);
+		m_ratioSlider = new ScalarSlider(0.01, 100.0, 1000, 1.0);
+		row->addWidget(m_ratioSlider, 1);
+	}
+	groupLayout->addWidget(m_ratioRow);
+	m_ratioRow->setVisible(false);
+	QObject::connect(m_ratioSlider, &ScalarSlider::valueChanged, this, [this]() {
+		if (m_objectId >= 0) emit ratioChanged(m_objectId, static_cast<float>(m_ratioSlider->value()));
+	});
 	m_innerConeRow->setVisible(false);
 	m_outerConeRow->setVisible(false);
 
@@ -159,6 +173,7 @@ void LightProperties::Retranslate()
 	                     ? i18n.translate("Unknown")
 	                     : i18n.translate(m_cachedType.c_str()));
 	m_powerLabel->setText(i18n.translate("Power"));
+	m_ratioLabel->setText(i18n.translate("Aspect Ratio"));
 	m_radiusLabel->setText(i18n.translate("Radius"));
 	m_shadowChk->setText(i18n.translate("Cast Shadow"));
 	m_innerConeLabel->setText(i18n.translate("Inner Cone"));
@@ -173,6 +188,7 @@ void LightProperties::setObjectId(int id)
 		m_cachedType.clear();
 		m_cachedPower       = -1.0f;
 		m_cachedRadius      = -1.0f;
+		m_cachedRatio = -1.0f;
 		m_cachedShadow      = -1;
 		m_cachedCutoff      = -2.0f;
 		m_cachedOuterCutoff = -2.0f;
@@ -228,6 +244,20 @@ void LightProperties::setSpotConeVisible(bool visible)
 {
 	m_innerConeRow->setVisible(visible);
 	m_outerConeRow->setVisible(visible);
+}
+
+void LightProperties::setAreaVisible(bool visible)
+{
+	m_ratioRow->setVisible(visible);
+	m_radiusLabel->setVisible(!visible);
+	m_radiusSlider->setVisible(!visible);
+}
+
+void LightProperties::setRatio(float ratio)
+{
+	if (m_cachedRatio == ratio) return;
+	m_cachedRatio = ratio;
+	m_ratioSlider->setValue(ratio);
 }
 
 } // namespace neurus
