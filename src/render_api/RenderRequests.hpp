@@ -124,7 +124,7 @@ struct UpdateLightRequest
 	LightSnapshot light;
 };
 
-/** @brief Compiled bytes, descriptor metadata and fragment outputs for one GPU shader stage. */
+/** @brief Compiled bytes and reflection metadata for one GPU shader stage. */
 struct ShaderStageUpload
 {
 	std::vector<uint32_t> spv;

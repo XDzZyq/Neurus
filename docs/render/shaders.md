@@ -193,7 +193,4 @@ Values are linear, and ComposePass adds their product before applying gamma.
 Keep both outputs assigned on every fragment path, including zero strength
 for non-emissive surfaces. New mesh shaders created from GeometryPass include
 both declarations and zero defaults in the editable structure and source.
-Older mesh shaders missing either output are rejected when warming their
-pipeline, with a diagnostic, and use the existing pass fallback. Add the two
-outputs to retain an older shader's authored material. Graph-assigned shaders
-must match the full built-in port contract.
+Graph-assigned shaders must match the full built-in port contract.

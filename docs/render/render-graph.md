@@ -238,9 +238,5 @@ The geometry outputs `gEmissionColor` (RGBA16F) and `gEmissionStrength`
 is appended to the serialized format enum, preserving older numeric values;
 Python graph authoring exposes it as `r32_sfloat`.
 
-Loading a built-in graph saved before emission adds the two missing geometry
-outputs. A legacy built-in composition node with a single unambiguous upstream
-geometry node gets the two matching connections, retaining all original edges.
-Custom shaders, including unresolved saved shader references, and ambiguous
-topology retain explicit validation diagnostics so loading cannot silently
-rewrite their material or choose a producer.
+Saved graphs must include both emission outputs and their connections to
+ComposePass. Regenerate graphs saved with the older interface.

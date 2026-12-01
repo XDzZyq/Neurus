@@ -7,7 +7,6 @@
 #include "core/IResourceLookup.hpp"
 
 #include <algorithm>
-#include <set>
 #include <stdexcept>
 #include <utility>
 
@@ -129,65 +128,6 @@ std::unique_ptr<NodeType> RestoreNode(const RenderGraphNodeRecord& saved, const 
 	return node;
 }
 
-// Upgrade the unambiguous built-in layout saved before emission existed. A
-// custom shader or partially authored interface keeps its explicit diagnostics.
-void RestoreLegacyEmission(RenderGraphData& graph, const RenderGraphRecord& record)
-{
-	// Unresolved shader references have already been cleared by RestoreNode.
-	// Their saved sockets still belong to the authored shader, not a built-in.
-	std::set<std::string> customNodes;
-	for (const auto& saved : record.nodes)
-		if (saved.shaderUid) customNodes.insert(saved.name);
-	for (const auto& node : graph.nodes)
-	{
-		if (node->data.pass != "GeometryPass" || customNodes.contains(node->name) || node->outputs.size() != 6
-		    || FindOutput(*node, "gEmissionColor") || FindOutput(*node, "gEmissionStrength"))
-			continue;
-		if (!FindOutput(*node, "gObjectID") || !FindOutput(*node, "depth"))
-			continue;
-		for (const auto& port : {CPUPort{"gEmissionColor", PortDirection::Output, "vec3", 0, 5},
-		                         CPUPort{"gEmissionStrength", PortDirection::Output, "float", 0, 6}})
-		{
-			auto& data = node->AddOutput(port.name)->data;
-			data = port;
-			data.tag = BuiltInOutputTag("GeometryPass", port.name);
-		}
-		node->data.outputAliases["gEmissionColor"] = "Emission Color";
-		node->data.outputAliases["gEmissionStrength"] = "Emission Strength";
-	}
-	for (const auto& node : graph.nodes)
-	{
-		if (node->data.pass != "ComposePass" || customNodes.contains(node->name) || node->inputs.size() != 1
-		    || !FindInput(*node, "gHDRColor"))
-			continue;
-		std::vector<NodeType*> pending{node.get()};
-		std::set<NodeType*> visited;
-		std::set<NodeType*> geometry;
-		while (!pending.empty())
-		{
-			auto* current = pending.back();
-			pending.pop_back();
-			if (!visited.insert(current).second) continue;
-			if (current->data.pass == "GeometryPass") geometry.insert(current);
-			for (const auto& input : current->inputs)
-				if (input->IsConnected()) pending.push_back(input->incoming.from->owner);
-		}
-		if (geometry.size() != 1) continue;
-		auto* source = *geometry.begin();
-		if (!FindOutput(*source, "gEmissionColor") || !FindOutput(*source, "gEmissionStrength")) continue;
-		for (const auto& port : {CPUPort{"gEmissionColor", PortDirection::Input, "sampler2D", 2, 0},
-		                         CPUPort{"gEmissionStrength", PortDirection::Input, "sampler2D", 3, 0}})
-		{
-			auto* input = node->AddInput(port.name);
-			input->data = port;
-			if (!graph.Connect(FindOutput(*source, port.name), input))
-				throw std::invalid_argument("Cannot restore legacy emission connection");
-		}
-		node->data.inputAliases["gEmissionColor"] = "Emission Color";
-		node->data.inputAliases["gEmissionStrength"] = "Emission Strength";
-	}
-}
-
 void RestoreTopology(RenderGraphData& graph, const RenderGraphRecord& record,
                      std::vector<std::string>& problems, const IResourceLookup* pool)
 {
@@ -248,8 +188,6 @@ void RestoreTopology(RenderGraphData& graph, const RenderGraphRecord& record,
 			                   + "' was refused (duplicate or cycle)");
 		}
 	}
-
-	RestoreLegacyEmission(graph, record);
 
 	for (const auto& output : record.outputs)
 		if (!graph.sceneOutputs.emplace(output.name, GraphEndpoint{output.node, output.port}).second)

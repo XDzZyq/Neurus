@@ -112,29 +112,6 @@ TEST(RenderRequestValues, ShaderUploadOwnsBytesAndMetadataAfterSourceEditsAndDel
 	EXPECT_EQ(uploaded.parsed.local_size_z, 1u);
 }
 
-TEST(RenderRequestValues, FragmentOutputMetadataSurvivesSourceEditsAndDeletion)
-{
-	ResourceManager resources;
-	auto shader = resources.Load<UploadTestShader>();
-	auto& stage = shader->GetStage(ShaderType::FRAGMENT);
-	stage.spv = {0x07230203, 11, 22};
-	stage.parsed.pass_list.push_back({5, "gEmissionColor", ParaType::VEC3, ""});
-	stage.parsed.pass_list.push_back({6, "gEmissionStrength", ParaType::FLOAT, ""});
-	stage.parsed.Main = "editable source";
-	const auto upload = render::MakeUploadShaderRequest(*shader);
-	stage.parsed.pass_list.clear();
-	resources.Clear();
-	shader.reset();
-
-	const auto& metadata = upload.stages.at(ShaderType::FRAGMENT).parsed;
-	ASSERT_EQ(metadata.pass_list.size(), 2u);
-	EXPECT_EQ(metadata.pass_list[0].location, 5);
-	EXPECT_EQ(metadata.pass_list[0].type, ParaType::VEC3);
-	EXPECT_EQ(metadata.pass_list[1].location, 6);
-	EXPECT_EQ(metadata.pass_list[1].type, ParaType::FLOAT);
-	EXPECT_TRUE(metadata.Main.empty());
-}
-
 TEST(RenderRequestValues, CompiledGraphRequestStripsShaderReferencesAndKeepsIdentity)
 {
 	ResourceManager resources;

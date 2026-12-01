@@ -20,7 +20,6 @@
 #include "render_api/RenderFrameSnapshot.hpp"
 #include "render_api/RenderRequests.hpp"
 
-#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstring>
@@ -184,25 +183,6 @@ bool GeometryPass::EnsureMeshPipeline(RenderCache& cache, const render::EnsurePi
 		NEURUS_ERR("[GeometryPass] Rejected mesh shader " << request.shaderId
 		           << ": uploaded bindings or push constants differ from the G-Buffer contract");
 		return false;
-	}
-
-	// A shader missing an emission output must not leave another mesh's emission
-	// in a covered pixel. Reject the incompatible pipeline and use the pass default.
-	const auto& outputs = shader->GetStage(ShaderType::FRAGMENT).parsed.pass_list;
-	const auto& expectedOutputs = p_shader->GetStage(ShaderType::FRAGMENT).parsed.pass_list;
-	for (const auto& expectedOutput : expectedOutputs)
-	{
-		if (std::ranges::none_of(outputs, [&](const S_IO& output) {
-			return output.location == expectedOutput.location && output.type == expectedOutput.type
-			    && (output.type != ParaType::NONE || output.typeName == expectedOutput.typeName);
-		}))
-		{
-			NEURUS_ERR("[GeometryPass] Rejected mesh shader " << request.shaderId
-			           << ": missing or incompatible G-Buffer output at location " << expectedOutput.location
-			           << "; using the pass default. Add vec3 output at location 5 and float output at location 6, "
-			           << "assign both in main(), and recompile to retain this material.");
-			return false;
-		}
 	}
 
 	Pipeline pipeline = CreatePerMeshPipeline(*shader);
