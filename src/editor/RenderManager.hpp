@@ -27,10 +27,11 @@
 namespace neurus {
 
 class BuiltInRenderData;
-class RenderRequestSink;
+namespace render { class RenderRequestSink; }
 class ResourceManager;
 class ShaderData;
 struct CPUGraphDiagnostic;
+struct RenderGraphView;
 
 /**
  * @brief Owns optional project render data and publishes topology plus owned GPU uploads.
@@ -46,7 +47,7 @@ public:
 	 * @param sink       Renderer request sink, or null for a headless editor.
 	 * @param renderDefaults Shared CPU defaults, or null to create a local provider.
 	 */
-	RenderManager(ResourceManager& resources, RenderRequestSink* sink,
+	RenderManager(ResourceManager& resources, render::RenderRequestSink* sink,
 	              std::shared_ptr<const BuiltInRenderData> renderDefaults);
 	~RenderManager();
 
@@ -85,6 +86,10 @@ public:
 
 	/// @brief Effective read-only graph; reading a default never materializes project data.
 	const RenderGraphData& Graph() const;
+	RenderGraphView GraphView(std::uint64_t projectEpoch) const;
+	void InvalidateGraphView();
+	void InvalidateGraphLayout();
+	void SetGraphEditError(std::string message);
 	ResourceRef<RenderGraphData>& GraphData() { return m_graph; }
 	const ResourceRef<RenderGraphData>& GraphData() const { return m_graph; }
 
@@ -92,8 +97,8 @@ public:
 	 * @brief Validates a graph clone, uploads its distinct custom shaders and posts a compile request.
 	 *
 	 * A document that fails CPU validation posts nothing and keeps the previous
-	 * graph drawing; a node whose shader fails @c ValidatePassShader falls back to
-	 * the built-in shader.
+	 * graph drawing; a built-in node whose shader fails @c ValidatePassShader falls back to
+	 * the built-in shader. An invalid custom compute shader keeps the previous graph.
 	 */
 	void Publish();
 	void UploadShader(const ShaderData& shader);
@@ -111,10 +116,13 @@ public:
 
 private:
 	ResourceManager&   m_resources;
-	RenderRequestSink* m_sink;
+	render::RenderRequestSink* m_sink;
 	std::shared_ptr<const BuiltInRenderData> m_renderDefaults;
 	std::shared_ptr<RenderConfig> m_config;
 	ResourceRef<RenderGraphData> m_graph;
+	std::uint64_t m_graphRevision = 0;
+	std::string m_graphEditError;
+	bool m_graphLayoutOnly = false;
 	std::vector<std::string> m_problems;
 };
 

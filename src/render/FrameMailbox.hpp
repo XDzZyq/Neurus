@@ -255,7 +255,7 @@ private:
 	 * Filled when a Publish displaces a pending frame or an Invalidate drops one,
 	 * emptied into the front of the next frame Publish. Guarded by m_mutex.
 	 */
-	std::vector<RenderRequest> m_carried;
+	std::vector<render::RenderRequest> m_carried;
 
 	/// @brief Wake signal; outranks m_slot but not m_stop. Guarded by m_mutex.
 	bool m_wake = false;

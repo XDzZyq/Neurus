@@ -789,15 +789,15 @@ GPU tests:
   objectUid` payloads; the controller resolves them against the fixture's Scene
   via a `ControllerContext`). Cover selection (select / background-clear /
   shift-add / deselect), visibility flags (light visibility enqueues
-  `LightingRebuild`), transform (position/scale; light transform enqueues
-  `LightingRebuild`), camera target/FOV, mesh shadow/material, light
-  power/radius/shadow/cutoff (power/radius/cutoff enqueue `LightGpuChanged`,
-  shadow enqueues `LightingRebuild`), environment intensity/rotation, scene-add
-  GPU sync (mesh/light/env add enqueues `SceneObjectGpuUploadRequested`, camera
+  `editor::event::LightingInvalidated`), transform (position/scale; light transform enqueues
+  `editor::event::LightingInvalidated`), camera target/FOV, mesh shadow/material, light
+  power/radius/shadow/cutoff (power/radius/cutoff enqueue `editor::event::LightDataInvalidated`,
+  shadow enqueues `editor::event::LightingInvalidated`), environment intensity/rotation, scene-add
+  GPU sync (mesh/light/env add enqueues `editor::event::SceneObjectGpuUploadRequested`, camera
   does not; shadow-enable enqueues it, shadow-disable does not), and dirty
-  semantics (`SceneModified` on property changes, never on selection).
-  Payload-capture variables for `LightGpuChanged` /
-  `SceneObjectGpuUploadRequested` are plain `int` (the events carry
+  semantics (`editor::event::SceneModified` on property changes, never on selection).
+  Payload-capture variables for `editor::event::LightDataInvalidated` /
+  `editor::event::SceneObjectGpuUploadRequested` are plain `int` (the events carry
   `objectUid`). Run in CI.
 
 - **ShaderLinkOp tests** (`test/editor/test_shader_controller.cpp`
@@ -953,9 +953,9 @@ GPU tests:
 
 - **Editor overlay redraw tests** (`test/editor/test_editor_overlay_redraw.cpp`):
   non-GPU, run in CI. Pins the Editor's half of the overlay contract against a
-  recording `RenderRequestSink`, because both failure directions are silent on
+  recording `render::RenderRequestSink`, because both failure directions are silent on
   screen: a selection change and a deselection each post exactly one
-  `RedrawOverlaysRequest` and **no** `ResetAccumulationRequest` (not posting
+  `render::RedrawOverlaysRequest` and **no** `render::ResetAccumulationRequest` (not posting
   leaves the outline stuck after convergence; posting a reset would discard the
   converged image for a click), an idle tick posts nothing (a redraw every tick
   would re-present forever), and arming the gizmo posts a reset *and* a redraw.

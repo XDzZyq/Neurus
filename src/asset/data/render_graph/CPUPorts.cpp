@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <array>
+#include <set>
 #include <utility>
 
 namespace neurus {
@@ -27,13 +28,35 @@ std::string UniformType(const S_Uniform& uniform)
 /// @brief Adds the sampler and image uniforms of one stage.
 void AddUniformPorts(CPUPorts& result, const ShaderStruct& shader)
 {
+	const bool custom = result.kind == "CustomComputePass";
+	std::set<int> bindings;
+	if (custom)
+	{
+		if (!shader.ubuffer_list.empty() || !shader.SB_list.empty() || !shader.push_constants.empty()
+		    || !shader.spec_constants.empty())
+			result.problems.push_back("custom compute passes support image descriptors only, without buffers or push constants");
+		if (!shader.local_size_x || !shader.local_size_y || shader.local_size_z != 1)
+			result.problems.push_back("custom compute workgroup must have positive X/Y dimensions and Z = 1");
+	}
 	for (const S_Uniform& uniform : shader.uniform_list)
 	{
+		const std::string type = UniformType(uniform);
+		if (custom)
+		{
+			if (uniform.binding < 0 || uniform.count != 1 || uniform.name.find('[') != std::string::npos
+			    || (type != "sampler2D" && type != "image2D"))
+			{
+				result.problems.push_back("unsupported custom compute descriptor '" + uniform.name + "'");
+				continue;
+			}
+			if (!bindings.insert(uniform.binding).second)
+				result.problems.push_back("duplicate custom compute binding " + std::to_string(uniform.binding));
+			if (type == "image2D" && uniform.qualifiers != "writeonly")
+				result.problems.push_back("custom compute output '" + uniform.name + "' must be writeonly");
+		}
 		// A negative binding is not a descriptor: a plain uniform, not a port.
 		if (uniform.binding < 0)
 			continue;
-
-		const std::string type = UniformType(uniform);
 
 		CPUPort port;
 		port.name      = uniform.name;
@@ -49,6 +72,12 @@ void AddUniformPorts(CPUPorts& result, const ShaderStruct& shader)
 		else if (IsStorageImagePortType(type))
 		{
 			port.direction = PortDirection::Output;
+			if (custom)
+			{
+				port.tag = CustomComputeOutputTag(uniform.imageFormat);
+				if (!port.tag)
+					result.problems.push_back("unsupported custom compute output format for '" + uniform.name + "'");
+			}
 			result.Add(port);
 		}
 	}
@@ -131,11 +160,11 @@ void CPUPorts::Merge(const CPUPorts& other)
 	problems.insert(problems.end(), other.problems.begin(), other.problems.end());
 }
 
-void AddDeclaredPassOutputs(CPUPorts& ports, const PassKindInfo& kind)
+void AddDeclaredPassPorts(CPUPorts& ports, const PassKindInfo& kind)
 {
-	for (const DeclaredPort& port : kind.declaredOutputs)
+	for (const DeclaredPort& port : kind.declaredPorts)
 	{
-		ports.Add({std::string(port.name), PortDirection::Output, std::string(port.type), 0, 0});
+		ports.Add({std::string(port.name), port.direction, std::string(port.type), 0, port.location});
 	}
 }
 
@@ -181,6 +210,15 @@ bool IsStorageImagePortType(const std::string_view type)
 	return type.starts_with("image");
 }
 
+std::optional<GraphOutputTag> CustomComputeOutputTag(const std::string_view imageFormat)
+{
+	if (imageFormat == "rgba16f")
+		return GraphOutputTag{GraphFormat::Rgba16f, GraphUsage::StorageSampled};
+	if (imageFormat == "rgba8")
+		return GraphOutputTag{GraphFormat::Rgba8Unorm, GraphUsage::StorageSampled};
+	return std::nullopt;
+}
+
 CPUPorts ExtractPassPorts(std::string kind,
                            const std::span<const ShaderData* const> shaders,
                            const std::span<const CPUPort> declaredOutputs)
@@ -218,6 +256,8 @@ CPUPorts ExtractPassPorts(std::string kind,
 
 	for (const CPUPort& declared : declaredOutputs)
 		result.Add(declared);
+	if (result.kind == "CustomComputePass" && (result.Inputs().empty() || result.Outputs().empty()))
+		result.problems.push_back("custom compute passes require at least one input and one output");
 
 	return result;
 }

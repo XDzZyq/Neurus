@@ -35,6 +35,7 @@ SHARED_EDITOR_HEADERS = {
     "editor/Input.hpp",
     "editor/events/AssetEvents.hpp",
     "editor/events/ConfigEvents.hpp",
+    "editor/events/GraphEvents.hpp",
     "editor/events/SceneEvents.hpp",
     "editor/events/ShaderEvents.hpp",
 }
@@ -44,9 +45,10 @@ EDITOR_CONTRACTS = {
         "editor/events/OperationEvents.hpp",
         "editor/events/ProjectEvents.hpp",
         "editor/operations/HistoryView.hpp",
+        "editor/contexts/RenderGraphView.hpp",
+        "editor/contexts/ShaderEditorView.hpp",
     },
     "script": SHARED_EDITOR_HEADERS | {
-        "editor/events/GraphEvents.hpp",
         "editor/events/IEventQueue.hpp",
         "editor/events/ScriptEvents.hpp",
     },

@@ -177,6 +177,49 @@ TEST_F(GraphComponent, NullShaderReferencesAreOmittedAndLoadAsDefaults)
 		EXPECT_FALSE(node->data.shader);
 }
 
+TEST_F(GraphComponent, CustomComputeInvalidInlineSourceSurvivesPoolAndGraphReload)
+{
+	neurus::ResourceManager pool;
+	const auto graph = pool.Load<neurus::RenderGraphData>(catalog.Ports());
+	const auto shader = catalog.CreatePassShader("CustomComputePass", "EditableCustom");
+	pool.Register(shader);
+	neurus::CPUNode data;
+	data.pass = "CustomComputePass";
+	data.shader = shader;
+	auto* custom = graph->AddNode("custom", data);
+	neurus::ReconcilePassPorts(*graph, *custom, neurus::EffectivePassPorts(data, catalog.Ports()));
+	ASSERT_TRUE(graph->Connect(graph->nodes[6]->outputs.front().get(), custom->inputs.front().get()));
+	graph->sceneOutputs["color"] = {"custom", "outputImage"};
+	const auto validSource = shader->GetStage(neurus::ShaderType::COMPUTE).code;
+	shader->GetStage(neurus::ShaderType::COMPUTE).code = "unfinished custom compute source";
+	const auto expected = neurus::project::ToRecord(*graph);
+	neurus::project::ResourceComponent(resources).LoadJson(SavePool(pool).dump());
+	Load(Save(graph));
+	ASSERT_TRUE(selected);
+	const auto loaded = resources.Get<neurus::ComputeShader>(shader->GetObjectID());
+	ASSERT_TRUE(loaded);
+	EXPECT_FALSE(loaded->IsValid());
+	EXPECT_EQ(selected->nodes.back()->data.shader.get(), loaded.get());
+	EXPECT_EQ(neurus::project::ToRecord(*selected), expected);
+	auto& unit = loaded->GetStage(neurus::ShaderType::COMPUTE);
+	EXPECT_EQ(unit.code, "unfinished custom compute source");
+	EXPECT_FALSE(unit.compileError.empty());
+	EXPECT_FALSE(neurus::ValidateCPUGraph(*selected, catalog).empty());
+	EXPECT_NE(SavePool(resources).dump().find(unit.code), std::string::npos);
+	unit.code = validSource;
+	ASSERT_TRUE(loaded->CompileToSpv());
+	EXPECT_TRUE(neurus::ValidateCPUGraph(*selected, catalog).empty());
+}
+
+TEST_F(GraphComponent, InvalidFileBackedComputeShaderStillRejectsPoolRestoration)
+{
+	neurus::ResourceManager pool;
+	const auto shader = pool.Load<neurus::ComputeShader>("BrokenFile", "missing.comp.glsl");
+	shader->GetStage(neurus::ShaderType::COMPUTE).code = "unfinished file source";
+	neurus::project::ResourceComponent(resources).LoadJson(SavePool(pool).dump());
+	EXPECT_FALSE(resources.Get<neurus::ComputeShader>(shader->GetObjectID()));
+}
+
 TEST_F(GraphComponent, InactiveGraphResolvesShadersStoredLaterInPool)
 {
 	const auto& ports = catalog.Ports();

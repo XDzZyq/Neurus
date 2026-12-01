@@ -41,7 +41,7 @@ public:
 
 	void Apply(OperationContext& ctx) override
 	{
-		ctx.events.Emit(RenderConfigChangedEvent{ m_after, !m_afterPresent });
+		ctx.events.Emit(editor::intent::SetRenderConfig{ m_after, !m_afterPresent });
 	}
 
 	std::unique_ptr<Operation> Inverse() const override

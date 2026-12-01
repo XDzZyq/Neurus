@@ -24,6 +24,7 @@
 #pragma once
 
 #include <functional>
+#include <cstdint>
 #include <memory>
 
 #include "core/IResourceLookup.hpp"

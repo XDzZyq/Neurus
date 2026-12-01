@@ -1,4 +1,5 @@
 #include "editor/RenderManager.hpp"
+#include "editor/contexts/RenderGraphView.hpp"
 
 #include "shader/BuiltInRenderData.hpp"
 #include "asset/data/ShaderData.hpp"
@@ -10,6 +11,7 @@
 #include "render_api/RenderRequestSink.hpp"
 #include "render_api/RenderRequests.hpp"
 
+#include <algorithm>
 #include <exception>
 #include <stdexcept>
 #include <unordered_set>
@@ -17,7 +19,7 @@
 
 namespace neurus {
 
-RenderManager::RenderManager(ResourceManager& resources, RenderRequestSink* sink,
+RenderManager::RenderManager(ResourceManager& resources, render::RenderRequestSink* sink,
                              std::shared_ptr<const BuiltInRenderData> renderDefaults)
 	: m_resources(resources)
 	, m_sink(sink)
@@ -38,6 +40,34 @@ const RenderGraphData& RenderManager::Graph() const
 	return m_graph ? *m_graph : *m_renderDefaults->Graph();
 }
 
+RenderGraphView RenderManager::GraphView(std::uint64_t projectEpoch) const
+{
+	return {m_graph.get(), projectEpoch, m_graphRevision, m_renderDefaults.get(), m_graphEditError, m_graphLayoutOnly};
+}
+
+void RenderManager::InvalidateGraphView()
+{
+	m_graphLayoutOnly = false;
+	m_graphEditError.clear();
+	++m_graphRevision;
+}
+
+void RenderManager::InvalidateGraphLayout()
+{
+	m_graphLayoutOnly = m_graphEditError.empty();
+	m_graphEditError.clear();
+	++m_graphRevision;
+}
+
+void RenderManager::SetGraphEditError(std::string message)
+{
+	if (message.empty() && m_graphEditError.empty())
+		return;
+	m_graphLayoutOnly = false;
+	m_graphEditError = std::move(message);
+	++m_graphRevision;
+}
+
 void RenderManager::ResetConfig()
 {
 	m_config.reset();
@@ -45,6 +75,7 @@ void RenderManager::ResetConfig()
 
 void RenderManager::ResetGraph(bool publish)
 {
+	InvalidateGraphView();
 	m_graph.reset();
 	m_problems.clear();
 	if (publish)
@@ -53,7 +84,23 @@ void RenderManager::ResetGraph(bool publish)
 
 std::vector<CPUGraphDiagnostic> RenderManager::Diagnostics() const
 {
-	return ValidateCPUGraph(Graph(), *m_renderDefaults);
+	const auto& graph = Graph();
+	const bool hasUncompiled = std::ranges::any_of(graph.nodes, [](const auto& node) {
+		return node->data.shader && !node->data.shader->IsValid();
+	});
+	if (!hasUncompiled)
+		return ValidateCPUGraph(graph, *m_renderDefaults);
+
+	// Restoring an absent artifact selects the same built-in fallback as publication.
+	auto effective = graph.Clone();
+	for (const auto& node : effective->nodes)
+		if (node->data.pass != "CustomComputePass" && node->data.shader && !node->data.shader->IsValid())
+		{
+			node->data.shader.reset();
+			if (const auto* ports = m_renderDefaults->Ports().FindPassPorts(node->data.pass))
+				ReconcilePassPorts(*effective, *node, *ports);
+		}
+	return ValidateCPUGraph(*effective, *m_renderDefaults);
 }
 
 std::shared_ptr<RenderGraphData> RenderManager::CreateGraph(bool publish)
@@ -64,6 +111,7 @@ std::shared_ptr<RenderGraphData> RenderManager::CreateGraph(bool publish)
 		auto pooled = std::shared_ptr<RenderGraphData>(std::move(graph));
 		m_resources.Register(pooled);
 		m_graph = pooled;
+		InvalidateGraphView();
 		m_problems.clear();
 		if (publish)
 			Publish();
@@ -73,6 +121,7 @@ std::shared_ptr<RenderGraphData> RenderManager::CreateGraph(bool publish)
 
 bool RenderManager::SetGraph(std::unique_ptr<RenderGraphData> graph)
 {
+	InvalidateGraphView();
 	if (!graph)
 	{
 		ResetGraph();
@@ -134,19 +183,20 @@ void RenderManager::DiscardCreation(int uid)
 
 void RenderManager::UploadShader(const ShaderData& shader)
 {
-	if (m_sink)
-		m_sink->Post(MakeUploadShaderRequest(shader));
+	if (m_sink && shader.IsValid())
+		m_sink->Post(render::MakeUploadShaderRequest(shader));
 }
 
 void RenderManager::Publish()
 {
+	InvalidateGraphView();
 	if (!m_sink)
 		return;
 
 	// No authored graph selects the renderer's built-in topology.
 	if (!m_graph)
 	{
-		m_sink->Post(CompileRenderGraphRequest{});
+		m_sink->Post(render::CompileRenderGraphRequest{});
 		return;
 	}
 
@@ -169,6 +219,13 @@ void RenderManager::Publish()
 			}
 			catch (const std::exception& error)
 			{
+				if (node->data.pass == "CustomComputePass")
+				{
+					report(node->name + ": " + error.what());
+					// A failed custom effect must keep the last published graph,
+					// not silently replace the effect with the identity recipe.
+					return;
+				}
 				report(node->name + " uses its built-in shader: " + error.what());
 				node->data.shader.reset();
 			}
@@ -209,11 +266,11 @@ void RenderManager::Publish()
 	{
 		if (const auto& shader = node->data.shader;
 		    shader && uploaded.insert(shader->GetObjectID()).second)
-			m_sink->Post(MakeUploadShaderRequest(*shader));
+			m_sink->Post(render::MakeUploadShaderRequest(*shader));
 	}
 	// The request strips the clone's shader references and carries their
 	// {uid, version} values; the render thread never reads pooled ShaderData.
-	m_sink->Post(MakeCompileRenderGraphRequest(*graph));
+	m_sink->Post(render::MakeCompileRenderGraphRequest(*graph));
 }
 
 bool RenderManager::ReferencesShader(const int uid) const

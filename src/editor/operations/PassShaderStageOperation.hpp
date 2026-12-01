@@ -2,10 +2,12 @@
 
 #include "asset/data/shader/ShaderStage.hpp"
 #include "asset/data/shader/ShaderUnit.hpp"
+#include "core/Serialize.hpp"
 #include "editor/events/ShaderEvents.hpp"
 #include "editor/operations/GraphOperation.hpp"
 
 #include <optional>
+#include <cereal/types/vector.hpp>
 
 namespace neurus {
 
@@ -37,7 +39,7 @@ public:
 	void Apply(OperationContext& ctx) override
 	{
 		if (!m_noOp)
-			ctx.events.Emit(PassShaderStageChanged{m_uid, m_stage, m_after, !m_draft.has_value(), m_portsChanged, ctx.historyReplay});
+			ctx.events.Emit(editor::event::PassShaderStageSetRequested{m_uid, m_stage, m_after, m_portsChanged});
 	}
 
 	std::unique_ptr<Operation> Inverse() const override
@@ -53,6 +55,8 @@ public:
 	void serialize(Archive& ar)
 	{
 		ar(CEREAL_NVP(m_uid), CEREAL_NVP(m_stage), CEREAL_NVP(m_before), CEREAL_NVP(m_after), CEREAL_NVP(m_portsChanged));
+		// Editable source may differ from the artifact; absent bytecode stays uncompiled.
+		archive::Optional(ar, cereal::make_nvp("beforeSpv", m_before.spv), cereal::make_nvp("afterSpv", m_after.spv));
 	}
 
 private:

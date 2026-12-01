@@ -93,9 +93,9 @@ void RecordCameraPose(neurus::IOperationSink& ops, const neurus::Camera& camera,
 // ---------------------------------------------------------------------------
 
 /**
- * @brief Handles CameraZoomEvent: moves camera toward/away from target.
+ * @brief Handles editor::event::CameraZoomRequested: moves camera toward/away from target.
  */
-void OnCameraZoom(const neurus::CameraZoomEvent& e, const neurus::ControllerContext& ctx)
+void OnCameraZoom(const neurus::editor::event::CameraZoomRequested& e, const neurus::ControllerContext& ctx)
 {
 	neurus::Camera* cam = ResolveCamera(ctx, e.camId);
 	if (!cam) return;
@@ -124,9 +124,9 @@ void OnCameraZoom(const neurus::CameraZoomEvent& e, const neurus::ControllerCont
 }
 
 /**
- * @brief Handles CameraRotateEvent: orbits camera around target.
+ * @brief Handles editor::event::CameraRotateRequested: orbits camera around target.
  */
-void OnCameraRotate(const neurus::CameraRotateEvent& e, const neurus::ControllerContext& ctx)
+void OnCameraRotate(const neurus::editor::event::CameraRotateRequested& e, const neurus::ControllerContext& ctx)
 {
 	neurus::Camera* cam = ResolveCamera(ctx, e.camId);
 	if (!cam) return;
@@ -168,9 +168,9 @@ void OnCameraRotate(const neurus::CameraRotateEvent& e, const neurus::Controller
 }
 
 /**
- * @brief Handles CameraPushEvent: dollies camera along view direction.
+ * @brief Handles editor::event::CameraPushRequested: dollies camera along view direction.
  */
-void OnCameraPush(const neurus::CameraPushEvent& e, const neurus::ControllerContext& ctx)
+void OnCameraPush(const neurus::editor::event::CameraPushRequested& e, const neurus::ControllerContext& ctx)
 {
 	neurus::Camera* cam = ResolveCamera(ctx, e.camId);
 	if (!cam) return;
@@ -195,9 +195,9 @@ void OnCameraPush(const neurus::CameraPushEvent& e, const neurus::ControllerCont
 }
 
 /**
- * @brief Handles CameraSlideEvent: pans camera parallel to the view plane.
+ * @brief Handles editor::event::CameraSlideRequested: pans camera parallel to the view plane.
  */
-void OnCameraSlide(const neurus::CameraSlideEvent& e, const neurus::ControllerContext& ctx)
+void OnCameraSlide(const neurus::editor::event::CameraSlideRequested& e, const neurus::ControllerContext& ctx)
 {
 	neurus::Camera* cam = ResolveCamera(ctx, e.camId);
 	if (!cam) return;
@@ -236,9 +236,9 @@ void OnCameraSlide(const neurus::CameraSlideEvent& e, const neurus::ControllerCo
 }
 
 /**
- * @brief Handles CameraResizeEvent: updates camera aspect ratio on viewport resize.
+ * @brief Handles editor::event::CameraResizeRequested: updates camera aspect ratio on viewport resize.
  */
-void OnCameraResize(const neurus::CameraResizeEvent& e, const neurus::ControllerContext& ctx)
+void OnCameraResize(const neurus::editor::event::CameraResizeRequested& e, const neurus::ControllerContext& ctx)
 {
 	neurus::Camera* cam = ResolveCamera(ctx, e.camId);
 	if (!cam) return;
@@ -258,14 +258,14 @@ namespace neurus {
 void CameraController::Init(ControllerContext& ctx)
 {
 	// --- Gesture boundaries: bound a continuous orbit/pan/dolly drag ---
-	ctx.events.Subscribe<CameraDragBegin>([this, ctx](const CameraDragBegin& e) {
+	ctx.events.Subscribe<editor::event::CameraDragBeginRequested>([this, ctx](const editor::event::CameraDragBeginRequested& e) {
 		neurus::Camera* cam = ResolveCamera(ctx, e.camId);
 		if (!cam) return;
 		m_dragging = true;
 		m_camId = e.camId;
 		m_before = CameraPose{ cam->GetPosition(), cam->cam_tar };
 	});
-	ctx.events.Subscribe<CameraDragEnd>([this, ctx](const CameraDragEnd& e) {
+	ctx.events.Subscribe<editor::event::CameraDragEndRequested>([this, ctx](const editor::event::CameraDragEndRequested& e) {
 		if (m_dragging && m_camId == e.camId)
 		{
 			// One op per gesture, non-mergeable: a following separate drag on
@@ -278,34 +278,34 @@ void CameraController::Init(ControllerContext& ctx)
 	});
 
 	// --- Continuous drag moves: mutate live, DO NOT record (bounded above) ---
-	ctx.events.Subscribe<CameraRotateEvent>([ctx](const CameraRotateEvent& e) {
+	ctx.events.Subscribe<editor::event::CameraRotateRequested>([ctx](const editor::event::CameraRotateRequested& e) {
 		OnCameraRotate(e, ctx);
-		ctx.events.Emit(RenderResetEvent{});
+		ctx.events.Emit(editor::event::RenderInvalidated{});
 	});
-	ctx.events.Subscribe<CameraPushEvent>([ctx](const CameraPushEvent& e) {
+	ctx.events.Subscribe<editor::event::CameraPushRequested>([ctx](const editor::event::CameraPushRequested& e) {
 		OnCameraPush(e, ctx);
-		ctx.events.Emit(RenderResetEvent{});
+		ctx.events.Emit(editor::event::RenderInvalidated{});
 	});
-	ctx.events.Subscribe<CameraSlideEvent>([ctx](const CameraSlideEvent& e) {
+	ctx.events.Subscribe<editor::event::CameraSlideRequested>([ctx](const editor::event::CameraSlideRequested& e) {
 		OnCameraSlide(e, ctx);
-		ctx.events.Emit(RenderResetEvent{});
+		ctx.events.Emit(editor::event::RenderInvalidated{});
 	});
 
 	// --- Scroll zoom: no press/release, record per-event and merge via MergeKey ---
-	ctx.events.Subscribe<CameraZoomEvent>([ctx](const CameraZoomEvent& e) {
+	ctx.events.Subscribe<editor::event::CameraZoomRequested>([ctx](const editor::event::CameraZoomRequested& e) {
 		neurus::Camera* cam = ResolveCamera(ctx, e.camId);
 		if (!cam) return;
 		const glm::vec3 bp = cam->GetPosition();
 		const glm::vec3 bt = cam->cam_tar;
 		OnCameraZoom(e, ctx);
 		RecordCameraPose<CameraZoomOp>(ctx.ops, *cam, bp, bt);
-		ctx.events.Emit(RenderResetEvent{});
+		ctx.events.Emit(editor::event::RenderInvalidated{});
 	});
 
 	// Resize is viewport-driven, not a user edit - not recorded.
-	ctx.events.Subscribe<CameraResizeEvent>([ctx](const CameraResizeEvent& e) {
+	ctx.events.Subscribe<editor::event::CameraResizeRequested>([ctx](const editor::event::CameraResizeRequested& e) {
 		OnCameraResize(e, ctx);
-		ctx.events.Emit(RenderResetEvent{});
+		ctx.events.Emit(editor::event::RenderInvalidated{});
 	});
 }
 

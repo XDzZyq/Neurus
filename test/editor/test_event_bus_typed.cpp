@@ -59,11 +59,11 @@ TEST_F(TypedEventQueueTest, Emit_MultipleHandlersAllReceive)
 {
 	int callCount = 0;
 
-	m_queue->Subscribe<ObjectSelected>([&](const ObjectSelected&) { callCount++; });
-	m_queue->Subscribe<ObjectSelected>([&](const ObjectSelected&) { callCount++; });
-	m_queue->Subscribe<ObjectSelected>([&](const ObjectSelected&) { callCount++; });
+	m_queue->Subscribe<editor::intent::SelectObject>([&](const editor::intent::SelectObject&) { callCount++; });
+	m_queue->Subscribe<editor::intent::SelectObject>([&](const editor::intent::SelectObject&) { callCount++; });
+	m_queue->Subscribe<editor::intent::SelectObject>([&](const editor::intent::SelectObject&) { callCount++; });
 
-	m_queue->Enqueue(ObjectSelected{1, 0});
+	m_queue->Enqueue(editor::intent::SelectObject{1, 0});
 	m_queue->Process();
 
 	EXPECT_EQ(callCount, 3);
@@ -75,7 +75,7 @@ TEST_F(TypedEventQueueTest, ProcessingWithoutConsumersIsHarmless)
 	EXPECT_NO_THROW({ m_queue->Process(0); });
 
 	EXPECT_NO_THROW({
-		m_queue->Enqueue(ObjectSelected{1, 0});
+		m_queue->Enqueue(editor::intent::SelectObject{1, 0});
 		m_queue->Process();
 	});
 }
@@ -89,17 +89,17 @@ TEST_F(TypedEventQueueTest, DifferentEventTypes_IndependentChannels)
 	int objectSelectedCount = 0;
 	int deselectedUid = 0;
 
-	m_queue->Subscribe<ObjectSelected>([&](const ObjectSelected&) { objectSelectedCount++; });
-	m_queue->Subscribe<ObjectDeselected>([&](const ObjectDeselected& e) { deselectedUid = e.objectUid; });
+	m_queue->Subscribe<editor::intent::SelectObject>([&](const editor::intent::SelectObject&) { objectSelectedCount++; });
+	m_queue->Subscribe<editor::intent::DeselectObject>([&](const editor::intent::DeselectObject& e) { deselectedUid = e.objectUid; });
 
-	m_queue->Enqueue(ObjectSelected{1, 0});
-	m_queue->Enqueue(ObjectSelected{1, 0});
+	m_queue->Enqueue(editor::intent::SelectObject{1, 0});
+	m_queue->Enqueue(editor::intent::SelectObject{1, 0});
 	m_queue->Process();
 
 	EXPECT_EQ(objectSelectedCount, 2);
 	EXPECT_EQ(deselectedUid, 0);
 	const int uid = 1;
-	m_queue->Enqueue(ObjectDeselected{uid});
+	m_queue->Enqueue(editor::intent::DeselectObject{uid});
 	m_queue->Process();
 	EXPECT_EQ(deselectedUid, uid);
 	EXPECT_EQ(objectSelectedCount, 2);
@@ -113,12 +113,12 @@ TEST_F(TypedEventQueueTest, MultipleEmits_ProcessedInOrder)
 {
 	std::vector<int> receivedIds;
 
-	m_queue->Subscribe<ObjectSelected>(
-		[&](const ObjectSelected& e) { receivedIds.push_back(e.objectUid); });
+	m_queue->Subscribe<editor::intent::SelectObject>(
+		[&](const editor::intent::SelectObject& e) { receivedIds.push_back(e.objectUid); });
 
-	m_queue->Enqueue(ObjectSelected{1, 0});
-	m_queue->Enqueue(ObjectSelected{2, 0});
-	m_queue->Enqueue(ObjectSelected{3, 0});
+	m_queue->Enqueue(editor::intent::SelectObject{1, 0});
+	m_queue->Enqueue(editor::intent::SelectObject{2, 0});
+	m_queue->Enqueue(editor::intent::SelectObject{3, 0});
 
 	m_queue->Process();
 
@@ -135,12 +135,12 @@ TEST_F(TypedEventQueueTest, MultipleEmits_ProcessedInOrder)
 TEST_F(TypedEventQueueTest, ProcessingAReentrantQueueHonorsTheDrainLimit)
 {
 	int handled = 0;
-	m_queue->Subscribe<ObjectSelected>([&](const ObjectSelected&) {
+	m_queue->Subscribe<editor::intent::SelectObject>([&](const editor::intent::SelectObject&) {
 		++handled;
 		if (handled < 20)
-			m_queue->Enqueue(ObjectSelected{0, 0});
+			m_queue->Enqueue(editor::intent::SelectObject{0, 0});
 	});
-	m_queue->Enqueue(ObjectSelected{1, 0});
+	m_queue->Enqueue(editor::intent::SelectObject{1, 0});
 	m_queue->Process(10);
 	EXPECT_EQ(handled, 10);
 	m_queue->Process();

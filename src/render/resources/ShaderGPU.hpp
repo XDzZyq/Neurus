@@ -29,7 +29,7 @@ public:
 	 * @param request Validated stage bytecode and reflection metadata.
 	 * @throws std::invalid_argument for empty stages.
 	 */
-	ShaderGPU(const vk::raii::Device& device, const UploadShaderRequest& request);
+	ShaderGPU(const vk::raii::Device& device, const render::UploadShaderRequest& request);
 
 	ShaderGPU(const ShaderGPU&) = delete;
 	ShaderGPU& operator=(const ShaderGPU&) = delete;
@@ -49,10 +49,10 @@ public:
 	bool HasStage(ShaderType stage) const { return m_stages.contains(stage); }
 
 	/** @brief Returns owned stage metadata, or null when that stage is absent. */
-	const ShaderStageUpload* FindStage(ShaderType stage) const;
+	const render::ShaderStageUpload* FindStage(ShaderType stage) const;
 
 	/** @brief Returns owned stage metadata; throws std::out_of_range if absent. */
-	const ShaderStageUpload& GetStage(ShaderType stage) const { return m_stages.at(stage); }
+	const render::ShaderStageUpload& GetStage(ShaderType stage) const { return m_stages.at(stage); }
 
 	/** @brief Borrows a module handle; throws std::out_of_range if absent. */
 	vk::ShaderModule Module(ShaderType stage) const { return *m_modules.at(stage); }
@@ -61,7 +61,7 @@ private:
 	int m_id;
 	int m_version;
 	ShaderType m_type;
-	std::unordered_map<ShaderType, ShaderStageUpload> m_stages;
+	std::unordered_map<ShaderType, render::ShaderStageUpload> m_stages;
 	std::unordered_map<ShaderType, vk::raii::ShaderModule> m_modules;
 };
 

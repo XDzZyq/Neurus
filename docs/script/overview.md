@@ -109,6 +109,27 @@ Assigning stage `code` or `parsed` compiles a graph shader automatically. A comp
 
 Related graph and pass-shader writes in a script share one undo entry. A script can add a pass and wire its sockets in any order that produces a valid final graph. A script exception, invalid shader or invalid final graph discards those edits. Undo and redo restore the graph and affected shader contents together.
 
+Add a custom compute node with `CustomComputePass`. It starts with an identity
+shader recipe and no pooled shader asset:
+
+```python
+g = neurus.render.graph.create()
+effect = g.add("CustomComputePass", id="custom")
+g.connect(g.nodes["fxaa"].outputs["outputFXAA"], effect.inputs["inputImage"])
+g.connect(effect.outputs["outputImage"], g.outputs["color"])
+assert effect.shader is None
+
+# Create the editable shader only when needed.
+shader = effect.create_shader()
+```
+
+Custom compute shaders may declare set-0 `sampler2D` inputs and `writeonly
+image2D` outputs in `rgba16f` or `rgba8`, at render extent with one layer. Their
+ports follow their own shader declarations, and their dispatch follows the
+compiled local size (`local_size_z = 1`). See
+[custom compute nodes](../render/render-graph.md#custom-compute-nodes) for the
+resource and validation contract.
+
 `active_camera` and `selection` are **functions**, not properties: each call
 reads the live scene, so a value can never be captured and go stale.
 
@@ -148,12 +169,12 @@ dispatch:
 ```mermaid
 flowchart TD
     setter["mesh.position = (2, 2, 2)"] --> resolve["resolve the UID<br/>raises if gone"]
-    resolve --> event["PositionChanged(objectUid, posX, posY, posZ)"]
+    resolve --> event["editor::intent::SetPosition(objectUid, posX, posY, posZ)"]
     event --> emit["IEventQueue::Emit"]
-    emit --> handler["ObjectController::OnPositionChanged"]
+    emit --> handler["ObjectController::OnSetPosition"]
     handler --> mutate["mutates the object's Transform3D"]
     handler --> operation["submits one SetPositionOp to the OperationManager"]
-    handler --> notify["emits SceneModified + RenderReset,<br/>plus LightingRebuild"]
+    handler --> notify["emits editor::event::SceneModified + RenderReset,<br/>plus editor::event::LightingInvalidated"]
 ```
 
 Dispatch is synchronous and depth-first, so every handler has run before the
@@ -195,8 +216,8 @@ selection entry, and the run's script scope folds them into one undo step.
 
 `neurus.scene` creates meshes and cameras through the same editor path as the
 CLI and the panels. It does so with typed editor events, not a call into the
-Editor: the binding emits `MeshImportRequested` / `CameraAddRequested` /
-`ObjectDuplicateRequested` with a borrowed result slot, the Editor (which owns
+Editor: the binding emits `editor::intent::ImportMesh` / `editor::intent::AddCamera` /
+`editor::intent::DuplicateObject` with a borrowed result slot, the Editor (which owns
 the resource pool) creates the object and fills the slot during the synchronous
 dispatch, and the binding returns the typed proxy:
 
@@ -247,7 +268,7 @@ dropping the write silently.
 
 A scripted write is recorded like a panel edit, so scripted changes undo and redo
 like any other action. `ScriptEngineImpl::RunSource` brackets each run with
-`ScriptRunStarted` and `ScriptRunFinished`; `ScriptController` forwards both to
+`editor::event::ScriptRunStarted` and `editor::event::ScriptRunFinished`; `ScriptController` forwards both to
 the operation sink's `BeginScriptScope()` / `EndScriptScope()`, and
 `OperationManager` implements them by buffering every operation the run records
 and committing the buffer as one `ScriptRunOp`. The run supplies that entry's
@@ -316,8 +337,9 @@ mesh.shader.remove()
   (`.comp.glsl`). A `.frag.glsl` load uses the default G-buffer vertex; a `.vert.glsl` load
   uses the default fragment. The default name is the path as given.
 - `neurus.data.shaders` lists pooled shaders by UID or registered name. Iteration
-  and `len()` load every deferred shader they visit; a shader that fails its
-  usability check is dropped.
+  and `len()` load every deferred shader they visit. Invalid file-backed shaders
+  fail their usability check; inline compute shaders retain editable source and
+  structure even when compilation fails, so an assigned custom pass can be repaired.
 - A `ShaderUnit` exposes `.stage`, `.code`, `.parsed` and
   `.compile(by="code")`. `by="code"` parses the text into the IR before
   compiling; `by="struct"` regenerates GLSL from the IR. `.parsed` returns a

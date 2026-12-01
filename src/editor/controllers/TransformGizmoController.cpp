@@ -114,7 +114,7 @@ void SubmitGesture(const neurus::TransformGizmo& gizmo, neurus::ObjectID& obj,
  * the move half-applied. The retained cursor becomes the free gesture's anchor,
  * so the very next mouse move measures against the pixel the key was pressed at.
  */
-void OnModeRequested(const neurus::GizmoModeRequested& e, const neurus::ControllerContext& ctx)
+void OnModeRequested(const neurus::editor::intent::SetGizmoMode& e, const neurus::ControllerContext& ctx)
 {
 	// The gizmo is reached through its owner, which is also where the anchor cursor
 	// comes from: one handle, so the two cannot disagree about which viewport.
@@ -149,7 +149,7 @@ void OnModeRequested(const neurus::GizmoModeRequested& e, const neurus::Controll
  * drops the latched axis and re-latches the free anchors, so leaving a constraint
  * is as exact as entering one.
  */
-void OnAxisRequested(const neurus::GizmoAxisRequested& e, const neurus::ControllerContext& ctx)
+void OnAxisRequested(const neurus::editor::intent::SetGizmoAxis& e, const neurus::ControllerContext& ctx)
 {
 	neurus::EditorViewport* vp = ctx.viewport();
 	neurus::TransformGizmo* gizmo = vp ? &vp->Gizmo() : nullptr;
@@ -173,7 +173,7 @@ void OnAxisRequested(const neurus::GizmoAxisRequested& e, const neurus::Controll
 }
 
 /** @brief Cursor motion drives the drag. Dropped whole when no gesture is live. */
-void OnMouseMove(const neurus::MouseMoveEvent& e, const neurus::ControllerContext& ctx)
+void OnMouseMove(const neurus::editor::intent::MouseMove& e, const neurus::ControllerContext& ctx)
 {
 	neurus::EditorViewport* vp = ctx.viewport();
 	neurus::TransformGizmo* gizmo = vp ? &vp->Gizmo() : nullptr;
@@ -237,18 +237,18 @@ void TransformGizmoController::Init(ControllerContext& ctx)
 {
 	// The context is captured BY VALUE so the stored handler lambdas are fully
 	// self-contained (the context's references + providers copy cheaply).
-	ctx.events.Subscribe<GizmoModeRequested>(
-	    [ctx](const GizmoModeRequested& e) { OnModeRequested(e, ctx); });
-	ctx.events.Subscribe<GizmoAxisRequested>(
-	    [ctx](const GizmoAxisRequested& e) { OnAxisRequested(e, ctx); });
-	ctx.events.Subscribe<MouseMoveEvent>(
-	    [ctx](const MouseMoveEvent& e) { OnMouseMove(e, ctx); });
-	ctx.events.Subscribe<GizmoConfirmed>(
-	    [ctx](const GizmoConfirmed&) { OnConfirmed(ctx); });
-	ctx.events.Subscribe<GizmoCancelled>(
-	    [ctx](const GizmoCancelled&) { OnAborted(ctx); });
-	ctx.events.Subscribe<ViewportFocusLost>(
-	    [ctx](const ViewportFocusLost&) { OnAborted(ctx); });
+	ctx.events.Subscribe<editor::intent::SetGizmoMode>(
+	    [ctx](const editor::intent::SetGizmoMode& e) { OnModeRequested(e, ctx); });
+	ctx.events.Subscribe<editor::intent::SetGizmoAxis>(
+	    [ctx](const editor::intent::SetGizmoAxis& e) { OnAxisRequested(e, ctx); });
+	ctx.events.Subscribe<editor::intent::MouseMove>(
+	    [ctx](const editor::intent::MouseMove& e) { OnMouseMove(e, ctx); });
+	ctx.events.Subscribe<editor::intent::ConfirmGizmo>(
+	    [ctx](const editor::intent::ConfirmGizmo&) { OnConfirmed(ctx); });
+	ctx.events.Subscribe<editor::intent::CancelGizmo>(
+	    [ctx](const editor::intent::CancelGizmo&) { OnAborted(ctx); });
+	ctx.events.Subscribe<editor::intent::ViewportFocusLost>(
+	    [ctx](const editor::intent::ViewportFocusLost&) { OnAborted(ctx); });
 }
 
 } // namespace neurus

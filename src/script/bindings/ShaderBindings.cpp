@@ -131,7 +131,7 @@ void CompileUnit(const ShaderUnitProxy& unit, const std::string& by)
 	}
 
 	ShaderCompileResult result;
-	EmitEvent(unit, ShaderUnitCompileRequested{
+	EmitEvent(unit, editor::intent::CompileShaderUnit{
 		unit.uid, unit.stage, unitType, &result });
 	if (!result.ok)
 	{
@@ -231,7 +231,7 @@ ShaderSlotProxy CreateShaderFromPython(const ShaderSlotProxy& slot, const py::ar
 	}
 
 	ShaderRequestResult result;
-	EmitEvent(slot, ShaderCreateRequested{
+	EmitEvent(slot, editor::intent::CreateMeshShader{
 		slot.uid, vertexPath, fragmentPath, vertexSourceUid, fragmentSourceUid, &result });
 	if (result.shaderUid == 0)
 	{
@@ -539,13 +539,13 @@ void RegisterShaderBindings(py::module_& shader)
 			[](const ShaderUnitProxy& s) { return s.ResolveUnit()->code; },
 			[](const ShaderUnitProxy& s, const std::string& code)
 			{
-				EmitCheckedEvent(s, ShaderUnitCodeSet{s.uid, s.stage, code});
+				EmitCheckedEvent(s, editor::intent::SetShaderUnitCode{s.uid, s.stage, code});
 			})
 		.def_property("parsed",
 			[](const ShaderUnitProxy& s) { return s.ResolveUnit()->parsed; },
 			[](const ShaderUnitProxy& s, const ShaderStruct& parsed)
 			{
-				EmitCheckedEvent(s, ShaderUnitStructSet{s.uid, s.stage, parsed});
+				EmitCheckedEvent(s, editor::intent::SetShaderUnitStruct{s.uid, s.stage, parsed});
 			})
 		.def("compile", &CompileUnit, py::arg("by") = "code",
 		     "Compile the stage by 'code' or 'struct'; raises RuntimeError with the shaderc message on failure.");
@@ -567,7 +567,7 @@ void RegisterShaderBindings(py::module_& shader)
 		.def("create", &CreateShaderFromPython,
 		     "Create or replace this mesh's shader from paths or pooled stage sources.")
 		.def("remove",
-			[](const ShaderSlotProxy& s) { EmitEvent(s, ShaderRemoveRequested{s.uid}); })
+			[](const ShaderSlotProxy& s) { EmitEvent(s, editor::intent::RemoveMeshShader{s.uid}); })
 		.def_property_readonly("vertex",
 			[](const ShaderSlotProxy& s) -> py::object
 			{
@@ -616,7 +616,7 @@ void InstallShaderViews(py::module_& shader, py::module_& data, const ScriptView
 			}
 
 			ShaderRequestResult result;
-			EmitEvent(ProxyBase{0, view}, ShaderImportRequested{path, name, &result});
+			EmitEvent(ProxyBase{0, view}, editor::intent::ImportShader{path, name, &result});
 			if (result.shaderUid == 0)
 			{
 				throw std::runtime_error(result.error.empty() ? "shader load failed" : result.error);

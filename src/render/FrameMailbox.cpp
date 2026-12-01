@@ -31,7 +31,7 @@ void FrameMailbox::Publish(PublishedFrame&& frame)
 		{
 			// Carried requests are older than the ones published now, so they run
 			// first - an upload and the drop that preceded it must not swap places.
-			std::vector<RenderRequest> merged;
+			std::vector<render::RenderRequest> merged;
 			merged.reserve(m_carried.size() + frame.requests.size());
 			merged.insert(merged.end(),
 			              std::make_move_iterator(m_carried.begin()),

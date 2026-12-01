@@ -26,9 +26,13 @@
 #pragma once
 
 #include <cereal/cereal.hpp>
+#include <cereal/archives/json.hpp>
 
 #include <cstddef>
+#include <map>
+#include <type_traits>
 #include <utility>
+#include <vector>
 
 #include "core/Log.hpp"
 
@@ -37,6 +41,15 @@ namespace neurus::archive {
 // `neurus::serialize(Archive&, T&)` overloads for cereal to find by ADL, and
 // a namespace of that name inside neurus would be a redefinition of those
 // names.
+
+namespace detail
+{
+template<class T> inline constexpr bool IsJSONCollection = false;
+template<class T, class Allocator>
+inline constexpr bool IsJSONCollection<std::vector<T, Allocator>> = true;
+template<class Key, class Value, class Compare, class Allocator>
+inline constexpr bool IsJSONCollection<std::map<Key, Value, Compare, Allocator>> = true;
+}
 
 /**
  * @brief Reads or writes one field that may be absent from the archive.
@@ -77,6 +90,7 @@ bool OptionalField(Archive& ar, Field&& field)
 			ar(std::forward<Field>(field));
 			return true;
 		}
+		catch (const cereal::RapidJSONException&) { throw; }
 		catch (const cereal::Exception&)
 		{
 			// Expected whenever two builds disagree on a field list, so this is
@@ -89,6 +103,29 @@ bool OptionalField(Archive& ar, Field&& field)
 			return false;
 		}
 	}
+}
+
+/// A missing JSON collection is optional; a missing key inside a present entry is corruption.
+template<class Archive, class T>
+	requires (std::is_base_of_v<cereal::JSONInputArchive, Archive>
+	          && detail::IsJSONCollection<std::remove_cvref_t<T>>)
+bool OptionalField(Archive& ar, cereal::NameValuePair<T> field)
+{
+	ar.setNextName(field.name);
+	try
+	{
+		ar.startNode();
+	}
+	catch (const cereal::RapidJSONException&) { throw; }
+	catch (const cereal::Exception&)
+	{
+		NEURUS_LOG("[archive] field '" << field.name << "' absent - kept its default");
+		return false;
+	}
+	// Keep collection decoding outside the lookup catch so malformed entries propagate.
+	load(ar, field.value);
+	ar.finishNode();
+	return true;
 }
 
 /**

@@ -1,6 +1,7 @@
 #include "UIManager.hpp"
 #include "Icons.hpp"
 #include "panels/LogPanel.hpp"
+#include "panels/ShaderGraphEditor.hpp"
 #include "panels/Outliner.hpp"
 #include "panels/PreferencesDialog.hpp"
 #include "panels/ProfilingPanel.hpp"
@@ -255,6 +256,12 @@ void UIManager::CreateMenus()
 
 	auto* viewMenu = addMenu(menuBar(), N_("&View"));
 
+	connect(trAction(viewMenu, N_("Open Render Graph Editor")), &QAction::triggered, this, [this] {
+		auto* dock = GetDock(PanelType::NodeEditor);
+		dock->toggleView(true);
+		dock->raise();
+	});
+
 	auto* resetLayoutAction = trAction(viewMenu, N_("Restore &Default Layout"));
 	connect(resetLayoutAction, &QAction::triggered, this, &UIManager::RestoreDefaultLayout);
 
@@ -397,6 +404,7 @@ ads::DockWidgetArea DefaultDockArea(PanelType type)
 	switch (type)
 	{
 	case PanelType::Viewport:
+	case PanelType::NodeEditor:
 	case PanelType::Outliner:
 	case PanelType::ShaderEditor:   return ads::LeftDockWidgetArea;
 	case PanelType::PropertyPanel:
@@ -517,6 +525,14 @@ void UIManager::CreateDocks()
 	// After setWidget(), the dock owns the panel; release unique_ptr to avoid double-delete.
 	win_panels[PanelType::Viewport] = viewport.release();
 	win_docks[PanelType::Viewport] = viewportDock;
+
+	auto* nodeEditor = new ShaderGraphEditor();
+	auto* nodeDock = MakeDock(nodeEditor);
+	nodeDock->setWidget(nodeEditor, ads::CDockWidget::ForceNoScrollArea);
+	auto* viewportArea = win_dockManager->addDockWidgetTabToArea(nodeDock, viewportDock->dockAreaWidget());
+	viewportArea->setCurrentDockWidget(viewportDock);
+	win_panels[PanelType::NodeEditor] = nodeEditor;
+	win_docks[PanelType::NodeEditor] = nodeDock;
 
 	// --- Left: Shader Editor ---
 	auto shaderEditor = std::make_unique<ShaderEditorPanel>();
@@ -753,6 +769,19 @@ void UIManager::ApplyLayout(const std::string& blob)
 
 void UIManager::RepairOrphanedDocks()
 {
+	// Layouts saved before the graph panel existed have a valid viewport area.
+	// Add the new tab there and preserve the user's active tab.
+	auto* viewportArea = GetDock(PanelType::Viewport)->dockAreaWidget();
+	auto* graphDock = GetDock(PanelType::NodeEditor);
+	if (viewportArea && !graphDock->dockAreaWidget())
+	{
+		auto* current = viewportArea->currentDockWidget();
+		win_dockManager->addDockWidgetTabToArea(graphDock, viewportArea);
+		graphDock->toggleView(true);
+		if (current)
+			viewportArea->setCurrentDockWidget(current);
+	}
+
 	// flagAsUnassigned() clears the dock area, so a null area means the restored
 	// state did not claim this dock: an unknown objectName (foreign or stale
 	// blob) or a panel added since the layout was saved.

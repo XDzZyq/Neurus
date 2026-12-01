@@ -21,6 +21,11 @@ The namespace is `archive`, not `serialize`: several headers declare free `neuru
 
 `OptionalField(ar, field)` is the single-field primitive underneath all three. `NEURUS_OPTIONAL(ar, field)` is sugar over `Optional` for the common case where the archive key is spelled exactly like the member.
 
+For JSON scalars, `OptionalField` propagates type errors. For JSON vectors and maps,
+only the field lookup is optional; decoding present entries is strict. Render-graph
+display metadata and stage-history bytecode use the same `Optional` / `OptionalField`
+API, so a missing nested collection field cannot be mistaken for a legacy record.
+
 There is deliberately no `NEURUS_OPTIONAL_NVP(ar, field, fallback)`. It used to exist and was the one construct that let a default be written twice. Absence now means "keep what the constructor set", so a fallback argument has nothing to say. A field that genuinely needs a load-time value different from its constructed one is a migration, not a default: write it as an explicit `if (!Optional(...))` at the call site, where the reason can be stated.
 
 ## One definition of every default

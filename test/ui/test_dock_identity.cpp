@@ -20,6 +20,7 @@
 #include <QString>
 
 #include <DockManager.h>
+#include <DockAreaWidget.h>
 #include <DockWidget.h>
 
 #include "ui/UIManager.hpp"
@@ -144,6 +145,20 @@ TEST_F(DockIdentityTest, ForeignLayoutFallsBackToPopulatedDocks)
 	EXPECT_TRUE(OrphanedDocks(*win).isEmpty())
 		<< "blank window after a foreign layout; unclaimed: "
 		<< OrphanedDocks(*win).join(QStringLiteral(", ")).toStdString();
+}
+
+TEST_F(DockIdentityTest, OlderLayoutGainsGraphTabAlongsideViewport)
+{
+	auto old = MakeWindow();
+	auto* dock = old->GetDock(PanelType::NodeEditor);
+	dock->dockManager()->removeDockWidget(dock);
+	dock->setParent(old.get());
+	auto win = MakeWindow();
+	win->ApplyLayout(old->ExportLayout());
+	auto* viewport = win->GetDock(PanelType::Viewport);
+	ASSERT_NE(viewport->dockAreaWidget(), nullptr);
+	EXPECT_EQ(win->GetDock(PanelType::NodeEditor)->dockAreaWidget(), viewport->dockAreaWidget());
+	EXPECT_EQ(viewport->dockAreaWidget()->currentDockWidget(), viewport);
 }
 
 TEST_F(DockIdentityTest, MalformedLayoutLeavesTheDefaultLayoutIntact)

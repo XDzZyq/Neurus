@@ -9,7 +9,7 @@
  * Two tiers: `ObjectMutated` is the committed tier (a panel edit, an add, a
  * confirmed gesture) and marks the project dirty. `ObjectPreviewed` is the
  * transient tier (a frame of a live drag, which the user may abandon) and
- * deliberately does not, because SceneModified is one-way: a cancelled gesture
+ * deliberately does not, because editor::event::SceneModified is one-way: a cancelled gesture
  * must leave no trace. A preview buys the cheap single-struct light update; a
  * committed edit pays for the authoritative full-dict rebuild, since the dict
  * filters by shader variant and visibility.
@@ -27,27 +27,27 @@ namespace neurus::notify {
 /** @brief Something visible changed: restart temporal accumulation and redraw. */
 inline void Repaint(IEventQueue& events)
 {
-	events.Emit(RenderResetEvent{});
+	events.Emit(editor::event::RenderInvalidated{});
 }
 
 /** @brief A committed scene change with no GPU side effects: dirty + repaint. */
 inline void Mutated(IEventQueue& events)
 {
-	events.Emit(SceneModified{});
+	events.Emit(editor::event::SceneModified{});
 	Repaint(events);
 }
 
 /** @brief A committed change to one light's SSBO struct (power, radius, cone). */
 inline void LightStructChanged(int lightUid, IEventQueue& events)
 {
-	events.Emit(LightGpuChanged{lightUid});
+	events.Emit(editor::event::LightDataInvalidated{lightUid});
 	Mutated(events);
 }
 
 /** @brief A committed change that invalidates the whole light dict. */
 inline void LightingRebuilt(IEventQueue& events)
 {
-	events.Emit(LightingRebuild{});
+	events.Emit(editor::event::LightingInvalidated{});
 	Mutated(events);
 }
 
@@ -75,7 +75,7 @@ inline void ObjectMutated(const ObjectID& obj, IEventQueue& events)
 inline void ObjectPreviewed(const ObjectID& obj, IEventQueue& events)
 {
 	if (obj.IsLight())
-		events.Emit(LightGpuChanged{obj.GetObjectID()});
+		events.Emit(editor::event::LightDataInvalidated{obj.GetObjectID()});
 	Repaint(events);
 }
 

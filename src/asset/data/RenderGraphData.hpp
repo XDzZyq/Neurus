@@ -8,6 +8,7 @@
 #include "asset/data/render_graph/CPUPorts.hpp"
 #include "asset/data/render_graph/RenderGraphRecord.hpp"
 #include "core/Graph.hpp"
+#include "core/Selections.hpp"
 #include "core/UID.hpp"
 
 #include <cereal/types/base_class.hpp>
@@ -33,8 +34,8 @@ class ShaderData;
  * @brief Node payload of the CPU graph: one pass instance plus its editor state.
  *
  * The node's document id is `Graph::Node::name`, which the graph editor and the
- * script API use. A pass kind names a built-in factory entry; @c shader owns the
- * selected CPU shader (null selects the built-in), and the position is layout that
+ * script API use. A pass kind names a factory entry; @c shader owns the
+ * selected CPU shader (null selects the kind's default recipe), and the position is layout that
  * the renderer never reads.
  */
 struct CPUNode
@@ -43,6 +44,9 @@ struct CPUNode
 	PassShaderRef shader;
 	float       x = 0.0f;
 	float       y = 0.0f;
+	// Display aliases never replace graph identifiers or shader port names.
+	std::string alias;
+	std::map<std::string, std::string> inputAliases, outputAliases;
 
 	bool operator==(const CPUNode&) const = default;
 };
@@ -69,13 +73,14 @@ public:
 	void SwapContents(RenderGraphData& other) noexcept;
 
 	std::map<std::string, GraphEndpoint> sceneOutputs;
+	Selections<std::string> selections;
 	std::set<std::string> ActiveNodes() const;
 
 	/**
 	 * @brief Stable hash of the topology-affecting content.
 	 *
 	 * Covers node names, pass kinds, shader identities, output tags and every
-	 * connection. Editor layout (`x`, `y`) is excluded: moving a node must not
+	 * connection. Editor aliases and layout (`x`, `y`) are excluded: editing them must not
 	 * recompile the graph.
 	 */
 	std::uint64_t Hash() const;

@@ -19,9 +19,9 @@ concept CanEmitCheckedEvent = requires(const script::ProxyBase& proxy, Event eve
 	script::EmitCheckedEvent(proxy, event);
 };
 
-static_assert(CanEmitCheckedEvent<RenderGraphCreateRequested>);
-static_assert(!CanEmitCheckedEvent<UndoRequested>);      // No error slot.
-static_assert(!CanEmitCheckedEvent<OperationRejected>); // Owns its error string.
+static_assert(CanEmitCheckedEvent<editor::intent::CreateRenderGraph>);
+static_assert(!CanEmitCheckedEvent<editor::intent::Undo>);      // No error slot.
+static_assert(!CanEmitCheckedEvent<editor::event::OperationRejected>); // Owns its error string.
 
 class ScriptGraphTest : public ::testing::Test
 {
@@ -60,7 +60,7 @@ TEST_F(ScriptGraphTest, ConsoleQueueCommitsAndReportsRejectedGraphEdits)
 TEST_F(ScriptGraphTest, BypassAndRestoreUsesSocketViewsAndOneUndoEntry)
 {
 	ASSERT_TRUE(Run(R"PY(
-assert g.uid is None and len(g.nodes) == 7 and len(g.edges) == 14
+assert g.uid is None and len(g.nodes) == 7 and len(g.edges) == 15
 assert g.outputs["color"].source.node == "fxaa" and not g.validate()
 g.create()
 compose = g.nodes["compose"]
@@ -99,7 +99,7 @@ raise RuntimeError("discard this graph edit")
 TEST_F(ScriptGraphTest, RejectedRunStartSkipsPythonAndClosesOpenedScopes)
 {
 	bool reject = true;
-	editor.GetEventQueue().Subscribe<ScriptRunStarted>([&](const auto&) {
+	editor.GetEventQueue().Subscribe<editor::event::ScriptRunStarted>([&](const auto&) {
 		if (reject)
 			throw std::runtime_error("could not start graph edit");
 	});
@@ -210,6 +210,33 @@ except RuntimeError as error:
 )PY"));
 	EXPECT_EQ(editor.GetHistory().undo.size(), history);
 	EXPECT_TRUE(Run("assert any(shader_errors) and \"compose\" in compile_error and s.compute.code == red")) << engine.LastRunMessage();
+}
+
+TEST_F(ScriptGraphTest, CustomComputeNodeUsesExistingGraphShaderAndHistoryContracts)
+{
+	ASSERT_TRUE(Run(R"PY(
+g.create()
+node = g.add("CustomComputePass", id="custom")
+assert node.shader is None
+assert list(node.inputs) == ["inputImage"]
+assert list(node.outputs) == ["outputImage"]
+assert not g.validate()
+g.connect(g.nodes["fxaa"].outputs["outputFXAA"], node.inputs["inputImage"])
+g.connect(node.outputs["outputImage"], g.outputs["color"])
+shader = node.create_shader()
+assert shader.uid == node.shader.uid
+assert "texelFetch" in shader.compute.code
+assert not g.validate()
+)PY")) << engine.LastRunMessage();
+	ASSERT_EQ(editor.GetHistory().undo.size(), 1u);
+	editor.GetOperations().Undo();
+	EXPECT_TRUE(Run("assert g.uid is None and len(g.nodes) == 7")) << engine.LastRunMessage();
+	editor.GetOperations().Redo();
+	EXPECT_TRUE(Run(R"PY(
+assert g.outputs["color"].source.node == "custom"
+assert g.nodes["custom"].shader.uid == shader.uid
+assert not g.validate()
+)PY")) << engine.LastRunMessage();
 }
 
 } // namespace

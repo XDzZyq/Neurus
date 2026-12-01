@@ -2,38 +2,40 @@
 
 namespace neurus {
 
+namespace editor::event {
+
 /**
  * @brief Camera navigation events carry the camera's integer UID (not a raw
  * pointer - the camera could be deleted mid-drag; a UID stays stable). The
  * controller resolves the id against the current scene at dispatch time.
  */
 
-struct CameraZoomEvent {
+struct CameraZoomRequested {
 	int camId;
 	float scroll_dir;
 };
 
-struct CameraRotateEvent {
+struct CameraRotateRequested {
 	int camId;
 	float mouse_delta_x, mouse_delta_y;
 };
 
-struct CameraPushEvent {
+struct CameraPushRequested {
 	int camId;
 	float mouse_delta_x, mouse_delta_y;
 };
 
-struct CameraSlideEvent {
+struct CameraSlideRequested {
 	int camId;
 	float mouse_delta_x, mouse_delta_y;
 };
 
-struct CameraSpinEvent {
+struct CameraSpinRequested {
 	int camId;
 	float mouse_delta_x, mouse_delta_y;
 };
 
-struct CameraResizeEvent {
+struct CameraResizeRequested {
 	int camId;
 	int width; int height;
 };
@@ -43,9 +45,9 @@ struct CameraResizeEvent {
  *
  * The controller captures the camera's "before" pose and mutates live during the
  * drag without recording, so the gesture collapses to one undo entry committed
- * on CameraDragEnd.
+ * on editor::event::CameraDragEndRequested.
  */
-struct CameraDragBegin {
+struct CameraDragBeginRequested {
 	int camId;
 };
 
@@ -55,8 +57,10 @@ struct CameraDragBegin {
  * The controller records a single transform op spanning the captured pose
  * through the current pose, if the pose actually changed.
  */
-struct CameraDragEnd {
+struct CameraDragEndRequested {
 	int camId;
 };
+
+} // namespace editor::event
 
 } // namespace neurus

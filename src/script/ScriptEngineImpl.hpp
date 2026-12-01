@@ -822,14 +822,14 @@ private:
 		void Start(const std::string& name)
 		{
 			if (m_events)
-				m_events->Emit(ScriptRunStarted{name});
+				m_events->Emit(editor::event::ScriptRunStarted{name});
 		}
 
 		std::string Finish(bool success)
 		{
 			std::string error;
 			if (auto* events = std::exchange(m_events, nullptr))
-				events->Emit(ScriptRunFinished{success, &error});
+				events->Emit(editor::event::ScriptRunFinished{success, &error});
 			return error;
 		}
 

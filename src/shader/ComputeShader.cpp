@@ -61,14 +61,20 @@ bool ComputeShader::CompileToSpv()
 {
 	auto& unit = sh_stages[ShaderType::COMPUTE];
 	if (!unit.spv.empty()) return true;
-	if (unit.code.empty()) return false;
+	if (unit.code.empty())
+	{
+		unit.compileError = "Compute shader source is empty";
+		return false;
+	}
 
-	unit.spv = ShaderLibrary::Compile(unit, ShaderType::COMPUTE, sh_name);
+	unit.compileError.clear();
+	unit.spv = ShaderLibrary::Compile(unit, ShaderType::COMPUTE, sh_name, &unit.compileError);
 	if (unit.spv.empty())
 	{
 		NEURUS_ERR("[ComputeShader] CompileToSpv failed for '" << sh_name << "'");
 		return false;
 	}
+	// Keep saved editable IR intact while reconstructing metadata for the compiled source.
 	unit.BumpVersion();
 	BumpVersion();
 	return true;

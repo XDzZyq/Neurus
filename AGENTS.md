@@ -89,7 +89,7 @@ swapchain. The Linux product binary is `neurus_headless` (no Qt, driven by the
    trailer is evidence, not decoration. A commit resting on the build gate alone
    says what was verified instead.
 
-Stop and wait for user verification after each phase.
+Stop and wait for user verification before commit, unless user permit auto commit.
 
 ---
 

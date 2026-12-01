@@ -5,27 +5,27 @@ signals, typed events and read-only context objects.
 
 ## Isolation Chain
 
-Data and control flow follow this strict unidirectional chain:
+Application wires the layers. Editor owns mutations and turns their consequences
+into renderer work and owned frame snapshots.
 
 ```mermaid
 flowchart LR
-    ui["UI Layer (Qt6)"] -->|"UIEvents (Qt Signals)"| editor[Editor]
-    editor -->|typed events| queue["EventQueue"]
-    queue --> controllers[Controllers]
-    controllers -->|read-only| context[Context]
-    context --> renderer[Renderer]
+    ui["UI / CLI / Script"] -->|"editor::intent::*"| editor["Editor and controllers"]
+    editor -->|"IOperationSink::Submit"| operations["Operation system"]
+    operations -->|"replay intents and internal requests"| editor
+    editor -->|"editor::event::*"| consequences["Editor consequences"]
+    consequences -->|"render::*Request via Post"| renderer["Renderer"]
+    editor -->|"owned RenderFrameSnapshot via Application"| renderer
 ```
 
-- UI emits signals via UIEvents. It NEVER calls the Editor or Renderer directly.
-- Editor turns each signal into a typed event at the UI boundary
-  (`Editor::OnUIEvent`), drains that queue once per frame in `Edit()`, and every
-  further hop dispatches synchronously to the controllers.
-- Controllers handle discrete events (for example CameraController subscribes to
-  CameraEvents) - no per-frame polling.
-- Renderer receives read-only scene data through Context objects. It NEVER calls
-  back into the Editor.
-- Each arrow represents a **decoupled interface** (signals, events, contexts).
-  No layer knows the internals of the next.
+- UI signals reach `Editor::OnUIEvent` through Application and are drained in
+  `Edit()`. CLI and Script edits reach the same handlers synchronously.
+- Controllers apply scene changes and record undo descriptions through
+  `IOperationSink`. Only the operation system drives replay.
+- Internal events coordinate controllers, operations and Editor. The namespace
+  distinguishes these from public input and renderer requests.
+- Renderer consumes owned snapshots and typed requests. It never receives the
+  Editor event dispatcher or calls back into Editor.
 
 ## Command Path
 
@@ -50,49 +50,36 @@ flowchart LR
 
 ## Three Event Paths
 
-Event structs in `src/editor/events/` are split by domain:
-`SceneEvents.hpp` (scene-domain events carrying plain `int objectUid`: selection,
-transform, visibility, camera/mesh/light/env property edits), `EditorEvents.hpp`
-(cross-component events: RenderResetEvent, EnvironmentChanged, SceneModified,
-LightGpuChanged, LightingRebuild, SceneObjectGpuUploadRequested), and
-`AssetEvents.hpp` (asset add/import: mesh/camera/light adds). Object property
-writes are handled by `ObjectController`, which resolves them through the
-resource pool; shader edits by `ShaderController`; membership and selection by
-`SceneController`, which resolves against the Scene. They emit `EditorEvents` for
-GPU uploads and dirty tracking; the Editor executes those uploads.
+The names distinguish three contracts; namespace prefixes below are relative to
+`neurus`.
 
-Cross-layer traffic flows along three distinct paths, all still "UI emits,
-Editor wraps or forwards, controllers handle". They differ in who wraps the event
-and where it is resolved; **when** it is dispatched is a separate axis - only the
-UI boundary is deferred, everything else is synchronous. See
-[Events](../editor/events.md#dispatch-paths).
+| Path | Contract | Examples |
+| --- | --- | --- |
+| UI / CLI / Script to Editor | `editor::intent::*` | `SetPosition`, `SelectObject`, `Undo` |
+| Editor to Renderer | `render::*Request` through `render::RenderRequestSink` | `UploadMeshRequest`, `ResetAccumulationRequest` |
+| Internal Editor communication | `editor::event::*` | `SceneModified`, `LightingInvalidated`, `GraphCommitRequested` |
 
-1. **UI -> Editor pure intents** (`InputEvents.hpp`): the raw input stream -
-   mouse move/press/release/scroll plus
-   `ObjectClicked { int objectUid; int modifiers; }` and `DeleteRequested { }`.
-   These carry no scene; the UI does not hold or stamp the scene.
-2. **UI -> Controller editing events** (`SceneEvents.hpp`, `ShaderEvents.hpp`):
-   complete scene mutations (selection, transform, visibility, property edits,
-   shader edits) carrying `int objectUid`. Panels emit these with the active
-   object's integer UID; `Editor::OnUIEvent` enqueues them unchanged and
-   controllers resolve the UID via their `ControllerContext` - through the pool
-   for a property write, against the Scene for membership and selection.
-3. **Editor -> Controller wrapped events**: `ObjectSelected` (the Editor
-   subscribes to `ObjectClicked` and forwards
-   `ObjectSelected { objectUid, modifiers }`, and the Application emits it for
-   the viewport IDBuffer pick), `DeleteObjectsRequested` (the Editor subscribes
-   to `DeleteRequested` and stamps it with the current selection's UIDs), the
-   membership events (`SceneObjectAddRequested` / `SceneObjectDeleteRequested`),
-   and the replay / restore events. `CameraEvents` carry `int camId` (resolved
-   by the controller).
+Public edit intents use imperative names. Internal completed facts use past
+tense, invalidations say what became stale, and requested work ends in
+`Requested`. An internal `ShaderCodeSetRequested` or `GraphNodePositionSetRequested`
+still asks a handler to apply a mutation. `ShaderCompiled` reports a completed
+compile. The corresponding renderer requests execute later on the render thread.
 
-On the UI->Editor path the UI emits PURE INPUT INTENTS (`InputEvents.hpp`) that
-carry no scene; the Editor wraps them into dedicated scene events
-(`ObjectSelected`, `DeleteObjectsRequested`), and controllers handle complete
-scene mutations carrying `int objectUid`, resolving the UID to the live object
-via their `ControllerContext` (never raw pointers - a UID stays stable after
-deletion while a pointer would dangle). The scene itself is not carried in
-events: scene-scoped handlers obtain it from the context.
+These namespaces describe purpose rather than exclusive origin. Operations can
+reuse public intents during undo/redo; Editor can derive `SelectObject` from
+`ObjectClicked`. Raw input facts such as `ViewportFocusLost` belong to the public
+`editor::intent` contract. Script-host lifecycle facts such as
+`editor::event::ScriptRunStarted` belong to the internal event contract.
+
+Editor payloads remain grouped in domain headers under `src/editor/events/`.
+`SceneEvents.hpp`, for example, contains public property edits and internal
+membership/restoration requests. Shared helper types remain in `neurus`.
+Operation names, serialized history and the existing CLI/IPC command system are
+unchanged.
+
+Timing is a separate axis: UI input is deferred until `Edit()`, and CLI, Script
+and internal dispatch are synchronous. Renderer requests follow the frame
+publication path below. See [Events](../editor/events.md#event-domains).
 
 ## UIEvents System (Qt Signals)
 
@@ -116,7 +103,7 @@ events: scene-scoped handlers obtain it from the context.
   `Subscribe` and `Emit`; `Enqueue`/`Process`/`PendingCount` belong to the
   concrete `EventQueue`, and `Dispatch` refuses beyond 64 live frames
 - The Renderer is reached through the frame snapshot and the Editor's posted
-  `RenderRequest`s; it never receives an event
+  `render::RenderRequest`s; it never receives an event
 
 ## Render Request Path (Editor to Renderer GPU work)
 
@@ -124,7 +111,7 @@ The Editor never touches a `VkQueue`, waits on one or writes the renderer's
 resource maps. All GPU work it used to do directly - upload a mesh, allocate a
 light's shadow maps, (re)generate IBL, rewrite the light SSBOs, warm a per-mesh
 pipeline, drop the outgoing scene's resources, reset accumulation, redraw the
-overlays - is posted as a typed `RenderRequest` value and executed by the
+overlays - is posted as a typed `render::RenderRequest` value and executed by the
 renderer on the thread that submits:
 
 ```mermaid
@@ -145,8 +132,8 @@ into the frame it hands over. A request posted after a publish rides the next
 published frame, so it never runs against a snapshot older than its own tick -
 and a frame that was displaced before the render thread took it hands its
 requests to the next publish in posting order. Execution is strict FIFO, which is a contract:
-an upload posted after `DropSceneResourcesRequest` lands in the new scene, and
-one posted before it is discarded with the old one. `RedrawOverlaysRequest` is
+an upload posted after `render::DropSceneResourcesRequest` lands in the new scene, and
+one posted before it is discarded with the old one. `render::RedrawOverlaysRequest` is
 the one request that does not restart accumulation: it only marks the overlays
 stale, so a converged renderer redraws them over the image it already has. A
 payload owns the data the renderer reads. Shader uploads copy bytecode and
@@ -157,10 +144,10 @@ never executes an Editor callable, so later edits cannot alter queued upload dat
 
 ### Shader uploads and graph publication
 
-CPU preparation calls `MakeUploadShaderRequest` while shader data is safe to
+CPU preparation calls `render::MakeUploadShaderRequest` while shader data is safe to
 read, copying SPIR-V and required reflection metadata into an owned typed
 request. `RenderManager::Publish()` validates the active `RenderGraphData` and
-posts `MakeCompileRenderGraphRequest(graph)` after the required shader uploads:
+posts `render::MakeCompileRenderGraphRequest(graph)` after the required shader uploads:
 an unpooled clone without shader references plus a plain `{uid, version}` per
 node. A document that fails validation posts nothing. FIFO
 execution gives the mapper a populated GPU cache. Null graph or shader selections
@@ -208,7 +195,7 @@ The control messages are:
 - **Pick** - `PostPick(u, v)` with coordinates normalised to the viewport; the
   thread maps them onto its own extent and reads the ID buffer. The click
   handler never waits: it keeps the future, and each UI tick polls it before
-  `Edit()` and applies the answer as an `ObjectSelected` event once ready. A
+  `Edit()` and applies the answer as an `editor::intent::SelectObject` event once ready. A
   newer click replaces an unanswered one; a failure, or a transform gesture
   started in the meantime, keeps the current selection.
 - **Surface change** - the new surface is created on the main thread (it needs
@@ -224,7 +211,7 @@ The control messages are:
 Resize and surface change invalidate the mailbox: both restart accumulation,
 so a snapshot published before them would seed frame 0 with a stale camera or
 extent. Pick and screenshot only wake the loop - they read whatever was drawn
-last and must neither discard nor force a frame. A `RenderRequest` does neither:
+last and must neither discard nor force a frame. A `render::RenderRequest` does neither:
 it rides the next publish and so executes with the snapshot of its own tick.
 
 **Waiting is driven by the work left, not by the tick.** `DeferredRenderer` draws

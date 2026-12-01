@@ -10,7 +10,7 @@ serialized and selectable like any Mesh or Light, not per-frame commands.
 
 `DebugDrawBuilder` (owned by `EditorViewport`) is the single flattener: it walks
 the Scene's three debug pools into a `DebugDrawList` on a dirty flag
-(`MarkOverlaysDirty()` from `RenderResetEvent`, `RebuildOverlays()` at the end of
+(`MarkOverlaysDirty()` from `editor::event::RenderInvalidated`, `RebuildOverlays()` at the end of
 `Editor::Edit()`), never per frame.
 
 `DebugPass` (renderer) is the single consumer and runs in the overlay graph, over
@@ -25,7 +25,7 @@ after `DebugPass`; see [Transform gizmo](gizmo.md).
 Because the renderer stops drawing once its sampling budget is spent, a rebuilt
 overlay payload does not reach the screen by itself. `RebuildOverlays()` reports
 whether it rebuilt anything, and `Editor::Edit()` posts a
-`RedrawOverlaysRequest` when it did - the one request that redraws the overlay
+`render::RedrawOverlaysRequest` when it did - the one request that redraws the overlay
 graph over the converged image instead of restarting accumulation. An idle tick
 posts nothing. See [Temporal](../render/temporal.md) and
 [Render Request Path](../architecture/data-flow.md#render-request-path-editor-to-renderer-gpu-work).
@@ -35,9 +35,9 @@ wrapper but cannot redraw the Vulkan surface, and a converged renderer presents
 nothing of its own, so clicking another panel or uncovering the window would leave
 the client area black until something else dirtied it. `Viewport` emits
 `exposed()` from its paint event and again on focus loss - a panel click is the
-common way the viewport is invalidated - and the Editor's `ViewportExposed`
+common way the viewport is invalidated - and the Editor's `editor::intent::ViewportExposed`
 subscription calls `MarkOverlaysDirty()`, reusing the same
-`RedrawOverlaysRequest` path.
+`render::RedrawOverlaysRequest` path.
 
 Upload is revision-gated: an unchanged list re-uses the buffer a frame slot
 already holds and skips the memcpy entirely.
@@ -55,11 +55,11 @@ Lifecycle, dirty-flagged, never per-frame polling:
 
 ```mermaid
 flowchart TD
-    reset["RenderResetEvent"] --> mark["MarkOverlaysDirty()<br/>O(1) broadcast"]
+    reset["editor::event::RenderInvalidated"] --> mark["MarkOverlaysDirty()<br/>O(1) broadcast"]
 
     edit["Editor::Edit()"] --> process["EventQueue::Process()"]
     process --> rebuild["RebuildOverlays()<br/>after the drain, once per frame"]
-    rebuild --> post["if it rebuilt anything:<br/>Post(RedrawOverlaysRequest)"]
+    rebuild --> post["if it rebuilt anything:<br/>Post(render::RedrawOverlaysRequest)"]
 ```
 
 `RebuildOverlays()` answers `true` when at least one payload was actually
@@ -110,8 +110,8 @@ primitives. `IsVisible()` ANDs `is_viewport` and `is_rendered`, the same way
 editor-only so `is_viewport` is the flag that obviously applies, but honouring
 only one of the pair would make the Outliner's two toggles mean different things
 for a debug row than for a mesh row. Nothing extra is needed to notice a toggle:
-`SceneController::OnVisibilityChanged` already calls `Mutated()`, which enqueues
-`RenderResetEvent` to `MarkDirty()`, and undo replays the same event through
+`SceneController::OnSetVisibility` already calls `Mutated()`, which enqueues
+`editor::event::RenderInvalidated` to `MarkDirty()`, and undo replays the same event through
 `SetVisibilityOp`.
 
 ## Flattening rules
@@ -155,7 +155,7 @@ the boundary itself.
 A wireframe needs vertex/index buffers in the `RenderCache`, keyed by the object
 id `DebugWireMesh::meshObjectId` carries. Without them `DebugPass` silently skips
 the mesh, so this is the difference between a wired feature and an inert one. The
-Editor posts an `UploadMeshRequest{objectId, shared_ptr<const MeshData>}` rather
+Editor posts an `render::UploadMeshRequest{objectId, shared_ptr<const MeshData>}` rather
 than uploading itself; `DebugMesh` and `Mesh` carry the same `MeshData` and land
 in the same cache slot, so one request type serves both and the renderer's
 executor runs it skip-if-cached (`UploadManager::UploadMeshData(const MeshData&)`

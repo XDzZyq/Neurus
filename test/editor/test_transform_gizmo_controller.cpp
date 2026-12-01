@@ -7,10 +7,10 @@
  * enqueues — because those are invisible in a screenshot and wrong in a way that
  * only shows up much later:
  *
- *   1. **A cancelled gesture leaves no trace.** `SceneModified` is one-way: nothing
+ *   1. **A cancelled gesture leaves no trace.** `editor::event::SceneModified` is one-way: nothing
  *      un-dirties a project. A drag that emitted it would leave File > Save lit up
  *      for a change the user already abandoned, and no later event can take it back.
- *      So a whole G-drag-Esc round trip must emit zero `SceneModified`, and the
+ *      So a whole G-drag-Esc round trip must emit zero `editor::event::SceneModified`, and the
  *      transform must be back at its starting value.
  *   2. **A confirmed gesture is exactly one undo entry and exactly one dirty mark**,
  *      no matter how many drag frames it spans. Submitting per frame would bury the
@@ -18,7 +18,7 @@
  *      coalesces).
  *   3. **A light syncs cheaply while dragging and authoritatively on commit.** The
  *      light's GPU position lives in an SSBO the Transform3D write does not touch,
- *      so a drag that emitted neither `LightGpuChanged` nor `LightingRebuild` would
+ *      so a drag that emitted neither `editor::event::LightDataInvalidated` nor `editor::event::LightingInvalidated` would
  *      render a light that visibly lags its own guide.
  *   4. **A mesh asks for no light work at all.** The cheap path and the full dict
  *      rebuild are both wasted on a mesh, and the dict one walks every light.
@@ -63,10 +63,10 @@ constexpr uint32_t kH = 600u;
 /// @brief What the Editor would have done with the controller's output.
 struct EventTally
 {
-	int modified = 0;   ///< SceneModified: the project needs saving.
-	int reset = 0;      ///< RenderResetEvent: redraw / reflatten the overlays.
-	int lightStruct = 0;///< LightGpuChanged: one light's SSBO entry.
-	int lightDict = 0;  ///< LightingRebuild: the whole light SSBO dict.
+	int modified = 0;   ///< editor::event::SceneModified: the project needs saving.
+	int reset = 0;      ///< editor::event::RenderInvalidated: redraw / reflatten the overlays.
+	int lightStruct = 0;///< editor::event::LightDataInvalidated: one light's SSBO entry.
+	int lightDict = 0;  ///< editor::event::LightingInvalidated: the whole light SSBO dict.
 };
 
 } // namespace
@@ -97,24 +97,24 @@ protected:
 
 		// Registered after the controller, so these see everything it emits --
 		// including the events it emits re-entrantly during Process().
-		m_eventBus.Subscribe<SceneModified>([this](const SceneModified&) { ++m_tally.modified; });
-		m_eventBus.Subscribe<RenderResetEvent>([this](const RenderResetEvent&) { ++m_tally.reset; });
-		m_eventBus.Subscribe<LightGpuChanged>([this](const LightGpuChanged&) { ++m_tally.lightStruct; });
-		m_eventBus.Subscribe<LightingRebuild>([this](const LightingRebuild&) { ++m_tally.lightDict; });
+		m_eventBus.Subscribe<editor::event::SceneModified>([this](const editor::event::SceneModified&) { ++m_tally.modified; });
+		m_eventBus.Subscribe<editor::event::RenderInvalidated>([this](const editor::event::RenderInvalidated&) { ++m_tally.reset; });
+		m_eventBus.Subscribe<editor::event::LightDataInvalidated>([this](const editor::event::LightDataInvalidated&) { ++m_tally.lightStruct; });
+		m_eventBus.Subscribe<editor::event::LightingInvalidated>([this](const editor::event::LightingInvalidated&) { ++m_tally.lightDict; });
 	}
 
 	/// @brief Arms @p mode on @p uid with the cursor parked at the screen centre.
 	void Arm(GizmoMode mode, int uid)
 	{
 		m_viewport.SetCursor(glm::vec2(kW * 0.5f, kH * 0.5f));
-		m_eventBus.Enqueue(GizmoModeRequested{uid, mode});
+		m_eventBus.Enqueue(editor::intent::SetGizmoMode{uid, mode});
 		m_eventBus.Process();
 	}
 
 	/// @brief One drag frame to @p x pixels along the screen's horizontal centre.
 	void DragTo(float x)
 	{
-		MouseMoveEvent move{};
+		editor::intent::MouseMove move{};
 		move.position = glm::vec2(x, kH * 0.5f);
 		m_eventBus.Enqueue(move);
 		m_eventBus.Process();
@@ -122,13 +122,13 @@ protected:
 
 	void Confirm()
 	{
-		m_eventBus.Enqueue(GizmoConfirmed{});
+		m_eventBus.Enqueue(editor::intent::ConfirmGizmo{});
 		m_eventBus.Process();
 	}
 
 	void Cancel()
 	{
-		m_eventBus.Enqueue(GizmoCancelled{});
+		m_eventBus.Enqueue(editor::intent::CancelGizmo{});
 		m_eventBus.Process();
 	}
 
@@ -193,7 +193,7 @@ TEST_F(TransformGizmoControllerTest, ReArmingMidGestureStaysTransient)
 
 // --- 2. A confirmed gesture is one op and one dirty mark -------------------
 
-/// @test Many drag frames, one undo entry, one SceneModified.
+/// @test Many drag frames, one undo entry, one editor::event::SceneModified.
 TEST_F(TransformGizmoControllerTest, ConfirmedGestureIsOneOpAndOneDirtyMark)
 {
 	Arm(GizmoMode::Move, m_mesh->GetObjectID());

@@ -30,7 +30,7 @@ bool ShaderData::IsValid() const
 	const auto ready = [this](ShaderType type)
 	{
 		const ShaderUnit* stage = FindStage(type);
-		return stage && !stage->code.empty() && !stage->spv.empty();
+		return stage && !stage->spv.empty();
 	};
 	if (GetType() == ShaderType::COMPUTE)
 		return ready(ShaderType::COMPUTE);

@@ -20,7 +20,7 @@ flowchart TD
 - The Editor translates raw input into typed events through `EventQueue` and dispatches them to Controllers.
 - The Renderer receives read-only scene data through `Context` objects and never calls back into the Editor.
 
-Cross-layer communication must go through `UIEvents` (UI to Editor), `EventQueue` (typed events inside the Editor), typed `RenderRequest`s (Editor to Renderer), or `Context` objects; the `EventQueue` is not a channel to the Renderer. Direct coupling across layers is forbidden - the Renderer must not include Editor or UI headers, and the UI must not include Renderer headers (it exposes only the viewport's native window handle).
+Cross-layer communication must go through `UIEvents` (UI to Editor), `EventQueue` (typed events inside the Editor), typed `render::RenderRequest`s (Editor to Renderer), or `Context` objects; the `EventQueue` is not a channel to the Renderer. Direct coupling across layers is forbidden - the Renderer must not include Editor or UI headers, and the UI must not include Renderer headers (it exposes only the viewport's native window handle).
 
 The UI layer owns the main window, the dock layout, and the viewport widget. The viewport exposes a native window handle (`Viewport::hwnd()`); the surface and every other Vulkan object live below the UI.
 
@@ -45,7 +45,7 @@ The Application seeds it with plain values (`UIManager(language, targetFps, scri
 Panels are created in `CreateDocks()` and placed in dock areas:
 
 ```
-Left:   Viewport | Shader Editor | Outliner
+Left:   Viewport (tabbed with Render Graph Editor) | Shader Editor | Outliner
 Right:  Property Panel | Render Config
 Bottom: Profiling | Texture Viewer | Log
 ```
@@ -55,6 +55,52 @@ Bottom: Profiling | Texture Viewer | Log
 - Panels use `ads::CDockWidget::ForceNoScrollArea` where a scroll area would fight the hosted content.
 
 Docks that host a `UIPanel` are created through `UIManager::MakeDock()`, which titles them with the translated `PanelName()` and then overwrites `objectName` with the stable `PanelId()`. Non-`UIPanel` docks (the Texture Viewer) set their own `dock.*` objectName explicitly.
+
+### Render Graph Editor
+
+Choose **View → Open Render Graph Editor**. A project using the built-in graph shows a single **Create Render Graph** button. Clicking it creates a project copy of the built-in passes through Editor history. Undoing creation returns to the button.
+
+The authored graph opens in the panel's `NodeEditor` widget. Each pass shows its named sockets and a render or compute shader icon centered vertically at the right of its header, with equal top, right, and bottom margins. The icon follows the assigned shader, or the pass's built-in shader when none is assigned. Scene Outputs has no shader icon. Wires into the Scene Outputs card identify the producers of `color`, `depth`, and `object_id`. During refresh the panel reads the Editor-owned `RenderGraphData` through `UIContext`. A project epoch and change revision tell the canvas when to refresh its display items. Panning and zooming are local to the dock.
+
+Selecting a pass shows its shader in the Shader Editor and clears scene-object selection. Selecting an object clears graph-node selection. Graph selection is saved with the document and supports undo/redo; switching between the two domains restores both selections in one history step. Selection refreshes do not rebuild the graph or interrupt a node drag.
+
+The canvas uses white cards on a light dotted background, dark outlines, and yellow highlights for the selected node and its connections. Socket fills and wires are colored by data type: teal for 2D images/samplers, blue for image arrays, violet for cubemaps, amber for two-channel floating-point vectors, orange for three-channel vectors, brick red for four-channel vectors, green for floating-point scalars, rose for integers, slate for depth, and taupe for logical resources. Both `vecN` and `dvecN` use the color for their channel count. Unknown types use the ink color. Each wire follows its source socket's type; the Scene Outputs sockets inherit their producer's type. A connected socket has a white center, and selection adds a yellow halo without hiding the type color. Each card shows the node name above its pass kind. The theme, including the type palette, is configured by the `qproperty-*` declarations for `renderGraphCanvas` in `shader_editor.qss`. The canvas painters read those properties when drawing QtNodes items.
+
+Right-click a pass card, socket or socket label and choose **Rename…** to set its display alias. **Reset Name**, or an empty name, restores the original label. Aliases are saved per node, with separate input and output maps keyed by the original socket names. They support undo/redo and follow socket roles when a custom shader changes its port names. Connections, property editing and diagnostics continue to use the original identifiers. Display aliases do not change the graph topology hash or trigger GPU compilation. The synthetic Scene Outputs card keeps its fixed names.
+
+Hold the middle mouse button and drag to pan. Scroll to zoom around the pointer. Left-drag a pass card to move it. The card and its wires follow the pointer past the panel edge. Release to place it, or press Escape to cancel. The project saves pass positions, and one undo restores the layout before the drag.
+
+The dotted background uses Qt's background cache and a small repeating antialiased dot tile. Zooming rebuilds only that tile, rather than a viewport-sized list of points; panning fills only the exposed region. The tile stays anchored to scene-grid intersections, with a two-pixel logical screen diameter across zoom and DPI settings.
+
+The built-in graph defines initial coordinates alongside its pass declarations in `RenderGraphData.cpp`. Creating an authored graph copies those coordinates. Each drag changes one node, and the canvas displays the saved coordinates directly.
+
+The same declarations provide the initial display aliases: Geometry, Shadow Depth, Shadow Mapping, Ambient Occlusion, Lighting, Composition and Anti-aliasing (FXAA). Shadow Depth has three outputs named Point Shadow, Sun Shadow and Spot Shadow, each connected to the matching input on Shadow Mapping. Shadow Mapping also retains its Position input and Shadows output. Other socket aliases describe the data, such as Base Color, Metallic / Roughness, Occlusion and HDR Color. Creating an authored graph copies these editable names as document text, without translating them; saved aliases are never overwritten by the defaults.
+
+Drag between an output and an input in either direction to connect them. Dropping onto an occupied input replaces its producer in one undo step. Right-click a socket or its label to disconnect a wire. Active pass inputs and scene color require a producer, so drag a replacement wire onto them. External inputs are supplied by the renderer.
+
+To bypass FXAA, drag `compose.outputComposed` onto **Scene Outputs → color**. The FXAA card dims when it leaves the active graph. Drag `fxaa.outputFXAA` back onto **color** to restore it.
+
+### Shader Editor
+
+The Shader Editor consumes `UIContext::activeShader`, which Editor resolves from the active mesh or graph node. The panel does not independently inspect scene selection. Built-in shader source is shown read-only; **Create Shader** copies the owner's default into an editable project resource. The stage selector lists the stages actually present, including COMPUTE for compute passes. For passes with multiple built-in shaders, the editor exposes the primary shader, matching the graph's single custom-shader assignment.
+
+Code and Structure requests go through `ShaderController` and edit the pooled CPU shader
+directly. The UI owns cursor, focus and selection state; the controller privately coalesces a
+typing gesture into one undo step. Structure field changes and additions each record a
+fine-grained operation. Switching nodes, meshes or stages shows their current pooled shader
+content. Structure edits also refresh the Render Graph panel immediately: compatible socket
+renames keep connections, and unsupported interfaces produce diagnostics. This feedback uses
+the current CPU structure even if compilation fails.
+
+**Compile** validates the edited shader and publishes a successful stage through the existing
+upload and pipeline update path. On failure, diagnostics accompany the editable CPU shader
+while the last working GPU result continues rendering. Undo/redo of a successful compilation
+restores its recorded compiled artifact. Editing code or structure alone does not upload it.
+
+Save preserves current CPU source and structure, including unfinished or invalid edits.
+Reopening therefore restores the saved edits; compilation can still report their errors.
+There is no separate transient shader draft store. New/Open replaces the document and
+cancels the controller's pending typing gesture.
 
 ## Viewport embedding
 

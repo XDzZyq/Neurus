@@ -40,13 +40,13 @@ compatibility facades that delegate IO to Asset.
 
 Authoring graph nodes own pooled shaders through `PassShaderRef`;
 the Editor retains mutable access to the originals. Publication builds an owned
-clone and records each selection as a plain `PublishedShader {uid, version}`
+clone and records each selection as a plain `render::PublishedShader {uid, version}`
 value before clearing the clone's references. The render thread never reads
 mutable source, parsed IR, bytecode or the pooled objects; it resolves the plain
 identities against the GPU cache. Ordinary UID
 copy/move stays deleted; no shader data clones or secondary identities are needed.
 
-`MakeUploadShaderRequest` copies shader identity, stage SPIR-V and the metadata
+`render::MakeUploadShaderRequest` copies shader identity, stage SPIR-V and the metadata
 needed to reflect Vulkan descriptors and push constants; it carries no ports.
 `BuiltInRenderData` and the CPU validator derive image ports with the Vulkan-free
 `ExtractPassPorts` to build the default pass contracts, and `ValidatePassShader`
@@ -70,7 +70,7 @@ flowchart TD
     library["ShaderLibrary::LoadRenderShader(name, vertPath, fragPath)"]
     data["RenderShader : ShaderData<br/>UID + name + stages"]
     unit["ShaderUnit per stage<br/>path + code + parsed IR + SPIR-V + version"]
-    upload["MakeUploadShaderRequest<br/>owned SPIR-V + Vulkan reflection IR"]
+    upload["render::MakeUploadShaderRequest<br/>owned SPIR-V + Vulkan reflection IR"]
     gpu["UploadManager -> RenderCache<br/>ShaderGPU by UID + cache revision"]
     pipeline["Pass-specific pipelines<br/>consume cached GPU modules"]
 
@@ -81,23 +81,33 @@ flowchart TD
 
 ## Edit flow
 
-Creation follows the mesh-import split. The UI emits `ShaderCreateEvent` (from
-the Create Shader button) and a script emits `ShaderCreateRequested`; both name
+Creation follows the mesh-import split. The UI emits `editor::intent::CreateDefaultMeshShader` (from
+the Create Shader button) and a script emits `editor::intent::CreateMeshShader`; both name
 a mesh, and each stage side is a source path or a pooled `ShaderData` whose
 matching stage is copied; an omitted side uses the default G-buffer source
 (`kDefaultVertexPath` / `kDefaultFragmentPath`). The **Editor** creates and
 compiles the shader into the pool, then emits
-`ObjectShaderAddRequested{mesh, shader}`.
+`editor::event::ObjectShaderAddRequested{mesh, shader}`.
 **SceneController** resolves both through the read-only pool, links the mesh
-and records one `ShaderReplaceOp`. `ShaderImportRequested` (the script's
+and records one `ShaderReplaceOp`. `editor::intent::ImportShader` (the script's
 `load_shader`) is the pool-only verb: it imports a shader asset and never
 touches a mesh. Remove is a SceneController unlink. `ShaderController` owns
 content edits and compilation. Create and compile bump the version, while code
 and struct edits wait for an explicit Compile.
 
-The panel path is mesh-keyed: the ShaderEditorPanel emits `ShaderEvents`
-(`ShaderCodeEdited`, `ShaderStructEdited`, `ShaderFieldAdded`), and
-`ShaderController` mutates the mesh's shader data.
+The panel receives an active shader view resolved from the selected mesh or graph node.
+Its `ShaderEditor*` events capture the owner and shader identity. `ShaderController`
+edits the pooled CPU shader directly by UID and stage, including unfinished source and IR.
+Explicit Compile commits a successful artifact through the transactional stage operation and
+publishes the new GPU version; failure leaves the edited CPU content and existing GPU result intact.
+CPU ports, validation, dispatch and upload metadata read the current `ShaderUnit::parsed`
+structure, including unfinished edits and edits whose compilation failed. Structure edits
+refresh the CPU graph immediately without uploading or compiling: compatible socket renames
+retain their connections and unsupported interfaces produce diagnostics. The controller
+privately coalesces typing gestures; Editor never uses it as a state service.
+
+On reopen, the saved editable structure remains authoritative for CPU metadata, even when
+it differs from the source being compiled. There is no cached compiled structure.
 
 The script path is shader-keyed, so it also reaches a pooled `ComputeShader`:
 
@@ -109,15 +119,15 @@ The script path is shader-keyed, so it also reaches a pooled `ComputeShader`:
 - `neurus.data.shaders` lists every pooled shader by UID or registered name.
 - A `ShaderUnit` view exposes `code`, `parsed` and `compile()`. Reading
   `parsed` returns a copy; mutating it and assigning it back writes the whole
-  IR through one `ShaderUnitStructSet` event and one undo op.
-- `ShaderUnitCodeSet`, `ShaderUnitStructSet` and `ShaderUnitCompileRequested`
+  IR through one `editor::intent::SetShaderUnitStruct` event and one undo op.
+- `editor::intent::SetShaderUnitCode`, `editor::intent::SetShaderUnitStruct` and `editor::intent::CompileShaderUnit`
   are resolved by `ShaderData` UID in `ShaderController`. A script run remains
   one undo entry.
 
 Compile resets temporal shadow accumulation. Both compile paths emit
-`RenderResetEvent`: the panel handler does it in its subscription wrapper after
+`editor::event::RenderInvalidated`: the panel handler does it in its subscription wrapper after
 `OnCompileShader`, and the shader-keyed handler emits it on success. Successful
-compilation emits `ShaderCompiled` for both render and compute shaders, so the
+compilation emits `editor::event::ShaderCompiled` for both render and compute shaders, so the
 Editor uploads changed data before republishing graphs referencing the shader.
 Mesh startup and successful compilation use the same owned shader upload path.
 

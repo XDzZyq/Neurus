@@ -34,6 +34,7 @@
 #include "scene/Mesh.hpp"
 #include "shader/ComputeShader.hpp"
 #include "shader/ShaderLibrary.hpp"
+#include "shader/ShaderParser.hpp"
 #include "shader/RenderShader.hpp"
 
 namespace
@@ -133,6 +134,7 @@ TEST(ShaderDataPersistence, RenderShaderKeepsEditedContent)
 	}
 
 	EXPECT_EQ(dst.GetStage(neurus::ShaderType::VERTEX).code, kMinimalVertex);
+	EXPECT_EQ(dst.GetStage(neurus::ShaderType::FRAGMENT).code, kMinimalFragment);
 	ASSERT_EQ(dst.GetStage(neurus::ShaderType::FRAGMENT).parsed.uniform_list.size(), 1u);
 	EXPECT_EQ(dst.GetStage(neurus::ShaderType::FRAGMENT).parsed.uniform_list[0].name, "u_time");
 	EXPECT_FALSE(dst.GetStage(neurus::ShaderType::VERTEX).spv.empty());
@@ -609,4 +611,31 @@ TEST(ShaderDataPersistence, IncompatibleCompiledStagesAreDiscardedOnLoad)
 	}
 	EXPECT_EQ(saved.str().find("Incompatible"), std::string::npos);
 	EXPECT_EQ(saved.str().find("o_shaderId"), std::string::npos);
+}
+
+TEST(ShaderDataPersistence, ReopenComputeDispatchUsesCurrentEditableStructure)
+{
+	neurus::ComputeShader source("IndependentCompute");
+	auto& unit = source.GetStage(neurus::ShaderType::COMPUTE);
+	unit.code = "#version 450\nlayout(local_size_x=8, local_size_y=4, local_size_z=1) in;\nvoid main() {}\n";
+	unit.parsed = neurus::ShaderParser::ParseShaderCode(unit.code, neurus::ShaderType::COMPUTE);
+	ASSERT_TRUE(source.CompileToSpv());
+	unit.parsed.local_size_x = 32;
+	std::stringstream json;
+	{
+		cereal::JSONOutputArchive archive(json);
+		archive(source);
+	}
+	neurus::ComputeShader restored;
+	{
+		cereal::JSONInputArchive archive(json);
+		archive(restored);
+	}
+	ASSERT_TRUE(restored.IsValid());
+	EXPECT_EQ(restored.GetStage(neurus::ShaderType::COMPUTE).parsed.local_size_x, 32u);
+	uint32_t x = 0, y = 0, z = 0;
+	restored.GetWorkgroupSize(x, y, z);
+	EXPECT_EQ(x, 32u);
+	EXPECT_EQ(y, 4u);
+	EXPECT_EQ(z, 1u);
 }

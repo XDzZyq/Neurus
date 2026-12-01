@@ -46,7 +46,7 @@ std::shared_ptr<const ShaderGPU> RenderCache::EnsureDefaultShader(const std::str
 	{
 		throw std::invalid_argument("Unknown default shader " + key);
 	}
-	auto uploaded = UploadManager::UploadShader(*rc_device, MakeUploadShaderRequest(*source));
+	auto uploaded = UploadManager::UploadShader(*rc_device, render::MakeUploadShaderRequest(*source));
 	m_defaultShaders.emplace(key, uploaded);
 	return uploaded;
 }

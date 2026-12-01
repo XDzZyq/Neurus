@@ -10,6 +10,7 @@
 
 #include <cereal/archives/json.hpp>
 #include <cereal/types/optional.hpp>
+#include <cereal/types/map.hpp>
 #include <cereal/types/string.hpp>
 #include <cereal/types/vector.hpp>
 
@@ -62,19 +63,6 @@ void serialize(Archive& ar, CPUPort& port)
 namespace neurus::project
 {
 
-/// These optional scalars may be absent. A present field with the wrong JSON type rejects the graph.
-template<class T>
-bool ReadOptionalGraphField(cereal::JSONInputArchive& ar, const char* name, T& value)
-{
-	try
-	{
-		ar(cereal::make_nvp(name, value));
-		return true;
-	}
-	catch (const cereal::RapidJSONException&) { throw; }
-	catch (const cereal::Exception&) { return false; }
-}
-
 /**
  * @brief One saved node: its document id, pass, shader, layout and sockets.
  */
@@ -85,6 +73,8 @@ struct RenderGraphNodeRecord
 	std::optional<int>                 shaderUid;
 	float                              x = 0.0f;
 	float                              y = 0.0f;
+	std::string                        alias;
+	std::map<std::string, std::string>   inputAliases, outputAliases;
 	std::vector<CPUPort>               inputs;
 	std::vector<CPUPort>               outputs;
 
@@ -104,7 +94,7 @@ struct RenderGraphNodeRecord
 		{
 			shaderUid.reset();
 			int uid = 0;
-			if (ReadOptionalGraphField(ar, "shader", uid))
+			if (archive::OptionalField(ar, cereal::make_nvp("shader", uid)))
 			{
 				if (uid < 0)
 					throw cereal::Exception("Invalid graph shader UID");
@@ -113,9 +103,11 @@ struct RenderGraphNodeRecord
 		}
 		else if (shaderUid)
 			ar(cereal::make_nvp("shader", *shaderUid));
-		ar(cereal::make_nvp("x", x),
-		   cereal::make_nvp("y", y),
-		   cereal::make_nvp("inputs", inputs),
+		ar(cereal::make_nvp("x", x), cereal::make_nvp("y", y));
+		archive::Optional(ar, cereal::make_nvp("alias", alias),
+		                  cereal::make_nvp("inputAliases", inputAliases),
+		                  cereal::make_nvp("outputAliases", outputAliases));
+		ar(cereal::make_nvp("inputs", inputs),
 		   cereal::make_nvp("outputs", outputs));
 		if constexpr (Archive::is_loading::value)
 			for (auto& port : outputs)
@@ -172,6 +164,8 @@ struct RenderGraphRecord
 	std::vector<RenderGraphNodeRecord> nodes;
 	std::vector<RenderGraphEdgeRecord> edges;
 	std::vector<SceneOutputRecord> outputs;
+	std::vector<std::string> selectedNodes;
+	std::string activeNode;
 
 	bool operator==(const RenderGraphRecord&) const = default;
 
@@ -186,6 +180,8 @@ struct RenderGraphRecord
 		ar(cereal::make_nvp("nodes", nodes),
 		   cereal::make_nvp("edges", edges),
 		   cereal::make_nvp("outputs", outputs));
+		archive::Optional(ar, cereal::make_nvp("selectedNodes", selectedNodes),
+		                  cereal::make_nvp("activeNode", activeNode));
 	}
 };
 

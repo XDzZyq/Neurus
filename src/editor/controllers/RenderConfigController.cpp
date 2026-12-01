@@ -23,11 +23,11 @@ void RenderConfigController::Init(ControllerContext& ctx)
 				return *config;
 		return std::nullopt;
 	};
-	ctx.events.Subscribe<ConfigEditBegin>([this, read](const ConfigEditBegin&) {
+	ctx.events.Subscribe<editor::intent::BeginConfigEdit>([this, read](const editor::intent::BeginConfigEdit&) {
 		m_before = read();
 		m_editing = true;
 	});
-	ctx.events.Subscribe<RenderConfigChangedEvent>([this, ctx, read](const RenderConfigChangedEvent& event) {
+	ctx.events.Subscribe<editor::intent::SetRenderConfig>([this, ctx, read](const editor::intent::SetRenderConfig& event) {
 		const auto before = read();
 		const std::optional<RenderConfig> after = event.useDefault
 			? std::nullopt : std::optional<RenderConfig>(event.config);
@@ -48,11 +48,11 @@ void RenderConfigController::Init(ControllerContext& ctx)
 			if (!config) return;
 			*config = after.value_or(RenderConfig{});
 		}
-		ctx.events.Emit(RenderResetEvent{});
+		ctx.events.Emit(editor::event::RenderInvalidated{});
 		if (!m_editing && before != after)
 			ctx.ops.Submit(std::make_unique<SetRenderConfigOp>(before, after));
 	});
-	ctx.events.Subscribe<ConfigEditEnd>([this, ctx, read](const ConfigEditEnd&) {
+	ctx.events.Subscribe<editor::intent::EndConfigEdit>([this, ctx, read](const editor::intent::EndConfigEdit&) {
 		const auto after = read();
 		if (m_editing && m_before != after)
 			ctx.ops.Submit(std::make_unique<SetRenderConfigOp>(m_before, after));

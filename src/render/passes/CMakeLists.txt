@@ -8,6 +8,8 @@ add_library(neurus_render_passes STATIC
 	ComposePass.hpp
 	ComposePass.cpp
 	ComputePass.hpp
+	CustomComputePass.hpp
+	CustomComputePass.cpp
 	DebugPass.hpp
 	DebugPass.cpp
 	FXAAPass.hpp

@@ -549,7 +549,7 @@ void Application::ResolvePendingPick()
 	}
 
 	// objectID 0 means background (clears the selection).
-	app_editor->OnUIEvent(ObjectSelected{static_cast<int>(objectID), pick.modifiers});
+	app_editor->OnUIEvent(editor::intent::SelectObject{static_cast<int>(objectID), pick.modifiers});
 }
 
 // =========================================================================

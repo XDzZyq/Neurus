@@ -168,7 +168,7 @@ void RegisterDataBindings(py::module_& data)
 			[](const CameraProxy& s, float value)
 			{
 				s.Resolve();
-				EmitEvent(s, CameraFovChanged{s.uid, value});
+				EmitEvent(s, editor::intent::SetCameraFov{s.uid, value});
 			})
 		.def_property_readonly("near", [](const CameraProxy& s) { return s.Resolve()->cam_near; })
 		.def_property_readonly("far", [](const CameraProxy& s) { return s.Resolve()->cam_far; })
@@ -179,7 +179,7 @@ void RegisterDataBindings(py::module_& data)
 			{
 				const Camera* cam = s.Resolve();
 				const auto [x, y, z] = value;
-				EmitEvent(s, CameraPoseChanged{s.uid, x, y, z,
+				EmitEvent(s, editor::intent::SetCameraPose{s.uid, x, y, z,
 				                              cam->cam_tar.x, cam->cam_tar.y, cam->cam_tar.z});
 			})
 		.def_property_readonly("rotation",
@@ -193,7 +193,7 @@ void RegisterDataBindings(py::module_& data)
 			},
 			// Activation names no object: it sets the scene's active camera, so
 			// there is no target to resolve first.
-			[](const CameraProxy& s, bool value) { EmitEvent(s, ActiveCameraChanged{value ? s.uid : 0}); });
+			[](const CameraProxy& s, bool value) { EmitEvent(s, editor::intent::SetActiveCamera{value ? s.uid : 0}); });
 
 	py::class_<LightProxy, ObjectProxy, Transform3DProxy>(data, "Light", "Proxy over a scene light.")
 		.def_property_readonly("type",
@@ -204,7 +204,7 @@ void RegisterDataBindings(py::module_& data)
 			[](const LightProxy& s, float value)
 			{
 				s.Resolve();
-				EmitEvent(s, LightPowerChanged{s.uid, value});
+				EmitEvent(s, editor::intent::SetLightPower{s.uid, value});
 			})
 		.def_property(
 			"color",
@@ -213,7 +213,7 @@ void RegisterDataBindings(py::module_& data)
 			{
 				s.Resolve();
 				const auto [r, g, b] = value;
-				EmitEvent(s, LightColorChanged{s.uid, r, g, b});
+				EmitEvent(s, editor::intent::SetLightColor{s.uid, r, g, b});
 			})
 		.def_property(
 			"radius",
@@ -221,7 +221,7 @@ void RegisterDataBindings(py::module_& data)
 			[](const LightProxy& s, float value)
 			{
 				s.Resolve();
-				EmitEvent(s, LightRadiusChanged{s.uid, value});
+				EmitEvent(s, editor::intent::SetLightRadius{s.uid, value});
 			})
 		.def_property(
 			"shadow",
@@ -229,7 +229,7 @@ void RegisterDataBindings(py::module_& data)
 			[](const LightProxy& s, bool value)
 			{
 				s.Resolve();
-				EmitEvent(s, LightShadowChanged{s.uid, value});
+				EmitEvent(s, editor::intent::SetLightShadow{s.uid, value});
 			})
 		.def_property(
 			"cutoff",
@@ -237,7 +237,7 @@ void RegisterDataBindings(py::module_& data)
 			[](const LightProxy& s, float value)
 			{
 				s.Resolve();
-				EmitEvent(s, LightCutoffChanged{s.uid, value});
+				EmitEvent(s, editor::intent::SetLightCutoff{s.uid, value});
 			})
 		.def_property(
 			"outer_cutoff",
@@ -245,7 +245,7 @@ void RegisterDataBindings(py::module_& data)
 			[](const LightProxy& s, float value)
 			{
 				s.Resolve();
-				EmitEvent(s, LightOuterCutoffChanged{s.uid, value});
+				EmitEvent(s, editor::intent::SetLightOuterCutoff{s.uid, value});
 			});
 
 	py::class_<MeshProxy, ObjectProxy, Transform3DProxy> meshClass(
@@ -257,7 +257,7 @@ void RegisterDataBindings(py::module_& data)
 			[](const MeshProxy& s, bool value)
 			{
 				s.Resolve();
-				EmitEvent(s, MeshShadowChanged{s.uid, value});
+				EmitEvent(s, editor::intent::SetMeshShadow{s.uid, value});
 			})
 		.def_property(
 			"using_material",
@@ -265,7 +265,7 @@ void RegisterDataBindings(py::module_& data)
 			[](const MeshProxy& s, bool value)
 			{
 				s.Resolve();
-				EmitEvent(s, MeshMaterialChanged{s.uid, value});
+				EmitEvent(s, editor::intent::SetMeshMaterial{s.uid, value});
 			})
 		.def_property_readonly("material",
 		     [](const MeshProxy& s) -> py::object
@@ -286,7 +286,7 @@ void RegisterDataBindings(py::module_& data)
 			[](const EnvironmentProxy& s, float value)
 			{
 				s.Resolve();
-				EmitEvent(s, EnvironmentIntensityChanged{s.uid, value});
+				EmitEvent(s, editor::intent::SetEnvironmentIntensity{s.uid, value});
 			})
 		.def_property(
 			"rotation",
@@ -294,7 +294,7 @@ void RegisterDataBindings(py::module_& data)
 			[](const EnvironmentProxy& s, float value)
 			{
 				s.Resolve();
-				EmitEvent(s, EnvironmentRotationChanged{s.uid, value});
+				EmitEvent(s, editor::intent::SetEnvironmentRotation{s.uid, value});
 			});
 
 	RegisterResourceCollection<CameraProxy, Camera>(data, "cameras");

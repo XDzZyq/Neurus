@@ -20,6 +20,7 @@
 
 #include "glm/glm.hpp"
 
+#include "core/Serialize.hpp"
 #include "editor/events/SceneEvents.hpp"
 #include "editor/operations/Operation.hpp"
 #include "scene/GlmSerialization.hpp"
@@ -55,197 +56,197 @@ struct CameraPose
 };
 
 /** @brief Absolute light-power edit. */
-class SetLightPowerOp : public TransitionOp<SetLightPowerOp, LightPowerChanged, float>
+class SetLightPowerOp : public TransitionOp<SetLightPowerOp, editor::intent::SetLightPower, float>
 {
 public:
 	using TransitionOp::TransitionOp;
 	static constexpr const char* kLabel = "Set Light Power";
 
-	LightPowerChanged MakeEvent(int o, const float& v) const
+	editor::intent::SetLightPower MakeEvent(int o, const float& v) const
 	{
-		return LightPowerChanged{ o, v };
+		return editor::intent::SetLightPower{ o, v };
 	}
 };
 
 /** @brief Absolute light-color edit. */
-class SetLightColorOp : public TransitionOp<SetLightColorOp, LightColorChanged, glm::vec3>
+class SetLightColorOp : public TransitionOp<SetLightColorOp, editor::intent::SetLightColor, glm::vec3>
 {
 public:
 	using TransitionOp::TransitionOp;
 	static constexpr const char* kLabel = "Set Light Color";
 
-	LightColorChanged MakeEvent(int o, const glm::vec3& v) const
+	editor::intent::SetLightColor MakeEvent(int o, const glm::vec3& v) const
 	{
-		return LightColorChanged{ o, v.r, v.g, v.b };
+		return editor::intent::SetLightColor{ o, v.r, v.g, v.b };
 	}
 };
 
 /** @brief Absolute light-shadow toggle. */
-class SetLightShadowOp : public TransitionOp<SetLightShadowOp, LightShadowChanged, bool>
+class SetLightShadowOp : public TransitionOp<SetLightShadowOp, editor::intent::SetLightShadow, bool>
 {
 public:
 	using TransitionOp::TransitionOp;
 	static constexpr const char* kLabel = "Toggle Light Shadow";
 
-	LightShadowChanged MakeEvent(int o, const bool& v) const
+	editor::intent::SetLightShadow MakeEvent(int o, const bool& v) const
 	{
-		return LightShadowChanged{ o, v };
+		return editor::intent::SetLightShadow{ o, v };
 	}
 };
 
 /** @brief Absolute position edit. */
-class SetPositionOp : public TransitionOp<SetPositionOp, PositionChanged, glm::vec3>
+class SetPositionOp : public TransitionOp<SetPositionOp, editor::intent::SetPosition, glm::vec3>
 {
 public:
 	using TransitionOp::TransitionOp;
 	static constexpr const char* kLabel = "Move";
 
-	PositionChanged MakeEvent(int o, const glm::vec3& v) const
+	editor::intent::SetPosition MakeEvent(int o, const glm::vec3& v) const
 	{
-		return PositionChanged{ o, v.x, v.y, v.z };
+		return editor::intent::SetPosition{ o, v.x, v.y, v.z };
 	}
 };
 
 /** @brief Absolute rotation edit. */
-class SetRotationOp : public TransitionOp<SetRotationOp, RotationChanged, glm::vec3>
+class SetRotationOp : public TransitionOp<SetRotationOp, editor::intent::SetRotation, glm::vec3>
 {
 public:
 	using TransitionOp::TransitionOp;
 	static constexpr const char* kLabel = "Rotate";
 
-	RotationChanged MakeEvent(int o, const glm::vec3& v) const
+	editor::intent::SetRotation MakeEvent(int o, const glm::vec3& v) const
 	{
-		return RotationChanged{ o, v.x, v.y, v.z };
+		return editor::intent::SetRotation{ o, v.x, v.y, v.z };
 	}
 };
 
 /** @brief Absolute scale edit. */
-class SetScaleOp : public TransitionOp<SetScaleOp, ScaleChanged, glm::vec3>
+class SetScaleOp : public TransitionOp<SetScaleOp, editor::intent::SetScale, glm::vec3>
 {
 public:
 	using TransitionOp::TransitionOp;
 	static constexpr const char* kLabel = "Scale";
 
-	ScaleChanged MakeEvent(int o, const glm::vec3& v) const
+	editor::intent::SetScale MakeEvent(int o, const glm::vec3& v) const
 	{
-		return ScaleChanged{ o, v.x, v.y, v.z };
+		return editor::intent::SetScale{ o, v.x, v.y, v.z };
 	}
 };
 
 /** @brief Absolute display-name edit. */
-class SetNameOp : public TransitionOp<SetNameOp, RenameObjectRequested, std::string>
+class SetNameOp : public TransitionOp<SetNameOp, editor::intent::RenameObject, std::string>
 {
 public:
 	using TransitionOp::TransitionOp;
 	static constexpr const char* kLabel = "Rename";
 
-	RenameObjectRequested MakeEvent(int o, const std::string& v) const
+	editor::intent::RenameObject MakeEvent(int o, const std::string& v) const
 	{
-		return RenameObjectRequested{ o, v };
+		return editor::intent::RenameObject{ o, v };
 	}
 };
 
 /** @brief Absolute visibility edit (viewport + render flags). */
-class SetVisibilityOp : public TransitionOp<SetVisibilityOp, VisibilityChanged, VisibilityState>
+class SetVisibilityOp : public TransitionOp<SetVisibilityOp, editor::intent::SetVisibility, VisibilityState>
 {
 public:
 	using TransitionOp::TransitionOp;
 	static constexpr const char* kLabel = "Set Visibility";
 
-	VisibilityChanged MakeEvent(int o, const VisibilityState& v) const
+	editor::intent::SetVisibility MakeEvent(int o, const VisibilityState& v) const
 	{
-		return VisibilityChanged{ o, v.viewportVisible, v.renderVisible };
+		return editor::intent::SetVisibility{ o, v.viewportVisible, v.renderVisible };
 	}
 };
 
 /** @brief Absolute light-radius edit. */
-class SetLightRadiusOp : public TransitionOp<SetLightRadiusOp, LightRadiusChanged, float>
+class SetLightRadiusOp : public TransitionOp<SetLightRadiusOp, editor::intent::SetLightRadius, float>
 {
 public:
 	using TransitionOp::TransitionOp;
 	static constexpr const char* kLabel = "Set Light Radius";
 
-	LightRadiusChanged MakeEvent(int o, const float& v) const
+	editor::intent::SetLightRadius MakeEvent(int o, const float& v) const
 	{
-		return LightRadiusChanged{ o, v };
+		return editor::intent::SetLightRadius{ o, v };
 	}
 };
 
 /** @brief Absolute spot-light cutoff edit. */
-class SetLightCutoffOp : public TransitionOp<SetLightCutoffOp, LightCutoffChanged, float>
+class SetLightCutoffOp : public TransitionOp<SetLightCutoffOp, editor::intent::SetLightCutoff, float>
 {
 public:
 	using TransitionOp::TransitionOp;
 	static constexpr const char* kLabel = "Set Light Cutoff";
 
-	LightCutoffChanged MakeEvent(int o, const float& v) const
+	editor::intent::SetLightCutoff MakeEvent(int o, const float& v) const
 	{
-		return LightCutoffChanged{ o, v };
+		return editor::intent::SetLightCutoff{ o, v };
 	}
 };
 
 /** @brief Absolute spot-light outer-cutoff edit. */
-class SetLightOuterCutoffOp : public TransitionOp<SetLightOuterCutoffOp, LightOuterCutoffChanged, float>
+class SetLightOuterCutoffOp : public TransitionOp<SetLightOuterCutoffOp, editor::intent::SetLightOuterCutoff, float>
 {
 public:
 	using TransitionOp::TransitionOp;
 	static constexpr const char* kLabel = "Set Light Outer Cutoff";
 
-	LightOuterCutoffChanged MakeEvent(int o, const float& v) const
+	editor::intent::SetLightOuterCutoff MakeEvent(int o, const float& v) const
 	{
-		return LightOuterCutoffChanged{ o, v };
+		return editor::intent::SetLightOuterCutoff{ o, v };
 	}
 };
 
 /** @brief Absolute mesh shadow-casting toggle. */
-class SetMeshShadowOp : public TransitionOp<SetMeshShadowOp, MeshShadowChanged, bool>
+class SetMeshShadowOp : public TransitionOp<SetMeshShadowOp, editor::intent::SetMeshShadow, bool>
 {
 public:
 	using TransitionOp::TransitionOp;
 	static constexpr const char* kLabel = "Toggle Mesh Shadow";
 
-	MeshShadowChanged MakeEvent(int o, const bool& v) const
+	editor::intent::SetMeshShadow MakeEvent(int o, const bool& v) const
 	{
-		return MeshShadowChanged{ o, v };
+		return editor::intent::SetMeshShadow{ o, v };
 	}
 };
 
 /** @brief Absolute mesh material toggle. */
-class SetMeshMaterialOp : public TransitionOp<SetMeshMaterialOp, MeshMaterialChanged, bool>
+class SetMeshMaterialOp : public TransitionOp<SetMeshMaterialOp, editor::intent::SetMeshMaterial, bool>
 {
 public:
 	using TransitionOp::TransitionOp;
 	static constexpr const char* kLabel = "Toggle Mesh Material";
 
-	MeshMaterialChanged MakeEvent(int o, const bool& v) const
+	editor::intent::SetMeshMaterial MakeEvent(int o, const bool& v) const
 	{
-		return MeshMaterialChanged{ o, v };
+		return editor::intent::SetMeshMaterial{ o, v };
 	}
 };
 
 /** @brief Absolute environment IBL-intensity edit. */
-class SetEnvIntensityOp : public TransitionOp<SetEnvIntensityOp, EnvironmentIntensityChanged, float>
+class SetEnvIntensityOp : public TransitionOp<SetEnvIntensityOp, editor::intent::SetEnvironmentIntensity, float>
 {
 public:
 	using TransitionOp::TransitionOp;
 	static constexpr const char* kLabel = "Set Environment Intensity";
 
-	EnvironmentIntensityChanged MakeEvent(int o, const float& v) const
+	editor::intent::SetEnvironmentIntensity MakeEvent(int o, const float& v) const
 	{
-		return EnvironmentIntensityChanged{ o, v };
+		return editor::intent::SetEnvironmentIntensity{ o, v };
 	}
 };
 
 /** @brief Absolute environment rotation edit. */
-class SetEnvRotationOp : public TransitionOp<SetEnvRotationOp, EnvironmentRotationChanged, float>
+class SetEnvRotationOp : public TransitionOp<SetEnvRotationOp, editor::intent::SetEnvironmentRotation, float>
 {
 public:
 	using TransitionOp::TransitionOp;
 	static constexpr const char* kLabel = "Set Environment Rotation";
 
-	EnvironmentRotationChanged MakeEvent(int o, const float& v) const
+	editor::intent::SetEnvironmentRotation MakeEvent(int o, const float& v) const
 	{
-		return EnvironmentRotationChanged{ o, v };
+		return editor::intent::SetEnvironmentRotation{ o, v };
 	}
 };
 
@@ -258,107 +259,107 @@ public:
 // whichever debug pool holds it, so an op never needs to know which.
 
 /** @brief Absolute debug tint edit (RGBA). */
-class SetDebugColorOp : public TransitionOp<SetDebugColorOp, DebugColorChanged, glm::vec4>
+class SetDebugColorOp : public TransitionOp<SetDebugColorOp, editor::intent::SetDebugColor, glm::vec4>
 {
 public:
 	using TransitionOp::TransitionOp;
 	static constexpr const char* kLabel = "Set Debug Color";
 
-	DebugColorChanged MakeEvent(int o, const glm::vec4& v) const
+	editor::intent::SetDebugColor MakeEvent(int o, const glm::vec4& v) const
 	{
-		return DebugColorChanged{ o, v.r, v.g, v.b, v.a };
+		return editor::intent::SetDebugColor{ o, v.r, v.g, v.b, v.a };
 	}
 };
 
 /** @brief Absolute debug opacity edit. */
-class SetDebugOpacityOp : public TransitionOp<SetDebugOpacityOp, DebugOpacityChanged, float>
+class SetDebugOpacityOp : public TransitionOp<SetDebugOpacityOp, editor::intent::SetDebugOpacity, float>
 {
 public:
 	using TransitionOp::TransitionOp;
 	static constexpr const char* kLabel = "Set Debug Opacity";
 
-	DebugOpacityChanged MakeEvent(int o, const float& v) const
+	editor::intent::SetDebugOpacity MakeEvent(int o, const float& v) const
 	{
-		return DebugOpacityChanged{ o, v };
+		return editor::intent::SetDebugOpacity{ o, v };
 	}
 };
 
 /** @brief Absolute debug x-ray toggle. */
-class SetDebugXRayOp : public TransitionOp<SetDebugXRayOp, DebugXRayChanged, bool>
+class SetDebugXRayOp : public TransitionOp<SetDebugXRayOp, editor::intent::SetDebugXRay, bool>
 {
 public:
 	using TransitionOp::TransitionOp;
 	static constexpr const char* kLabel = "Toggle Debug X-Ray";
 
-	DebugXRayChanged MakeEvent(int o, const bool& v) const
+	editor::intent::SetDebugXRay MakeEvent(int o, const bool& v) const
 	{
-		return DebugXRayChanged{ o, v };
+		return editor::intent::SetDebugXRay{ o, v };
 	}
 };
 
 /** @brief Absolute debug-line width edit. */
-class SetDebugLineWidthOp : public TransitionOp<SetDebugLineWidthOp, DebugLineWidthChanged, float>
+class SetDebugLineWidthOp : public TransitionOp<SetDebugLineWidthOp, editor::intent::SetDebugLineWidth, float>
 {
 public:
 	using TransitionOp::TransitionOp;
 	static constexpr const char* kLabel = "Set Debug Line Width";
 
-	DebugLineWidthChanged MakeEvent(int o, const float& v) const
+	editor::intent::SetDebugLineWidth MakeEvent(int o, const float& v) const
 	{
-		return DebugLineWidthChanged{ o, v };
+		return editor::intent::SetDebugLineWidth{ o, v };
 	}
 };
 
 /** @brief Absolute debug-line stipple toggle. */
-class SetDebugStippleOp : public TransitionOp<SetDebugStippleOp, DebugLineStippleChanged, bool>
+class SetDebugStippleOp : public TransitionOp<SetDebugStippleOp, editor::intent::SetDebugLineStipple, bool>
 {
 public:
 	using TransitionOp::TransitionOp;
 	static constexpr const char* kLabel = "Toggle Debug Stipple";
 
-	DebugLineStippleChanged MakeEvent(int o, const bool& v) const
+	editor::intent::SetDebugLineStipple MakeEvent(int o, const bool& v) const
 	{
-		return DebugLineStippleChanged{ o, v };
+		return editor::intent::SetDebugLineStipple{ o, v };
 	}
 };
 
 /** @brief Absolute point-sprite shape edit. */
-class SetDebugPointTypeOp : public TransitionOp<SetDebugPointTypeOp, DebugPointTypeChanged, int>
+class SetDebugPointTypeOp : public TransitionOp<SetDebugPointTypeOp, editor::intent::SetDebugPointType, int>
 {
 public:
 	using TransitionOp::TransitionOp;
 	static constexpr const char* kLabel = "Set Debug Point Type";
 
-	DebugPointTypeChanged MakeEvent(int o, const int& v) const
+	editor::intent::SetDebugPointType MakeEvent(int o, const int& v) const
 	{
-		return DebugPointTypeChanged{ o, v };
+		return editor::intent::SetDebugPointType{ o, v };
 	}
 };
 
 /** @brief Absolute point-size edit. */
-class SetDebugPointScaleOp : public TransitionOp<SetDebugPointScaleOp, DebugPointScaleChanged, float>
+class SetDebugPointScaleOp : public TransitionOp<SetDebugPointScaleOp, editor::intent::SetDebugPointScale, float>
 {
 public:
 	using TransitionOp::TransitionOp;
 	static constexpr const char* kLabel = "Set Debug Point Size";
 
-	DebugPointScaleChanged MakeEvent(int o, const float& v) const
+	editor::intent::SetDebugPointScale MakeEvent(int o, const float& v) const
 	{
-		return DebugPointScaleChanged{ o, v };
+		return editor::intent::SetDebugPointScale{ o, v };
 	}
 };
 
 /** @brief Absolute point projection-mode edit (screen-space vs world-space size). */
 class SetDebugProjectionModeOp
-	: public TransitionOp<SetDebugProjectionModeOp, DebugProjectionModeChanged, int>
+	: public TransitionOp<SetDebugProjectionModeOp, editor::intent::SetDebugProjectionMode, int>
 {
 public:
 	using TransitionOp::TransitionOp;
 	static constexpr const char* kLabel = "Set Debug Projection Mode";
 
-	DebugProjectionModeChanged MakeEvent(int o, const int& v) const
+	editor::intent::SetDebugProjectionMode MakeEvent(int o, const int& v) const
 	{
-		return DebugProjectionModeChanged{ o, v };
+		return editor::intent::SetDebugProjectionMode{ o, v };
 	}
 };
 
@@ -369,13 +370,13 @@ public:
  * row insertion and a row removal identically.
  */
 class SetDebugPositionsOp
-	: public TransitionOp<SetDebugPositionsOp, DebugPositionsChanged, std::vector<glm::vec3>>
+	: public TransitionOp<SetDebugPositionsOp, editor::intent::SetDebugPositions, std::vector<glm::vec3>>
 {
 public:
 	using TransitionOp::TransitionOp;
 	static constexpr const char* kLabel = "Edit Debug Positions";
 
-	DebugPositionsChanged MakeEvent(int o, const std::vector<glm::vec3>& v) const
+	editor::intent::SetDebugPositions MakeEvent(int o, const std::vector<glm::vec3>& v) const
 	{
 		std::vector<float> xyz;
 		xyz.reserve(v.size() * 3);
@@ -385,7 +386,7 @@ public:
 			xyz.push_back(p.y);
 			xyz.push_back(p.z);
 		}
-		return DebugPositionsChanged{ o, std::move(xyz) };
+		return editor::intent::SetDebugPositions{ o, std::move(xyz) };
 	}
 };
 
@@ -398,15 +399,15 @@ public:
  * separate drags stay separate undo entries. Scroll zoom, which has no
  * press/release boundary, uses the mergeable CameraZoomOp instead.
  */
-class CameraTransformOp : public TransitionOp<CameraTransformOp, CameraPoseChanged, CameraPose>
+class CameraTransformOp : public TransitionOp<CameraTransformOp, editor::intent::SetCameraPose, CameraPose>
 {
 public:
 	using TransitionOp::TransitionOp;
 	static constexpr const char* kLabel = "Camera Transform";
 
-	CameraPoseChanged MakeEvent(int o, const CameraPose& v) const
+	editor::intent::SetCameraPose MakeEvent(int o, const CameraPose& v) const
 	{
-		return CameraPoseChanged{ o,
+		return editor::intent::SetCameraPose{ o,
 			v.position.x, v.position.y, v.position.z,
 			v.target.x, v.target.y, v.target.z };
 	}
@@ -423,7 +424,7 @@ public:
  * The key includes the zoom direction, derived from the stored pose, so changing
  * direction breaks the merge and each run gets its own undo entry.
  */
-class CameraZoomOp : public TransitionOp<CameraZoomOp, CameraPoseChanged, CameraPose>
+class CameraZoomOp : public TransitionOp<CameraZoomOp, editor::intent::SetCameraPose, CameraPose>
 {
 public:
 	using TransitionOp::TransitionOp;
@@ -437,16 +438,16 @@ public:
 		return "camera_zoom:" + std::to_string(m_uid) + ":" + dir;
 	}
 
-	CameraPoseChanged MakeEvent(int o, const CameraPose& v) const
+	editor::intent::SetCameraPose MakeEvent(int o, const CameraPose& v) const
 	{
-		return CameraPoseChanged{ o,
+		return editor::intent::SetCameraPose{ o,
 			v.position.x, v.position.y, v.position.z,
 			v.target.x, v.target.y, v.target.z };
 	}
 };
 
 /** @brief Absolute camera field-of-view ("Camera Ratio") edit. */
-class CameraFovOp : public TransitionOp<CameraFovOp, CameraFovChanged, float>
+class CameraFovOp : public TransitionOp<CameraFovOp, editor::intent::SetCameraFov, float>
 {
 public:
 	using TransitionOp::TransitionOp;
@@ -454,9 +455,9 @@ public:
 
 	std::string MergeKey() const override { return "camera_fov:" + std::to_string(m_uid); }
 
-	CameraFovChanged MakeEvent(int o, const float& v) const
+	editor::intent::SetCameraFov MakeEvent(int o, const float& v) const
 	{
-		return CameraFovChanged{ o, v };
+		return editor::intent::SetCameraFov{ o, v };
 	}
 };
 
@@ -465,12 +466,17 @@ struct SelectionState
 {
 	std::vector<int> selectedUids; ///< Ordered selected object UIDs.
 	int activeUid = 0;             ///< Active object UID (0 = none).
+	int graphUid = 0;
+	std::vector<std::string> selectedNodes;
+	std::string activeNode;
+	bool operator==(const SelectionState&) const = default;
 
 	template<class Archive>
 	void serialize(Archive& ar)
 	{
 		ar(cereal::make_nvp("selectedUids", selectedUids),
 		   cereal::make_nvp("activeUid", activeUid));
+		archive::Optional(ar, CEREAL_NVP(graphUid), CEREAL_NVP(selectedNodes), CEREAL_NVP(activeNode));
 	}
 };
 
@@ -479,7 +485,7 @@ struct SelectionState
  *
  * Selection is scene-level set state, not a per-object flag, so it does not fit
  * TransitionOp: the op stores the full before/after UID lists and replays by
- * dispatching one SelectionChanged event. PreservesRedo() is true, which is safe
+ * dispatching one editor::event::SelectionRestoreRequested event. PreservesRedo() is true, which is safe
  * because operations are absolute state-sets.
  */
 class SetSelectionOp : public Operation
@@ -494,7 +500,8 @@ public:
 
 	void Apply(OperationContext& ctx) override
 	{
-		ctx.events.Emit(SelectionChanged{ m_after.selectedUids, m_after.activeUid });
+		ctx.events.Emit(editor::event::SelectionRestoreRequested{m_after.selectedUids, m_after.activeUid, m_after.graphUid,
+		                                 m_after.selectedNodes, m_after.activeNode});
 	}
 
 	std::unique_ptr<Operation> Inverse() const override
@@ -524,7 +531,7 @@ private:
  *
  * The exact shape of SetSelectionOp and for the same reason: activation is
  * scene-level state, not a per-object flag. The op stores the before/after UIDs
- * and replays by dispatching one ActiveCameraChanged, so undo and redo run the
+ * and replays by dispatching one editor::intent::SetActiveCamera, so undo and redo run the
  * same controller handler a live toggle does. `0` is a first-class value on both
  * ends: the viewport falls back to its own camera.
  *
@@ -543,7 +550,7 @@ public:
 
 	void Apply(OperationContext& ctx) override
 	{
-		ctx.events.Emit(ActiveCameraChanged{ m_after });
+		ctx.events.Emit(editor::intent::SetActiveCamera{ m_after });
 	}
 
 	std::unique_ptr<Operation> Inverse() const override
@@ -597,11 +604,11 @@ public:
 		if (m_add)
 		{
 			for (int uid : m_uids)
-				ctx.events.Emit(SceneObjectAddRequested{ uid });
+				ctx.events.Emit(editor::event::SceneObjectAddRequested{ uid });
 		}
 		else
 		{
-			ctx.events.Emit(SceneObjectDeleteRequested{ m_uids });
+			ctx.events.Emit(editor::event::SceneObjectDeleteRequested{ m_uids });
 		}
 	}
 

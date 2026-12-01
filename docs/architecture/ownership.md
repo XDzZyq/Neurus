@@ -28,12 +28,12 @@ provider after edits or undo can replace the stored pointer.
 An authoring `CPUNode::shader` is a `PassShaderRef` with shared ownership of its
 pooled CPU shader. An empty reference selects the pass default. The Editor retains mutable
 access to that resource. Publication builds an owned clone and records each
-selection as a plain `PublishedShader {uid, version}` value, then clears the
+selection as a plain `render::PublishedShader {uid, version}` value, then clears the
 clone's reference, so the render thread never reads pooled `ShaderData` and no
 shared CPU shader ownership crosses the boundary.
 
 CPU preparation copies SPIR-V and reflection metadata into owned
-`UploadShaderRequest` values through `MakeUploadShaderRequest`; the request
+`render::UploadShaderRequest` values through `render::MakeUploadShaderRequest`; the request
 carries no ports. FIFO execution uploads these before mapping the graph.
 `UploadManager` constructs `ShaderGPU`; `RenderCache` owns and indexes it. The
 uploader's GPU-only guard confirms each published `{uid, version}` matches the
@@ -84,7 +84,7 @@ The renderer is the **sole GPU submitter**: every `VkQueue` submit, every wait
 on queue work (a frame-fence drain or a graphics-queue idle) and all writes to
 the RenderCache's resource maps happen on the renderer's own thread. The Editor
 drives GPU state only by posting a
-`RenderRequest` (see [Data Flow](data-flow.md#render-request-path-editor-to-renderer-gpu-work));
+`render::RenderRequest` (see [Data Flow](data-flow.md#render-request-path-editor-to-renderer-gpu-work));
 `DeferredRenderer` drains the queue per frame and its `RenderRequestExecutor`
 performs the work. Single ownership is the point, not tidiness: every device
 uploads through the graphics queue family, so an upload submitted from one thread
@@ -93,7 +93,7 @@ that no cache lock repairs. With every submit issued by the renderer on its own
 thread, that queue has exactly one user.
 
 Scene and Asset layers own NO GPU resources. The Editor posts an
-`UploadMeshRequest` carrying the mesh's `MeshData`; the renderer uploads it and
+`render::UploadMeshRequest` carrying the mesh's `MeshData`; the renderer uploads it and
 holds the resulting `MeshGPU` in a refcounted table, and each submitted frame
 keeps the table it drew with until its fence. `ImageData`
 provides CPU-side pixel buffers; GPU upload goes through `Image::FromImageData`.
@@ -120,7 +120,7 @@ been removed.
    event queue stays inside Editor. See [Data Flow](data-flow.md).
 2. **Renderer is stateless** - Application state lives in Editor
 3. **Renderer is the sole GPU submitter** - the Editor drives GPU state only by
-   posting a `RenderRequest`; it never submits, waits the queue, or writes the
+   posting a `render::RenderRequest`; it never submits, waits the queue, or writes the
    renderer's resource maps
 4. **Full RAII** - No two-phase initialization; no `Init()`/`Terminate()` methods
 5. **Explicit GPU ownership** - Each Vulkan handle has one owning layer

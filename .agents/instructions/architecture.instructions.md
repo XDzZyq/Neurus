@@ -14,7 +14,7 @@ the contracts below. Only Editor and its controllers mutate the scene.
   include Editor or UI headers.
 - **Editor** (`src/editor/`): application logic and scene mutation; owns the
   Scene, `RenderConfig`, Controllers and the `ResourceManager`; communicates via
-  Context, UIEvents, its internal typed EventQueue and posted `RenderRequest`s.
+  Context, UIEvents, its internal typed EventQueue and posted `render::RenderRequest`s.
 - **UI** (`src/ui/`): Qt6 Widgets presentation only; owns the native window and
   exposes its handle (no Vulkan objects); emits signals; must never include
   Renderer headers.
@@ -49,7 +49,7 @@ the contracts below. Only Editor and its controllers mutate the scene.
 | Script reads or edits the document | Read through `ScriptContext`. Emit writes via `ScriptDispatch` and `IEventQueue`. | The Editor handler applies the event synchronously. |
 | UI displays document state | Application assembles a read-only `UIContext`. | Panels refresh from that view. |
 | Renderer reads a frame | `Editor::BuildSnapshot` produces an owned `RenderFrameSnapshot`. Application publishes it to `RenderThread`. | Render passes read that snapshot through `RenderContext::Frame()`. |
-| Editor requests GPU work | Post an owned, typed `RenderRequest` through `RenderRequestSink`. | The render thread drains requests in posting order with the published frame. |
+| Editor requests GPU work | Post an owned, typed `render::RenderRequest` through `render::RenderRequestSink`. | The render thread drains requests in posting order with the published frame. |
 | Window resize, surface replacement, picking or screenshot | Application posts the corresponding `RenderThread` control. | The render thread performs it. Application translates a completed pick into an editor event. |
 | CLI requests a scene edit | IPC queues the command in `CommandDispatcher`. | Application drains on the main thread. The editor adapter emits typed edits. |
 
@@ -57,8 +57,45 @@ The concrete `EventQueue` stays inside Editor. Controllers react to events
 and dispatch follow-up events synchronously. Renderer must never call back
 into Editor or retain a live Editor scene for later reads.
 
+Typed names identify the contract: public input and edits use `editor::intent`,
+internal coordination and notifications use `editor::event`, and renderer work
+uses `render::*Request` through `render::RenderRequestSink`. An internal
+`*SetRequested` message still requests a mutation; it is not a completed fact.
+Public intents may be reused during operation replay. Script-run notifications
+remain `editor::event` even though Script emits them, because these are lifecycle
+facts. Namespaces do not change dispatch timing or grant access to concrete
+Editor implementations. The existing CLI/IPC command system remains separate.
+
 UI and Script may include Editor's public input and typed event contracts.
-UI also consumes the read-only `HistoryView`; Script uses `IEventQueue` for
+Render graph requests and replay payloads share `editor/events/GraphEvents.hpp`.
+Queued UI move requests identify one graph and one node, and own their payloads.
+UI also consumes the read-only `HistoryView`, `RenderGraphView` and `ShaderEditorView`. Application
+sets `UIContext::activeShader` from Editor's resolved target; the shader panel must not choose
+its own owner from scene or graph selection. Queued shader editor requests capture the project
+epoch, owner identity and shader UID as user intentions. Editor validates that context
+and emits concrete UID-based change events; ShaderController resolves only pooled shader
+UID and stage. Forward editing, undo and redo use the same concrete mutation events and
+handlers; only the operation system distinguishes replay to suppress duplicate history. Editor owns mesh/graph shader selection and creation routing.
+ShaderData owns editable source and structure, including incomplete or invalid edits.
+ShaderController keeps only its pending typing gesture internally and submits fine-grained
+operations. Editor reads pooled stages for the UI and emits finish/cancel events at selection,
+history and project boundaries; it never queries or resets controller state directly.
+Explicit compilation replaces SPIR-V and publishes only on success. The current CPU
+structure drives graph ports, validation and metadata even when compilation fails; do not
+cache a separate compiled structure. Structure edits refresh the graph view immediately,
+reconciling compatible socket names and showing unsupported interfaces as diagnostics.
+Source and structure edits save with the shader. Compile history owns the exact bytecode
+and edited stage values needed to undo publication without recompiling edited source.
+Custom compute nodes use the same graph document, publication and runtime mapping.
+Their CPU shader contracts derive supported image ports and resource tags; the
+renderer uses uploaded metadata and authored sockets without reading pooled shader
+data. Keep generic custom execution in a concrete render pass beside existing
+passes, with graph-owned descriptor writes and pass-owned barriers. An invalid
+assigned custom shader preserves the last working graph rather than selecting
+the identity recipe. Only a null shader assignment selects that recipe.
+Scene and graph selection are mutually exclusive;
+one selection operation records both domains, and selection alone never requests compilation.
+Script uses `IEventQueue` for
 dispatch. Concrete headers such as `Editor.hpp`, `EventBus.hpp` and controller
 implementations stay behind that boundary. Application may include the concrete
 components it wires. Component libraries must never include Application headers.
@@ -81,8 +118,10 @@ See [layer responsibilities](../../docs/architecture/layers.md) and
   related edits into a composite for one undo step. Avoid capturing the
   entire scene, config or graph to undo a change to one field.
 - Keep controllers stateless wherever possible. Resolve current objects through
-  `ControllerContext` in the handler. Keep temporary state only for the span of
-  an interaction that needs it. Keep headers limited to declarations and their
+  `ControllerContext` in the handler. Controller state is permitted only for internal
+  use, such as a pending interaction; never expose a controller as a state/query/lifecycle
+  helper for Editor or other higher-level callers. Extract shared state into an
+  explicitly owned manager instead. Keep headers limited to declarations and their
   required types. Forward-declare pointer/reference types and put handler
   bodies, concrete operation includes and resource dependencies in the `.cpp`.
   See [controllers](../../docs/editor/controllers.md#controller-design-constraints)

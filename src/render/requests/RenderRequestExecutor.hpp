@@ -13,8 +13,8 @@
  * executor needs only a frame drain, a RenderCache, an UploadManager and a
  * GeometryPass, all of which a GPU test fixture already builds offscreen.
  *
- * It handles the GPU kinds only. `ResetAccumulationRequest` and
- * `RedrawOverlaysRequest` change renderer state instead of resources, so the
+ * It handles the GPU kinds only. `render::ResetAccumulationRequest` and
+ * `render::RedrawOverlaysRequest` change renderer state instead of resources, so the
  * owning `RenderRequestProcessor` intercepts them before Execute(); the
  * constrained template makes that split a type rule rather than a convention.
  */
@@ -34,7 +34,7 @@ class UploadManager;
 class GeometryPass;
 
 /**
- * @brief Runs a RenderRequest against the renderer's cache and passes.
+ * @brief Runs a render::RenderRequest against the renderer's cache and passes.
  *
  * Borrows everything it touches. The UploadManager and GeometryPass pointers may
  * be null - the renderer is wired up in stages and a request whose collaborator
@@ -85,13 +85,13 @@ public:
 	/**
 	 * @brief Execute one GPU request, dispatched on its static type.
 	 *
-	 * Deliberately not a `RenderRequest` overload: the processor has already
+	 * Deliberately not a `render::RenderRequest` overload: the processor has already
 	 * peeled the two renderer-state kinds, so a state request is a compile
 	 * error here rather than a silent no-op.
 	 */
 	template <typename TRequest>
-	    requires(!std::is_same_v<TRequest, ResetAccumulationRequest> &&
-	             !std::is_same_v<TRequest, RedrawOverlaysRequest>)
+	    requires(!std::is_same_v<TRequest, render::ResetAccumulationRequest> &&
+	             !std::is_same_v<TRequest, render::RedrawOverlaysRequest>)
 	void Execute(const TRequest& request)
 	{
 		handle(request);
@@ -102,14 +102,14 @@ public:
 
 private:
 	// --- Per-kind handlers (resolved by Execute's std::visit) ---
-	void handle(const UploadMeshRequest& request);
-	void handle(const CreateLightGpuRequest& request);
-	void handle(const UploadEnvironmentRequest& request);
-	void handle(const UpdateLightingRequest& request);
-	void handle(const UpdateLightRequest& request);
-	void handle(const UploadShaderRequest& request);
-	void handle(const EnsurePipelineRequest& request);
-	void handle(const DropSceneResourcesRequest& request);
+	void handle(const render::UploadMeshRequest& request);
+	void handle(const render::CreateLightGpuRequest& request);
+	void handle(const render::UploadEnvironmentRequest& request);
+	void handle(const render::UpdateLightingRequest& request);
+	void handle(const render::UpdateLightRequest& request);
+	void handle(const render::UploadShaderRequest& request);
+	void handle(const render::EnsurePipelineRequest& request);
+	void handle(const render::DropSceneResourcesRequest& request);
 
 	// --- Borrowed objects ---
 	std::function<void()> m_drainFrames;

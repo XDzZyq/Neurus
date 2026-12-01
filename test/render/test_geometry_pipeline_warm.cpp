@@ -108,7 +108,7 @@ protected:
 			return true;
 		try
 		{
-			m_renderCache->UseShader(UploadManager::UploadShader(*m_device, MakeUploadShaderRequest(shader)));
+			m_renderCache->UseShader(UploadManager::UploadShader(*m_device, render::MakeUploadShaderRequest(shader)));
 			return true;
 		}
 		catch (const std::invalid_argument&)
@@ -121,7 +121,7 @@ protected:
 	{
 		if (!UploadShader(shader))
 			return false;
-		return m_geometryPass->EnsureMeshPipeline(*m_renderCache, MakeEnsurePipelineRequest(shader));
+		return m_geometryPass->EnsureMeshPipeline(*m_renderCache, render::MakeEnsurePipelineRequest(shader));
 	}
 
 	// A sphere mesh carrying @p shader as its per-mesh Shader.
@@ -331,7 +331,7 @@ TEST_F(GeometryPipelineWarmTest, NoUsableSpirv_WarmReturnsFalse_CacheStaysEmpty)
 
 	EXPECT_FALSE(UploadShader(*shader));
 	EXPECT_EQ(m_renderCache->GetShader(shader->GetObjectID()), nullptr);
-	EXPECT_FALSE(m_geometryPass->EnsureMeshPipeline(*m_renderCache, MakeEnsurePipelineRequest(*shader)));
+	EXPECT_FALSE(m_geometryPass->EnsureMeshPipeline(*m_renderCache, render::MakeEnsurePipelineRequest(*shader)));
 
 	PipelineCache& pipelines = m_renderCache->GetPipelineCache();
 	// Nothing cached: a false warm must not store an empty pipeline.
@@ -364,7 +364,7 @@ TEST_F(GeometryPipelineWarmTest, FragmentOnlySpirv_DoesNotBuildPipeline)
 
 	EXPECT_FALSE(UploadShader(*shader));
 	EXPECT_EQ(m_renderCache->GetShader(shader->GetObjectID()), nullptr);
-	EXPECT_FALSE(m_geometryPass->EnsureMeshPipeline(*m_renderCache, MakeEnsurePipelineRequest(*shader)));
+	EXPECT_FALSE(m_geometryPass->EnsureMeshPipeline(*m_renderCache, render::MakeEnsurePipelineRequest(*shader)));
 
 	PipelineCache& pipelines = m_renderCache->GetPipelineCache();
 	EXPECT_EQ(pipelines.GetPipeline(shaderId, version), nullptr);
@@ -387,7 +387,7 @@ TEST_F(GeometryPipelineWarmTest, IncompatibleCompiledStagesUseDefaultWithoutCrea
 
 	EXPECT_FALSE(UploadShader(*shader));
 	EXPECT_EQ(m_renderCache->GetShader(shader->GetObjectID()), nullptr);
-	EXPECT_FALSE(m_geometryPass->EnsureMeshPipeline(*m_renderCache, MakeEnsurePipelineRequest(*shader)));
+	EXPECT_FALSE(m_geometryPass->EnsureMeshPipeline(*m_renderCache, render::MakeEnsurePipelineRequest(*shader)));
 	EXPECT_EQ(m_renderCache->GetPipelineCache().Get(shader->GetObjectID()), nullptr);
 
 	Scene scene;
@@ -413,7 +413,7 @@ TEST_F(GeometryPipelineWarmTest, UploadedMeshShaderWithDifferentCameraBindingRej
 	ASSERT_TRUE(m_renderCache->GetShader(shader->GetObjectID()));
 	// Mesh drawing binds GeometryPass's fixed camera set; reject the changed
 	// contract before pipeline creation instead of reaching Vulkan validation.
-	EXPECT_FALSE(m_geometryPass->EnsureMeshPipeline(*m_renderCache, MakeEnsurePipelineRequest(*shader)));
+	EXPECT_FALSE(m_geometryPass->EnsureMeshPipeline(*m_renderCache, render::MakeEnsurePipelineRequest(*shader)));
 	EXPECT_EQ(m_renderCache->GetPipelineCache().Get(shader->GetObjectID()), nullptr);
 
 	Scene scene;

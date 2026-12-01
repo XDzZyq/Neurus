@@ -22,7 +22,7 @@
  * once the renderer runs on its own thread.
  *
  * Implements IFrameRenderer, the interface RenderThread sequences; it is also
- * the single-threaded RenderRequestSink the Editor posts to directly.
+ * the single-threaded render::RenderRequestSink the Editor posts to directly.
  *
  * Non-copyable, non-movable (holds references to borrowed Vulkan objects).
  */
@@ -282,7 +282,7 @@ public:
 	 *
 	 * @param request  The request; moved into the queue, never copied.
 	 */
-	void Post(RenderRequest&& request) override;
+	void Post(render::RenderRequest&& request) override;
 
 	/**
 	 * @brief Write the last presented image, or every attachment, to disk.
@@ -514,7 +514,7 @@ private:
 	/// comparison uses the fresh value.
 	uint32_t r_samplingCount = 64;
 
-	/// @brief An overlay-only redraw is pending (a RedrawOverlaysRequest arrived).
+	/// @brief An overlay-only redraw is pending (a render::RedrawOverlaysRequest arrived).
 	bool r_overlaysDirty = false;
 
 	/// @brief The last DrawFrame drew nothing (no camera, failed acquire).

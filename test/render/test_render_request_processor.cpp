@@ -4,8 +4,8 @@
  *        split between renderer-state requests and GPU requests.
  *
  * The executor tests prove each GPU handler; this file proves what surrounds
- * them: `RedrawOverlaysRequest` marks the overlays without restarting
- * accumulation, `ResetAccumulationRequest` restarts and stops, and every GPU
+ * them: `render::RedrawOverlaysRequest` marks the overlays without restarting
+ * accumulation, `render::ResetAccumulationRequest` restarts and stops, and every GPU
  * request restarts accumulation BEFORE its handler runs. The FIFO case pins the
  * order across kinds in one batch.
  *
@@ -129,7 +129,7 @@ TEST_F(RenderRequestProcessorTest, RedrawOverlays_MarksOverlaysWithoutRestarting
 {
 	if (!m_hasVulkan) GTEST_SKIP() << "No Vulkan-capable GPU found.";
 
-	m_processor->Post(RedrawOverlaysRequest{});
+	m_processor->Post(render::RedrawOverlaysRequest{});
 	m_processor->Drain();
 
 	ASSERT_EQ(m_events.size(), 1u);
@@ -146,7 +146,7 @@ TEST_F(RenderRequestProcessorTest, ResetAccumulation_RestartsAndStops)
 	if (!m_hasVulkan) GTEST_SKIP() << "No Vulkan-capable GPU found.";
 
 	constexpr int kObjectId = 401;
-	m_processor->Post(ResetAccumulationRequest{});
+	m_processor->Post(render::ResetAccumulationRequest{});
 	m_processor->Drain();
 
 	ASSERT_EQ(m_events.size(), 1u);
@@ -175,7 +175,7 @@ TEST_F(RenderRequestProcessorTest, GpuRequest_RestartsBeforeTheHandlerRuns)
 		hadMeshAtRestart = (m_cache->GetMeshGPU(kObjectId) != nullptr);
 	};
 
-	m_processor->Post(UploadMeshRequest{.objectId = kObjectId, .data = MakeTriangle()});
+	m_processor->Post(render::UploadMeshRequest{.objectId = kObjectId, .data = MakeTriangle()});
 	m_processor->Drain();
 
 	EXPECT_FALSE(hadMeshAtRestart) << "accumulation must restart before the upload";
@@ -197,10 +197,10 @@ TEST_F(RenderRequestProcessorTest, Drain_AppliesFifoAcrossStateAndGpuKinds)
 
 	// overlays (no restart), upload (restart + handler), drop (restart + drain),
 	// reset (restart only).
-	m_processor->Post(RedrawOverlaysRequest{});
-	m_processor->Post(UploadMeshRequest{.objectId = kObjectId, .data = MakeTriangle()});
-	m_processor->Post(DropSceneResourcesRequest{});
-	m_processor->Post(ResetAccumulationRequest{});
+	m_processor->Post(render::RedrawOverlaysRequest{});
+	m_processor->Post(render::UploadMeshRequest{.objectId = kObjectId, .data = MakeTriangle()});
+	m_processor->Post(render::DropSceneResourcesRequest{});
+	m_processor->Post(render::ResetAccumulationRequest{});
 	m_processor->Drain();
 
 	const std::vector<std::string> expected = { "overlays", "restart", "restart", "restart" };
@@ -221,9 +221,9 @@ TEST_F(RenderRequestProcessorTest, PostDuringDrain_LandsInTheNextBatch)
 	if (!m_hasVulkan) GTEST_SKIP() << "No Vulkan-capable GPU found.";
 
 	// The restart callback stands in for a handler that posts follow-up work.
-	m_onRestart = [this] { m_processor->Post(ResetAccumulationRequest{}); };
+	m_onRestart = [this] { m_processor->Post(render::ResetAccumulationRequest{}); };
 
-	m_processor->Post(UploadMeshRequest{.objectId = 404, .data = MakeTriangle()});
+	m_processor->Post(render::UploadMeshRequest{.objectId = 404, .data = MakeTriangle()});
 	m_processor->Drain();
 
 	// Only the outer request ran: the nested one is still pending.

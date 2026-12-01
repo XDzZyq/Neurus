@@ -22,6 +22,16 @@
 #include <QApplication>
 #include <QTest>
 #include <QTreeView>
+#include <QComboBox>
+#include <QPushButton>
+#include <QStackedWidget>
+#include <QLabel>
+#include <QFocusEvent>
+#include "editor/Editor.hpp"
+#include "editor/events/GraphEvents.hpp"
+#include "editor/events/OperationEvents.hpp"
+#include "asset/data/RenderGraphData.hpp"
+#include "ui/items/CodeEditor.hpp"
 
 #include "editor/controllers/ShaderController.hpp"
 #include "editor/events/EventBus.hpp"
@@ -119,13 +129,25 @@ protected:
 		m_scene.selections.Select(m_mesh.get(), /*increment=*/false);
 
 		m_uiContext.scene = &m_scene;
+		m_uiContext.activeShader.target.projectEpoch = 1;
+		m_uiContext.activeShader.target.objectUid = m_mesh->GetObjectID();
+		m_uiContext.activeShader.target.shaderUid = shader->GetObjectID();
+		m_uiContext.activeShader.readOnly = false;
+		m_uiContext.activeShader.stages = {
+			{ShaderType::VERTEX, &shader->GetStage(ShaderType::VERTEX)},
+			{ShaderType::FRAGMENT, &shader->GetStage(ShaderType::FRAGMENT)}};
 
-		// Wire the panel exactly like Application::ConnectUIEvent: Qt signal
-		// -> EventQueue (deferred to the next Process()).
+		// This controller-only fixture translates the UI intent; real Editor tests
+		// below also exercise owner validation before dispatch.
 		QObject::connect(&m_panel, &ShaderEditorPanel::fieldAdded,
-		                 [this](const ShaderFieldAdded& e) { m_bus.Enqueue(e); });
+		                 [this](const editor::intent::AddEditorShaderField& e) {
+				m_bus.Enqueue(editor::event::ShaderFieldAddRequested{e.target.shaderUid, e.stage, e.section, e.subFieldIndex});
+			});
 		QObject::connect(&m_panel, &ShaderEditorPanel::structEdited,
-		                 [this](const ShaderStructEdited& e) { m_bus.Enqueue(e); });
+		                 [this](const editor::intent::SetEditorShaderField& e) {
+				m_bus.Enqueue(editor::event::ShaderFieldSetRequested{e.target.shaderUid, e.stage, e.section,
+					e.fieldIndex, e.subFieldIndex, e.field, e.value});
+			});
 
 		// Show the panel so the tree lays out and visualRect works for the
 		// delegate-cell clicks used by these tests.
@@ -139,7 +161,7 @@ protected:
 	/** @brief One frame of UIManager::Refresh() — repopulates the tree. */
 	void RefreshPanel() { m_panel.Refresh(m_uiContext); }
 
-	/** @brief The live vertex ShaderUnit for assertions. */
+	/** @brief The editable vertex draft for assertions. */
 	ShaderUnit& VertexUnit() { return m_mesh->o_shader->GetStage(ShaderType::VERTEX); }
 
 	EventQueue m_bus;
@@ -369,4 +391,224 @@ TEST_F(ShaderEditorPanelTest, StructEdit_RenameViaTree_UndoRefreshesTree)
 	EXPECT_EQ(model->index(0, 1, attrs).data(Qt::DisplayRole).toString().toStdString(),
 	          "aPosition");
 	EXPECT_FALSE(m_operations.CanUndo());
+}
+
+TEST(ShaderEditorPanelViewTest, ComputeDefaultPreviewUsesSuppliedTargetAndCreatesItsShader)
+{
+	ShaderEditorPanel panel;
+	ShaderUnit unit;
+	unit.code = "void main() {}";
+	UIContext context;
+	context.activeShader.target = {4, 0, 12, "fxaa", 0};
+	context.activeShader.label = "Anti-aliasing";
+	context.activeShader.canCreate = true;
+	context.activeShader.stages = {{ShaderType::COMPUTE, &unit}};
+	int edits = 0, creates = 0;
+	QObject::connect(&panel, &ShaderEditorPanel::codeEdited, [&](const auto&) { ++edits; });
+	QObject::connect(&panel, &ShaderEditorPanel::shaderCreateRequested, [&](const auto& request) {
+		EXPECT_EQ(request.target, context.activeShader.target);
+		++creates;
+	});
+	panel.Refresh(context);
+	panel.show();
+	QApplication::processEvents();
+	auto* stage = panel.findChild<QComboBox*>("shaderStageCombo");
+	ASSERT_NE(stage, nullptr);
+	EXPECT_EQ(stage->count(), 1);
+	EXPECT_EQ(stage->currentData().toInt(), static_cast<int>(ShaderType::COMPUTE));
+	auto* code = panel.findChild<CodeEditor*>();
+	ASSERT_NE(code, nullptr);
+	EXPECT_TRUE(code->isReadOnly());
+	EXPECT_EQ(code->getCode(), unit.code);
+	EXPECT_EQ(edits, 0);
+	auto* compile = panel.findChild<QPushButton*>("shaderCompileButton");
+	ASSERT_NE(compile, nullptr);
+	EXPECT_FALSE(compile->isEnabled());
+	auto* create = panel.findChild<QPushButton*>("shaderCreateButton");
+	ASSERT_NE(create, nullptr);
+	ASSERT_TRUE(create->isVisible());
+	QTest::mouseClick(create, Qt::LeftButton);
+	EXPECT_EQ(creates, 1);
+}
+
+TEST(ShaderEditorPanelViewTest, SwitchingTargetEndsGestureForOriginalShaderAndDoesNotEmitRefreshEdits)
+{
+	ShaderEditorPanel panel;
+	ShaderUnit original, next;
+	original.code = "original";
+	next.code = "next";
+	UIContext context;
+	context.activeShader.target = {4, 0, 12, "fxaa", 20};
+	context.activeShader.readOnly = false;
+	context.activeShader.stages = {{ShaderType::COMPUTE, &original}};
+	panel.Refresh(context);
+	const auto originalTarget = context.activeShader.target;
+	int edits = 0, endings = 0;
+	QObject::connect(&panel, &ShaderEditorPanel::codeEdited, [&](const auto& request) {
+		EXPECT_EQ(request.target, originalTarget);
+		++edits;
+	});
+	QObject::connect(&panel, &ShaderEditorPanel::editEnd, [&](const auto& request) {
+		EXPECT_EQ(request.target, originalTarget);
+		EXPECT_EQ(request.stage, ShaderType::COMPUTE);
+		++endings;
+	});
+	auto* code = panel.findChild<CodeEditor*>();
+	ASSERT_NE(code, nullptr);
+	code->setPlainText("draft");
+	EXPECT_EQ(edits, 1);
+	context.activeShader.target = {4, 33, 0, {}, 34};
+	context.activeShader.stages = {{ShaderType::VERTEX, &next}};
+	panel.Refresh(context);
+	EXPECT_EQ(endings, 1);
+	EXPECT_EQ(edits, 1);
+	EXPECT_EQ(code->getCode(), "next");
+	panel.Refresh(context);
+	EXPECT_EQ(endings, 1);
+	EXPECT_EQ(edits, 1);
+}
+
+TEST(ShaderEditorPanelViewTest, GraphShaderCreateDraftSwitchAndExplicitCompileUseRealEditor)
+{
+	Editor editor(nullptr);
+	editor.Initialize();
+	editor.NewScene();
+	editor.GetEventQueue().Emit(editor::intent::CreateRenderGraph{});
+	ShaderEditorPanel panel;
+	QObject::connect(&panel, &ShaderEditorPanel::shaderCreateRequested,
+	                 [&](const auto& request) { editor.OnUIEvent(request); });
+	QObject::connect(&panel, &ShaderEditorPanel::codeEdited,
+	                 [&](const auto& request) { editor.OnUIEvent(request); });
+	QObject::connect(&panel, &ShaderEditorPanel::compileRequested,
+	                 [&](const auto& request) { editor.OnUIEvent(request); });
+	QObject::connect(&panel, &ShaderEditorPanel::editBegin,
+	                 [&](const auto& request) { editor.OnUIEvent(request); });
+	QObject::connect(&panel, &ShaderEditorPanel::editEnd,
+	                 [&](const auto& request) { editor.OnUIEvent(request); });
+	auto refresh = [&] {
+		UIContext context;
+		context.activeShader = editor.GetActiveShaderView();
+		panel.Refresh(context);
+		QApplication::processEvents();
+	};
+	auto select = [&](const std::string& node) {
+		const auto graph = editor.GetRenderGraphView();
+		editor.OnUIEvent(editor::intent::SelectGraphDocumentNode{
+			{graph.projectEpoch, graph.graph->GetObjectID(), graph.revision}, node});
+		editor.Edit();
+		refresh();
+		editor.Edit(); // Finish the old panel gesture queued during target refresh.
+	};
+	select("compose");
+	panel.resize(700, 500);
+	panel.show();
+	panel.findChild<QStackedWidget*>()->setCurrentIndex(0);
+	QApplication::processEvents();
+	auto* code = panel.findChild<CodeEditor*>();
+	auto* stages = panel.findChild<QComboBox*>("shaderStageCombo");
+	auto* create = panel.findChild<QPushButton*>("shaderCreateButton");
+	auto* compile = panel.findChild<QPushButton*>("shaderCompileButton");
+	auto* diagnostics = panel.findChild<QLabel*>("shaderDiagnostics");
+	ASSERT_NE(code, nullptr);
+	ASSERT_NE(stages, nullptr);
+	ASSERT_NE(create, nullptr);
+	ASSERT_NE(compile, nullptr);
+	ASSERT_NE(diagnostics, nullptr);
+	ASSERT_TRUE(create->isVisible());
+	EXPECT_TRUE(code->isReadOnly());
+	EXPECT_EQ(stages->currentData().toInt(), static_cast<int>(ShaderType::COMPUTE));
+	const auto originalCode = code->getCode();
+	QTest::mouseClick(create, Qt::LeftButton);
+	editor.Edit();
+	refresh();
+	EXPECT_FALSE(code->isReadOnly());
+	EXPECT_FALSE(create->isVisible());
+	const auto target = editor.GetActiveShaderView().target;
+	auto shader = editor.GetResourceManager().Get<ShaderData>(target.shaderUid);
+	ASSERT_TRUE(shader);
+	const auto originalSpv = shader->GetStage(ShaderType::COMPUTE).spv;
+	code->setPlainText("#version 450\nvoid main() { invalid; }");
+	editor.Edit();
+	EXPECT_EQ(shader->GetStage(ShaderType::COMPUTE).spv, originalSpv);
+	select("geometry");
+	EXPECT_EQ(stages->count(), 2);
+	select("compose");
+	EXPECT_EQ(code->getCode(), "#version 450\nvoid main() { invalid; }");
+	QTest::mouseClick(compile, Qt::LeftButton);
+	editor.Edit();
+	refresh();
+	EXPECT_TRUE(diagnostics->isVisible());
+	EXPECT_FALSE(diagnostics->text().isEmpty());
+	EXPECT_EQ(shader->GetStage(ShaderType::COMPUTE).spv, originalSpv);
+	EXPECT_EQ(shader->GetStage(ShaderType::COMPUTE).code, "#version 450\nvoid main() { invalid; }");
+	std::string tinted = originalCode;
+	const auto position = tinted.find("hdrSample.rgb");
+	ASSERT_NE(position, std::string::npos);
+	tinted.replace(position, std::string("hdrSample.rgb").size(), "hdrSample.rgb * vec3(1.0, 0.25, 0.25)");
+	code->setPlainText(QString::fromStdString(tinted));
+	editor.Edit();
+	QTest::mouseClick(compile, Qt::LeftButton);
+	editor.Edit();
+	refresh();
+	EXPECT_FALSE(diagnostics->isVisible()) << diagnostics->text().toStdString();
+	EXPECT_NE(shader->GetStage(ShaderType::COMPUTE).spv, originalSpv);
+}
+
+TEST(ShaderEditorPanelViewTest, TypingAfterGlobalUndoStartsANewCoalescedGesture)
+{
+	Editor editor(nullptr);
+	editor.Initialize();
+	editor.NewScene();
+	editor.GetEventQueue().Emit(editor::intent::CreateRenderGraph{});
+	const auto graph = editor.GetRenderGraphView();
+	editor.OnUIEvent(editor::intent::SelectGraphDocumentNode{
+		{graph.projectEpoch, graph.graph->GetObjectID(), graph.revision}, "compose"});
+	editor.Edit();
+	editor.OnUIEvent(editor::intent::CreateEditorShader{editor.GetActiveShaderView().target});
+	editor.Edit();
+	ShaderEditorPanel panel;
+	QObject::connect(&panel, &ShaderEditorPanel::codeEdited,
+	                 [&](const auto& request) { editor.OnUIEvent(request); });
+	QObject::connect(&panel, &ShaderEditorPanel::editBegin,
+	                 [&](const auto& request) { editor.OnUIEvent(request); });
+	QObject::connect(&panel, &ShaderEditorPanel::editEnd,
+	                 [&](const auto& request) { editor.OnUIEvent(request); });
+	auto refresh = [&] {
+		UIContext context;
+		context.activeShader = editor.GetActiveShaderView();
+		panel.Refresh(context);
+	};
+	refresh();
+	panel.show();
+	panel.findChild<QStackedWidget*>()->setCurrentIndex(0);
+	auto* code = panel.findChild<CodeEditor*>();
+	ASSERT_NE(code, nullptr);
+	code->setFocus();
+	QApplication::processEvents();
+	const auto baseline = editor.GetHistory().undo.size();
+	const auto original = code->getCode();
+	code->setPlainText("first draft");
+	editor.Edit();
+	refresh();
+	EXPECT_EQ(editor.GetHistory().undo.size(), baseline);
+	editor.OnUIEvent(editor::intent::Undo{});
+	editor.Edit();
+	refresh();
+	EXPECT_EQ(code->getCode(), original);
+	EXPECT_EQ(editor.GetHistory().undo.size(), baseline);
+	code->setPlainText("second draft");
+	editor.Edit();
+	refresh();
+	code->setPlainText("second draft with more typing");
+	editor.Edit();
+	refresh();
+	EXPECT_EQ(editor.GetHistory().undo.size(), baseline);
+	QFocusEvent focusOut(QEvent::FocusOut);
+	QApplication::sendEvent(code, &focusOut);
+	editor.Edit();
+	EXPECT_EQ(editor.GetHistory().undo.size(), baseline + 1);
+	editor.OnUIEvent(editor::intent::Undo{});
+	editor.Edit();
+	refresh();
+	EXPECT_EQ(code->getCode(), original);
 }

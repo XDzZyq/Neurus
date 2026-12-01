@@ -98,10 +98,10 @@ protected:
 
 	void SetPending(std::unique_ptr<neurus::RenderGraphData> document)
 	{
-		m_uploader->SetPending(neurus::MakeCompileRenderGraphRequest(*document));
+		m_uploader->SetPending(neurus::render::MakeCompileRenderGraphRequest(*document));
 	}
 
-	void SetPending(const neurus::CompileRenderGraphRequest& request)
+	void SetPending(const neurus::render::CompileRenderGraphRequest& request)
 	{
 		m_uploader->SetPending(request);
 	}
@@ -211,7 +211,7 @@ TEST_F(GraphUploaderTest, CustomGeometryShaderPreservesPassDepthOutput)
 
 	auto shader = m_defaults->CreatePassShader("GeometryPass", "CustomGeometry");
 	m_resources.Register(shader);
-	const auto request = neurus::MakeUploadShaderRequest(*shader);
+	const auto request = neurus::render::MakeUploadShaderRequest(*shader);
 	m_cache->UseShader(neurus::UploadManager::UploadShader(*m_device, request));
 
 	auto document = DefaultDocument();
@@ -248,7 +248,7 @@ TEST_F(GraphUploaderTest, UploadedShaderRenamesSocketByRoleAndPreservesItsUsers)
 	ASSERT_FALSE(stage.parsed.IsEmpty());
 	stage.spv.clear();
 	ASSERT_TRUE(shader->CompileToSpv());
-	m_cache->UseShader(neurus::UploadManager::UploadShader(*m_device, neurus::MakeUploadShaderRequest(*shader)));
+	m_cache->UseShader(neurus::UploadManager::UploadShader(*m_device, neurus::render::MakeUploadShaderRequest(*shader)));
 
 	auto document = DefaultDocument();
 	auto* compose = FindNode(*document, "compose");
@@ -331,7 +331,7 @@ TEST_F(GraphUploaderTest, ExplicitEmptyDocumentStaysDistinctFromNullFallback)
 
 	const auto defaultHash = m_uploader->DocumentHash();
 	auto emptyDocument = std::make_unique<neurus::RenderGraphData>();
-	m_uploader->SetPending(neurus::MakeCompileRenderGraphRequest(*emptyDocument));
+	m_uploader->SetPending(neurus::render::MakeCompileRenderGraphRequest(*emptyDocument));
 	EXPECT_NE(m_uploader->DocumentHash(), defaultHash);
 	neurus::GraphUploadResult upload = m_uploader->Compile(*m_cache);
 	ASSERT_TRUE(upload.errors.empty());
@@ -339,7 +339,7 @@ TEST_F(GraphUploaderTest, ExplicitEmptyDocumentStaysDistinctFromNullFallback)
 	EXPECT_EQ(upload.graph->PassCount(), 0u);
 	EXPECT_TRUE(upload.color.empty());
 
-	m_uploader->SetPending(neurus::CompileRenderGraphRequest{});
+	m_uploader->SetPending(neurus::render::CompileRenderGraphRequest{});
 	EXPECT_EQ(m_uploader->DocumentHash(), defaultHash);
 	upload = m_uploader->Compile(*m_cache);
 	ASSERT_TRUE(upload.errors.empty());
@@ -355,13 +355,13 @@ TEST_F(GraphUploaderTest, PublishedRequestSurvivesSourcePoolAndDocumentLifetime)
 	auto shader = m_defaults->CreatePassShader("GeometryPass", "CustomGeometry");
 	m_resources.Register(shader);
 	m_cache->UseShader(neurus::UploadManager::UploadShader(
-		*m_device, neurus::MakeUploadShaderRequest(*shader)));
+		*m_device, neurus::render::MakeUploadShaderRequest(*shader)));
 
-	neurus::CompileRenderGraphRequest request;
+	neurus::render::CompileRenderGraphRequest request;
 	{
 		auto document = DefaultDocument();
 		FindNode(*document, "geometry")->data.shader = shader;
-		request = neurus::MakeCompileRenderGraphRequest(*document);
+		request = neurus::render::MakeCompileRenderGraphRequest(*document);
 	}
 	ASSERT_NE(request.graph, nullptr);
 
@@ -386,21 +386,110 @@ TEST_F(GraphUploaderTest, VersionMismatchBetweenRequestAndResidentShaderIsNamed)
 	auto shader = m_defaults->CreatePassShader("GeometryPass", "CustomGeometry");
 	m_resources.Register(shader);
 	m_cache->UseShader(neurus::UploadManager::UploadShader(
-		*m_device, neurus::MakeUploadShaderRequest(*shader)));
+		*m_device, neurus::render::MakeUploadShaderRequest(*shader)));
 
 	auto document = DefaultDocument();
 	FindNode(*document, "geometry")->data.shader = shader;
-	const auto request = neurus::MakeCompileRenderGraphRequest(*document);
+	const auto request = neurus::render::MakeCompileRenderGraphRequest(*document);
 
 	// A newer resident upload must not silently satisfy an older published
 	// identity; the guard rejects the compile instead.
 	shader->BumpVersion();
 	m_cache->UseShader(neurus::UploadManager::UploadShader(
-		*m_device, neurus::MakeUploadShaderRequest(*shader)));
+		*m_device, neurus::render::MakeUploadShaderRequest(*shader)));
 
 	SetPending(request);
 	const auto upload = m_uploader->Compile(*m_cache);
 
 	EXPECT_EQ(upload.graph, nullptr);
 	EXPECT_TRUE(HasError(upload.errors, "geometry", "version does not match"));
+}
+
+TEST_F(GraphUploaderTest, CustomComputeMapsItsOwnPortsAndResourceDependencies)
+{
+	if (!HasVulkan())
+		GTEST_SKIP() << "No Vulkan-capable GPU found.";
+
+	auto shader = m_defaults->CreatePassShader("CustomComputePass", "Multiple custom images");
+	auto& stage = shader->GetStage(neurus::ShaderType::COMPUTE);
+	stage.code = R"(#version 450
+layout(local_size_x = 8, local_size_y = 4, local_size_z = 1) in;
+layout(binding = 2) uniform sampler2D firstInput;
+layout(binding = 5) uniform sampler2D secondInput;
+layout(rgba16f, binding = 7) uniform writeonly image2D resultColor;
+layout(rgba8, binding = 9) uniform writeonly image2D secondaryColor;
+void main()
+{
+	ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+	if (any(greaterThanEqual(pixel, imageSize(resultColor)))) return;
+	vec4 color = 0.5 * (texelFetch(firstInput, pixel, 0) + texelFetch(secondInput, pixel, 0));
+	imageStore(resultColor, pixel, color);
+	imageStore(secondaryColor, pixel, color);
+}
+)";
+	ASSERT_NO_THROW(neurus::ShaderLibrary::CompileEditedUnit(stage, neurus::ShaderType::COMPUTE,
+	                                                       "Multiple custom images", false));
+	m_resources.Register(shader);
+	m_cache->UseShader(neurus::UploadManager::UploadShader(*m_device,
+		neurus::render::MakeUploadShaderRequest(*shader)));
+
+	auto document = DefaultDocument();
+	auto* custom = document->AddNode("custom", neurus::CPUNode{"CustomComputePass", shader});
+	neurus::ReconcilePassPorts(*document, *custom, neurus::EffectivePassPorts(custom->data, m_defaults->Ports()));
+	ASSERT_EQ(custom->inputs.size(), 2u);
+	ASSERT_EQ(custom->outputs.size(), 2u);
+	document->Connect(FindNode(*document, "fxaa")->outputs.front().get(), custom->inputs[0].get());
+	document->Connect(FindNode(*document, "compose")->outputs.front().get(), custom->inputs[1].get());
+	document->sceneOutputs["color"] = {"custom", "resultColor"};
+	ASSERT_TRUE(neurus::ValidateCPUGraph(*document, *m_defaults).empty());
+
+	const auto upload = Compile(std::move(document));
+	ASSERT_TRUE(upload.errors.empty()) << upload.errors.front().message;
+	ASSERT_NE(upload.graph, nullptr);
+	EXPECT_EQ(upload.graph->PassCount(), 8u);
+	EXPECT_EQ(upload.color, "custom/resultColor");
+	const auto& nodes = upload.graph->CompiledOrder();
+	const auto runtime = std::ranges::find_if(nodes, [](const auto* node) { return node->name == "custom"; });
+	ASSERT_NE(runtime, nodes.end());
+	EXPECT_EQ((*runtime)->inputs[0]->name, "firstInput");
+	EXPECT_EQ((*runtime)->inputs[0]->data.name, "firstInput");
+	EXPECT_EQ((*runtime)->outputs[0]->data.name, "resultColor");
+	ASSERT_EQ((*runtime)->data.imageBindings.size(), 4u);
+	EXPECT_EQ((*runtime)->data.imageBindings[0].binding, 2u);
+	EXPECT_EQ((*runtime)->data.imageBindings[1].binding, 5u);
+	EXPECT_EQ((*runtime)->data.imageBindings[2].binding, 7u);
+	EXPECT_EQ((*runtime)->data.imageBindings[3].binding, 9u);
+	ASSERT_NE(m_cache->GetResourceTag("custom/resultColor"), nullptr);
+	ASSERT_NE(m_cache->GetResourceTag("custom/secondaryColor"), nullptr);
+	EXPECT_EQ(m_cache->GetResourceTag("custom/resultColor")->format, neurus::GraphFormat::Rgba16f);
+	EXPECT_EQ(m_cache->GetResourceTag("custom/secondaryColor")->format, neurus::GraphFormat::Rgba8Unorm);
+}
+
+TEST_F(GraphUploaderTest, CustomPipelineFailureKeepsPreviousResourcePlan)
+{
+	if (!HasVulkan())
+		GTEST_SKIP() << "No Vulkan-capable GPU found.";
+
+	auto previous = Compile(DefaultDocument());
+	ASSERT_NE(previous.graph, nullptr);
+	ASSERT_TRUE(m_cache->HasResource("fxaa/outputFXAA"));
+
+	auto shader = m_defaults->CreatePassShader("CustomComputePass", "Invalid custom dispatch");
+	m_resources.Register(shader);
+	auto shaderUpload = neurus::render::MakeUploadShaderRequest(*shader);
+	shaderUpload.stages.at(neurus::ShaderType::COMPUTE).parsed.local_size_x =
+		PhysicalDevice().getProperties().limits.maxComputeWorkGroupSize[0] + 1;
+	m_cache->UseShader(neurus::UploadManager::UploadShader(*m_device, shaderUpload));
+
+	auto document = DefaultDocument();
+	auto* custom = document->AddNode("custom", neurus::CPUNode{"CustomComputePass", shader});
+	neurus::ReconcilePassPorts(*document, *custom, neurus::EffectivePassPorts(custom->data, m_defaults->Ports()));
+	document->Connect(FindNode(*document, "fxaa")->outputs.front().get(), custom->inputs.front().get());
+	document->sceneOutputs["color"] = {"custom", "outputImage"};
+	const auto failed = Compile(std::move(document));
+	EXPECT_EQ(failed.graph, nullptr);
+	EXPECT_TRUE(HasError(failed.errors, "custom", "workgroup size"));
+	EXPECT_TRUE(m_cache->HasResource("fxaa/outputFXAA"));
+	EXPECT_FALSE(m_cache->HasResource("custom/outputImage"));
+	EXPECT_EQ(previous.graph->PassCount(), 7u);
 }

@@ -45,42 +45,42 @@ public:
 
 signals:
 	// --- Transform ---
-	void positionChanged(const PositionChanged& e);
-	void rotationChanged(const RotationChanged& e);
-	void scaleChanged(const ScaleChanged& e);
+	void positionChanged(const editor::intent::SetPosition& e);
+	void rotationChanged(const editor::intent::SetRotation& e);
+	void scaleChanged(const editor::intent::SetScale& e);
 
 	// --- Camera ---
-	void cameraTargetChanged(const CameraTargetChanged& e);
-	void cameraFovChanged(const CameraFovChanged& e);
+	void cameraTargetChanged(const editor::intent::SetCameraTarget& e);
+	void cameraFovChanged(const editor::intent::SetCameraFov& e);
 
 	/// Camera *activation* (which camera the viewport uses); 0 = the viewport camera.
-	void activeCameraChanged(const ActiveCameraChanged& e);
+	void activeCameraChanged(const editor::intent::SetActiveCamera& e);
 
 	// --- Mesh ---
-	void meshShadowChanged(const MeshShadowChanged& e);
-	void meshMaterialChanged(const MeshMaterialChanged& e);
+	void meshShadowChanged(const editor::intent::SetMeshShadow& e);
+	void meshMaterialChanged(const editor::intent::SetMeshMaterial& e);
 
 	// --- Light ---
-	void lightPowerChanged(const LightPowerChanged& e);
-	void lightRadiusChanged(const LightRadiusChanged& e);
-	void lightShadowChanged(const LightShadowChanged& e);
-	void lightCutoffChanged(const LightCutoffChanged& e);
-	void lightOuterCutoffChanged(const LightOuterCutoffChanged& e);
+	void lightPowerChanged(const editor::intent::SetLightPower& e);
+	void lightRadiusChanged(const editor::intent::SetLightRadius& e);
+	void lightShadowChanged(const editor::intent::SetLightShadow& e);
+	void lightCutoffChanged(const editor::intent::SetLightCutoff& e);
+	void lightOuterCutoffChanged(const editor::intent::SetLightOuterCutoff& e);
 
 	// --- Environment ---
-	void envIntensityChanged(const EnvironmentIntensityChanged& e);
-	void envRotationChanged(const EnvironmentRotationChanged& e);
+	void envIntensityChanged(const editor::intent::SetEnvironmentIntensity& e);
+	void envRotationChanged(const editor::intent::SetEnvironmentRotation& e);
 
 	// --- Debug objects (DebugLine / DebugPoints / DebugMesh) ---
-	void debugColorChanged(const DebugColorChanged& e);
-	void debugOpacityChanged(const DebugOpacityChanged& e);
-	void debugXRayChanged(const DebugXRayChanged& e);
-	void debugLineWidthChanged(const DebugLineWidthChanged& e);
-	void debugStippleChanged(const DebugLineStippleChanged& e);
-	void debugPointTypeChanged(const DebugPointTypeChanged& e);
-	void debugPointScaleChanged(const DebugPointScaleChanged& e);
-	void debugProjectionModeChanged(const DebugProjectionModeChanged& e);
-	void debugPositionsChanged(const DebugPositionsChanged& e);
+	void debugColorChanged(const editor::intent::SetDebugColor& e);
+	void debugOpacityChanged(const editor::intent::SetDebugOpacity& e);
+	void debugXRayChanged(const editor::intent::SetDebugXRay& e);
+	void debugLineWidthChanged(const editor::intent::SetDebugLineWidth& e);
+	void debugStippleChanged(const editor::intent::SetDebugLineStipple& e);
+	void debugPointTypeChanged(const editor::intent::SetDebugPointType& e);
+	void debugPointScaleChanged(const editor::intent::SetDebugPointScale& e);
+	void debugProjectionModeChanged(const editor::intent::SetDebugProjectionMode& e);
+	void debugPositionsChanged(const editor::intent::SetDebugPositions& e);
 
 private:
 	void BuildHeader();

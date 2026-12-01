@@ -12,6 +12,8 @@ ShaderCompiler::ShaderCompiler()
 	m_options.SetTargetEnvironment(shaderc_target_env_vulkan,
 	                               shaderc_env_version_vulkan_1_3);
 	m_options.SetTargetSpirv(shaderc_spirv_version_1_6);
+	// Graph ports describe declared bindings, including images unused by optimized code.
+	m_options.SetPreserveBindings(true);
 
 #ifdef NDEBUG
 	// Release: optimise for performance

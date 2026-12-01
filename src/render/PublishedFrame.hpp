@@ -11,7 +11,7 @@
  * than whenever the renderer happens to look at its queue.
  *
  * FIFO order within @c requests is the posting order, and it is load-bearing: an
- * upload posted after DropSceneResourcesRequest must land in the new scene.
+ * upload posted after render::DropSceneResourcesRequest must land in the new scene.
  *
  * Vulkan-free and Qt-free, like RenderFrameSnapshot: it is a plain value moved
  * between two threads, never shared.
@@ -41,7 +41,7 @@ struct PublishedFrame
 	 * They execute before @c snapshot is drawn, which is what makes a request
 	 * that restarts accumulation part of the very frame it was made for.
 	 */
-	std::vector<RenderRequest> requests;
+	std::vector<render::RenderRequest> requests;
 };
 
 } // namespace neurus

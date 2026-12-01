@@ -43,6 +43,16 @@ responsibility shared by callers, and keep it with the family that uses it.
 
 ## Naming
 
+- Public Editor input and edits use `neurus::editor::intent` with imperative
+  action names such as `SetPosition` and `SelectObject`. Raw input may describe
+  a received fact (`ObjectClicked`, `ViewportFocusLost`). Internal Editor
+  communication uses `neurus::editor::event`: completed facts (`SceneModified`),
+  invalidations (`LightingInvalidated`), and work requests (`GraphCommitRequested`,
+  `ShaderCodeSetRequested`). Renderer work uses `neurus::render::*Request`.
+  Keep these namespaces visible at call sites; do not add `Event` or `Evt`
+  suffixes or introduce another `command` namespace for Editor edits. Domain
+  headers remain under `editor/events/`; shared enums and reply types remain
+  in `neurus`. See [event contracts](../../docs/editor/events.md#event-domains).
 - Use PascalCase for types, class filenames and member functions, including
   private methods. Use lowerCamelCase for file-local free functions. Keep
   acronyms upper case in type, function and file names (`ShaderGPU`,
@@ -101,10 +111,10 @@ responsibility shared by callers, and keep it with the family that uses it.
   `shader/` in `neurus_shader`.
 - Keep authored `RenderGraphData` in the resource pool. `proj_render_graph` saves
   its active UID. Publish an unpooled clone of the document through
-  `MakeCompileRenderGraphRequest`, which records each node's selection as a plain
-  `PublishedShader {uid, version}` and clears the clone's `PassShaderRef`, so the
+  `render::MakeCompileRenderGraphRequest`, which records each node's selection as a plain
+  `render::PublishedShader {uid, version}` and clears the clone's `PassShaderRef`, so the
   render thread never reads pooled `ShaderData`. Null selection uses a built-in.
-  CPU `MakeUploadShaderRequest` copies SPIR-V and reflection metadata into owned
+  CPU `render::MakeUploadShaderRequest` copies SPIR-V and reflection metadata into owned
   typed requests before FIFO graph mapping; it carries no ports. UploadManager
   constructs ShaderGPU; RenderCache owns/indexes it; passes consume modules and own
   pipelines. The uploader's GPU-only guard requires the published version, type

@@ -74,13 +74,13 @@ protected:
 TEST_F(ObjectControllerTest, LightVisibilityAndPositionInvalidateLighting)
 {
 	int rebuilds = 0;
-	m_eventBus.Subscribe<LightingRebuild>([&](const LightingRebuild&) { ++rebuilds; });
+	m_eventBus.Subscribe<editor::event::LightingInvalidated>([&](const editor::event::LightingInvalidated&) { ++rebuilds; });
 	const int uid = m_light->GetObjectID();
-	m_eventBus.Emit(VisibilityChanged{uid, false, true});
+	m_eventBus.Emit(editor::intent::SetVisibility{uid, false, true});
 	EXPECT_FALSE(m_light->is_viewport);
 	EXPECT_TRUE(m_light->is_rendered);
 	EXPECT_EQ(rebuilds, 1);
-	m_eventBus.Emit(PositionChanged{uid, 1.0f, 0.0f, 0.0f});
+	m_eventBus.Emit(editor::intent::SetPosition{uid, 1.0f, 0.0f, 0.0f});
 	EXPECT_EQ(m_light->GetPosition(), glm::vec3(1.0f, 0.0f, 0.0f));
 	EXPECT_EQ(rebuilds, 2);
 }
@@ -89,14 +89,14 @@ TEST_F(ObjectControllerTest, LightVisibilityAndPositionInvalidateLighting)
 
 TEST_F(ObjectControllerTest, DetachedMeshAcceptsTransformEdits)
 {
-	m_eventBus.Emit(PositionChanged{ m_mesh->GetObjectID(), 1.0f, 2.0f, 3.0f });
+	m_eventBus.Emit(editor::intent::SetPosition{ m_mesh->GetObjectID(), 1.0f, 2.0f, 3.0f });
 	const glm::vec3& pos = m_mesh->GetPosition();
 	EXPECT_FLOAT_EQ(pos.x, 1.0f);
 	EXPECT_FLOAT_EQ(pos.y, 2.0f);
 	EXPECT_FLOAT_EQ(pos.z, 3.0f);
 	EXPECT_EQ(m_operations.GetUndoStack().size(), 1u);
 
-	m_eventBus.Emit(ScaleChanged{ m_mesh->GetObjectID(), 2.0f, 2.0f, 2.0f });
+	m_eventBus.Emit(editor::intent::SetScale{ m_mesh->GetObjectID(), 2.0f, 2.0f, 2.0f });
 	const glm::vec3& scl = m_mesh->GetScale();
 	EXPECT_FLOAT_EQ(scl.x, 2.0f);
 	EXPECT_FLOAT_EQ(scl.y, 2.0f);
@@ -106,7 +106,7 @@ TEST_F(ObjectControllerTest, DetachedMeshAcceptsTransformEdits)
 // --- Camera ----------------------------------------------------------------
 
 /**
- * @test The live path of CameraPoseChanged (a script setting Camera.position) is
+ * @test The live path of editor::intent::SetCameraPose (a script setting Camera.position) is
  *       recorded, not merely applied. The replay path re-enters the same handler
  *       with Submit() suppressed by the phase guard, so one write is one entry.
  */
@@ -115,12 +115,12 @@ TEST_F(ObjectControllerTest, CameraPoseChanged_AppliesAndRecordsOneOperation)
 	const glm::vec3 before = m_camera->GetPosition();
 	ASSERT_NE(before, glm::vec3(5.0f, 1.0f, 0.0f)); // a real move, not a no-op write
 
-	m_eventBus.Emit(CameraPoseChanged{ m_camera->GetObjectID(), 5.0f, 1.0f, 0.0f, 2.0f, 0.0f, 0.0f });
+	m_eventBus.Emit(editor::intent::SetCameraPose{ m_camera->GetObjectID(), 5.0f, 1.0f, 0.0f, 2.0f, 0.0f, 0.0f });
 
 	EXPECT_EQ(m_camera->GetPosition(), glm::vec3(5.0f, 1.0f, 0.0f));
 	EXPECT_EQ(m_camera->cam_tar, glm::vec3(2.0f, 0.0f, 0.0f));
 	EXPECT_EQ(m_operations.GetUndoStack().size(), 1u);
-	m_eventBus.Emit(CameraTargetChanged{ m_camera->GetObjectID(), 1.0f, 2.0f, 3.0f });
+	m_eventBus.Emit(editor::intent::SetCameraTarget{ m_camera->GetObjectID(), 1.0f, 2.0f, 3.0f });
 	EXPECT_EQ(m_camera->cam_tar, glm::vec3(1.0f, 2.0f, 3.0f));
 }
 
@@ -128,10 +128,10 @@ TEST_F(ObjectControllerTest, CameraPoseChanged_AppliesAndRecordsOneOperation)
 
 TEST_F(ObjectControllerTest, DetachedMeshReceivesSurfaceEdits)
 {
-	m_eventBus.Emit(MeshMaterialChanged{ m_mesh->GetObjectID(), false });
+	m_eventBus.Emit(editor::intent::SetMeshMaterial{ m_mesh->GetObjectID(), false });
 	EXPECT_FALSE(m_mesh->using_material);
 
-	m_eventBus.Emit(MeshShadowChanged{ m_mesh->GetObjectID(), false });
+	m_eventBus.Emit(editor::intent::SetMeshShadow{ m_mesh->GetObjectID(), false });
 	EXPECT_FALSE(m_mesh->using_shadow);
 }
 
@@ -140,16 +140,16 @@ TEST_F(ObjectControllerTest, DetachedMeshReceivesSurfaceEdits)
 TEST_F(ObjectControllerTest, DetachedLightPropertiesReachThePoolAndInvalidateGpuData)
 {
 	int gpuObjectUid = 0;
-	m_eventBus.Subscribe<LightGpuChanged>([&](const LightGpuChanged& e) { gpuObjectUid = e.objectUid; });
-	m_eventBus.Emit(LightPowerChanged{ m_light->GetObjectID(), 42.0f });
+	m_eventBus.Subscribe<editor::event::LightDataInvalidated>([&](const editor::event::LightDataInvalidated& e) { gpuObjectUid = e.objectUid; });
+	m_eventBus.Emit(editor::intent::SetLightPower{ m_light->GetObjectID(), 42.0f });
 	EXPECT_FLOAT_EQ(m_light->light_power, 42.0f);
 	EXPECT_EQ(gpuObjectUid, m_light->GetObjectID());
 	EXPECT_EQ(m_operations.GetUndoStack().size(), 1u);
 
-	m_eventBus.Emit(LightRadiusChanged{ m_light->GetObjectID(), 0.5f });
+	m_eventBus.Emit(editor::intent::SetLightRadius{ m_light->GetObjectID(), 0.5f });
 	EXPECT_FLOAT_EQ(m_light->light_radius, 0.5f);
 
-	m_eventBus.Emit(LightCutoffChanged{ m_light->GetObjectID(), 0.7f });
+	m_eventBus.Emit(editor::intent::SetLightCutoff{ m_light->GetObjectID(), 0.7f });
 	EXPECT_FLOAT_EQ(m_light->spot_cutoff, 0.7f);
 }
 
@@ -157,10 +157,10 @@ TEST_F(ObjectControllerTest, DetachedLightPropertiesReachThePoolAndInvalidateGpu
 
 TEST_F(ObjectControllerTest, DetachedEnvironmentReceivesItsLightingEdits)
 {
-	m_eventBus.Emit(EnvironmentIntensityChanged{ m_env->GetObjectID(), 2.5f });
+	m_eventBus.Emit(editor::intent::SetEnvironmentIntensity{ m_env->GetObjectID(), 2.5f });
 	EXPECT_FLOAT_EQ(m_env->GetIntensity(), 2.5f);
 
-	m_eventBus.Emit(EnvironmentRotationChanged{ m_env->GetObjectID(), 90.0f });
+	m_eventBus.Emit(editor::intent::SetEnvironmentRotation{ m_env->GetObjectID(), 90.0f });
 	EXPECT_FLOAT_EQ(m_env->GetRotation(), 90.0f);
 }
 
@@ -169,27 +169,27 @@ TEST_F(ObjectControllerTest, DetachedEnvironmentReceivesItsLightingEdits)
 TEST_F(ObjectControllerTest, PropertyChange_EnqueuesSceneModified)
 {
 	int modified = 0;
-	m_eventBus.Subscribe<SceneModified>([&](const SceneModified&) { modified++; });
-	m_eventBus.Emit(CameraFovChanged{ m_camera->GetObjectID(), 45.0f });
+	m_eventBus.Subscribe<editor::event::SceneModified>([&](const editor::event::SceneModified&) { modified++; });
+	m_eventBus.Emit(editor::intent::SetCameraFov{ m_camera->GetObjectID(), 45.0f });
 	EXPECT_EQ(modified, 1);
 	EXPECT_FLOAT_EQ(m_camera->cam_pers, 45.0f);
 }
 
-// --- Scene-scoped GPU upload on demand (SceneObjectGpuUploadRequested) ------
+// --- Scene-scoped GPU upload on demand (editor::event::SceneObjectGpuUploadRequested) ------
 
 TEST_F(ObjectControllerTest, ShadowChangesRebuildLightingAndOnlyEnablingUploads)
 {
 	int uploadedUid = 0;
 	bool rebuilt = false;
-	m_eventBus.Subscribe<LightingRebuild>([&](const LightingRebuild&) { rebuilt = true; });
-	m_eventBus.Subscribe<SceneObjectGpuUploadRequested>([&](const auto& event) { uploadedUid = event.objectUid; });
+	m_eventBus.Subscribe<editor::event::LightingInvalidated>([&](const editor::event::LightingInvalidated&) { rebuilt = true; });
+	m_eventBus.Subscribe<editor::event::SceneObjectGpuUploadRequested>([&](const auto& event) { uploadedUid = event.objectUid; });
 	const int uid = m_light->GetObjectID();
 	for (const bool enabled : { false, true })
 	{
 		SCOPED_TRACE(enabled);
 		rebuilt = false;
 		uploadedUid = 0;
-		m_eventBus.Emit(LightShadowChanged{uid, enabled});
+		m_eventBus.Emit(editor::intent::SetLightShadow{uid, enabled});
 		EXPECT_EQ(m_light->use_shadow, enabled);
 		EXPECT_TRUE(rebuilt);
 		EXPECT_EQ(uploadedUid, enabled ? uid : 0);
@@ -230,15 +230,15 @@ TEST_F(DebugPropertyTest, DebugAppearanceEditsApplyAndUndoForEveryShape)
 		const int uid = shape->GetObjectID();
 		const auto previousColor = shape->GetColor();
 		const bool previousXray = shape->GetXRay();
-		m_eventBus.Emit(DebugColorChanged{uid, color.r, color.g, color.b, color.a});
+		m_eventBus.Emit(editor::intent::SetDebugColor{uid, color.r, color.g, color.b, color.a});
 		EXPECT_EQ(shape->GetColor(), color);
 		m_operations.Undo();
 		EXPECT_EQ(shape->GetColor(), previousColor);
 		m_operations.Redo();
 		EXPECT_EQ(shape->GetColor(), color);
-		m_eventBus.Emit(DebugOpacityChanged{uid, opacity});
+		m_eventBus.Emit(editor::intent::SetDebugOpacity{uid, opacity});
 		EXPECT_FLOAT_EQ(shape->GetOpacity(), opacity);
-		m_eventBus.Emit(DebugXRayChanged{uid, !previousXray});
+		m_eventBus.Emit(editor::intent::SetDebugXRay{uid, !previousXray});
 		EXPECT_EQ(shape->GetXRay(), !previousXray);
 		m_operations.Undo();
 		EXPECT_EQ(shape->GetXRay(), previousXray);
@@ -250,10 +250,10 @@ TEST_F(DebugPropertyTest, DebugAppearanceEditsApplyAndUndoForEveryShape)
 
 TEST_F(DebugPropertyTest, LineKnobsChanged_OnlyReachDebugLine)
 {
-	m_eventBus.Emit(DebugLineWidthChanged{ m_dline->GetObjectID(), 4.0f });
-	m_eventBus.Emit(DebugLineStippleChanged{ m_dline->GetObjectID(), true });
+	m_eventBus.Emit(editor::intent::SetDebugLineWidth{ m_dline->GetObjectID(), 4.0f });
+	m_eventBus.Emit(editor::intent::SetDebugLineStipple{ m_dline->GetObjectID(), true });
 	// Same events aimed at a DebugPoints must be ignored, not mis-applied.
-	m_eventBus.Emit(DebugLineWidthChanged{ m_dpoints->GetObjectID(), 9.0f });
+	m_eventBus.Emit(editor::intent::SetDebugLineWidth{ m_dpoints->GetObjectID(), 9.0f });
 
 	EXPECT_FLOAT_EQ(m_dline->GetWidth(), 4.0f);
 	EXPECT_TRUE(m_dline->GetStipple());
@@ -261,11 +261,11 @@ TEST_F(DebugPropertyTest, LineKnobsChanged_OnlyReachDebugLine)
 
 TEST_F(DebugPropertyTest, PointKnobsChanged_OnlyReachDebugPoints)
 {
-	m_eventBus.Emit(DebugPointTypeChanged{ m_dpoints->GetObjectID(),
+	m_eventBus.Emit(editor::intent::SetDebugPointType{ m_dpoints->GetObjectID(),
 	                                       static_cast<int>(DebugPoints::PointType::CIR) });
-	m_eventBus.Emit(DebugPointScaleChanged{ m_dpoints->GetObjectID(), 12.0f });
-	m_eventBus.Emit(DebugProjectionModeChanged{ m_dpoints->GetObjectID(), 1 });
-	m_eventBus.Emit(DebugPointScaleChanged{ m_dline->GetObjectID(), 99.0f });
+	m_eventBus.Emit(editor::intent::SetDebugPointScale{ m_dpoints->GetObjectID(), 12.0f });
+	m_eventBus.Emit(editor::intent::SetDebugProjectionMode{ m_dpoints->GetObjectID(), 1 });
+	m_eventBus.Emit(editor::intent::SetDebugPointScale{ m_dline->GetObjectID(), 99.0f });
 
 	EXPECT_EQ(m_dpoints->GetPointType(), DebugPoints::PointType::CIR);
 	EXPECT_FLOAT_EQ(m_dpoints->GetScale(), 12.0f);
@@ -277,7 +277,7 @@ TEST_F(DebugPropertyTest, PositionsChanged_ReplacesTheWholeLineVertexList)
 	m_dline->PushDebugLine(glm::vec3(0.0f), glm::vec3(1.0f));
 
 	// Three triples: the absolute setter must shrink and grow alike.
-	m_eventBus.Emit(DebugPositionsChanged{ m_dline->GetObjectID(),
+	m_eventBus.Emit(editor::intent::SetDebugPositions{ m_dline->GetObjectID(),
 	                                       { 1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f, 8.0f, 9.0f } });
 
 	ASSERT_EQ(m_dline->GetVertices().size(), 3u);
@@ -287,8 +287,8 @@ TEST_F(DebugPropertyTest, PositionsChanged_ReplacesTheWholeLineVertexList)
 
 TEST_F(DebugPropertyTest, UnknownUid_IsIgnoredAndRecordsNothing)
 {
-	m_eventBus.Emit(DebugColorChanged{ 999999, 1.0f, 0.0f, 0.0f, 1.0f });
-	m_eventBus.Emit(DebugPositionsChanged{ 999999, { 0.0f, 0.0f, 0.0f } });
+	m_eventBus.Emit(editor::intent::SetDebugColor{ 999999, 1.0f, 0.0f, 0.0f, 1.0f });
+	m_eventBus.Emit(editor::intent::SetDebugPositions{ 999999, { 0.0f, 0.0f, 0.0f } });
 
 	EXPECT_FALSE(m_operations.CanUndo());
 }
@@ -297,7 +297,7 @@ TEST_F(DebugPropertyTest, PositionsChanged_IsUndoableAndRedoable)
 {
 	m_dpoints->PushDebugPoint(glm::vec3(5.0f, 5.0f, 5.0f));
 
-	m_eventBus.Emit(DebugPositionsChanged{ m_dpoints->GetObjectID(),
+	m_eventBus.Emit(editor::intent::SetDebugPositions{ m_dpoints->GetObjectID(),
 	                                       { 1.0f, 1.0f, 1.0f, 2.0f, 2.0f, 2.0f, 3.0f, 4.0f } });
 	ASSERT_EQ(m_dpoints->GetPoints().size(), 2u);
 

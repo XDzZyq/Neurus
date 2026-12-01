@@ -90,7 +90,7 @@ BuiltInRenderData::Impl::Impl()
 		}
 
 		CPUPorts contract = ExtractPassPorts(std::string(kind.name), passShaders);
-		AddDeclaredPassOutputs(contract, kind);
+		AddDeclaredPassPorts(contract, kind);
 		if (!contract.problems.empty())
 		{
 			throw std::runtime_error("Invalid port contract for '" + contract.kind + "': " + contract.problems.front());

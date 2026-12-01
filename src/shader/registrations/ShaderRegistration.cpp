@@ -60,6 +60,16 @@ bool UsableShader(const neurus::UID& resource)
 	return static_cast<const neurus::ShaderData&>(resource).IsValid();
 }
 
+bool UsableComputeShader(const neurus::UID& resource)
+{
+	const auto& shader = static_cast<const neurus::ComputeShader&>(resource);
+	const auto* stage = shader.FindStage(neurus::ShaderType::COMPUTE);
+	// Inline shaders are authored documents. Retain an unfinished edit so its
+	// graph owner can show diagnostics and the user can repair it after reload.
+	return shader.IsValid() || (stage && stage->path.empty()
+	    && (!stage->code.empty() || !stage->parsed.IsEmpty()));
+}
+
 bool ValidShaderRecord(const nlohmann::ordered_json& data)
 {
 	return data.contains("stages") && ValidShaderPayloadTypes(data);
@@ -68,7 +78,7 @@ bool ValidShaderRecord(const nlohmann::ordered_json& data)
 
 // --- Derived shader registration (concrete leaves only) ---
 NEURUS_REGISTER_RESOURCE_TYPE(RenderShader, 1, ValidShaderRecord, UsableShader)
-NEURUS_REGISTER_RESOURCE_TYPE(ComputeShader, 1, ValidShaderRecord, UsableShader)
+NEURUS_REGISTER_RESOURCE_TYPE(ComputeShader, 1, ValidShaderRecord, UsableComputeShader)
 
 // --- Polymorphic relations (UID base -> shader leaves) ---
 CEREAL_REGISTER_POLYMORPHIC_RELATION(neurus::UID, neurus::RenderShader)

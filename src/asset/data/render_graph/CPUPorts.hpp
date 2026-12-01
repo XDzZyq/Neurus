@@ -38,7 +38,8 @@ enum class PortDirection
  * A fragment output has a @c location and binding 0; a compute image or sampler
  * has a @c binding and location 0. @c type is the GLSL type string, so the
  * renderer can choose a descriptor type without re-reading the shader.
- * The image tag belongs to an output socket and is empty in shader declarations.
+ * The image tag belongs to an output socket. Custom compute declarations also
+ * supply the tag derived from their storage-image format qualifier.
  */
 struct CPUPort
 {
@@ -46,7 +47,7 @@ struct CPUPort
 	PortDirection direction = PortDirection::Input;
 	std::string   type;          ///< "sampler2D", "image2DArray", "vec4", "uint"
 	uint32_t      binding = 0;   ///< set-0 binding; 0 for a fragment output
-	uint32_t      location = 0;  ///< fragment output location; 0 otherwise
+	uint32_t      location = 0;  ///< fragment output location or logical role index; 0 otherwise
 
 	std::optional<GraphOutputTag> tag = std::nullopt;
 
@@ -94,8 +95,8 @@ struct CPUPorts
 	std::vector<CPUPort> Outputs() const;
 };
 
-/// @brief Adds the kind's outputs without a shader binding, such as depth.
-void AddDeclaredPassOutputs(CPUPorts& ports, const PassKindInfo& kind);
+/// @brief Adds the kind's ports without a shader binding, such as depth and shadow dependencies.
+void AddDeclaredPassPorts(CPUPorts& ports, const PassKindInfo& kind);
 
 /// @brief Returns the kind's externally resolved inputs from the built-in catalog.
 std::vector<std::string> PassExternalInputs(std::string_view passKind);
@@ -105,6 +106,9 @@ bool IsSamplerPortType(std::string_view type);
 
 /// @brief True for a GLSL type that binds as a storage image.
 bool IsStorageImagePortType(std::string_view type);
+
+/// @brief Allocation policy for a supported custom compute storage image, or null for an unsupported format.
+std::optional<GraphOutputTag> CustomComputeOutputTag(std::string_view imageFormat);
 
 /**
  * @brief Extracts ports from every stage of every shader a pass owns.

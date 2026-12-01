@@ -85,7 +85,7 @@ protected:
 
 TEST_F(OperationManagerTest, LightPower_RoundTrip)
 {
-	m_eventBus.Enqueue(LightPowerChanged{ m_light->GetObjectID(), 42.0f });
+	m_eventBus.Enqueue(editor::intent::SetLightPower{ m_light->GetObjectID(), 42.0f });
 	Process();
 	EXPECT_FLOAT_EQ(m_light->light_power, 42.0f);
 	ASSERT_TRUE(m_operations.CanUndo());
@@ -121,7 +121,7 @@ TEST_F(OperationManagerTest, Apply_UnknownUid_IsNoOp)
 
 TEST_F(OperationManagerTest, Clear_EmptiesBothStacks)
 {
-	m_eventBus.Enqueue(LightPowerChanged{ m_light->GetObjectID(), 15.0f });
+	m_eventBus.Enqueue(editor::intent::SetLightPower{ m_light->GetObjectID(), 15.0f });
 	Process();
 	m_operations.Undo();
 	ASSERT_TRUE(m_operations.CanRedo());
@@ -195,9 +195,9 @@ TEST_F(OperationManagerTest, CameraZoom_DirectionChange_BreaksMerge)
 TEST_F(OperationManagerTest, DifferentKeys_DoNotMerge)
 {
 	const float original = m_camera->cam_pers;
-	m_eventBus.Enqueue(CameraFovChanged{ m_camera->GetObjectID(), 40.0f });
+	m_eventBus.Enqueue(editor::intent::SetCameraFov{ m_camera->GetObjectID(), 40.0f });
 	Process();
-	m_eventBus.Enqueue(LightPowerChanged{ m_light->GetObjectID(), 25.0f });
+	m_eventBus.Enqueue(editor::intent::SetLightPower{ m_light->GetObjectID(), 25.0f });
 	Process();
 
 	// Two different-key edits are two entries: two undos to clear.
@@ -216,9 +216,9 @@ TEST_F(OperationManagerTest, DifferentKeys_DoNotMerge)
 TEST_F(OperationManagerTest, Selection_MultiSelect_RoundTrip)
 {
 	// Select mesh, then shift-add the light.
-	m_eventBus.Enqueue(ObjectSelected{ m_mesh->GetObjectID(), 0 });
+	m_eventBus.Enqueue(editor::intent::SelectObject{ m_mesh->GetObjectID(), 0 });
 	Process();
-	m_eventBus.Enqueue(ObjectSelected{ m_light->GetObjectID(), Input::Mod_Shift });
+	m_eventBus.Enqueue(editor::intent::SelectObject{ m_light->GetObjectID(), Input::Mod_Shift });
 	Process();
 	EXPECT_EQ(m_scene.selections.GetSelectionCount(), 2u);
 	EXPECT_TRUE(m_scene.selections.IsSelected(m_mesh.get()));
@@ -239,7 +239,7 @@ TEST_F(OperationManagerTest, Selection_MultiSelect_RoundTrip)
 TEST_F(OperationManagerTest, Selection_DoesNotClearRedo)
 {
 	// Record a real edit, then undo it so a redo is pending.
-	m_eventBus.Enqueue(LightPowerChanged{ m_light->GetObjectID(), 42.0f });
+	m_eventBus.Enqueue(editor::intent::SetLightPower{ m_light->GetObjectID(), 42.0f });
 	Process();
 	m_operations.Undo();
 	EXPECT_FLOAT_EQ(m_light->light_power, 10.0f);
@@ -247,7 +247,7 @@ TEST_F(OperationManagerTest, Selection_DoesNotClearRedo)
 
 	// A selection change is transparent: it appends to undo but MUST keep the
 	// pending redo intact (the key property of PreservesRedo()).
-	m_eventBus.Enqueue(ObjectSelected{ m_mesh->GetObjectID(), 0 });
+	m_eventBus.Enqueue(editor::intent::SelectObject{ m_mesh->GetObjectID(), 0 });
 	Process();
 	EXPECT_TRUE(m_scene.selections.IsSelected(m_mesh.get()));
 	ASSERT_TRUE(m_operations.CanRedo());
@@ -260,17 +260,17 @@ TEST_F(OperationManagerTest, Selection_DoesNotClearRedo)
 TEST_F(OperationManagerTest, RealEdit_ClearsRedo_AfterSelection)
 {
 	// Undo a real edit (redo pending), interleave a selection, then a real edit.
-	m_eventBus.Enqueue(LightPowerChanged{ m_light->GetObjectID(), 42.0f });
+	m_eventBus.Enqueue(editor::intent::SetLightPower{ m_light->GetObjectID(), 42.0f });
 	Process();
 	m_operations.Undo();
 	ASSERT_TRUE(m_operations.CanRedo());
 
-	m_eventBus.Enqueue(ObjectSelected{ m_mesh->GetObjectID(), 0 });
+	m_eventBus.Enqueue(editor::intent::SelectObject{ m_mesh->GetObjectID(), 0 });
 	Process();
 	ASSERT_TRUE(m_operations.CanRedo()); // selection preserved redo
 
 	// A branching edit still discards the redo timeline.
-	m_eventBus.Enqueue(LightPowerChanged{ m_light->GetObjectID(), 88.0f });
+	m_eventBus.Enqueue(editor::intent::SetLightPower{ m_light->GetObjectID(), 88.0f });
 	Process();
 	EXPECT_FALSE(m_operations.CanRedo());
 }
@@ -331,7 +331,7 @@ TEST_F(OperationManagerTest, ExceptionDuringUndo_DoesNotKillRecording)
 	EXPECT_FALSE(m_operations.CanRedo()); // failed op dropped, not moved to redo
 
 	// A fresh edit must still record after the failed undo.
-	m_eventBus.Enqueue(LightPowerChanged{ m_light->GetObjectID(), 7.0f });
+	m_eventBus.Enqueue(editor::intent::SetLightPower{ m_light->GetObjectID(), 7.0f });
 	Process();
 	EXPECT_TRUE(m_operations.CanUndo());
 

@@ -209,7 +209,7 @@ public:
 	 *
 	 * Caches the extent and dirties the gizmo guide, whose geometry is a pixel
 	 * budget against the viewport height. It does not write any camera: the
-	 * Editor turns the resize into a CameraResizeEvent for whichever camera is
+	 * Editor turns the resize into editor::event::CameraResizeRequested for whichever camera is
 	 * active, so the controller stays the only camera writer. A zero-sized extent
 	 * is ignored rather than stored.
 	 */

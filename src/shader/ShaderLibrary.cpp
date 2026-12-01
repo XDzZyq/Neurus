@@ -193,6 +193,7 @@ void ShaderLibrary::CompileEditedUnit(ShaderUnit& candidate, ShaderType stage, c
 		throw std::invalid_argument(name + " " + ShaderData::TypeToString(stage) + ": " + error);
 	if (!fromStruct)
 		candidate.parsed = ShaderParser::ParseShaderCode(candidate.code, stage);
+	candidate.compileError.clear();
 }
 
 std::unordered_map<ShaderType, std::vector<uint32_t>> ShaderLibrary::CompileAll(

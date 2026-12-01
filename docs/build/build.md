@@ -188,6 +188,10 @@ libraries and skips source builds for:
 - **qtadvanceddocking** - Qt Advanced Docking System (saves ~15s per build),
   **only when its compatibility stamp matches this build** (see below)
 
+GUI builds compile QtNodes from the pinned `lib/src/qtnodes` submodule. The
+headless build skips QtNodes. A recursive submodule update supplies the GUI
+source before configuration.
+
 **Source build (fallback).** If `lib/prebuilt/<platform>/` does not contain
 pre-compiled binaries, CMake falls back to building from source in `lib/src/`.
 This requires a one-time shaderc dependency sync:

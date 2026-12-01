@@ -104,7 +104,7 @@ TEST(RenderConfigPanelModel, GammaEditPreservesDefaultBiasOutsideDragRange)
 	int emitted = 0;
 	RenderConfig reported;
 	QObject::connect(&panel, &RenderConfigPanel::configValueChanged,
-		[&](const RenderConfigChangedEvent& event) { reported = event.config; ++emitted; });
+		[&](const editor::intent::SetRenderConfig& event) { reported = event.config; ++emitted; });
 	panel.Refresh(context);
 	EXPECT_EQ(emitted, 0);
 	EXPECT_FLOAT_EQ(panel.Save().r_shadow_bias, context.Settings().r_shadow_bias);

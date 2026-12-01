@@ -12,11 +12,14 @@
 #include "asset/data/ShaderData.hpp"
 #include "asset/ResourceManager.hpp"
 #include "asset/data/render_graph/CPUGraphValidation.hpp"
+#include "shader/BuiltInRenderData.hpp"
 
 #include <cereal/archives/json.hpp>
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -101,11 +104,19 @@ TEST(RenderGraphDocument, DefaultGraph)
 	for (size_t i = 0; i < expected.size(); ++i)
 		EXPECT_EQ(graph.nodes[i]->name, expected[i]);
 
+	std::set<std::pair<float, float>> positions;
 	for (const auto& node : graph.nodes)
 	{
+		EXPECT_TRUE(positions.emplace(node->data.x, node->data.y).second) << node->name;
 		EXPECT_EQ(node->data.shader.get(), nullptr);
+		EXPECT_FALSE(node->data.alias.empty());
+		EXPECT_EQ(node->data.inputAliases.size(), node->inputs.size());
+		EXPECT_EQ(node->data.outputAliases.size(), node->outputs.size());
+		for (const auto& input : node->inputs)
+			EXPECT_FALSE(node->data.inputAliases.at(input->name).empty());
 		for (const auto& output : node->outputs)
 		{
+			EXPECT_FALSE(node->data.outputAliases.at(output->name).empty());
 			EXPECT_TRUE(output->data.tag.has_value())
 				<< node->name << "." << output->name;
 		}
@@ -125,6 +136,74 @@ TEST(RenderGraphDocument, DefaultGraph)
 	EXPECT_TRUE(neurus::ValidateCPUGraph(graph, ports).empty());
 }
 
+TEST(RenderGraphDocument, ShadowSocketsHaveSeparateConnectionsAndDisplayNames)
+{
+	const auto ports = neurus::test::MakeRealPortSource();
+	const RenderGraphData graph(ports);
+	const auto* depth = FindNode(graph, "shadow_depth");
+	const auto* mapping = FindNode(graph, "shadow_intensity");
+	ASSERT_NE(depth, nullptr);
+	ASSERT_NE(mapping, nullptr);
+	EXPECT_EQ(depth->data.alias, "Shadow Depth");
+	EXPECT_EQ(mapping->data.alias, "Shadow Mapping");
+	ASSERT_EQ(depth->outputs.size(), 3u);
+	ASSERT_EQ(mapping->inputs.size(), 4u);
+	ASSERT_EQ(mapping->outputs.size(), 1u);
+	EXPECT_EQ(mapping->data.inputAliases.at("gPosition"), "Position");
+	EXPECT_EQ(mapping->data.outputAliases.at("outputShadow"), "Shadows");
+
+	struct ShadowConnection
+	{
+		const char* output;
+		const char* input;
+		const char* alias;
+	};
+	constexpr ShadowConnection expected[] = {
+		{"point_shadow", "u_ShadowCube", "Point Shadow"},
+		{"sun_shadow", "u_SunShadowMap", "Sun Shadow"},
+		{"spot_shadow", "spot_shadow", "Spot Shadow"},
+	};
+	for (const auto& entry : expected)
+	{
+		SCOPED_TRACE(entry.alias);
+		const auto input = std::ranges::find_if(mapping->inputs,
+			[&](const auto& socket) { return socket->name == entry.input; });
+		ASSERT_NE(input, mapping->inputs.end());
+		ASSERT_TRUE((*input)->IsConnected());
+		const auto* producer = (*input)->incoming.from;
+		EXPECT_EQ(producer->owner, depth);
+		EXPECT_EQ(producer->name, entry.output);
+		EXPECT_EQ(producer->targets.size(), 1u);
+		ASSERT_TRUE(producer->data.tag.has_value());
+		EXPECT_EQ(producer->data.tag->usage, neurus::GraphUsage::Logical);
+		EXPECT_EQ(depth->data.outputAliases.at(entry.output), entry.alias);
+		EXPECT_EQ(mapping->data.inputAliases.at(entry.input), entry.alias);
+	}
+	EXPECT_TRUE(neurus::ValidateCPUGraph(graph, ports).empty());
+}
+
+TEST(RenderGraphDocument, ShadowLogicalRolesRemainDistinctDuringShaderReconciliation)
+{
+	const auto ports = neurus::test::MakeRealPortSource();
+	RenderGraphData graph(ports);
+	auto* depth = FindNode(graph, "shadow_depth");
+	ASSERT_NE(depth, nullptr);
+	const auto* builtin = ports.FindPassPorts("ShadowDepthPass");
+	ASSERT_NE(builtin, nullptr);
+	const auto contract = neurus::WithShaderPortNames(*builtin, {});
+	ASSERT_TRUE(contract.problems.empty());
+	for (const auto& port : contract.ports)
+	{
+		const auto* role = builtin->FindRole(port);
+		ASSERT_NE(role, nullptr);
+		EXPECT_EQ(role->name, port.name);
+	}
+	const auto before = neurus::project::ToRecord(graph);
+	neurus::ReconcilePassPorts(graph, *depth, contract);
+	EXPECT_EQ(neurus::project::ToRecord(graph), before);
+	EXPECT_TRUE(neurus::ValidateCPUGraph(graph, ports).empty());
+}
+
 TEST(RenderGraphDocument, RoundTripPreservesTopology)
 {
 	const neurus::test::FakePortSource ports = neurus::test::MakeRealPortSource();
@@ -138,6 +217,7 @@ TEST(RenderGraphDocument, RoundTripPreservesTopology)
 	const auto copy = neurus::project::FromRecord(restored, problems);
 	EXPECT_TRUE(problems.empty());
 	EXPECT_EQ(neurus::project::ToRecord(*copy), original);
+	EXPECT_EQ(copy->Hash(), graph.Hash());
 
 	EXPECT_EQ(copy->nodes.size(), graph.nodes.size());
 	for (size_t i = 0; i < copy->nodes.size(); ++i)
@@ -150,6 +230,110 @@ TEST(RenderGraphDocument, RoundTripPreservesTopology)
 			EXPECT_EQ(copy->nodes[i]->outputs[p]->name,
 			          graph.nodes[i]->outputs[p]->name);
 		}
+	}
+}
+
+TEST(RenderGraphDocument, MissingAliasesAndSelectionUseDefaults)
+{
+	const auto ports = neurus::test::MakeRealPortSource();
+	const RenderGraphData graph(ports);
+	auto expected = neurus::project::ToRecord(graph);
+	auto document = nlohmann::ordered_json::parse(Serialize(expected));
+	for (auto& node : document["graph"]["nodes"])
+	{
+		node.erase("alias");
+		node.erase("inputAliases");
+		node.erase("outputAliases");
+	}
+	document["graph"].erase("selectedNodes");
+	document["graph"].erase("activeNode");
+	for (auto& node : expected.nodes)
+	{
+		node.alias.clear();
+		node.inputAliases.clear();
+		node.outputAliases.clear();
+	}
+
+	const auto restored = Deserialize(document.dump());
+	EXPECT_EQ(restored, expected);
+	std::vector<std::string> problems;
+	const auto copy = neurus::project::FromRecord(restored, problems);
+	ASSERT_TRUE(problems.empty());
+	EXPECT_EQ(copy->Hash(), graph.Hash());
+	EXPECT_EQ(neurus::project::ToRecord(*copy), expected);
+	EXPECT_TRUE(neurus::ValidateCPUGraph(*copy, ports).empty());
+}
+
+TEST(RenderGraphDocument, MissingPresentationFieldsKeepTheirSiblings)
+{
+	RenderGraphRecord original;
+	RenderGraphNodeRecord node;
+	node.name = "custom";
+	node.pass = "CustomComputePass";
+	node.shaderUid = 42;
+	node.alias = "Custom pass";
+	node.inputAliases["inputImage"] = "Source";
+	node.outputAliases["outputImage"] = "Result";
+	original.nodes.push_back(node);
+	original.selectedNodes = {node.name};
+	original.activeNode = node.name;
+	for (const std::string field : {"alias", "inputAliases", "outputAliases", "selectedNodes", "activeNode"})
+	{
+		SCOPED_TRACE(field);
+		auto document = nlohmann::ordered_json::parse(Serialize(original));
+		auto expected = original;
+		if (field == "selectedNodes" || field == "activeNode")
+			document["graph"].erase(field);
+		else
+			document["graph"]["nodes"][0].erase(field);
+		if (field == "alias") expected.nodes[0].alias.clear();
+		if (field == "inputAliases") expected.nodes[0].inputAliases.clear();
+		if (field == "outputAliases") expected.nodes[0].outputAliases.clear();
+		if (field == "selectedNodes") expected.selectedNodes.clear();
+		if (field == "activeNode") expected.activeNode.clear();
+		EXPECT_EQ(Deserialize(document.dump()), expected);
+	}
+}
+
+TEST(RenderGraphDocument, PresentMalformedAliasesAndSelectionAreRejected)
+{
+	RenderGraphRecord record;
+	RenderGraphNodeRecord node;
+	node.name = "node";
+	node.pass = "CustomComputePass";
+	node.inputAliases["inputImage"] = "Source";
+	node.outputAliases["outputImage"] = "Result";
+	record.nodes.push_back(node);
+	const auto saved = nlohmann::ordered_json::parse(Serialize(record));
+	std::vector<nlohmann::ordered_json> corrupt;
+	corrupt.push_back(saved);
+	corrupt.back()["graph"]["nodes"][0]["alias"] = 42;
+	for (const auto* field : {"inputAliases", "outputAliases"})
+	{
+		corrupt.push_back(saved);
+		corrupt.back()["graph"]["nodes"][0][field] = nullptr;
+		corrupt.push_back(saved);
+		corrupt.back()["graph"]["nodes"][0][field] = nlohmann::ordered_json::object();
+		for (const auto* member : {"key", "value"})
+		{
+			corrupt.push_back(saved);
+			corrupt.back()["graph"]["nodes"][0][field][0].erase(member);
+			corrupt.push_back(saved);
+			corrupt.back()["graph"]["nodes"][0][field][0][member] = 42;
+		}
+	}
+	corrupt.push_back(saved);
+	corrupt.back()["graph"]["selectedNodes"] = "node";
+	corrupt.push_back(saved);
+	corrupt.back()["graph"]["selectedNodes"] = nlohmann::ordered_json::array({42});
+	corrupt.push_back(saved);
+	corrupt.back()["graph"]["selectedNodes"] = nlohmann::ordered_json::object();
+	corrupt.push_back(saved);
+	corrupt.back()["graph"]["activeNode"] = false;
+	for (const auto& document : corrupt)
+	{
+		SCOPED_TRACE(document.dump());
+		EXPECT_THROW(Deserialize(document.dump()), cereal::Exception);
 	}
 }
 
@@ -237,6 +421,46 @@ TEST(CPUGraphValidation, MissingTagIsNamed)
 	const std::vector<CPUGraphDiagnostic> diagnostics =
 		neurus::ValidateCPUGraph(graph, ports);
 	EXPECT_TRUE(HasDiagnostic(diagnostics, "geometry", "no tag"));
+}
+
+TEST(CPUGraphValidation, SpotShadowConnectionIsRequired)
+{
+	const auto ports = neurus::test::MakeRealPortSource();
+	RenderGraphData graph(ports);
+	auto* mapping = FindNode(graph, "shadow_intensity");
+	ASSERT_NE(mapping, nullptr);
+	const auto input = std::ranges::find_if(mapping->inputs,
+		[](const auto& socket) { return socket->name == "spot_shadow"; });
+	ASSERT_NE(input, mapping->inputs.end());
+	ASSERT_TRUE((*input)->IsConnected());
+	graph.Disconnect((*input)->incoming.from, input->get());
+	const auto diagnostics = neurus::ValidateCPUGraph(graph, ports);
+	ASSERT_EQ(diagnostics.size(), 1u);
+	EXPECT_EQ(diagnostics.front().node, "shadow_intensity");
+	EXPECT_EQ(diagnostics.front().port, "spot_shadow");
+	EXPECT_NE(diagnostics.front().message.find("not connected"), std::string::npos);
+}
+
+TEST(CPUGraphValidation, ShadowLightKindsCannotBeCrossConnected)
+{
+	const auto ports = neurus::test::MakeRealPortSource();
+	RenderGraphData graph(ports);
+	auto* depth = FindNode(graph, "shadow_depth");
+	auto* mapping = FindNode(graph, "shadow_intensity");
+	ASSERT_NE(depth, nullptr);
+	ASSERT_NE(mapping, nullptr);
+	const auto input = std::ranges::find_if(mapping->inputs,
+		[](const auto& socket) { return socket->name == "u_ShadowCube"; });
+	const auto output = std::ranges::find_if(depth->outputs,
+		[](const auto& socket) { return socket->name == "sun_shadow"; });
+	ASSERT_NE(input, mapping->inputs.end());
+	ASSERT_NE(output, depth->outputs.end());
+	graph.Disconnect((*input)->incoming.from, input->get());
+	ASSERT_TRUE(graph.Connect(output->get(), input->get()));
+	const auto diagnostics = neurus::ValidateCPUGraph(graph, ports);
+	ASSERT_EQ(diagnostics.size(), 1u);
+	EXPECT_EQ(diagnostics.front().node, "shadow_intensity");
+	EXPECT_EQ(diagnostics.front().port, "u_ShadowCube");
 }
 
 TEST(CPUGraphValidation, StaleOutputPortIsReported)
@@ -361,6 +585,9 @@ TEST(RenderGraphDocument, MissingCustomShaderPreservesSavedSocketsAndEdges)
 	RenderGraphData graph(ports);
 	auto* compose = FindNode(graph, "compose");
 	compose->data.shader = resources.Load<TestShader>();
+	compose->data.alias = "Final composition";
+	compose->data.inputAliases[compose->inputs.front()->name] = "Lighting";
+	compose->data.outputAliases[compose->outputs.front()->name] = "Composed color";
 	auto contract = *ports.FindPassPorts("ComposePass");
 	for (auto& port : contract.ports)
 		port.name = port.direction == neurus::PortDirection::Input ? "customInput" : "customOutput";
@@ -378,6 +605,9 @@ TEST(RenderGraphDocument, MissingCustomShaderPreservesSavedSocketsAndEdges)
 	ASSERT_TRUE(fxaa->inputs.front()->incoming.from);
 	EXPECT_EQ(fxaa->inputs.front()->incoming.from->name, "customOutput");
 	EXPECT_EQ(FindNode(*recovered, "compose")->data.shader.get(), nullptr);
+	EXPECT_EQ(FindNode(*recovered, "compose")->data.alias, "Final composition");
+	EXPECT_EQ(FindNode(*recovered, "compose")->data.inputAliases.at("customInput"), "Lighting");
+	EXPECT_EQ(FindNode(*recovered, "compose")->data.outputAliases.at("customOutput"), "Composed color");
 }
 
 TEST(CPUGraphValidation, EditingThePublicProducerChangesReachabilityAndHash)
@@ -405,4 +635,94 @@ TEST(CPUGraphValidation, PhysicalImageMustMatchItsPassAttachment)
 	auto* compose = FindNode(graph, "compose");
 	compose->outputs.front()->data.tag->format = neurus::GraphFormat::R32Uint;
 	EXPECT_TRUE(HasDiagnostic(neurus::ValidateCPUGraph(graph, ports), "compose", "incompatible"));
+}
+
+TEST(RenderGraphDocument, SelectionRoundTripAndClonePreserveExplicitActiveNodeWithoutChangingHash)
+{
+	const auto ports = neurus::test::MakeRealPortSource();
+	RenderGraphData graph(ports);
+	const auto hash = graph.Hash();
+	graph.selections.RestoreState({"compose", "fxaa"}, "compose");
+	EXPECT_EQ(graph.Hash(), hash);
+	const auto clone = graph.Clone();
+	EXPECT_EQ(clone->selections.GetActiveObject(), "compose");
+	std::vector<std::string> problems;
+	const auto restored = neurus::project::FromRecord(Deserialize(Serialize(neurus::project::ToRecord(graph))), problems);
+	ASSERT_TRUE(problems.empty());
+	EXPECT_EQ(restored->selections.GetSelectedList(), graph.selections.GetSelectedList());
+	EXPECT_EQ(restored->selections.GetActiveObject(), "compose");
+	EXPECT_EQ(restored->Hash(), hash);
+}
+
+TEST(RenderGraphDocument, CustomComputeNodeRoundTripPreservesIdentityAndInactiveInputs)
+{
+	neurus::BuiltInRenderData defaults;
+	auto graph = defaults.Graph()->Clone();
+	neurus::CPUNode data;
+	data.pass = "CustomComputePass";
+	data.x = 2100;
+	data.y = 125;
+	auto* custom = graph->AddNode("custom", data);
+	neurus::ReconcilePassPorts(*graph, *custom, *defaults.Ports().FindPassPorts(data.pass));
+	EXPECT_FALSE(graph->ActiveNodes().contains("custom"));
+	EXPECT_TRUE(neurus::ValidateCPUGraph(*graph, defaults).empty());
+	ASSERT_TRUE(graph->Connect(FindNode(*graph, "fxaa")->outputs.front().get(), custom->inputs.front().get()));
+	graph->sceneOutputs["color"] = {"custom", "outputImage"};
+	EXPECT_TRUE(neurus::ValidateCPUGraph(*graph, defaults).empty());
+	const auto record = Deserialize(Serialize(neurus::project::ToRecord(*graph)));
+	std::vector<std::string> problems;
+	const auto restored = neurus::project::FromRecord(record, problems);
+	EXPECT_TRUE(problems.empty());
+	EXPECT_EQ(neurus::project::ToRecord(*restored), record);
+	EXPECT_TRUE(neurus::ValidateCPUGraph(*restored, defaults).empty());
+	FindNode(*restored, "custom")->outputs.front()->data.tag->format = neurus::GraphFormat::Rgba8Unorm;
+	EXPECT_TRUE(HasDiagnostic(neurus::ValidateCPUGraph(*restored, defaults), "custom", "incompatible"));
+}
+
+TEST(RenderGraphDocument, CustomComputeReconciliationPreservesConnectedDraftSockets)
+{
+	neurus::BuiltInRenderData defaults;
+	auto graph = defaults.Graph()->Clone();
+	neurus::CPUNode data;
+	data.pass = "CustomComputePass";
+	auto* custom = graph->AddNode("custom", data);
+	const auto initial = *defaults.Ports().FindPassPorts(data.pass);
+	neurus::ReconcilePassPorts(*graph, *custom, initial);
+	ASSERT_TRUE(graph->Connect(FindNode(*graph, "fxaa")->outputs.front().get(), custom->inputs.front().get()));
+	graph->sceneOutputs["color"] = {"custom", "outputImage"};
+	auto expanded = initial;
+	expanded.Add({"secondInput", neurus::PortDirection::Input, "sampler2D", 2});
+	neurus::ReconcilePassPorts(*graph, *custom, expanded);
+	ASSERT_EQ(custom->inputs.size(), 2u);
+	EXPECT_TRUE(custom->inputs.front()->IsConnected());
+	neurus::ReconcilePassPorts(*graph, *custom, initial);
+	ASSERT_EQ(custom->inputs.size(), 1u);
+	EXPECT_TRUE(custom->inputs.front()->IsConnected());
+	auto removed = initial;
+	removed.ports.erase(removed.ports.begin());
+	neurus::ReconcilePassPorts(*graph, *custom, removed);
+	ASSERT_EQ(custom->inputs.size(), 1u);
+	EXPECT_TRUE(custom->inputs.front()->IsConnected());
+	neurus::ReconcilePassPorts(*graph, *custom, initial);
+	EXPECT_TRUE(neurus::ValidateCPUGraph(*graph, defaults).empty());
+}
+
+TEST(RenderGraphDocument, CustomComputeKeepsInvalidAssignedShaderAndRejectsMissingShader)
+{
+	neurus::BuiltInRenderData defaults;
+	neurus::ResourceManager resources;
+	const auto shader = resources.Load<TestShader>();
+	auto graph = defaults.Graph()->Clone();
+	neurus::CPUNode data;
+	data.pass = "CustomComputePass";
+	data.shader = shader;
+	auto* custom = graph->AddNode("custom", data);
+	neurus::ReconcilePassPorts(*graph, *custom, *defaults.Ports().FindPassPorts(data.pass));
+	auto record = Deserialize(Serialize(neurus::project::ToRecord(*graph)));
+	std::vector<std::string> problems;
+	const auto restored = neurus::project::FromRecord(record, problems, &resources);
+	ASSERT_TRUE(problems.empty());
+	EXPECT_EQ(FindNode(*restored, "custom")->data.shader.get(), shader.get());
+	record.nodes.back().shaderUid = 2147483647;
+	EXPECT_THROW(neurus::project::FromRecord(record, problems, &resources), std::invalid_argument);
 }

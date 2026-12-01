@@ -2,7 +2,7 @@
  * @file ShaderEditorPanel.hpp
  * @brief Shader Editor dock panel -- Struct mode + Code mode.
  *
- * Provides a tree-based Struct Editor for editing per-mesh GLSL shaders.
+ * Provides a tree-based Struct Editor for editing mesh and render-graph GLSL shaders.
  * A QStackedWidget switches between Code Editor and Struct Editor views.
  */
 #pragma once
@@ -34,7 +34,7 @@ public:
 	static constexpr PanelType kType = PanelType::ShaderEditor;
 
 	explicit ShaderEditorPanel(QWidget* parent = nullptr);
-	~ShaderEditorPanel() override = default;
+	~ShaderEditorPanel() override;
 
 	ShaderEditorPanel(const ShaderEditorPanel&) = delete;
 	ShaderEditorPanel& operator=(const ShaderEditorPanel&) = delete;
@@ -45,16 +45,18 @@ public:
 	void Retranslate() override;
 
 signals:
-	void shaderCreateRequested(const ShaderCreateEvent& e);
-	void compileRequested(const ShaderCompileRequested& e);
-	void codeEdited(const ShaderCodeEdited& e);
-	void structEdited(const ShaderStructEdited& e);
-	void fieldAdded(const ShaderFieldAdded& e);
-	void editBegin(const ShaderEditBegin& e);
-	void editEnd(const ShaderEditEnd& e);
+	void shaderCreateRequested(const editor::intent::CreateEditorShader& e);
+	void compileRequested(const editor::intent::CompileEditorShader& e);
+	void codeEdited(const editor::intent::SetEditorShaderCode& e);
+	void structEdited(const editor::intent::SetEditorShaderField& e);
+	void fieldAdded(const editor::intent::AddEditorShaderField& e);
+	void editBegin(const editor::intent::BeginEditorShaderEdit& e);
+	void editEnd(const editor::intent::EndEditorShaderEdit& e);
 
 private:
 	/** @brief Populates the struct tree model and code editor from a ShaderUnit. */
+	void FinishCodeGesture();
+	void BeginCodeGesture();
 	void populateSections(const ShaderUnit* shaderUnit, bool objectChanged);
 
 	/** @brief Emits fieldAdded for the section/struct-def row whose "+" was clicked. */
@@ -91,7 +93,14 @@ private:
 	QPushButton* m_createBtn  = nullptr;
 
 	// --- State ---
-	int  m_activeObjectId     = 0;   // Active mesh UID (0 = none); compared for lazy updates.
+	ShaderEditorTarget m_target;
+	ShaderEditorTarget m_editTarget;
+	ShaderType m_editStage = ShaderType::VERTEX;
+	bool m_codeGesture = false;
+	bool m_readOnly = true;
+	bool m_refreshStage = false;
+	QLabel* m_targetLabel = nullptr;
+	QLabel* m_diagnostics = nullptr;
 	int  m_cachedStageType      = 0;   // 0=VERTEX, 1=FRAGMENT
 	int  m_cachedShaderVersion  = -1;  // ShaderUnit::m_version; -1 = no shader
 	bool m_showingCreateButton  = false;

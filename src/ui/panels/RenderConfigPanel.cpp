@@ -315,15 +315,15 @@ void RenderConfigPanel::BuildPipelineSection()
 void RenderConfigPanel::ConnectAllSignals()
 {
 	auto emitCfg = [this]() { 
-		emit configValueChanged(RenderConfigChangedEvent{Save()}); 
+		emit configValueChanged(editor::intent::SetRenderConfig{Save()});
 		};
 
 	// --- Slider gesture boundaries: press begins one undo entry, release ends it ---
 	auto bindGesture = [this](ScalarSlider* s) {
 		connect(s, &ScalarSlider::pressed, this,
-			[this]() { emit editBegin(ConfigEditBegin{}); });
+			[this]() { emit editBegin(editor::intent::BeginConfigEdit{}); });
 		connect(s, &ScalarSlider::released, this,
-			[this]() { emit editEnd(ConfigEditEnd{}); });
+			[this]() { emit editEnd(editor::intent::EndConfigEdit{}); });
 	};
 
 	// --- Shadows ---

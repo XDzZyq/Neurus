@@ -130,7 +130,7 @@ void EditorViewport::HandleResize(glm::uvec2 logical, glm::uvec2 renderExtent)
 	SetViewportSize(logical, renderExtent);
 
 	// No camera is written here. The Editor turns this resize into a
-	// CameraResizeEvent for whichever camera is active, so the controller stays
+	// editor::event::CameraResizeRequested for whichever camera is active, so the controller stays
 	// the only writer and the inactive camera is left completely alone.
 
 	// Constant-pixel guide geometry is a CPU computation against the viewport

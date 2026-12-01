@@ -1,5 +1,14 @@
 # src/ui/CMakeLists.txt - UI Layer (Qt6 QML)
 
+block()
+	set(BUILD_SHARED_LIBS OFF)
+	set(BUILD_TESTING OFF)
+	set(BUILD_EXAMPLES OFF)
+	set(BUILD_DOCS OFF)
+	set(USE_QT6 ON)
+	add_subdirectory("${PROJECT_SOURCE_DIR}/lib/src/qtnodes" "${CMAKE_CURRENT_BINARY_DIR}/qtnodes" EXCLUDE_FROM_ALL)
+endblock()
+
 add_library(neurus_ui STATIC
 	UIManager.hpp
 	UIManager.cpp
@@ -66,6 +75,14 @@ add_library(neurus_ui STATIC
 	panels/Viewport.cpp
 	panels/ShaderEditorPanel.hpp
 	panels/ShaderEditorPanel.cpp
+	items/NodeEditor.hpp
+	items/NodeEditor.cpp
+	items/NodeEditorStyle.hpp
+	items/NodeEditorStyle.cpp
+	panels/ShaderGraphEditor.hpp
+	panels/ShaderGraphEditor.cpp
+	panels/RenderGraphCanvasModel.cpp
+	panels/RenderGraphCanvasModel.hpp
 	panels/LogPanel.hpp
 	panels/LogPanel.cpp
 	panels/ScriptConsolePanel.hpp
@@ -83,6 +100,7 @@ target_link_libraries(neurus_ui PUBLIC
 	Qt6::Widgets
 	neurus_editor
 	ads::qtadvanceddocking-qt6
+	QtNodes::QtNodes
 )
 
 
@@ -92,7 +110,7 @@ target_compile_definitions(neurus_ui PUBLIC ADS_STATIC)
 target_include_directories(neurus_ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src)
 
 # Qt resource file (QML)
-qt_add_resources(neurus_ui "resources"
+qt_add_resources(neurus_ui "neurus_ui_resources"
 	PREFIX "/"
 	FILES
 		qml/main.qml
@@ -116,6 +134,8 @@ qt_add_resources(neurus_ui "icons"
 		"${CMAKE_SOURCE_DIR}/res/ui/icons/editor/preview_visible.svg"
 		"${CMAKE_SOURCE_DIR}/res/ui/icons/editor/render_invisible.svg"
 		"${CMAKE_SOURCE_DIR}/res/ui/icons/editor/render_visible.svg"
+		"${CMAKE_SOURCE_DIR}/res/ui/icons/render_graph/render_node.svg"
+		"${CMAKE_SOURCE_DIR}/res/ui/icons/render_graph/compute_node.svg"
 )
 
 # Qt resource file (application icon - used for the window and taskbar icon)

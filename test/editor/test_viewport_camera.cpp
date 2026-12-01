@@ -473,7 +473,7 @@ TEST(ViewportCameraTest, ActiveCameraFollowsViewportResizesAndActivation)
 		<< "the inactive scene camera must be untouched";
 	EXPECT_FLOAT_EQ(sceneCam->cam_h, 1.0f);
 
-	editor.OnUIEvent(ActiveCameraChanged{sceneCam->GetObjectID()});
+	editor.OnUIEvent(editor::intent::SetActiveCamera{sceneCam->GetObjectID()});
 	editor.Edit();
 
 	EXPECT_FLOAT_EQ(sceneCam->cam_w, 800.0f);

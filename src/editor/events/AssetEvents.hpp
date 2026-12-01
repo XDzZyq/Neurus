@@ -4,8 +4,12 @@
 
 namespace neurus {
 
+namespace editor::intent {
+
 /** @brief Emitted when a mesh file is selected for import (Edit -> Add -> Mesh...). */
-struct MeshImportEvent { std::string path; };
+struct ImportMeshFile { std::string path; };
+
+} // namespace editor::intent
 
 /**
  * @brief Reply slot for a shader request; filled by the Editor synchronously.
@@ -18,6 +22,8 @@ struct ShaderRequestResult
 	std::string error;          ///< Reason on failure.
 };
 
+namespace editor::intent {
+
 /**
  * @brief Imports a shader source file into the pool as a RenderShader or ComputeShader.
  *
@@ -25,7 +31,7 @@ struct ShaderRequestResult
  * default G-buffer source; `.comp.glsl` builds a ComputeShader. `.geom.glsl` and
  * unknown extensions are rejected. @p result is borrowed for the synchronous dispatch.
  */
-struct ShaderImportRequested
+struct ImportShader
 {
 	std::string          path;              ///< Shader source path, absolute or relative.
 	std::string          name;              ///< Registered name; empty uses the path.
@@ -33,15 +39,17 @@ struct ShaderImportRequested
 };
 
 /** @brief Emitted when a new camera should be added to the scene (Edit -> Add -> Camera). */
-struct CameraAddEvent {};
+struct AddDefaultCamera {};
 
 /** @brief Emitted when a new point light should be added to the scene (Edit -> Add -> Light). */
-struct LightAddEvent {};
+struct AddPointLight {};
 
 /** @brief Emitted when a new sun light should be added to the scene. */
-struct SunLightAddEvent {};
+struct AddSunLight {};
 
 /** @brief Emitted when a new spot light should be added to the scene. */
-struct SpotLightAddEvent {};
+struct AddSpotLight {};
+
+} // namespace editor::intent
 
 } // namespace neurus

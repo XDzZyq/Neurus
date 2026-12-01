@@ -8,7 +8,7 @@
 #include "asset/data/RenderGraphData.hpp"
 #include "asset/data/ShaderData.hpp"
 
-namespace neurus {
+namespace neurus::render {
 
 UploadShaderRequest MakeUploadShaderRequest(const ShaderData& shader)
 {
@@ -27,6 +27,9 @@ UploadShaderRequest MakeUploadShaderRequest(const ShaderData& shader)
 			upload.parsed.ubuffer_list = stage->parsed.ubuffer_list;
 			upload.parsed.SB_list = stage->parsed.SB_list;
 			upload.parsed.push_constants = stage->parsed.push_constants;
+			upload.parsed.local_size_x = stage->parsed.local_size_x;
+			upload.parsed.local_size_y = stage->parsed.local_size_y;
+			upload.parsed.local_size_z = stage->parsed.local_size_z;
 			request.stages.emplace(type, std::move(upload));
 		}
 	}
@@ -101,4 +104,4 @@ UpdateLightingRequest MakeUpdateLightingRequest(
 	return request;
 }
 
-} // namespace neurus
+} // namespace neurus::render

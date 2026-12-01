@@ -170,6 +170,31 @@ TEST_F(OperationSerializationTest, SelectionStateOp_RoundTrip)
 	EXPECT_EQ(m_scene.selections.GetActiveObject(), m_light.get());
 }
 
+TEST_F(OperationSerializationTest, MissingGraphSelectionFieldsDefaultDuringReplay)
+{
+	const int uid = m_mesh->GetObjectID();
+	std::stringstream stream;
+	stream << R"({"op":{"before":{"selectedUids":[],"activeUid":0},)"
+	       << R"("after":{"selectedUids":[)" << uid << R"(],"activeUid":)" << uid << "}}}";
+	auto restored = std::make_unique<SetSelectionOp>();
+	{
+		cereal::JSONInputArchive input(stream);
+		ASSERT_NO_THROW(input(cereal::make_nvp("op", *restored)));
+	}
+	auto ctx = OperationTestAccess::Context(m_eventBus);
+	restored->Apply(ctx);
+	ASSERT_TRUE(m_scene.selections.IsSelected(m_mesh.get()));
+	EXPECT_EQ(m_scene.selections.GetActiveObject(), m_mesh.get());
+	std::vector<std::unique_ptr<Operation>> undo;
+	undo.push_back(std::move(restored));
+	m_operations.RestoreHistory(std::move(undo), {});
+	m_operations.Undo();
+	EXPECT_EQ(m_scene.selections.GetSelectionCount(), 0u);
+	m_operations.Redo();
+	EXPECT_TRUE(m_scene.selections.IsSelected(m_mesh.get()));
+	EXPECT_EQ(m_scene.selections.GetActiveObject(), m_mesh.get());
+}
+
 TEST_F(OperationSerializationTest, SceneObjectAddOp_RoundTrip)
 {
 	auto mesh = m_resources.Load<Mesh>(m_resources.Load<MeshData>());
@@ -191,17 +216,7 @@ TEST_F(OperationSerializationTest, SceneObjectAddOp_RoundTrip)
 
 TEST_F(OperationSerializationTest, ShaderLinkOp_RoundTrip)
 {
-	// Editor-style restore handlers (mirror Editor::Initialize).
-	m_eventBus.Subscribe<ShaderLinkRestored>([this](const ShaderLinkRestored& e) {
-		auto mesh = m_resources.Get<Mesh>(e.objectUid);
-		if (!mesh) return;
-		mesh->SetObjShader(m_resources.Get<RenderShader>(e.shaderId));
-	});
-	m_eventBus.Subscribe<ShaderUnlinkRestored>([this](const ShaderUnlinkRestored& e) {
-		auto mesh = m_resources.Get<Mesh>(e.objectUid);
-		if (!mesh) return;
-		mesh->SetObjShader(nullptr);
-	});
+	// The fixture uses the real SceneController assignment handler.
 
 	auto shader = m_resources.Load<RenderShader>("MeshShader_2", "v.vert.glsl", "f.frag.glsl");
 	const int shaderId = shader->GetObjectID();
@@ -254,11 +269,11 @@ TEST_F(OperationSerializationTest, CompositeOp_RoundTrip)
 TEST_F(OperationSerializationTest, HistoryComponent_SaveLoad_BothStacks)
 {
 	// Record three edits, then undo one so BOTH stacks are populated.
-	m_eventBus.Enqueue(LightPowerChanged{ m_light->GetObjectID(), 20.0f });
+	m_eventBus.Enqueue(editor::intent::SetLightPower{ m_light->GetObjectID(), 20.0f });
 	Process();
-	m_eventBus.Enqueue(PositionChanged{ m_mesh->GetObjectID(), 1.0f, 2.0f, 3.0f });
+	m_eventBus.Enqueue(editor::intent::SetPosition{ m_mesh->GetObjectID(), 1.0f, 2.0f, 3.0f });
 	Process();
-	m_eventBus.Enqueue(CameraFovChanged{ m_camera->GetObjectID(), 35.0f });
+	m_eventBus.Enqueue(editor::intent::SetCameraFov{ m_camera->GetObjectID(), 35.0f });
 	Process();
 	m_operations.Undo(); // camera fov edit → redo stack
 
@@ -302,12 +317,12 @@ TEST_F(OperationSerializationTest, ScriptRunOp_SurvivesHistorySaveLoad)
 {
 	// One file run (custom label) and one console run (default label).
 	m_operations.BeginScriptScope("Run demo.py");
-	m_eventBus.Enqueue(PositionChanged{ m_mesh->GetObjectID(), 4.0f, 5.0f, 6.0f });
+	m_eventBus.Enqueue(editor::intent::SetPosition{ m_mesh->GetObjectID(), 4.0f, 5.0f, 6.0f });
 	Process();
 	m_operations.EndScriptScope();
 
 	m_operations.BeginScriptScope();
-	m_eventBus.Enqueue(PositionChanged{ m_mesh->GetObjectID(), 7.0f, 8.0f, 9.0f });
+	m_eventBus.Enqueue(editor::intent::SetPosition{ m_mesh->GetObjectID(), 7.0f, 8.0f, 9.0f });
 	Process();
 	m_operations.EndScriptScope();
 
@@ -352,7 +367,7 @@ TEST_F(OperationSerializationTest, HistoryComponent_Load_MissingNode_ClearsHisto
 {
 	// A project file without an "m_history" node (older format) must not throw
 	// and must leave the manager with empty stacks.
-	m_eventBus.Enqueue(LightPowerChanged{ m_light->GetObjectID(), 20.0f });
+	m_eventBus.Enqueue(editor::intent::SetLightPower{ m_light->GetObjectID(), 20.0f });
 	Process();
 	ASSERT_TRUE(m_operations.CanUndo());
 

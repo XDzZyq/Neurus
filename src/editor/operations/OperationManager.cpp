@@ -57,7 +57,7 @@ void OperationManager::Submit(std::unique_ptr<Operation> op)
 	// The controller already changed the document. Only its inverse is needed on rejection.
 	try
 	{
-		GraphOperationBatch(*op).Commit(op_bus);
+		GraphOperationBatch(*op).Commit(op_bus, true);
 	}
 	catch (...)
 	{
@@ -308,7 +308,7 @@ HistoryView OperationManager::GetHistoryView() const
 
 void OperationManager::Apply(Operation& op, bool historyReplay)
 {
-	// A synchronous restore handler may submit a record. Suppress it during
+	// A synchronous mutation handler may submit a record. Suppress it during
 	// both history replay and compensation, and restore the enclosing phase.
 	struct RestorePhase
 	{
@@ -317,13 +317,13 @@ void OperationManager::Apply(Operation& op, bool historyReplay)
 		~RestorePhase() { current = previous; }
 	} guard{op_phase, op_phase};
 	op_phase = Phase::Replaying;
-	OperationContext ctx{op_bus, historyReplay};
+	OperationContext ctx{op_bus};
 	op.Apply(ctx);
 	if (historyReplay)
 	{
 		try
 		{
-			GraphOperationBatch(op).Commit(op_bus);
+			GraphOperationBatch(op).Commit(op_bus, true);
 		}
 		catch (...)
 		{

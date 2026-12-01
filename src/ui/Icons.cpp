@@ -30,6 +30,9 @@ void Icons::Initialize()
 	RegisterIcon("editor:preview_visible",   ":/icons/editor/preview_visible.svg");
 	RegisterIcon("editor:render_invisible",  ":/icons/editor/render_invisible.svg");
 	RegisterIcon("editor:render_visible",    ":/icons/editor/render_visible.svg");
+
+	RegisterIcon("render_graph:render_node",  ":/icons/render_graph/render_node.svg");
+	RegisterIcon("render_graph:compute_node", ":/icons/render_graph/compute_node.svg");
 }
 
 // --- ObjectIcon — GOType → QIcon ------------------------------------------

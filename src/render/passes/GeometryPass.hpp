@@ -29,7 +29,7 @@
 
 namespace neurus {
 
-struct EnsurePipelineRequest;  // render/requests/RenderRequests.hpp
+namespace render { struct EnsurePipelineRequest; }  // render_api/RenderRequests.hpp
 
 /**
  * @brief G-Buffer geometry pass using dynamic rendering.
@@ -86,7 +86,7 @@ public:
 	 * @param request Stable shader UID and uploaded version to consume.
 	 * @return True if the pipeline exists; false when its upload is absent.
 	 */
-	bool EnsureMeshPipeline(RenderCache& cache, const EnsurePipelineRequest& request);
+	bool EnsureMeshPipeline(RenderCache& cache, const render::EnsurePipelineRequest& request);
 
 	/// Declares the G-Buffer + IDBuffer + Depth writes; this pass has no image
 	/// reads (camera data comes via a UBO).

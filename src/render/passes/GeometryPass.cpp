@@ -161,7 +161,7 @@ Pipeline GeometryPass::CreatePerMeshPipeline(const ShaderGPU& shader)
 // Per-mesh pipeline warm (render thread, before recording)
 // ---------------------------------------------------------------------------
 
-bool GeometryPass::EnsureMeshPipeline(RenderCache& cache, const EnsurePipelineRequest& request)
+bool GeometryPass::EnsureMeshPipeline(RenderCache& cache, const render::EnsurePipelineRequest& request)
 {
 	PipelineCache& pipelines = cache.GetPipelineCache();
 	if (pipelines.GetPipeline(request.shaderId, request.version))

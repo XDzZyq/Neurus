@@ -309,7 +309,7 @@ neurus.render.config.gamma = 3.0
 
 TEST_F(ScriptWrites, QueuedUiEventStillAppliesAfterTheRun)
 {
-	m_eventBus.Enqueue(neurus::PositionChanged{ m_mesh->GetObjectID(), 9.0f, 9.0f, 9.0f });
+	m_eventBus.Enqueue(neurus::editor::intent::SetPosition{ m_mesh->GetObjectID(), 9.0f, 9.0f, 9.0f });
 	RunCleanly("import neurus\nneurus.data.meshes['Ground'].position = (1, 1, 1)\n");
 
 	EXPECT_EQ(m_mesh->GetPosition(), glm::vec3(1.0f));

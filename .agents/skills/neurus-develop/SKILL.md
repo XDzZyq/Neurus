@@ -10,7 +10,7 @@ description: Implement and review Neurus changes that affect layer boundaries, c
 Before designing a change, find the closest working feature in the owning layer.
 Follow a real call from its entry point through each handoff to the code that
 changes state or produces the result. For example, trace an object move through
-`PositionChanged`, its handler in `ObjectController.cpp`, and the `SetPositionOp`
+`editor::intent::SetPosition`, its handler in `ObjectController.cpp`, and the `SetPositionOp`
 it submits for undo. Identify who owns the data at each step and what crosses
 each boundary. Use that path to choose where the change belongs.
 
@@ -20,7 +20,7 @@ when extending the family. Use the relevant design contract below.
 
 - **Cross-layer changes.** Use the [communication table](../../instructions/architecture.instructions.md#communication)
   to choose the handoff. For example, Editor posts GPU work through
-  `RenderRequestSink`, while Application sends window controls to `RenderThread`.
+  `render::RenderRequestSink`, while Application sends window controls to `RenderThread`.
 - **Edits and undo.** A controller handles the typed event and submits a
   fine-grained operation containing the target UID and the values needed for
   undo. Keep handlers and concrete dependencies in the implementation file.

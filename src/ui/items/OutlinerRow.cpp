@@ -74,7 +74,7 @@ OutlinerRow::OutlinerRow(QWidget* parent)
 	// Lambda reads m_objectUid at emission time — works after setObject
 	QObject::connect(m_nameBtn, &QPushButton::clicked, this, [this]() {
 		const auto mods = Input::GetModifiers(static_cast<uint32_t>(QGuiApplication::queryKeyboardModifiers().toInt()));
-		emit objectClicked(ObjectClicked{m_objectUid, mods});
+		emit objectClicked(editor::intent::ObjectClicked{m_objectUid, mods});
 	});
 	rowLayout->addWidget(m_nameBtn);
 
@@ -121,13 +121,13 @@ OutlinerRow::OutlinerRow(QWidget* parent)
 		[this](bool) {
 			m_eyeVisible = m_eyeBtn->isChecked();
 			setEyeBtnColor();
-			emit visibilityChanged(VisibilityChanged{m_objectUid, m_eyeVisible, m_renderVisible});
+			emit visibilityChanged(editor::intent::SetVisibility{m_objectUid, m_eyeVisible, m_renderVisible});
 		});
 	QObject::connect(m_renderBtn, &QPushButton::toggled, this,
 		[this](bool) {
 			m_renderVisible = m_renderBtn->isChecked();
 			setRenderBtnColor();
-			emit visibilityChanged(VisibilityChanged{m_objectUid, m_eyeVisible, m_renderVisible});
+			emit visibilityChanged(editor::intent::SetVisibility{m_objectUid, m_eyeVisible, m_renderVisible});
 		});
 
 	rowLayout->addWidget(m_eyeBtn);

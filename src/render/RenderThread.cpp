@@ -90,7 +90,7 @@ void RenderThread::Publish(RenderFrameSnapshot&& snapshot)
 	m_mailbox.Publish(std::move(frame));
 }
 
-void RenderThread::Post(RenderRequest&& request)
+void RenderThread::Post(render::RenderRequest&& request)
 {
 	// Queued for the next Publish, which attaches it to that frame: the request
 	// then executes with the snapshot of the tick that posted it. Waking or
@@ -208,7 +208,7 @@ void RenderThread::Run()
 
 			// Ask the renderer how much work the next draw is worth before
 			// deciding how long to wait. Sample can redraw the frame already
-			// held; Overlay waits for the fresh frame a RedrawOverlaysRequest
+			// held; Overlay waits for the fresh frame a render::RedrawOverlaysRequest
 			// always arrives with; Idle parks until a control message or a
 			// request-carrying frame arrives; Retry waits because the last draw
 			// produced nothing (no camera, acquire failure) and must not spin.
@@ -234,7 +234,7 @@ void RenderThread::Run()
 			// posting them a second time.
 			if (status == AcquireStatus::Frame)
 			{
-				for (RenderRequest& request : m_frame.requests)
+				for (render::RenderRequest& request : m_frame.requests)
 					m_renderer.Post(std::move(request));
 				m_frame.requests.clear();
 			}

@@ -105,7 +105,7 @@ RenderFrameSnapshot MakeSnapshot(int id, size_t meshCount = 2)
  * @param meshCount   Mesh entries in the snapshot.
  * @param requests    Requests the publishing tick posted, in posting order.
  */
-PublishedFrame MakeFrame(int id, size_t meshCount = 2, std::vector<RenderRequest> requests = {})
+PublishedFrame MakeFrame(int id, size_t meshCount = 2, std::vector<render::RenderRequest> requests = {})
 {
 	PublishedFrame frame;
 	frame.snapshot = MakeSnapshot(id, meshCount);
@@ -114,7 +114,7 @@ PublishedFrame MakeFrame(int id, size_t meshCount = 2, std::vector<RenderRequest
 }
 
 /**
- * @brief The uids of the CreateLightGpuRequest values in a frame, in order.
+ * @brief The uids of the render::CreateLightGpuRequest values in a frame, in order.
  *
  * Requests carry no printable identity of their own, so the tests tag each one
  * with a uid and read the sequence back - the only way to pin "these requests,
@@ -123,28 +123,28 @@ PublishedFrame MakeFrame(int id, size_t meshCount = 2, std::vector<RenderRequest
 std::vector<int> RequestUids(const PublishedFrame& frame)
 {
 	std::vector<int> uids;
-	for (const RenderRequest& request : frame.requests)
+	for (const render::RenderRequest& request : frame.requests)
 	{
-		if (const auto* light = std::get_if<CreateLightGpuRequest>(&request))
+		if (const auto* light = std::get_if<render::CreateLightGpuRequest>(&request))
 			uids.push_back(light->uid);
 	}
 	return uids;
 }
 
 /**
- * @brief A CreateLightGpuRequest carrying @p uid, which the tests read back.
+ * @brief A render::CreateLightGpuRequest carrying @p uid, which the tests read back.
  *
  * Requests have no printable identity, so the uid is the witness for "this
  * request, in this position" in the sequence assertions below.
  */
-RenderRequest LightRequest(int uid)
+render::RenderRequest LightRequest(int uid)
 {
-	CreateLightGpuRequest request;
+	render::CreateLightGpuRequest request;
 	request.uid = uid;
 	return request;
 }
 
-/// @brief A frame carrying one CreateLightGpuRequest tagged @p uid.
+/// @brief A frame carrying one render::CreateLightGpuRequest tagged @p uid.
 PublishedFrame MakeRequestFrame(int id, int uid)
 {
 	return MakeFrame(id, 2, {LightRequest(uid)});
@@ -409,7 +409,7 @@ TEST(FrameMailboxTest, PublishMovesPayloadBuffersOnInsertionAndReplacement)
 		frame.snapshot.lights.push_back(LightSnapshot{});
 		frame.snapshot.debugDraw.segments.push_back(DebugSegment{});
 		frame.snapshot.gizmoDraw.segments.push_back(OverlaySegment{});
-		CreateLightGpuRequest request;
+		render::CreateLightGpuRequest request;
 		request.uid = 7;
 		frame.requests.push_back(request);
 
@@ -417,7 +417,7 @@ TEST(FrameMailboxTest, PublishMovesPayloadBuffersOnInsertionAndReplacement)
 		const LightSnapshot*        lights    = frame.snapshot.lights.data();
 		const DebugSegment*         debugSegs = frame.snapshot.debugDraw.segments.data();
 		const OverlaySegment*       gizmoSegs = frame.snapshot.gizmoDraw.segments.data();
-		const RenderRequest*        requests  = frame.requests.data();
+		const render::RenderRequest*        requests  = frame.requests.data();
 		ASSERT_NE(meshes, nullptr);
 		ASSERT_NE(lights, nullptr);
 		ASSERT_NE(debugSegs, nullptr);

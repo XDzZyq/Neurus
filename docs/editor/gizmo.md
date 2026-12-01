@@ -111,8 +111,8 @@ early-returns when clean and the builder starts dirty. It runs inside
 `RebuildOverlays()`, which `Edit()` calls after the queue drains and after the
 second `PublishActiveCamera()`, for exactly that reason. `RebuildOverlays()` reports
 whether either payload was rebuilt, and that is what makes `Edit()` post a
-`RedrawOverlaysRequest` - a camera move already restarts accumulation through
-`RenderResetEvent`, but a selection change does not, and the converged renderer
+`render::RedrawOverlaysRequest` - a camera move already restarts accumulation through
+`editor::event::RenderInvalidated`, but a selection change does not, and the converged renderer
 would otherwise keep presenting the old guide. See [Viewport](viewport.md).
 
 ## The anchor
@@ -150,7 +150,7 @@ A whole gesture is exactly one undo entry, or none when nothing moved. The drag
 writes `Transform3D` directly and records nothing, so the controller notifies for
 itself through `neurus::notify`, the mutation policy it shares with
 `SceneController`. Two tiers: a drag frame is `ObjectPreviewed` (cheap light sync
-plus repaint, and never `SceneModified`, which is one-way, so a cancelled gesture
+plus repaint, and never `editor::event::SceneModified`, which is one-way, so a cancelled gesture
 must not set it), and a confirm is `ObjectMutated` (dirty plus the full light-dict
 rebuild). On confirm the controller submits exactly one
 `SetPositionOp`/`SetRotationOp`/`SetScaleOp` for the whole gesture. The cancel path

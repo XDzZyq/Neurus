@@ -7,6 +7,7 @@
 #include "core/IResourceLookup.hpp"
 
 #include <algorithm>
+#include <stdexcept>
 #include <utility>
 
 namespace neurus::project
@@ -58,6 +59,9 @@ RenderGraphNodeRecord ToRecord(const NodeType& node)
 	saved.shaderUid = node.data.shader.identity();
 	saved.x         = node.data.x;
 	saved.y         = node.data.y;
+	saved.alias = node.data.alias;
+	saved.inputAliases = node.data.inputAliases;
+	saved.outputAliases = node.data.outputAliases;
 
 	saved.inputs.reserve(node.inputs.size());
 	for (const auto& input : node.inputs)
@@ -79,6 +83,8 @@ RenderGraphNodeRecord ToRecord(const NodeType& node)
 RenderGraphRecord ToRecord(const RenderGraphData& graph)
 {
 	RenderGraphRecord record;
+	record.selectedNodes = graph.selections.GetSelectedList();
+	record.activeNode = graph.selections.GetActiveObject();
 	record.nodes.reserve(graph.nodes.size());
 
 	for (const auto& node : graph.nodes)
@@ -102,12 +108,18 @@ std::unique_ptr<NodeType> RestoreNode(const RenderGraphNodeRecord& saved, const 
 	node->data.pass = saved.pass;
 	node->data.x = saved.x;
 	node->data.y = saved.y;
+	node->data.alias = saved.alias;
+	node->data.inputAliases = saved.inputAliases;
+	node->data.outputAliases = saved.outputAliases;
 	if (pool && saved.shaderUid)
 	{
 		auto shader = pool->Get<const ShaderData>(*saved.shaderUid);
-		if (shader && shader->IsValid())
+		if (shader && (shader->IsValid() || saved.pass == "CustomComputePass"))
 			node->data.shader = std::move(shader);
 	}
+	if (saved.pass == "CustomComputePass" && saved.shaderUid && !node->data.shader)
+		throw std::invalid_argument("Custom compute node '" + saved.name + "' references missing shader UID "
+		                            + std::to_string(*saved.shaderUid));
 
 	for (const auto& port : saved.inputs)
 		node->AddInput(port.name)->data = port;
@@ -127,6 +139,13 @@ void RestoreTopology(RenderGraphData& graph, const RenderGraphRecord& record,
 		graph.AddNode(RestoreNode(saved, pool));
 	}
 
+	std::vector<std::string> selected;
+	for (const auto& name : record.selectedNodes)
+		if (FindNode(graph, name) && std::ranges::find(selected, name) == selected.end())
+			selected.push_back(name);
+	const auto active = std::ranges::find(selected, record.activeNode) != selected.end() ? record.activeNode
+	                    : selected.empty() ? std::string{} : selected.back();
+	graph.selections.RestoreState(std::move(selected), active);
 	for (const RenderGraphEdgeRecord& edge : record.edges)
 	{
 		NodeType* from = FindNode(graph, edge.from);
@@ -193,7 +212,7 @@ void DiagnoseShader(const RenderGraphNodeRecord& saved, const NodeType& node, in
 	const ShaderData* shaders[] = {node.data.shader.get()};
 	auto declared = ExtractPassPorts(saved.pass, shaders);
 	if (const auto* kind = FindPassKind(saved.pass))
-		AddDeclaredPassOutputs(declared, *kind);
+		AddDeclaredPassPorts(declared, *kind);
 	for (const auto& problem : declared.problems)
 		report(problem);
 	const auto check = [&](const std::vector<CPUPort>& sockets, const std::vector<CPUPort>& shaderPorts) {

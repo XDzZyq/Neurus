@@ -30,6 +30,14 @@ namespace {
 
 using RenderGraphMorphism = GraphMorphism<RenderGraphData, RenderGraph::GraphT>;
 
+struct PassCreationError : std::runtime_error
+{
+	PassCreationError(std::string nodeName, const std::string& message)
+		: std::runtime_error(message), node(std::move(nodeName)) {}
+
+	std::string node;
+};
+
 /**
  * @brief Stage 1 bridge from a default document resource key to its legacy attachment.
  *
@@ -59,7 +67,7 @@ std::optional<AttachmentName> LegacyAttachmentFor(const std::string& key)
 
 /// @brief Resolves pass instances and socket names during graph compilation.
 RenderGraphMorphism::Policy MakePolicy(PassFactory& factory, const IPortSource& portCatalog,
-                                       const std::unordered_map<std::string, PublishedShader>& shaders)
+                                       const std::unordered_map<std::string, render::PublishedShader>& shaders)
 {
 	RenderGraphMorphism::Policy policy;
 
@@ -70,7 +78,15 @@ RenderGraphMorphism::Policy MakePolicy(PassFactory& factory, const IPortSource& 
 		const std::optional<int> shaderId = published == shaders.end()
 		                                        ? std::nullopt
 		                                        : std::optional<int>(published->second.uid);
-		auto owned = factory.Acquire(node.data.pass, node.name, shaderId);
+		std::shared_ptr<Pass> owned;
+		try
+		{
+			owned = factory.Acquire(node.data.pass, node.name, shaderId);
+		}
+		catch (const std::exception& error)
+		{
+			throw PassCreationError(node.name, error.what());
+		}
 		if (!owned)
 			return std::nullopt;
 
@@ -82,6 +98,10 @@ RenderGraphMorphism::Policy MakePolicy(PassFactory& factory, const IPortSource& 
 	const auto mapSocket = [&portCatalog, &shaders](const auto& source) -> std::optional<RenderGraph::PassPort>
 	{
 		const auto& node = *source.owner;
+		// Custom passes execute the published shader's authored bindings directly;
+		// they have no specialized C++ port roles to reconcile with a built-in.
+		if (node.data.pass == "CustomComputePass")
+			return RenderGraph::PassPort::FromCPUPort(source.data);
 		const auto* ports = portCatalog.FindPassPorts(node.data.pass);
 		if (!ports)
 			return std::nullopt;
@@ -118,10 +138,10 @@ GraphUploader::GraphUploader(PassFactory& factory, const IPortSource& portCatalo
 	// Hashing reads only plain document data, but the default lives on the
 	// constructing thread, so cache it here instead of touching it per compile.
 	m_defaultHash = m_defaultGraph->Hash();
-	SetPending(CompileRenderGraphRequest{});
+	SetPending(render::CompileRenderGraphRequest{});
 }
 
-void GraphUploader::SetPending(const CompileRenderGraphRequest& request)
+void GraphUploader::SetPending(const render::CompileRenderGraphRequest& request)
 {
 	if (request.graph)
 	{
@@ -202,6 +222,11 @@ GraphUploadResult GraphUploader::Compile(RenderCache& cache)
 			result.errors.push_back({{}, {}, problem});
 		if (result.errors.empty())
 			target = std::move(mapping.target);
+	}
+	catch (const PassCreationError& error)
+	{
+		result.errors.push_back({error.node, {}, std::string("pass creation failed: ") + error.what()});
+		return result;
 	}
 	catch (const std::exception& error)
 	{

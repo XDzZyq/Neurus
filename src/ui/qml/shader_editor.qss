@@ -1,3 +1,36 @@
+QGraphicsView#renderGraphCanvas {
+	qproperty-canvasBackground: #f6f5f0;
+	qproperty-nodeBackground: #ffffff;
+	qproperty-nodeHeader: #edede7;
+	qproperty-inkColor: #252521;
+	qproperty-accentColor: #f4cc38;
+	qproperty-gridColor: #d0cfc7;
+	qproperty-mutedText: #464740;
+	qproperty-shadowColor: rgba(35, 34, 27, 34);
+	qproperty-imageColor: #25857d;
+	qproperty-arrayColor: #3b75ba;
+	qproperty-cubeColor: #865bb5;
+	qproperty-vector2Color: #a88424;
+	qproperty-vector3Color: #c16c36;
+	qproperty-vector4Color: #b94d43;
+	qproperty-scalarColor: #638535;
+	qproperty-integerColor: #bc4d78;
+	qproperty-depthColor: #526782;
+	qproperty-logicalColor: #756b5c;
+	qproperty-nodeRadius: 6;
+	qproperty-wireWidth: 1.6;
+	background: #f6f5f0;
+	border: 1px solid #d6d4ca;
+	border-radius: 4px;
+}
+
+QLabel#renderGraphDiagnostics {
+	background: #fff8d9;
+	color: #292823;
+	border-left: 3px solid #f4cc38;
+	padding: 5px 8px;
+}
+
 QTreeView {
 	background: transparent;
 }

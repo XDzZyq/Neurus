@@ -37,7 +37,7 @@ does so before the merge logic, so a write inside a run never folds into an entr
 that already exists - nothing merges across a run boundary.
 
 The run boundary is carried by two events. `ScriptEngineImpl::RunSource` emits
-`ScriptRunStarted` before it executes the source and `ScriptRunFinished` on every
+`editor::event::ScriptRunStarted` before it executes the source and `editor::event::ScriptRunFinished` on every
 exit path; `ScriptController` forwards both to `BeginScriptScope()` and
 `EndScriptScope()`:
 
@@ -79,16 +79,19 @@ label is the same in the undo list, the redo list and after a save/reload. See a
   stack. Selection ops (`SetSelectionOp`) override it to `true` so navigating the
   selection appends to undo without discarding a pending redo, which is safe
   because ops are absolute. Selection is scene-level SET state, so it replays via
-  the absolute `SelectionChanged` event + `Selections::RestoreState`. The live
-  selection is also persisted independently of history by `SceneComponent` (as
-  UIDs), so a reopened project restores its selection even with an empty
+  the absolute `editor::event::SelectionRestoreRequested` event + `Selections::RestoreState`. Its endpoint
+  includes scene object UIDs and the graph UID, selected canonical node IDs and active node.
+  Selecting a node clears object selection and selecting an object clears graph selection;
+  one undo restores both domains atomically. Live selection is also persisted independently
+  of history by `SceneComponent` (object UIDs) and `RenderGraphRecord` (node IDs),
+  so a reopened project restores its selection even with an empty
   undo/redo history.
 - `SetActiveCameraOp` (`SceneOperations.hpp`) makes "look through this camera"
   undoable. Like `SetSelectionOp` it is scene-level (not per-object) state, so it
   derives from `Operation` directly rather than from `TransitionOp`, stores the
   before/after camera UIDs (`0` = no scene camera, which hands the view back to
   the viewport's own camera), and `Apply()` does
-  `Emit(ActiveCameraChanged{after})`, the same event the PropertyPanel
+  `Emit(editor::intent::SetActiveCamera{after})`, the same event the PropertyPanel
   checkbox emits, so there is no replay-only path. `Inverse()` swaps the
   endpoints. It does not override `PreservesRedo()`: changing the view camera is a
   real edit that branches history, unlike selection. The handler records it only
@@ -103,21 +106,22 @@ label is the same in the undo list, the redo list and after a save/reload. See a
   `o^-1 = f^-1 * g^-1 * h^-1`), so inversion is an involution. It serializes its
   contained ops polymorphically (same pattern as the manager stacks).
 - Render graph operations describe the affected node, connection, output tag or shader assignment. A connection identifies its source and destination sockets. Replacing a producer is a composite with two children in execution order, unlink the old producer and link the new one. Undo inverts these children in reverse order. That composite is one history entry for a standalone request and one child of a script's history entry when grouped.
+- Render graph events live in `GraphEvents.hpp`. Queued UI requests own their values and carry the displayed document's project epoch, graph UID and revision. Synchronous requests support borrowed reply slots. Mutation events provide the absolute values used by both controllers and history replay.
+- `editor::intent::MoveGraphDocumentNode` identifies one graph and one node with destination coordinates. `SetGraphNodePositionOp` records that node's before and after position. Applying or replaying the edit marks the project dirty and refreshes the canvas without recompiling the render graph.
 - `SceneObjectAddOp` (membership toggle) makes Add/Delete undoable. It stores the
-  object UID plus an `add` flag (the `AddShaderFieldOp` convention): `Apply()`
-  re-dispatches the originating events `SceneObjectAddRequested` /
-  `SceneObjectDeleteRequested`, so replay runs the same controller handler as a
+  object UID plus an `add` flag: `Apply()`
+  re-dispatches the originating events `editor::event::SceneObjectAddRequested` /
+  `editor::event::SceneObjectDeleteRequested`, so replay runs the same controller handler as a
   live edit; the handler's `Submit` is muted by `Phase::Replaying`, so playback
   does not re-record (the expected "Submit suppressed during replay" LOG).
   `Inverse()` flips the flag: the inverse of Add is Delete and vice versa. Delete
   never removes the pooled resource, it only drops the scene reference, so undo
   re-registers from the pool without any reload from disk, and the operation
   survives project save/load (pool + history both persist).
-  - Design note: replay re-enters the forward handler (harmless, since `Submit` is
-    muted). If a handler carries gesture side effects (selection, gesture state)
-    that must not re-run on replay, give it a dedicated restore event (the
-    `ShaderCodeRestored` convention) instead of the forward event, but keep ops
-    minimal by default.
+  - Design note: user intentions may expand into several concrete edits. History
+    re-emits those concrete events through the same mutation handlers as forward
+    editing; `OperationManager` suppresses their `Submit` calls during replay.
+    Do not encode undo/redo in event names or introduce a separate mutation path.
 - Debug object ops (`SceneOperations.hpp`): nine `TransitionOp`s covering the debug
   property events: `SetDebugColorOp` (`glm::vec4`), `SetDebugOpacityOp`,
   `SetDebugXRayOp`, `SetDebugLineWidthOp`, `SetDebugStippleOp`,
@@ -159,7 +163,7 @@ changes but must collapse to a single undo entry. Three strategies exist:
   select = one undo entry); scene delete records
   `CompositeOp[SetSelectionOp(before->after), SceneObjectAddOp(uids,false)]`
   (remove the listed objects in one batched op = one undo entry; the selection
-  entry is skipped when the delete left it unchanged, and it comes first so undo
+  entry is retained even when deletion leaves selection unchanged, and it comes first so undo
   restores the exact pre-delete selection after the objects are re-added).
   Undo replays the reversed, inverted sequence.
 
@@ -171,35 +175,62 @@ For the concrete controller wiring (`CameraController`, `RenderConfigController`
 records nothing, and confirm submits exactly one `SetPositionOp`/`SetRotationOp`/
 `SetScaleOp` for the whole gesture, or none at all when the value is unchanged,
 which is also what makes a cancelled gesture leave no entry behind. Routing the
-drag through `PositionChanged`/`RotationChanged`/`ScaleChanged` instead would
+drag through `editor::intent::SetPosition`/`editor::intent::SetRotation`/`editor::intent::SetScale` instead would
 record roughly 60 entries per second: `ObjectController` submits on every one of
 those events, and those three ops declare no `MergeKey()`, so nothing would
 coalesce. The cost of bypassing `ObjectController` is that this controller must
-emit `SceneModified` + `RenderResetEvent` itself, plus `LightGpuChanged` for a
+emit `editor::event::SceneModified` + `editor::event::RenderInvalidated` itself, plus `editor::event::LightDataInvalidated` for a
 light, whose GPU position lives in an SSBO the transform write does not touch.
 
-`ShaderController` records delta-only ops matching each edit event's granularity:
-`SetShaderCodeOp` (before/after GLSL text), `SetShaderFieldOp` (before/after of
-one whole `ShaderStruct` element, a `ShaderFieldValue` variant over
-`S_IO`/`S_Uniform`/`S_Func`/`S_PushConstant`/`S_StructDef`, serialized via the
-non-intrusive functions in `asset/data/shader/ShaderStructSerialize.hpp`) and
-`AddShaderFieldOp` (append vs remove one default entry, keyed by a `bool add` flag
-it flips in `Inverse`). All are keyed by mesh UID + stage. Code edits use the
-explicit begin/end gesture (`ShaderEditBegin`/`ShaderEditEnd`), while discrete
-struct/field edits record one op immediately per change. The ops are deliberately
-non-mergeable (empty `MergeKey`). Their `Apply`/replay is CPU-only: each re-emits
-a dedicated restore event (`ShaderCodeRestored`/`ShaderFieldRestored`/
-`ShaderFieldAddRestored`/`ShaderFieldRemoved`) that re-applies one edit dimension
-and bumps `ShaderUnit::m_version`, never recompiling to SPIR-V.
+For mesh shader creation, Editor pools the compiled resource and emits
+`editor::event::ObjectShaderAddRequested`. SceneController applies `editor::event::ObjectShaderSetRequested` for creation, removal
+and history, recording the assignment with `ShaderReplaceOp`: undo restores the previous reference, and redo relinks the
+pooled shader without re-importing it. Graph shader creation uses the existing
+graph assignment operation. Panel compilation is undoable through `SetPassShaderStageOp`.
 
-Shader Create is recorded by the Editor (`Editor::OnCreateShader`), not the
-controller, as a pool-preserving membership toggle `ShaderLinkOp` (`{mesh UID,
-pooled shader UID, add}` flag, the `SceneObjectAddOp` convention): undo drops the
-mesh's shader reference (the pooled `RenderShader` is never removed), redo relinks
-the same pooled shader by UID. Replay dispatches dedicated restore events
-(`ShaderLinkRestored`/`ShaderUnlinkRestored`, Editor-handled, since it owns the
-pool) so it never re-enters the forward create handler (no reload/recompile, no
-duplicate pooled shader). Compile stays non-undoable.
+Editor resolves the shared Shader Editor panel's mesh or graph owner and forwards edits by
+shader UID and stage. `ShaderController` edits that pooled CPU shader directly. Its pending
+typing gesture is private controller state, completed by `editor::event::ShaderEditingFinishRequested` before
+selection/history changes and discarded by `editor::event::ShaderEditingCancelRequested` on project replacement.
+Only controller handlers submit shader operations through `IOperationSink`.
+`ShaderEditOperations.hpp` records the edited content, keyed by pooled shader UID and stage:
+
+- `SetShaderCodeOp` stores before/after source text. A focus-bounded typing gesture
+  stores only its starting text and records one operation when it finishes.
+- `SetShaderFieldOp` stores a section, element/member indices, property name and
+  before/after property values. Type edits retain the enum and original spelling together,
+  including an empty spelling, without capturing the enclosing declaration or structure.
+- `InsertShaderElementOp` stores a container address, insertion index and exact element.
+  Its inverse removes that element; redo reinserts the saved value without generating defaults.
+
+`editor::event::ShaderCodeSetRequested`, `editor::event::ShaderFieldSetRequested` and `editor::event::ShaderElementSetRequested`
+apply both forward edits and history through the same controller handlers without compiling
+or publishing. `OperationManager` suppresses history recording during replay; the controller
+does not distinguish undo/redo from a forward change. Unchanged edits and invalid field
+addresses produce no operation.
+Discrete structure edits record immediately and refresh CPU graph feedback, including during
+undo/redo. Compatible socket renames retain connections; invalid interfaces remain visible as
+diagnostics. Source and structure are persisted as part of
+the pooled shader, including uncompiled or invalid edits. Explicit Compile submits a
+`SetPassShaderStageOp` through the existing transactional stage compilation path. Failure
+leaves CPU edits available for correction and keeps the existing GPU shader unchanged.
+Successful compile is undoable: the operation preserves exact before/after SPIR-V and
+editable stage content in serialized history. CPU metadata always comes from the restored
+editable structure; history stores no parallel interface snapshot.
+Recompiling the precompile source would be incorrect because it may be invalid or may differ
+from the bytecode that was rendering. Replay restores the recorded artifact and advances the
+display revision; it does not substitute an independent draft buffer.
+For a graph shader, Editor republishes the graph's shader-version identity together with
+the upload even when the shader's sockets are unchanged, including during undo/redo.
+
+Undoing a first successful compile restores the absence of an artifact exactly. Graph passes
+then use their built-in shader, and meshes use their default pipeline; no empty bytecode is uploaded.
+
+`archive::Optional` handles missing `beforeSpv` and `afterSpv` fields with empty
+artifacts. Replay restores that uncompiled state without compiling the saved source.
+Present malformed artifacts reject the history. Optional graph UID, selected-node
+and active-node fields in object-selection endpoints default to no graph selection.
+There is no separate history migration or format-version compatibility path.
 
 ## Persisting the history stacks
 

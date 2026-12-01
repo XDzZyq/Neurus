@@ -351,19 +351,19 @@ void PropertyPanel::BuildTransformEditor()
 	QObject::connect(m_posSpin, &Vec3Spin::valueChanged, this,
 		[this](float x, float y, float z) {
 			if (m_activeObjectId == 0) return;
-			emit positionChanged(PositionChanged{m_activeObjectId, x, y, z});
+			emit positionChanged(editor::intent::SetPosition{m_activeObjectId, x, y, z});
 		});
 
 	QObject::connect(m_rotSpin, &Vec3Spin::valueChanged, this,
 		[this](float x, float y, float z) {
 			if (m_activeObjectId == 0) return;
-			emit rotationChanged(RotationChanged{m_activeObjectId, x, y, z});
+			emit rotationChanged(editor::intent::SetRotation{m_activeObjectId, x, y, z});
 		});
 
 	QObject::connect(m_sclSpin, &Vec3Spin::valueChanged, this,
 		[this](float x, float y, float z) {
 			if (m_activeObjectId == 0) return;
-			emit scaleChanged(ScaleChanged{m_activeObjectId, x, y, z});
+			emit scaleChanged(editor::intent::SetScale{m_activeObjectId, x, y, z});
 		});
 
 	// --- Reset button ---
@@ -374,9 +374,9 @@ void PropertyPanel::BuildTransformEditor()
 
 		if (m_activeObjectId != 0)
 		{
-			emit positionChanged(PositionChanged{m_activeObjectId, 0.0f, 0.0f, 0.0f});
-			emit rotationChanged(RotationChanged{m_activeObjectId, 0.0f, 0.0f, 0.0f});
-			emit scaleChanged(ScaleChanged{m_activeObjectId, 1.0f, 1.0f, 1.0f});
+			emit positionChanged(editor::intent::SetPosition{m_activeObjectId, 0.0f, 0.0f, 0.0f});
+			emit rotationChanged(editor::intent::SetRotation{m_activeObjectId, 0.0f, 0.0f, 0.0f});
+			emit scaleChanged(editor::intent::SetScale{m_activeObjectId, 1.0f, 1.0f, 1.0f});
 		}
 	});
 }
@@ -414,93 +414,93 @@ void PropertyPanel::BuildTypeSubpanels()
 	// Camera
 	QObject::connect(m_cameraProps, &CameraProperties::targetChanged, this,
 		[this](int /*objectId*/, float x, float y, float z) {
-			emit cameraTargetChanged(CameraTargetChanged{m_activeObjectId, x, y, z});
+			emit cameraTargetChanged(editor::intent::SetCameraTarget{m_activeObjectId, x, y, z});
 		});
 	QObject::connect(m_cameraProps, &CameraProperties::fovChanged, this,
 		[this](int /*objectId*/, float fov) {
-			emit cameraFovChanged(CameraFovChanged{m_activeObjectId, fov});
+			emit cameraFovChanged(editor::intent::SetCameraFov{m_activeObjectId, fov});
 		});
 	// Unticking sends uid 0 — the event's "deactivate" value — rather than the
 	// camera's own id, so the controller needs no separate off path.
 	QObject::connect(m_cameraProps, &CameraProperties::activeCameraChanged, this,
 		[this](int /*objectId*/, bool active) {
-			emit activeCameraChanged(ActiveCameraChanged{active ? m_activeObjectId : 0});
+			emit activeCameraChanged(editor::intent::SetActiveCamera{active ? m_activeObjectId : 0});
 		});
 
 	// Mesh
 	QObject::connect(m_meshProps, &MeshProperties::shadowChanged, this,
 		[this](int /*objectId*/, bool enabled) {
-			emit meshShadowChanged(MeshShadowChanged{m_activeObjectId, enabled});
+			emit meshShadowChanged(editor::intent::SetMeshShadow{m_activeObjectId, enabled});
 		});
 	QObject::connect(m_meshProps, &MeshProperties::materialChanged, this,
 		[this](int /*objectId*/, bool enabled) {
-			emit meshMaterialChanged(MeshMaterialChanged{m_activeObjectId, enabled});
+			emit meshMaterialChanged(editor::intent::SetMeshMaterial{m_activeObjectId, enabled});
 		});
 
 	// Light
 	QObject::connect(m_lightProps, &LightProperties::powerChanged, this,
 		[this](int /*objectId*/, float power) {
-			emit lightPowerChanged(LightPowerChanged{m_activeObjectId, power});
+			emit lightPowerChanged(editor::intent::SetLightPower{m_activeObjectId, power});
 		});
 	QObject::connect(m_lightProps, &LightProperties::radiusChanged, this,
 		[this](int /*objectId*/, float radius) {
-			emit lightRadiusChanged(LightRadiusChanged{m_activeObjectId, radius});
+			emit lightRadiusChanged(editor::intent::SetLightRadius{m_activeObjectId, radius});
 		});
 	QObject::connect(m_lightProps, &LightProperties::shadowChanged, this,
 		[this](int /*objectId*/, bool enabled) {
-			emit lightShadowChanged(LightShadowChanged{m_activeObjectId, enabled});
+			emit lightShadowChanged(editor::intent::SetLightShadow{m_activeObjectId, enabled});
 		});
 	QObject::connect(m_lightProps, &LightProperties::cutoffChanged, this,
 		[this](int /*objectId*/, float cosine) {
-			emit lightCutoffChanged(LightCutoffChanged{m_activeObjectId, cosine});
+			emit lightCutoffChanged(editor::intent::SetLightCutoff{m_activeObjectId, cosine});
 		});
 	QObject::connect(m_lightProps, &LightProperties::outerCutoffChanged, this,
 		[this](int /*objectId*/, float cosine) {
-			emit lightOuterCutoffChanged(LightOuterCutoffChanged{m_activeObjectId, cosine});
+			emit lightOuterCutoffChanged(editor::intent::SetLightOuterCutoff{m_activeObjectId, cosine});
 		});
 
 	// Environment
 	QObject::connect(m_envProps, &EnvironmentProperties::intensityChanged, this,
 		[this](int /*objectId*/, float intensity) {
-			emit envIntensityChanged(EnvironmentIntensityChanged{m_activeObjectId, intensity});
+			emit envIntensityChanged(editor::intent::SetEnvironmentIntensity{m_activeObjectId, intensity});
 		});
 	QObject::connect(m_envProps, &EnvironmentProperties::rotationChanged, this,
 		[this](int /*objectId*/, float rotation) {
-			emit envRotationChanged(EnvironmentRotationChanged{m_activeObjectId, rotation});
+			emit envRotationChanged(editor::intent::SetEnvironmentRotation{m_activeObjectId, rotation});
 		});
 
 	// Debug (one preset serves DebugLine / DebugPoints / DebugMesh)
 	QObject::connect(m_debugProps, &DebugProperties::colorChanged, this,
 		[this](int /*objectId*/, const glm::vec4& c) {
-			emit debugColorChanged(DebugColorChanged{m_activeObjectId, c.r, c.g, c.b, c.a});
+			emit debugColorChanged(editor::intent::SetDebugColor{m_activeObjectId, c.r, c.g, c.b, c.a});
 		});
 	QObject::connect(m_debugProps, &DebugProperties::opacityChanged, this,
 		[this](int /*objectId*/, float opacity) {
-			emit debugOpacityChanged(DebugOpacityChanged{m_activeObjectId, opacity});
+			emit debugOpacityChanged(editor::intent::SetDebugOpacity{m_activeObjectId, opacity});
 		});
 	QObject::connect(m_debugProps, &DebugProperties::xrayChanged, this,
 		[this](int /*objectId*/, bool xray) {
-			emit debugXRayChanged(DebugXRayChanged{m_activeObjectId, xray});
+			emit debugXRayChanged(editor::intent::SetDebugXRay{m_activeObjectId, xray});
 		});
 	QObject::connect(m_debugProps, &DebugProperties::lineWidthChanged, this,
 		[this](int /*objectId*/, float width) {
-			emit debugLineWidthChanged(DebugLineWidthChanged{m_activeObjectId, width});
+			emit debugLineWidthChanged(editor::intent::SetDebugLineWidth{m_activeObjectId, width});
 		});
 	QObject::connect(m_debugProps, &DebugProperties::stippleChanged, this,
 		[this](int /*objectId*/, bool stipple) {
-			emit debugStippleChanged(DebugLineStippleChanged{m_activeObjectId, stipple});
+			emit debugStippleChanged(editor::intent::SetDebugLineStipple{m_activeObjectId, stipple});
 		});
 	QObject::connect(m_debugProps, &DebugProperties::pointTypeChanged, this,
 		[this](int /*objectId*/, int pointType) {
-			emit debugPointTypeChanged(DebugPointTypeChanged{m_activeObjectId, pointType});
+			emit debugPointTypeChanged(editor::intent::SetDebugPointType{m_activeObjectId, pointType});
 		});
 	QObject::connect(m_debugProps, &DebugProperties::pointScaleChanged, this,
 		[this](int /*objectId*/, float scale) {
-			emit debugPointScaleChanged(DebugPointScaleChanged{m_activeObjectId, scale});
+			emit debugPointScaleChanged(editor::intent::SetDebugPointScale{m_activeObjectId, scale});
 		});
 	QObject::connect(m_debugProps, &DebugProperties::projectionModeChanged, this,
 		[this](int /*objectId*/, int mode) {
-			emit debugProjectionModeChanged(DebugProjectionModeChanged{m_activeObjectId, mode});
+			emit debugProjectionModeChanged(editor::intent::SetDebugProjectionMode{m_activeObjectId, mode});
 		});
 	// The event carries plain xyz triples, so the glm list is flattened here.
 	QObject::connect(m_debugProps, &DebugProperties::positionsChanged, this,
@@ -513,7 +513,7 @@ void PropertyPanel::BuildTypeSubpanels()
 				xyz.push_back(p.y);
 				xyz.push_back(p.z);
 			}
-			emit debugPositionsChanged(DebugPositionsChanged{m_activeObjectId, std::move(xyz)});
+			emit debugPositionsChanged(editor::intent::SetDebugPositions{m_activeObjectId, std::move(xyz)});
 		});
 
 	ShowTypeSubpanel(static_cast<int>(ObjectID::GOType::NONE_GO));

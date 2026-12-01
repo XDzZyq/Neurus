@@ -13,6 +13,8 @@
 
 #pragma once
 
+#include "asset/data/render_graph/CPUPorts.hpp"
+
 #include <cstdint>
 #include <span>
 #include <string_view>
@@ -36,14 +38,15 @@ struct PassShaderSource
 /**
  * @brief One port a pass declares without a shader declaration.
  *
- * The G-Buffer depth and the shadow bundle are allocated and ordered by the
- * graph but are not written through a shader binding, so no reflection can
- * see them.
+ * G-Buffer depth and per-light shadow dependencies have no shader binding.
+ * The graph allocates depth and orders the logical shadow tokens.
  */
 struct DeclaredPort
 {
 	std::string_view name;
 	std::string_view type;   ///< "d32_sfloat", or "logical" for a token.
+	uint32_t location = 0;   ///< Distinguishes logical roles with the same type.
+	PortDirection direction = PortDirection::Output;
 };
 
 /**
@@ -53,7 +56,7 @@ struct PassKindInfo
 {
 	std::string_view                  name;
 	std::span<const PassShaderSource> shaders;    ///< First source is the primary shader.
-	std::span<const DeclaredPort>     declaredOutputs;  ///< Outputs with no shader binding.
+	std::span<const DeclaredPort>     declaredPorts;    ///< Ports with no shader binding.
 	std::span<const std::string_view> externalInputs;   ///< Inputs resolved outside the graph.
 	std::span<const uint32_t>         optionalBindings; ///< PARTIALLY_BOUND bindings.
 };
@@ -65,7 +68,14 @@ inline constexpr DeclaredPort kGeometryDeclaredOutputs[] = {
 };
 
 inline constexpr DeclaredPort kShadowDepthDeclaredOutputs[] = {
-	{"shadow_depth", "logical"},
+	{"point_shadow", "logical", 0},
+	{"sun_shadow", "logical", 1},
+	{"spot_shadow", "logical", 2},
+};
+
+inline constexpr DeclaredPort kShadowIntensityDeclaredInputs[] = {
+	// Spot lights share the point-light shader; this is a separate ordering dependency.
+	{"spot_shadow", "logical", 2, PortDirection::Input},
 };
 
 inline constexpr std::string_view kLightingExternalInputs[] = {
@@ -118,7 +128,11 @@ inline constexpr PassShaderSource kFxaaShaders[] = {
 	{"fxaa", "", "", "res/shaders/compute/fxaa.comp.glsl"},
 };
 
-/// @brief One row per built-in scene pass.
+inline constexpr PassShaderSource kCustomComputeShaders[] = {
+	{"custom_compute", "", "", "res/shaders/compute/custom.comp.glsl"},
+};
+
+/// @brief Pass kinds and their default recipes; registration does not add a default graph node.
 inline constexpr PassKindInfo kPassKinds[] = {
 	{
 		"GeometryPass",
@@ -137,7 +151,7 @@ inline constexpr PassKindInfo kPassKinds[] = {
 	{
 		"ShadowIntensityPass",
 		kShadowIntensityShaders,
-		{},
+		kShadowIntensityDeclaredInputs,
 		{},
 		{},
 	},
@@ -165,6 +179,13 @@ inline constexpr PassKindInfo kPassKinds[] = {
 	{
 		"FXAAPass",
 		kFxaaShaders,
+		{},
+		{},
+		{},
+	},
+	{
+		"CustomComputePass",
+		kCustomComputeShaders,
 		{},
 		{},
 		{},

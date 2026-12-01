@@ -7,11 +7,12 @@ polling.
 ## Controller design constraints
 
 - **Keep controllers as stateless as possible.** Use local variables for a discrete request. The document owns the live value and the operation owns the values needed for undo. Keep a controller member only when the interaction itself spans events, such as a drag whose begin and end events delimit one gesture.
+- **Keep controller state internal.** A controller must not expose its state as a query or lifecycle service for Editor or other higher-level callers. Put shared editing state in an explicitly owned manager.
 - **Keep the header light.** Declare the controller interface and include only what those declarations require. Forward-declare types used through pointers or references. Keep a controller’s handlers and private helpers in its implementation file. Extract a shared helper when multiple controllers use the same behavior.
 - **Respect the controller's knowledge boundary.** Handle typed requests through `ControllerContext`. The same graph request can come from the UI, a command or a script. `ScriptController` translates script boundaries into operation scopes. `OperationManager` owns grouping and replay. The Editor publishes render requests and the renderer owns GPU allocation and execution.
 - **Submit history after the edit.** A handler receives a typed request, changes the CPU document, then passes the reversible description to `ctx.ops.Submit`. The operation manager owns the recording buffer, creates `OperationContext`, and calls `Operation::Apply` for undo, redo, or rollback.
-- **Record the scope of the edit.** `OnPositionChanged` resolves the object's UID, changes the position, and submits `SetPositionOp(uid, before, after)`. Undo then restores that position while preserving independent edits to the object's rotation or scale. For a graph connection replacement, group the unlink and link into one history entry. A whole-document snapshot would also restore unrelated nodes and connections.
-- **Return results on the request.** For synchronous mutations that can fail, give the event a caller-owned reply slot for the result or diagnostic, as `ShaderCreateRequested` does. Fill it before `Emit` returns. The caller owns presentation or exception translation. Keep deferred validation errors on the scope-completion reply.
+- **Record the scope of the edit.** `OnSetPosition` resolves the object's UID, changes the position, and submits `SetPositionOp(uid, before, after)`. Undo then restores that position while preserving independent edits to the object's rotation or scale. For a graph connection replacement, group the unlink and link into one history entry. A whole-document snapshot would also restore unrelated nodes and connections.
+- **Return results on the request.** For synchronous mutations that can fail, give the event a caller-owned reply slot for the result or diagnostic, as `editor::intent::CreateMeshShader` does. Fill it before `Emit` returns. The caller owns presentation or exception translation. Keep deferred validation errors on the scope-completion reply.
 
 ## The event-driven pattern
 
@@ -32,12 +33,12 @@ flowchart LR
     others --> syncOut
 ```
 
-Outside the drain, `ctx.events.Emit(PositionChanged{...})` is synchronous and may be
-called anywhere in the editor: `ObjectController::OnPositionChanged` runs before
+Outside the drain, `ctx.events.Emit(editor::intent::SetPosition{...})` is synchronous and may be
+called anywhere in the editor: `ObjectController::OnSetPosition` runs before
 `Emit` returns.
 
 Input translation (mouse events to camera events) is handled in
-`Editor::Initialize()` via `MouseMoveEvent`/`MouseScrollEvent` subscriptions, so
+`Editor::Initialize()` via `editor::intent::MouseMove`/`editor::intent::MouseScroll` subscriptions, so
 `Edit()` is two viewport-camera syncs around one `EventQueue::Process()` call.
 
 ## The base class
@@ -54,7 +55,7 @@ public:
 - `Init(ControllerContext& ctx)` receives the controller context (event dispatch,
   pooled-object lookup, operation sink, scene/config providers).
 - Derived classes subscribe to typed events in `Init()` (for example,
-  `ctx.events.Subscribe<CameraZoomEvent>()`).
+  `ctx.events.Subscribe<editor::event::CameraZoomRequested>()`).
 - Handlers emit through `ctx.events.Emit(...)`, which is synchronous: the event a
   handler emits is fully handled before the handler resumes.
 - Stored via `std::unique_ptr<Controllers>` in the Editor's controller list.
@@ -75,6 +76,7 @@ plus providers for the Editor-owned singletons that are not pooled UID objects:
 - `scene`: the current Scene, re-queried per use because New/Load swaps it
 - `config`: the live `RenderConfig`, mutable
 - `viewport`: the viewport composition root, mutable
+- `render`: the render document and publication service
 
 There is one handle per Editor-owned thing, and the viewport is one thing: the
 modal transform state is `viewport()->Gizmo()`, not a `gizmo` provider of its
@@ -113,11 +115,11 @@ event-driven, so no per-frame polling is required.
 Registration order matters where two subscribers handle the same event: handlers
 run in registration order, and because dispatch is synchronous they also run in
 that order within one call. That is why `SceneController`, registered with the
-controllers, removes objects before the Editor's own `SceneObjectDeleteRequested`
+controllers, removes objects before the Editor's own `editor::event::SceneObjectDeleteRequested`
 subscription re-syncs the viewport camera. Where subscribers share no event type,
 order is free: `ObjectController` and `SceneController` never see the same event,
 and neither does the gizmo with `CameraController` - the gizmo takes
-`MouseMoveEvent` and reads the cursor from `e.position`, while `CameraController`
+`editor::intent::MouseMove` and reads the cursor from `e.position`, while `CameraController`
 takes the `Camera*` events the Editor derives from it.
 
 ## Mutation notification
@@ -133,11 +135,11 @@ answered here once instead of at each mutation site.
 Two tiers:
 
 - `ObjectMutated(obj, events)` is committed (a panel edit, an add, a confirmed
-  gesture) and emits `LightingRebuild` for a light, plus `SceneModified` and
-  `RenderResetEvent`.
+  gesture) and emits `editor::event::LightingInvalidated` for a light, plus `editor::event::SceneModified` and
+  `editor::event::RenderInvalidated`.
 - `ObjectPreviewed(obj, events)` is transient (one frame of a live drag) and
-  emits the cheap `LightGpuChanged` for a light, plus `RenderResetEvent`, and
-  deliberately no `SceneModified`, because that flag is one-way: nothing
+  emits the cheap `editor::event::LightDataInvalidated` for a light, plus `editor::event::RenderInvalidated`, and
+  deliberately no `editor::event::SceneModified`, because that flag is one-way: nothing
   un-dirties a project, so a cancelled gesture that had emitted it would leave the
   document needing a save for a change that no longer exists.
 
@@ -154,7 +156,7 @@ answer yes and every copy of the test is a place to forget the second one.
 
 Scope: this is mutation policy, not a general event facade. A camera orbit and a
 render-setting change mutate no scene object and have no tier, so they emit
-`RenderResetEvent` directly.
+`editor::event::RenderInvalidated` directly.
 
 ## CameraController
 
@@ -165,14 +167,14 @@ manipulation (orbit/zoom/dolly/pan) via `CameraEvents`.
 void CameraController::Init(ControllerContext& ctx)
 {
     // Gesture boundaries: capture the "before" pose on begin, record one op on end.
-    ctx.events.Subscribe<CameraDragBegin>([this, ctx](const CameraDragBegin& e) { /* capture */ });
-    ctx.events.Subscribe<CameraDragEnd>([this, ctx](const CameraDragEnd& e) { /* record */ });
+    ctx.events.Subscribe<editor::event::CameraDragBeginRequested>([this, ctx](const editor::event::CameraDragBeginRequested& e) { /* capture */ });
+    ctx.events.Subscribe<editor::event::CameraDragEndRequested>([this, ctx](const editor::event::CameraDragEndRequested& e) { /* record */ });
 
-    ctx.events.Subscribe<CameraRotateEvent>([ctx](const CameraRotateEvent& e) { OnCameraRotate(e, ctx); });
-    ctx.events.Subscribe<CameraPushEvent>([ctx](const CameraPushEvent& e) { OnCameraPush(e, ctx); });
-    ctx.events.Subscribe<CameraSlideEvent>([ctx](const CameraSlideEvent& e) { OnCameraSlide(e, ctx); });
-    ctx.events.Subscribe<CameraZoomEvent>([ctx](const CameraZoomEvent& e) { OnCameraZoom(e, ctx); });
-    ctx.events.Subscribe<CameraResizeEvent>([ctx](const CameraResizeEvent& e) { OnCameraResize(e, ctx); });
+    ctx.events.Subscribe<editor::event::CameraRotateRequested>([ctx](const editor::event::CameraRotateRequested& e) { OnCameraRotate(e, ctx); });
+    ctx.events.Subscribe<editor::event::CameraPushRequested>([ctx](const editor::event::CameraPushRequested& e) { OnCameraPush(e, ctx); });
+    ctx.events.Subscribe<editor::event::CameraSlideRequested>([ctx](const editor::event::CameraSlideRequested& e) { OnCameraSlide(e, ctx); });
+    ctx.events.Subscribe<editor::event::CameraZoomRequested>([ctx](const editor::event::CameraZoomRequested& e) { OnCameraZoom(e, ctx); });
+    ctx.events.Subscribe<editor::event::CameraResizeRequested>([ctx](const editor::event::CameraResizeRequested& e) { OnCameraResize(e, ctx); });
 }
 ```
 
@@ -187,7 +189,7 @@ Design:
 - Does not own the camera; resolves it by UID per event.
 
 `CameraController::OnCameraResize` resizes whichever camera a
-`CameraResizeEvent` names, resolved through the pool. The Editor emits it for the
+`editor::event::CameraResizeRequested` names, resolved through the pool. The Editor emits it for the
 active camera on a viewport resize and on a camera handoff (activation,
 deactivation, load), so a camera restored on a different window size (or never
 framed) gets the current aspect once. The controller never needs to know whether
@@ -203,15 +205,15 @@ writes belong to `ObjectController`.
 void SceneController::Init(ControllerContext& ctx)
 {
     // Selection
-    ctx.events.Subscribe<ObjectSelected>(...);
-    ctx.events.Subscribe<ObjectDeselected>(...);
-    ctx.events.Subscribe<SelectionChanged>(...);
+    ctx.events.Subscribe<editor::intent::SelectObject>(...);
+    ctx.events.Subscribe<editor::intent::DeselectObject>(...);
+    ctx.events.Subscribe<editor::event::SelectionRestoreRequested>(...);
     // Active camera (scene state, independent of selection)
-    ctx.events.Subscribe<ActiveCameraChanged>(...);
+    ctx.events.Subscribe<editor::intent::SetActiveCamera>(...);
     // Membership
-    ctx.events.Subscribe<SceneObjectAddRequested>(...);
-    ctx.events.Subscribe<SceneObjectDeleteRequested>(...);
-    ctx.events.Subscribe<DeleteObjectsRequested>(...);
+    ctx.events.Subscribe<editor::event::SceneObjectAddRequested>(...);
+    ctx.events.Subscribe<editor::event::SceneObjectDeleteRequested>(...);
+    ctx.events.Subscribe<editor::intent::DeleteObjects>(...);
 }
 ```
 
@@ -227,30 +229,30 @@ Design:
 - Scene-owned state (selection, membership, active camera) is reached through the
   context's scene provider; events never carry the scene.
 - Most mutating handlers finish with a `neurus::notify` call rather than their own
-  `Emit`s, so the `EditorEvents` they emit (`SceneModified`, `LightingRebuild`,
-  `RenderResetEvent`) cannot drift from the gizmo's. The add handler also emits
+  `Emit`s, so the `EditorEvents` they emit (`editor::event::SceneModified`, `editor::event::LightingInvalidated`,
+  `editor::event::RenderInvalidated`) cannot drift from the gizmo's. The add handler also emits
   its own follow-up event: it asks for the GPU upload before it submits its
   composite. Camera activation records the op and mutates only the Scene; the
   Editor republishes the active camera after the dispatch and emits the
-  `CameraResizeEvent` that frames it for the viewport.
+  `editor::event::CameraResizeRequested` that frames it for the viewport.
 - GPU uploads are delegated to the Editor via `EditorEvents`
-  (`LightGpuChanged`, `LightingRebuild`, `SceneModified`, `RenderResetEvent`,
-  `SceneObjectGpuUploadRequested`), which the Editor subscribes to and turns into
-  `RenderRequest` values posted to the `DeferredRenderer`; the renderer executes
+  (`editor::event::LightDataInvalidated`, `editor::event::LightingInvalidated`, `editor::event::SceneModified`, `editor::event::RenderInvalidated`,
+  `editor::event::SceneObjectGpuUploadRequested`), which the Editor subscribes to and turns into
+  `render::RenderRequest` values posted to the `DeferredRenderer`; the renderer executes
   them at its per-frame drain.
 
 ### Import/Add split and the delete path
 
 `Editor::OnMeshImport`/`OnCameraAdd`/`OnLightAdd`/... only load the resource into
-the pool and forward the object UID via `SceneObjectAddRequested`. The
+the pool and forward the object UID via `editor::event::SceneObjectAddRequested`. The
 `SceneController` fetches the pooled object by UID, registers it, selects it, and
 records `CompositeOp[SceneObjectAddOp({u},true), SetSelectionOp(...)]`.
 
-The Delete gesture (`DeleteObjectsRequested`) is forward-only and carries an
-explicit UID list. The Editor subscribes to the UI's `DeleteRequested` intent and
+The Delete gesture (`editor::intent::DeleteObjects`) is forward-only and carries an
+explicit UID list. The Editor subscribes to the UI's `editor::intent::DeleteSelection` intent and
 stamps it with the current selection's UIDs; a CLI or script command emits it
 directly. The `SceneController` removes exactly the listed objects through one
-batched `SceneObjectDeleteRequested`, so the batched handler is the single
+batched `editor::event::SceneObjectDeleteRequested`, so the batched handler is the single
 removal path shared with replay (no replay-only handling), and records
 `CompositeOp[SetSelectionOp(before->after), SceneObjectAddOp(uids,false)]` (delete
 of N is one op; the selection entry is skipped when nothing changed, and it is
@@ -259,24 +261,24 @@ back). The emit deliberately precedes the submit: the removal runs synchronously
 inside it, while `SceneObjectAddOp` stores only a UID list and a direction, so
 the later submit reads no state the removal invalidated.
 
-Content creation (`MeshImportRequested`, `CameraAddRequested`,
-`ObjectDuplicateRequested`) also lands in the Editor, which owns the pool: it
+Content creation (`editor::intent::ImportMesh`, `editor::intent::AddCamera`,
+`editor::intent::DuplicateObject`) also lands in the Editor, which owns the pool: it
 creates the object and fills the emitter's borrowed `ObjectCreateResult` reply
 slot during the synchronous dispatch. A null slot means the outcome is only
 logged. The script layer uses these instead of calling the Editor.
 
-Light membership changes emit `LightingRebuild` (the SSBO is a scene projection).
+Light membership changes emit `editor::event::LightingInvalidated` (the SSBO is a scene projection).
 GPU caches (`MeshGPU`, shadow maps) are scene-scoped: `UploadSceneResources`
 uploads only objects present at load, and an object entering the scene (live add
 or undo/redo replay) or a light whose shadow was just enabled emits
-`SceneObjectGpuUploadRequested`, which the Editor resolves with an on-demand
+`editor::event::SceneObjectGpuUploadRequested`, which the Editor resolves with an on-demand
 upload (skip-if-cached).
 
 ### Pure-intent wrapping
 
-The Editor subscribes to the UI's `ObjectClicked` and `DeleteRequested` intents
-and stamps the dedicated scene events `ObjectSelected{ objectUid, modifiers }`
-and `DeleteObjectsRequested{ uids }` (the two wrap subscriptions in
+The Editor subscribes to the UI's `editor::intent::ObjectClicked` and `editor::intent::DeleteSelection` intents
+and stamps the dedicated scene events `editor::intent::SelectObject{ objectUid, modifiers }`
+and `editor::intent::DeleteObjects{ uids }` (the two wrap subscriptions in
 `Editor::Initialize`). Panels never stamp the scene.
 
 ## ObjectController
@@ -291,7 +293,7 @@ void ObjectController::Init(ControllerContext& ctx)
     // Visibility, position/rotation/scale, camera target/fov/pose,
     // mesh shadow/material, light power/color/radius/shadow/cutoff,
     // environment intensity/rotation, and every Debug*Changed knob.
-    ctx.events.Subscribe<PositionChanged>([ctx](const PositionChanged& e) { OnPositionChanged(e, ctx); });
+    ctx.events.Subscribe<editor::intent::SetPosition>([ctx](const editor::intent::SetPosition& e) { OnSetPosition(e, ctx); });
     // ... one Subscribe per property event
 }
 ```
@@ -308,7 +310,7 @@ Design:
 - Stateless: free functions in an anonymous namespace. Most handlers capture the
   before value, mutate through the pool, submit one forward operation through
   `ctx.ops`, and route the consequences through `neurus::notify`.
-  `OnCameraPoseChanged` follows the same shape: an absolute pose write applies
+  `OnSetCameraPose` follows the same shape: an absolute pose write applies
   the pose and records a `CameraTransformOp`, and the replay of that op re-enters
   the handler with `Submit` suppressed by the phase guard.
 - Debug property handlers go through one `ForDebugObject(resources, uid, fn)`
@@ -327,25 +329,64 @@ Design:
 
 ## ShaderController
 
-`ShaderEvents.hpp` defines two ways to address a stage. The mesh panel sends a mesh UID. Pooled shader requests carry the shader UID directly, including when a script obtains the shader through a pass node.
+`ShaderController` edits pooled shaders by UID and stage. Structure-edit helpers are
+private to `ShaderController.cpp`; the controller does not resolve scene or graph ownership.
+Editor resolves the active default/custom shader for `ShaderEditorView` and routes Create
+Shader to the mesh or graph creation contract. Application supplies that view through
+`UIContext`; the panel does not resolve scene ownership itself.
+
+`ShaderEditorView` and `RenderGraphView` are public read-only contracts under
+`editor/contexts/`. Their data is borrowed for one main-thread refresh. Internal
+`ControllerContext` and `OperationContext` stay with controllers and operations,
+respectively; their mutable services and replay authority are not UI contracts.
+
+The panel emits user intentions with a captured project epoch and owner assignment.
+Editor validates that context and emits concrete UID-based events: `editor::event::ShaderCodeSetRequested`,
+`editor::event::ShaderFieldSetRequested`, and the resolved gesture/compile actions. Adding a field resolves
+the default value once, then emits `editor::event::ShaderElementSetRequested` with its exact value and index.
+The same change events and mutation handlers serve forward edits, undo and redo;
+`OperationManager` alone suppresses history recording during replay. Controllers have no
+owner or replay-specific dispatch path. Delayed UI intentions cannot follow a later selection
+or reach a replacement project. The pooled shader holds current source, structure and compile diagnostics.
 
 | Request | Operation and compile behavior |
 | --- | --- |
-| Mesh panel text edit | `ShaderEditBegin` captures the initial text. `ShaderCodeEdited` updates the draft. `ShaderEditEnd` records one `SetShaderCodeOp` if the text changed. The panel's Compile action compiles the draft. |
-| Mesh panel structure edit | Changing an element records `SetShaderFieldOp`. Adding an element records `AddShaderFieldOp`. Both use the panel's explicit Compile action. |
-| Pooled stage code or structure edit | `ShaderUnitCodeSet` and `ShaderUnitStructSet` resolve the shader UID and stage. A pass-referenced shader records `SetPassShaderStageOp` and compiles automatically at the next graph read or when the request or group completes. Other pooled shaders record their code or structure operation and compile on request. |
+| Panel code edit | Begin/end captures one typing gesture and records `SetShaderCodeOp` with only before/after source text, keyed by shader UID and stage. |
+| Panel structure edit | `SetShaderFieldOp` records one addressed property; `InsertShaderElementOp` records one element and its index. |
+| Panel Compile | Submits `SetPassShaderStageOp` through transactional compilation. Only success updates the compiled resource and publishes to consumers. |
+| Synchronous pooled edit | Existing `editor::intent::SetShaderUnitCode` / `editor::intent::SetShaderUnitStruct` contracts retain their scripting behavior: graph shaders compile at the next graph read or group commit; other pooled shaders compile on request. |
 
-Only the mesh text gesture needs controller state between events. On history replay, a pass-stage operation restores the stage and reconciles renamed sockets before the next connection operation runs. A saved project rebuilds the stage bytecode from the stored source.
+`ShaderController` exposes only event registration. Its pending typing gesture is private
+interaction state: the shader UID/stage and starting source text. Editor emits
+`editor::event::ShaderEditingFinishRequested` before selection or history changes, and `editor::event::ShaderEditingCancelRequested`
+when replacing the project. Only controller handlers submit shader operations through
+`IOperationSink`; Editor neither queries controller state nor calls controller helpers.
 
-Mesh shader creation goes through the Editor's `ShaderCreateRequested` handler. It compiles and pools the shader, then sends `ObjectShaderAddRequested` to `SceneController`, which assigns the mesh reference and records `ShaderReplaceOp`. Synchronous creation and compile requests can return diagnostics through their caller-owned result slots.
+Panel edits update the pooled CPU shader directly. Code, parsed structure and their display
+revision change immediately, including for incomplete or invalid source. Save preserves
+those edits without requiring compilation. A successful compile publishes a new GPU shader;
+a failed compile leaves the edited CPU shader and last working GPU result intact.
+
+`ShaderUnit::parsed` is authoritative for CPU ports, descriptors, dispatch metadata and
+validation, even when the structure is unfinished or compilation has failed. Structure field
+changes and additions immediately refresh the graph view. Compatible socket renames reconcile
+by role and retain their connections; unsupported interfaces remain editable and appear as
+graph diagnostics. These CPU edits do not themselves compile or upload a shader. There is no
+parallel compiled-structure cache.
+`ShaderData::IsValid()` checks compiled SPIR-V readiness independently of the editable source.
+History replay restores editable values without compiling, or restores a compiled artifact
+and reconciles its ports.
+
+Editor retains shader creation routing, resource pooling and renderer publication. The graph assignment overrides
+only a pass's primary shader when that pass owns several recipes.
 
 ## RenderConfigController
 
 `RenderConfigController` is the single mutation path for the Editor-owned
 `RenderConfig`, reached through the `ControllerContext`'s `config` provider so it
 never includes Editor internals (registered uniformly via
-`RegisterController<T>`). `ConfigEditBegin` captures the config,
-`RenderConfigChangedEvent` applies live, and `ConfigEditEnd` records one
+`RegisterController<T>`). `editor::intent::BeginConfigEdit` captures the config,
+`editor::intent::SetRenderConfig` applies live, and `editor::intent::EndConfigEdit` records one
 `SetRenderConfigOp`. Discrete edits (checkbox/combo) arrive without a gesture and
 record immediately. No-op writes (`before == after`, via `RenderConfig`'s
 defaulted `operator==`) are never recorded. `SetRenderConfigOp` is scene-level
@@ -353,7 +394,7 @@ defaulted `operator==`) are never recorded. `SetRenderConfigOp` is scene-level
 
 ## RenderGraphController
 
-A topology request describes one user edit. Renaming a node records the old and new names. Connecting an occupied input or scene output emits one `GraphProducerChanged` event. The controller records a composite with two children that unlink the previous producer and link the new one. One undo restores the previous connection. Reconnecting the same producer leaves history untouched.
+A topology request describes one user edit. Renaming a node records the old and new names. Connecting an occupied input or scene output emits one `editor::event::GraphProducerSetRequested` event. The controller records a composite with two children that unlink the previous producer and link the new one. One undo restores the previous connection. Reconnecting the same producer leaves history untouched.
 
 The graph controller also handles assigning a pooled shader to a node. `ShaderController` handles edits to the shader's code or structure, addressed by shader UID and stage. Both controllers submit history describing the change they have already made. The operation system requests validation and publication at the appropriate boundary. A standalone request validates before publishing. A script can temporarily disconnect a required input and reconnect it within the same operation scope. The scope validates the final graph and publishes the accepted changes together.
 
@@ -367,8 +408,8 @@ sink. It forwards run boundaries and returns any final validation error through 
 The start event carries the history label the host chose - "Run Script" for a console run,
 "Run <file>.py" for a file run.
 
-`ScriptEngineImpl::RunSource` emits `ScriptRunStarted` before it executes the
-source and `ScriptRunFinished` on every exit path, so a raising run still closes
+`ScriptEngineImpl::RunSource` emits `editor::event::ScriptRunStarted` before it executes the
+source and `editor::event::ScriptRunFinished` on every exit path, so a raising run still closes
 its scope. The scope itself is the operation manager's; see
 [Operations](operations.md#one-undo-step-per-script-run).
 
@@ -400,8 +441,8 @@ controllers produce operations.
 Three controllers use the explicit begin/end gesture pattern (capture "before" on
 a begin event, mutate live without recording, record one op on the end event):
 
-- `CameraController`: `CameraDragBegin` captures the pose,
-  `CameraRotate`/`CameraPush`/`CameraSlide` mutate live, `CameraDragEnd` records
+- `CameraController`: `editor::event::CameraDragBeginRequested` captures the pose,
+  `CameraRotate`/`CameraPush`/`CameraSlide` mutate live, `editor::event::CameraDragEndRequested` records
   one `CameraTransformOp` (no-op if the pose is unchanged). `CameraTransformOp` is
   deliberately non-mergeable (empty `MergeKey`) so each drag is its own undo
   entry. Scroll zoom has no press/release boundary, so it stays on the
@@ -410,7 +451,7 @@ a begin event, mutate live without recording, record one op on the end event):
   boundary vs. burst coalescing are distinct behaviors that belong to distinct
   ops.
 - `RenderConfigController`: described above.
-- `ShaderController` uses the mesh panel's gesture and element operations and the
+- `ShaderController` uses the shared panel's code, property and element operations and the
   pooled stage operations described [above](#shadercontroller).
 
 Every controller records through `ctx.ops.Submit`, whether the edit came from a

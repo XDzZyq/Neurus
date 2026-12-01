@@ -76,44 +76,44 @@ signals:
 	// --- Project file signals ---
 
 	/** @brief Emitted when a new project is requested (Ctrl+N). */
-	void projectNewRequested(const ProjectNewEvent& e);
+	void projectNewRequested(const editor::intent::NewProject& e);
 
 	/** @brief Emitted when an existing project file should be opened (Ctrl+O). */
-	void projectOpenRequested(const ProjectOpenEvent& e);
+	void projectOpenRequested(const editor::intent::OpenProject& e);
 
 	/** @brief Emitted when the current project should be saved (Ctrl+S). */
-	void projectSaveRequested(const ProjectSaveEvent& e);
+	void projectSaveRequested(const editor::intent::SaveProject& e);
 
 	/** @brief Emitted when the current project should be saved to a new path (Ctrl+Shift+S). */
-	void projectSaveAsRequested(const ProjectSaveAsEvent& e);
+	void projectSaveAsRequested(const editor::intent::SaveProjectAs& e);
 
 	// --- Mesh import signals ---
 
 	/** @brief Emitted when a mesh file is selected for import (Edit -> Add -> Mesh...). */
-	void meshImportRequested(const MeshImportEvent& e);
+	void meshImportRequested(const editor::intent::ImportMeshFile& e);
 
 	/** @brief Emitted when the Shader Editor requests the default shader for a mesh. */
-	void shaderCreateRequested(const ShaderCreateEvent& e);
+	void shaderCreateRequested(const editor::intent::CreateDefaultMeshShader& e);
 
 	/** @brief Emitted when a new camera should be added to the scene (Edit -> Add -> Camera). */
-	void cameraAddRequested(const CameraAddEvent& e);
+	void cameraAddRequested(const editor::intent::AddDefaultCamera& e);
 
 	/** @brief Emitted when a new light should be added to the scene (Edit -> Add -> Light). */
-	void lightAddRequested(const LightAddEvent& e);
+	void lightAddRequested(const editor::intent::AddPointLight& e);
 
 	/** @brief Emitted when a new sun light should be added to the scene. */
-	void sunLightAddRequested(const SunLightAddEvent& e);
+	void sunLightAddRequested(const editor::intent::AddSunLight& e);
 
 	/** @brief Emitted when a new spot light should be added to the scene. */
-	void spotLightAddRequested(const SpotLightAddEvent& e);
+	void spotLightAddRequested(const editor::intent::AddSpotLight& e);
 
 	// --- Undo/redo signals ---
 
 	/** @brief Emitted when the user requests undo (Edit -> Undo / Ctrl+Z). */
-	void undoRequested(const UndoRequested& e);
+	void undoRequested(const editor::intent::Undo& e);
 
 	/** @brief Emitted when the user requests redo (Edit -> Redo / Ctrl+Shift+Z). */
-	void redoRequested(const RedoRequested& e);
+	void redoRequested(const editor::intent::Redo& e);
 
 	// --- Script signals ---
 
@@ -164,23 +164,23 @@ public:
 
 	// --- Project file convenience methods ---
 
-	void requestProjectNew() { emit projectNewRequested(ProjectNewEvent{}); }
-	void requestProjectOpen(const QString& path) { emit projectOpenRequested(ProjectOpenEvent{path.toStdString()}); }
-	void requestProjectSave() { emit projectSaveRequested(ProjectSaveEvent{}); }
-	void requestProjectSaveAs(const QString& path) { emit projectSaveAsRequested(ProjectSaveAsEvent{path.toStdString()}); }
+	void requestProjectNew() { emit projectNewRequested(editor::intent::NewProject{}); }
+	void requestProjectOpen(const QString& path) { emit projectOpenRequested(editor::intent::OpenProject{path.toStdString()}); }
+	void requestProjectSave() { emit projectSaveRequested(editor::intent::SaveProject{}); }
+	void requestProjectSaveAs(const QString& path) { emit projectSaveAsRequested(editor::intent::SaveProjectAs{path.toStdString()}); }
 
 	// --- Mesh import convenience method ---
 
-	void requestMeshImport(const QString& path) { emit meshImportRequested(MeshImportEvent{path.toStdString()}); }
-	void requestShaderCreate(int objectUid) { emit shaderCreateRequested(ShaderCreateEvent{objectUid}); }
+	void requestMeshImport(const QString& path) { emit meshImportRequested(editor::intent::ImportMeshFile{path.toStdString()}); }
+	void requestShaderCreate(int objectUid) { emit shaderCreateRequested(editor::intent::CreateDefaultMeshShader{objectUid}); }
 
-	void requestCameraAdd() { emit cameraAddRequested(CameraAddEvent{}); }
-	void requestLightAdd() { emit lightAddRequested(LightAddEvent{}); }
-	void requestSunLightAdd() { emit sunLightAddRequested(SunLightAddEvent{}); }
-	void requestSpotLightAdd() { emit spotLightAddRequested(SpotLightAddEvent{}); }
+	void requestCameraAdd() { emit cameraAddRequested(editor::intent::AddDefaultCamera{}); }
+	void requestLightAdd() { emit lightAddRequested(editor::intent::AddPointLight{}); }
+	void requestSunLightAdd() { emit sunLightAddRequested(editor::intent::AddSunLight{}); }
+	void requestSpotLightAdd() { emit spotLightAddRequested(editor::intent::AddSpotLight{}); }
 
-	void requestUndo() { emit undoRequested(UndoRequested{}); }
-	void requestRedo() { emit redoRequested(RedoRequested{}); }
+	void requestUndo() { emit undoRequested(editor::intent::Undo{}); }
+	void requestRedo() { emit redoRequested(editor::intent::Redo{}); }
 
 	void requestRunScript(const QString& code) { emit runScriptRequested(code); }
 	void requestRunScriptFile(const QString& path) { emit runScriptFileRequested(path); }

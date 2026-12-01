@@ -41,11 +41,11 @@ synchronously. See [Controllers](controllers.md).
 The Editor handles asset import events (mesh, camera, and light adds) and drives
 GPU work - mesh upload, light SSBO updates, IBL (re)generation, per-mesh pipeline
 warming, scene-resource eviction - without ever touching the GPU itself. It
-subscribes to the cross-component `EditorEvents` (`LightGpuChanged`,
-`LightingRebuild`, `SceneModified`) emitted by `ObjectController` for object
+subscribes to the cross-component `EditorEvents` (`editor::event::LightDataInvalidated`,
+`editor::event::LightingInvalidated`, `editor::event::SceneModified`) emitted by `ObjectController` for object
 property writes and by `SceneController` for scene membership, converts the work
-into typed `RenderRequest` values, and posts them through the
-`RenderRequestSink*` it holds (`RenderThread` once the render thread runs). The
+into typed `render::RenderRequest` values, and posts them through the
+`render::RenderRequestSink*` it holds (`RenderThread` once the render thread runs). The
 renderer drains its queue per frame and executes
 each request on the thread that submits (see
 [Data Flow](../architecture/data-flow.md#render-request-path-editor-to-renderer-gpu-work)).
@@ -96,12 +96,12 @@ With the Renderer:
 
 - Provides scene data via `RenderContext` (and `UIContext` to the UI)
 - Receives rendering events via `UIEvents` (Qt signals)
-- Posts GPU work as typed `RenderRequest` values through a `RenderRequestSink*`
+- Posts GPU work as typed `render::RenderRequest` values through a `render::RenderRequestSink*`
   (Post only); its `EventQueue` stays internal to the Editor
 - Dispatches its own events internally through `EventQueue` (typed dispatcher),
   synchronously through `Emit` inside the editor and deferred at the UI boundary
 - The Renderer never calls back into the Editor directly; the dependency is
-  one-way, Editor to Renderer, through `RenderRequest`s and the frame snapshot
+  one-way, Editor to Renderer, through `render::RenderRequest`s and the frame snapshot
 
 With the UI:
 
@@ -322,7 +322,7 @@ upload loses the surface, so `Run()` uploads once after `show()`, while
 `OnProjectNew()` uploads immediately.
 
 Replacing a scene drops the outgoing scene's GPU resources first.
-`DropSceneGpuResources()` posts a `DropSceneResourcesRequest` and is called by
+`DropSceneGpuResources()` posts a `render::DropSceneResourcesRequest` and is called by
 `BeginLoad()` and `NewScene()`. The drain and the eviction happen renderer-side:
 the executor drains the in-flight frames first
 (`DeferredRenderer::DrainInFlightFrames` - the entries own `vk::raii` resources
@@ -335,7 +335,7 @@ under the same id. Load project A, then project B, and B draws A's geometry,
 shadow maps and cubemaps while its own properties are displayed correctly beside
 them. The same reasoning is why the scene-upload environment post is
 skip-if-cached (`regenerate = false`) while a live environment change
-(`EnvironmentChanged`, an environment re-entering the scene) posts with
+(`editor::event::EnvironmentChanged`, an environment re-entering the scene) posts with
 `regenerate = true` to force the cubemaps to rebuild.
 
 `DeferredRenderer::DrawFrame()` still carries a null-camera precondition check as
@@ -359,9 +359,9 @@ each `RenderShader` re-parses and recompiles inside its own `serialize`.
 
 Live graph nodes own pooled shaders through `PassShaderRef`;
 null selects a built-in recipe. Script and Editor edits still target the mutable
-pooled resource. `MakeUploadShaderRequest` copies compiled SPIR-V and required
+pooled resource. `render::MakeUploadShaderRequest` copies compiled SPIR-V and required
 reflection/port metadata on the CPU before an upload request crosses the boundary.
-`RenderManager` holds the active pooled `RenderGraphData`. Publication validates this document and posts `MakeCompileRenderGraphRequest(graph)` after those uploads. The request carries an unpooled clone without
+`RenderManager` holds the active pooled `RenderGraphData`. Publication validates this document and posts `render::MakeCompileRenderGraphRequest(graph)` after those uploads. The request carries an unpooled clone without
 shader references and a plain `{uid, version}` per node; the renderer resolves
 `ShaderGPU` in its cache and never reads CPU shader data. A document that fails
 validation posts nothing, so the previous graph keeps drawing.
@@ -429,7 +429,7 @@ in [Events](events.md).
 - `UIEvents` singleton with UI-to-Editor signals (`newFrame`, `windowResized`,
   and so on)
 - `EventQueue` typed event dispatcher for Editor-internal events (input to Controllers)
-- `RenderRequest` posting through `RenderRequestSink` for Editor-to-Renderer GPU work
+- `render::RenderRequest` posting through `render::RenderRequestSink` for Editor-to-Renderer GPU work
 - `RenderContext`: the renderer's view - one owned `RenderFrameSnapshot` (built
   by `Editor::BuildSnapshot()`) plus the frame half stamped by the renderer
 - `UIContext`: the UI's view, assembled by Application from Editor queries
@@ -443,5 +443,5 @@ in [Events](events.md).
 - `ObjectController`: every object property write (visibility, transforms, and the
   camera / mesh / light / environment / debug knobs), resolved through
   `IResourceLookup` rather than the scene
-- `ScriptController`: maps the script run boundary (`ScriptRunStarted`,
-  `ScriptRunFinished`) to the operation sink's one-step script scope
+- `ScriptController`: maps the script run boundary (`editor::event::ScriptRunStarted`,
+  `editor::event::ScriptRunFinished`) to the operation sink's one-step script scope

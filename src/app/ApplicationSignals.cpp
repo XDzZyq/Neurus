@@ -27,6 +27,7 @@
 #include "ui/panels/RenderConfigPanel.hpp"
 #include "ui/panels/ScriptConsolePanel.hpp"
 #include "ui/panels/ShaderEditorPanel.hpp"
+#include "ui/panels/ShaderGraphEditor.hpp"
 #include "ui/panels/Viewport.hpp"
 #include "ui/utils/I18n.hpp"
 
@@ -250,6 +251,8 @@ void Application::NewFrameSignals(neurus::UIEvents& uiEvents)
 	                     neurus::UIContext ctx;
 	                     ctx.scene = &app_editor->GetScene();
 	                     ctx.config = &app_editor->GetRenderConfig();
+	                     ctx.renderGraph = app_editor->GetRenderGraphView();
+	                     ctx.activeShader = app_editor->GetActiveShaderView();
 	                     // The profile belongs to the last frame the thread drew,
 	                     // typically one tick behind: fine for a stats panel.
 	                     ctx.profile = &status.profile;
@@ -281,13 +284,13 @@ void Application::PanelSignals(neurus::UIEvents& uiEvents)
 	// --- UIEvents → Editor (via ConnectUIEvent → OnUIEvent → EventQueue) ---
 	// --- Project file signals → Application (app-level persistence) ---
 	QObject::connect(&uiEvents, &neurus::UIEvents::projectNewRequested,
-	                 [this](const neurus::ProjectNewEvent&) { OnProjectNew(); });
+	                 [this](const neurus::editor::intent::NewProject&) { OnProjectNew(); });
 	QObject::connect(&uiEvents, &neurus::UIEvents::projectOpenRequested,
-	                 [this](const neurus::ProjectOpenEvent& e) { OnProjectOpen(e.path); });
+	                 [this](const neurus::editor::intent::OpenProject& e) { OnProjectOpen(e.path); });
 	QObject::connect(&uiEvents, &neurus::UIEvents::projectSaveRequested,
-	                 [this](const neurus::ProjectSaveEvent&) { OnProjectSave(); });
+	                 [this](const neurus::editor::intent::SaveProject&) { OnProjectSave(); });
 	QObject::connect(&uiEvents, &neurus::UIEvents::projectSaveAsRequested,
-	                 [this](const neurus::ProjectSaveAsEvent& e) { OnProjectSave(e.path); });
+	                 [this](const neurus::editor::intent::SaveProjectAs& e) { OnProjectSave(e.path); });
 	ConnectUIEvent(&uiEvents, &neurus::UIEvents::meshImportRequested);
 	ConnectUIEvent(&uiEvents, &neurus::UIEvents::shaderCreateRequested);
 	ConnectUIEvent(&uiEvents, &neurus::UIEvents::cameraAddRequested);
@@ -371,12 +374,12 @@ void Application::PanelSignals(neurus::UIEvents& uiEvents)
 		// black.
 		QObject::connect(viewport, &neurus::Viewport::exposed,
 		                 [editor = app_editor.get()]() {
-		                     editor->OnUIEvent(neurus::ViewportExposed{});
+		                     editor->OnUIEvent(neurus::editor::intent::ViewportExposed{});
 		                 });
 
 		// Left-click: pixel-perfect object selection via the ID buffer.
 		QObject::connect(viewport, &neurus::Viewport::mousePressed,
-		                 [this, viewport](const neurus::MousePressEvent& e) {
+		                 [this, viewport](const neurus::editor::intent::MousePress& e) {
 		                     if (e.button != Input::MouseButton::Left)
 		                     {
 		                         return;
@@ -418,6 +421,16 @@ void Application::PanelSignals(neurus::UIEvents& uiEvents)
 		                 });
 	}
 
+	if (auto* graphPanel = app_mainWindow->GetPanel<neurus::ShaderGraphEditor>())
+	{
+		ConnectUIEvent(graphPanel, &neurus::ShaderGraphEditor::createRequested);
+		ConnectUIEvent(graphPanel, &neurus::ShaderGraphEditor::nodeAddRequested);
+		ConnectUIEvent(graphPanel, &neurus::ShaderGraphEditor::nodeMoveRequested);
+		ConnectUIEvent(graphPanel, &neurus::ShaderGraphEditor::selectionRequested);
+		ConnectUIEvent(graphPanel, &neurus::ShaderGraphEditor::aliasRequested);
+		ConnectUIEvent(graphPanel, &neurus::ShaderGraphEditor::connectionRequested);
+	}
+
 	// RenderConfig changes -> Editor (via ConnectUIEvent).
 	if (auto* cfgPanel = app_mainWindow->GetPanel<neurus::RenderConfigPanel>())
 	{
@@ -429,8 +442,7 @@ void Application::PanelSignals(neurus::UIEvents& uiEvents)
 	// --- Shader Editor signals → Editor ---
 	if (auto* shaderPanel = app_mainWindow->GetPanel<neurus::ShaderEditorPanel>())
 	{
-		QObject::connect(shaderPanel, &neurus::ShaderEditorPanel::shaderCreateRequested,
-		                 &uiEvents, &neurus::UIEvents::shaderCreateRequested);
+		ConnectUIEvent(shaderPanel, &neurus::ShaderEditorPanel::shaderCreateRequested);
 		ConnectUIEvent(shaderPanel, &neurus::ShaderEditorPanel::compileRequested);
 		ConnectUIEvent(shaderPanel, &neurus::ShaderEditorPanel::codeEdited);
 		ConnectUIEvent(shaderPanel, &neurus::ShaderEditorPanel::structEdited);

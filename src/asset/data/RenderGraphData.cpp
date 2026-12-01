@@ -10,6 +10,7 @@
 #include "asset/data/render_graph/PassKinds.hpp"
 #include "asset/data/render_graph/PortSource.hpp"
 
+#include <algorithm>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -60,13 +61,16 @@ std::optional<GraphOutputTag> BuiltInOutputTag(std::string_view kind, std::strin
 		{"GeometryPass", "gMetallicRoughness", {GraphFormat::Rgba8Unorm, GraphUsage::ColorSampled}},
 		{"GeometryPass", "gObjectID", {GraphFormat::R32Uint,    GraphUsage::ColorSampled}},
 		{"GeometryPass", "depth", {GraphFormat::D32Sfloat,  GraphUsage::DepthSampled}},
-		{"ShadowDepthPass", "shadow_depth", {GraphFormat::None, GraphUsage::Logical}},
+		{"ShadowDepthPass", "point_shadow", {GraphFormat::None, GraphUsage::Logical}},
+		{"ShadowDepthPass", "sun_shadow", {GraphFormat::None, GraphUsage::Logical}},
+		{"ShadowDepthPass", "spot_shadow", {GraphFormat::None, GraphUsage::Logical}},
 		{"ShadowIntensityPass", "outputShadow", {GraphFormat::R8Unorm, GraphUsage::StorageSampled,
 		                  GraphExtent::Render, GraphLayers::Lights}},
 		{"SSAOPass", "outputSSAO", {GraphFormat::R8Unorm, GraphUsage::StorageSampled}},
 		{"LightingPass", "outputImage", {GraphFormat::Rgba16f, GraphUsage::StorageSampled}},
 		{"ComposePass", "outputComposed", {GraphFormat::Rgba16f, GraphUsage::StorageSampled}},
 		{"FXAAPass", "outputFXAA", {GraphFormat::Rgba16f, GraphUsage::StorageSampled}},
+		{"CustomComputePass", "outputImage", {GraphFormat::Rgba16f, GraphUsage::StorageSampled}},
 	};
 	for (const auto& output : tags)
 		if (output.kind == kind && output.port == port)
@@ -77,7 +81,7 @@ std::optional<GraphOutputTag> BuiltInOutputTag(std::string_view kind, std::strin
 RenderGraphData::RenderGraphData(const IPortSource& ports)
 {
 	const auto addNode = [this, &ports](
-		const std::string& name, const std::string& pass) -> NodeType*
+		const std::string& name, const std::string& pass, float x, float y) -> NodeType*
 	{
 		const CPUPorts* passPorts = ports.FindPassPorts(pass);
 		if (!passPorts)
@@ -88,6 +92,8 @@ RenderGraphData::RenderGraphData(const IPortSource& ports)
 
 		CPUNode data;
 		data.pass = pass;
+		data.x = x;
+		data.y = y;
 		NodeType* node = AddNode(name, data);
 
 		for (auto input : passPorts->Inputs())
@@ -118,13 +124,47 @@ RenderGraphData::RenderGraphData(const IPortSource& ports)
 		}
 	};
 
-	NodeType* geometry = addNode("geometry", "GeometryPass");
-	NodeType* shadowDepth = addNode("shadow_depth", "ShadowDepthPass");
-	NodeType* shadowIntensity = addNode("shadow_intensity", "ShadowIntensityPass");
-	NodeType* ssao = addNode("ssao", "SSAOPass");
-	NodeType* lighting = addNode("lighting", "LightingPass");
-	NodeType* compose = addNode("compose", "ComposePass");
-	NodeType* fxaa = addNode("fxaa", "FXAAPass");
+	// Layout and display aliases belong to the default document, alongside its topology.
+	NodeType* geometry = addNode("geometry", "GeometryPass", 0, 0);
+	geometry->data.alias = "Geometry";
+	geometry->data.outputAliases = {
+		{"gPosition", "Position"}, {"gNormal", "Normal"}, {"gAlbedo", "Base Color"},
+		{"gMetallicRoughness", "Metallic / Roughness"}, {"gObjectID", "Object ID"}, {"depth", "Depth"}};
+
+	NodeType* shadowDepth = addNode("shadow_depth", "ShadowDepthPass", 0, 300);
+	shadowDepth->data.alias = "Shadow Depth";
+	shadowDepth->data.outputAliases = {
+		{"point_shadow", "Point Shadow"}, {"sun_shadow", "Sun Shadow"}, {"spot_shadow", "Spot Shadow"}};
+
+	NodeType* shadowIntensity = addNode("shadow_intensity", "ShadowIntensityPass", 400, 0);
+	shadowIntensity->data.alias = "Shadow Mapping";
+	shadowIntensity->data.inputAliases = {
+		{"gPosition", "Position"}, {"u_ShadowCube", "Point Shadow"},
+		{"u_SunShadowMap", "Sun Shadow"}, {"spot_shadow", "Spot Shadow"}};
+	shadowIntensity->data.outputAliases = {{"outputShadow", "Shadows"}};
+
+	NodeType* ssao = addNode("ssao", "SSAOPass", 400, 260);
+	ssao->data.alias = "Ambient Occlusion";
+	ssao->data.inputAliases = {{"gPosition", "Position"}, {"gNormal", "Normal"}, {"gAlpha", "Opacity"}};
+	ssao->data.outputAliases = {{"outputSSAO", "Occlusion"}};
+
+	NodeType* lighting = addNode("lighting", "LightingPass", 820, 0);
+	lighting->data.alias = "Lighting";
+	lighting->data.inputAliases = {
+		{"gPosition", "Position"}, {"gNormal", "Normal"}, {"gAlbedo", "Base Color"},
+		{"gMetallicRoughness", "Metallic / Roughness"}, {"U_AO", "Occlusion"},
+		{"U_Irradiance", "Diffuse IBL"}, {"U_Prefiltered", "Specular IBL"}, {"U_ShadowArray", "Shadows"}};
+	lighting->data.outputAliases = {{"outputImage", "HDR Color"}};
+
+	NodeType* compose = addNode("compose", "ComposePass", 1240, 0);
+	compose->data.alias = "Composition";
+	compose->data.inputAliases = {{"gHDRColor", "HDR Color"}};
+	compose->data.outputAliases = {{"outputComposed", "Color"}};
+
+	NodeType* fxaa = addNode("fxaa", "FXAAPass", 1580, 0);
+	fxaa->data.alias = "Anti-aliasing (FXAA)";
+	fxaa->data.inputAliases = {{"gInput", "Color"}};
+	fxaa->data.outputAliases = {{"outputFXAA", "Color"}};
 
 	// Geometry fans out to SSAO, shadow intensity and lighting.
 	connect(*geometry, "gPosition", *ssao, "gPosition");
@@ -132,9 +172,10 @@ RenderGraphData::RenderGraphData(const IPortSource& ports)
 	connect(*geometry, "gAlbedo", *ssao, "gAlpha");
 	connect(*geometry, "gPosition", *shadowIntensity, "gPosition");
 
-	// The shadow bundle feeds both the cubemap and the sun-map variants.
-	connect(*shadowDepth, "shadow_depth", *shadowIntensity, "u_ShadowCube");
-	connect(*shadowDepth, "shadow_depth", *shadowIntensity, "u_SunShadowMap");
+	// Each light type has its own dependency, even when shaders are shared.
+	connect(*shadowDepth, "point_shadow", *shadowIntensity, "u_ShadowCube");
+	connect(*shadowDepth, "sun_shadow", *shadowIntensity, "u_SunShadowMap");
+	connect(*shadowDepth, "spot_shadow", *shadowIntensity, "spot_shadow");
 
 	connect(*geometry, "gPosition", *lighting, "gPosition");
 	connect(*geometry, "gNormal", *lighting, "gNormal");
@@ -251,6 +292,7 @@ std::unique_ptr<RenderGraphData> RenderGraphData::Clone() const
 	auto copy = std::make_unique<RenderGraphData>();
 	copy->nodes = CloneGraph<GraphT>(*this).nodes;
 	copy->sceneOutputs = sceneOutputs;
+	copy->selections.RestoreState(selections.GetSelectedList(), selections.GetActiveObject());
 	return copy;
 }
 
@@ -258,6 +300,7 @@ void RenderGraphData::SwapContents(RenderGraphData& other) noexcept
 {
 	nodes.swap(other.nodes);
 	sceneOutputs.swap(other.sceneOutputs);
+	std::swap(selections, other.selections);
 }
 
 std::set<std::string> RenderGraphData::ActiveNodes() const
@@ -311,6 +354,8 @@ CPUPorts EffectivePassPorts(const CPUNode& node, const IPortSource& catalog)
 	if (!node.shader)
 		return *builtin;
 	const ShaderData* shaders[] = {node.shader.get()};
+	if (node.pass == "CustomComputePass")
+		return ExtractPassPorts(node.pass, shaders);
 	return WithShaderPortNames(*builtin, ExtractPassPorts(node.pass, shaders));
 }
 
@@ -318,6 +363,67 @@ void ReconcilePassPorts(RenderGraphData& graph, RenderGraphData::NodeType& node,
 {
 	if (!ports.problems.empty())
 		throw std::invalid_argument(node.name + ": " + ports.problems.front());
+	if (node.data.pass == "CustomComputePass")
+	{
+		// Keep connected obsolete sockets as diagnostics, so draft interface edits
+		// cannot discard user wiring and undo can restore the original contract.
+		const auto findPort = [&](const auto& socket) -> const CPUPort* {
+			if (const auto* named = ports.Find(socket->name, socket->data.direction);
+			    named && named->type == socket->data.type)
+				return named;
+			const auto* role = ports.FindRole(socket->data);
+			if (role && role->name != socket->name
+			    && (role->direction == PortDirection::Input ? FindInput(node, role->name) != nullptr
+			                                              : FindOutput(node, role->name) != nullptr))
+				return nullptr;
+			return role;
+		};
+		const auto selectedOutput = [&](const auto& socket) {
+			return std::ranges::any_of(graph.sceneOutputs, [&](const auto& output) {
+				return output.second.node == node.name && output.second.port == socket->name;
+			});
+		};
+		for (size_t i = node.inputs.size(); i > 0; --i)
+			if (!findPort(node.inputs[i - 1]) && !node.inputs[i - 1]->IsConnected())
+				node.inputs.erase(node.inputs.begin() + i - 1);
+		for (size_t i = node.outputs.size(); i > 0; --i)
+			if (!findPort(node.outputs[i - 1]) && node.outputs[i - 1]->targets.empty() && !selectedOutput(node.outputs[i - 1]))
+				node.outputs.erase(node.outputs.begin() + i - 1);
+		const auto oldOutputs = graph.sceneOutputs;
+		const auto reconcile = [&](auto& sockets, auto& aliases) {
+			// A shader edit may temporarily remove a socket. Keep its display alias
+			// so undoing that edit can restore the label with the declaration.
+			auto renamedAliases = aliases;
+			for (auto& socket : sockets)
+			{
+				const auto* port = findPort(socket);
+				const auto name = port ? port->name : socket->name;
+				if (const auto alias = aliases.find(socket->name); alias != aliases.end() && name != socket->name)
+				{
+					renamedAliases.erase(socket->name);
+					renamedAliases.insert_or_assign(name, alias->second);
+				}
+				if (!port)
+					continue;
+				if (port->direction == PortDirection::Output)
+					for (auto& [key, endpoint] : graph.sceneOutputs)
+						if (endpoint.node == node.name && oldOutputs.at(key).port == socket->name)
+							endpoint.port = port->name;
+				socket->name = port->name;
+				socket->data = *port;
+			}
+			aliases = std::move(renamedAliases);
+		};
+		reconcile(node.inputs, node.data.inputAliases);
+		reconcile(node.outputs, node.data.outputAliases);
+		for (const auto& port : ports.Inputs())
+			if (!FindInput(node, port.name))
+				node.AddInput(port.name)->data = port;
+		for (const auto& port : ports.Outputs())
+			if (!FindOutput(node, port.name))
+				node.AddOutput(port.name)->data = port;
+		return;
+	}
 	const auto roleFor = [&](const auto& socket) {
 		return ports.FindRole(socket->data);
 	};
@@ -330,11 +436,14 @@ void ReconcilePassPorts(RenderGraphData& graph, RenderGraphData::NodeType& node,
 	validate(node.outputs);
 
 	const auto oldOutputs = graph.sceneOutputs;
-	const auto reconcile = [&](auto& sockets)
+	const auto reconcile = [&](auto& sockets, auto& aliases)
 	{
+		std::map<std::string, std::string> renamedAliases;
 		for (auto& socket : sockets)
 		{
 			const auto* port = roleFor(socket);
+			if (const auto alias = aliases.find(socket->name); alias != aliases.end())
+				renamedAliases.emplace(port->name, alias->second);
 			if (port->direction == PortDirection::Output)
 			{
 				for (auto& [name, endpoint] : graph.sceneOutputs)
@@ -343,9 +452,10 @@ void ReconcilePassPorts(RenderGraphData& graph, RenderGraphData::NodeType& node,
 			}
 			socket->name = socket->data.name = port->name;
 		}
+		aliases = std::move(renamedAliases);
 	};
-	reconcile(node.inputs);
-	reconcile(node.outputs);
+	reconcile(node.inputs, node.data.inputAliases);
+	reconcile(node.outputs, node.data.outputAliases);
 }
 
 } // namespace neurus

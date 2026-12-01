@@ -106,7 +106,7 @@ struct RendererStatus
  * Borrows the renderer, which must outlive this object. Neither copyable nor
  * movable: the thread captures `this`.
  */
-class RenderThread final : public RenderRequestSink
+class RenderThread final : public render::RenderRequestSink
 {
 public:
 	/** @param renderer  Borrowed; only this object calls into it once started. */
@@ -154,7 +154,7 @@ public:
 	 * invalidates anything: a request arriving between two publishes belongs to
 	 * the next one, and there is no frame yet to invalidate.
 	 */
-	void Post(RenderRequest&& request) override;
+	void Post(render::RenderRequest&& request) override;
 
 	/** @brief Resize the swapchain; returns at once. Coalesced per batch. */
 	void PostResize(uint32_t width, uint32_t height, ResizePhase phase = ResizePhase::Settled);
@@ -249,7 +249,7 @@ private:
 
 	/// @brief Requests posted since the last Publish, in posting order; moved into
 	///        the frame Publish() hands over. Guarded by m_postMutex.
-	std::vector<RenderRequest> m_posted;
+	std::vector<render::RenderRequest> m_posted;
 
 	std::thread m_thread;
 	bool        m_started = false; ///< Main-thread-only.

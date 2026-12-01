@@ -7,7 +7,7 @@
  * holds no reference to the config.
  *
  * Undo bounding mirrors a camera drag gesture: a slider drag brackets its stream
- * of changes with ConfigEditBegin/ConfigEditEnd and collapses to one op recorded
+ * of changes with editor::intent::BeginConfigEdit/editor::intent::EndConfigEdit and collapses to one op recorded
  * on release; discrete edits record immediately, one op each.
  */
 
@@ -38,7 +38,7 @@ public:
 	void Init(ControllerContext& ctx) override;
 
 private:
-	bool m_editing = false;      ///< True between ConfigEditBegin and ConfigEditEnd.
+	bool m_editing = false;      ///< True between editor::intent::BeginConfigEdit and editor::intent::EndConfigEdit.
 	std::optional<RenderConfig> m_before;     ///< Config captured at gesture start (undo endpoint).
 };
 

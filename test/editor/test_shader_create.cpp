@@ -56,7 +56,7 @@ TEST_F(ShaderCreateTest, ImportSuppliesTheMissingGraphicsStage)
 		SCOPED_TRACE(row.path);
 		m_editor.ClearDirty();
 		neurus::ShaderRequestResult result;
-		m_editor.GetEventQueue().Emit(neurus::ShaderImportRequested{row.path, row.name, &result});
+		m_editor.GetEventQueue().Emit(neurus::editor::intent::ImportShader{row.path, row.name, &result});
 		ASSERT_NE(result.shaderUid, 0) << result.error;
 		auto shader = m_editor.GetResourceManager().Get<neurus::RenderShader>(result.shaderUid);
 		ASSERT_TRUE(shader);
@@ -73,7 +73,7 @@ TEST_F(ShaderCreateTest, ImportSuppliesTheMissingGraphicsStage)
 TEST_F(ShaderCreateTest, LoadComputePoolsAComputeShader)
 {
 	neurus::ShaderRequestResult result;
-	m_editor.GetEventQueue().Emit(neurus::ShaderImportRequested{
+	m_editor.GetEventQueue().Emit(neurus::editor::intent::ImportShader{
 		"res/shaders/compute/dummy.comp.glsl", "MyCompute", &result});
 	ASSERT_NE(result.shaderUid, 0) << result.error;
 	auto shader = m_editor.GetResourceManager().Get<neurus::ComputeShader>(result.shaderUid);
@@ -88,7 +88,7 @@ TEST_F(ShaderCreateTest, LoadRejectsUnknownExtensionAndGeometry)
 	                               "res/shaders/render/gbuffer.geom.glsl"})
 	{
 		neurus::ShaderRequestResult result;
-		m_editor.GetEventQueue().Emit(neurus::ShaderImportRequested{path, "", &result});
+		m_editor.GetEventQueue().Emit(neurus::editor::intent::ImportShader{path, "", &result});
 		EXPECT_EQ(result.shaderUid, 0) << path;
 		EXPECT_FALSE(result.error.empty()) << path;
 	}
@@ -97,7 +97,7 @@ TEST_F(ShaderCreateTest, LoadRejectsUnknownExtensionAndGeometry)
 TEST_F(ShaderCreateTest, LoadedNameSurvivesResourceComponentRoundTrip)
 {
 	neurus::ShaderRequestResult loaded;
-	m_editor.GetEventQueue().Emit(neurus::ShaderImportRequested{
+	m_editor.GetEventQueue().Emit(neurus::editor::intent::ImportShader{
 		"res/shaders/render/gbuffer.frag.glsl", "MyFrag", &loaded});
 	ASSERT_NE(loaded.shaderUid, 0) << loaded.error;
 
@@ -118,7 +118,7 @@ TEST_F(ShaderCreateTest, ShaderCreateEventCreatesAndLinksDefaultShader)
 {
 	EXPECT_FALSE(m_editor.IsDirty());
 
-	m_editor.GetEventQueue().Emit(neurus::ShaderCreateEvent{ GroundUid() });
+	m_editor.GetEventQueue().Emit(neurus::editor::intent::CreateDefaultMeshShader{ GroundUid() });
 
 	auto mesh = m_editor.GetResourceManager().Get<neurus::Mesh>(GroundUid());
 	ASSERT_TRUE(mesh->o_shader);
@@ -130,14 +130,14 @@ TEST_F(ShaderCreateTest, ShaderCreateEventCreatesAndLinksDefaultShader)
 TEST_F(ShaderCreateTest, CreateFromPooledShaderCopiesTheMatchingStage)
 {
 	neurus::ShaderRequestResult loaded;
-	m_editor.GetEventQueue().Emit(neurus::ShaderImportRequested{
+	m_editor.GetEventQueue().Emit(neurus::editor::intent::ImportShader{
 		"res/shaders/render/gbuffer.frag.glsl", "MyFrag", &loaded});
 	ASSERT_NE(loaded.shaderUid, 0) << loaded.error;
 	auto source = m_editor.GetResourceManager().Get<neurus::RenderShader>(loaded.shaderUid);
 	ASSERT_TRUE(source);
 
 	neurus::ShaderRequestResult result;
-	m_editor.GetEventQueue().Emit(neurus::ShaderCreateRequested{
+	m_editor.GetEventQueue().Emit(neurus::editor::intent::CreateMeshShader{
 		GroundUid(), "", "", 0, loaded.shaderUid, &result});
 	ASSERT_NE(result.shaderUid, 0) << result.error;
 
@@ -151,7 +151,7 @@ TEST_F(ShaderCreateTest, CreateFromPooledShaderCopiesTheMatchingStage)
 TEST_F(ShaderCreateTest, ReplaceIsOneUndoEntryAndRestoresTheOldShader)
 {
 	neurus::ShaderRequestResult first;
-	m_editor.GetEventQueue().Emit(neurus::ShaderCreateRequested{
+	m_editor.GetEventQueue().Emit(neurus::editor::intent::CreateMeshShader{
 		GroundUid(), "", "", 0, 0, &first});
 	ASSERT_NE(first.shaderUid, 0) << first.error;
 
@@ -161,8 +161,9 @@ TEST_F(ShaderCreateTest, ReplaceIsOneUndoEntryAndRestoresTheOldShader)
 	EXPECT_FALSE(mesh->o_shader->GetStage(neurus::ShaderType::FRAGMENT).spv.empty());
 	EXPECT_TRUE(m_editor.IsDirty());
 
+	const auto history = m_editor.GetHistory().undo.size();
 	neurus::ShaderRequestResult second;
-	m_editor.GetEventQueue().Emit(neurus::ShaderCreateRequested{
+	m_editor.GetEventQueue().Emit(neurus::editor::intent::CreateMeshShader{
 		GroundUid(), "res/shaders/render/gbuffer.vert.glsl", "res/shaders/render/gbuffer.frag.glsl", 0, 0, &second});
 	ASSERT_NE(second.shaderUid, 0) << second.error;
 	ASSERT_NE(second.shaderUid, first.shaderUid);
@@ -174,11 +175,14 @@ TEST_F(ShaderCreateTest, ReplaceIsOneUndoEntryAndRestoresTheOldShader)
 	          second.shaderUid);
 	EXPECT_TRUE(m_editor.GetResourceManager().Get<neurus::RenderShader>(first.shaderUid));
 
-	m_editor.GetEventQueue().Emit(neurus::UndoRequested{});
+	EXPECT_EQ(m_editor.GetHistory().undo.size(), history + 1);
+	m_editor.GetEventQueue().Emit(neurus::editor::intent::Undo{});
+	EXPECT_EQ(m_editor.GetHistory().undo.size(), history);
 	EXPECT_EQ(m_editor.GetResourceManager().Get<neurus::Mesh>(GroundUid())->o_shader.id(),
 	          first.shaderUid);
 
-	m_editor.GetEventQueue().Emit(neurus::RedoRequested{});
+	m_editor.GetEventQueue().Emit(neurus::editor::intent::Redo{});
+	EXPECT_EQ(m_editor.GetHistory().undo.size(), history + 1);
 	EXPECT_EQ(m_editor.GetResourceManager().Get<neurus::Mesh>(GroundUid())->o_shader.id(),
 	          second.shaderUid);
 }
@@ -189,7 +193,7 @@ TEST_F(ShaderCreateTest, FailedCreateLeavesTheMeshUntouchedAndThePoolClean)
 	m_editor.GetResourceManager().ForEachUID(
 		[&](const std::shared_ptr<neurus::UID>&) { ++before; });
 
-	neurus::ShaderCreateRequested request;
+	neurus::editor::intent::CreateMeshShader request;
 	request.objectUid = GroundUid();
 	request.fragmentPath = "res/shaders/render/does_not_exist.frag.glsl";
 	neurus::ShaderRequestResult result;
@@ -209,17 +213,17 @@ TEST_F(ShaderCreateTest, FailedCreateLeavesTheMeshUntouchedAndThePoolClean)
 TEST_F(ShaderCreateTest, RemoveDropsTheReferenceAndUndoRelinks)
 {
 	neurus::ShaderRequestResult created;
-	m_editor.GetEventQueue().Emit(neurus::ShaderCreateRequested{
+	m_editor.GetEventQueue().Emit(neurus::editor::intent::CreateMeshShader{
 		GroundUid(), "", "", 0, 0, &created});
 	ASSERT_NE(created.shaderUid, 0) << created.error;
 
 	m_editor.ClearDirty();
-	m_editor.GetEventQueue().Emit(neurus::ShaderRemoveRequested{GroundUid()});
+	m_editor.GetEventQueue().Emit(neurus::editor::intent::RemoveMeshShader{GroundUid()});
 	EXPECT_TRUE(m_editor.IsDirty());
 	EXPECT_FALSE(m_editor.GetResourceManager().Get<neurus::Mesh>(GroundUid())->o_shader);
 	EXPECT_TRUE(m_editor.GetResourceManager().Get<neurus::RenderShader>(created.shaderUid));
 
-	m_editor.GetEventQueue().Emit(neurus::UndoRequested{});
+	m_editor.GetEventQueue().Emit(neurus::editor::intent::Undo{});
 	EXPECT_EQ(m_editor.GetResourceManager().Get<neurus::Mesh>(GroundUid())->o_shader.id(),
 	          created.shaderUid);
 }
@@ -227,7 +231,7 @@ TEST_F(ShaderCreateTest, RemoveDropsTheReferenceAndUndoRelinks)
 TEST_F(ShaderCreateTest, CompileFailureDuringCreateLeavesPoolAndMeshUntouched)
 {
 	neurus::ShaderRequestResult loaded;
-	m_editor.GetEventQueue().Emit(neurus::ShaderImportRequested{
+	m_editor.GetEventQueue().Emit(neurus::editor::intent::ImportShader{
 		"res/shaders/render/gbuffer.frag.glsl", "BadFrag", &loaded});
 	ASSERT_NE(loaded.shaderUid, 0) << loaded.error;
 	auto source = m_editor.GetResourceManager().Get<neurus::RenderShader>(loaded.shaderUid);
@@ -239,7 +243,7 @@ TEST_F(ShaderCreateTest, CompileFailureDuringCreateLeavesPoolAndMeshUntouched)
 		[&](const std::shared_ptr<neurus::UID>&) { ++before; });
 
 	neurus::ShaderRequestResult result;
-	m_editor.GetEventQueue().Emit(neurus::ShaderCreateRequested{
+	m_editor.GetEventQueue().Emit(neurus::editor::intent::CreateMeshShader{
 		GroundUid(), "", "", 0, loaded.shaderUid, &result});
 
 	EXPECT_EQ(result.shaderUid, 0);

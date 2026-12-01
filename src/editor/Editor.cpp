@@ -29,6 +29,7 @@
 
 #include "render_api/RenderFrameSnapshot.hpp"
 #include "shader/RenderShader.hpp"
+#include "shader/BuiltInRenderData.hpp"
 #include "script/ScriptContext.hpp"
 
 #include "core/Log.hpp"
@@ -56,6 +57,7 @@
 #include <cstring>
 #include <filesystem>
 #include <optional>
+#include <set>
 #include <span>
 #include <stdexcept>
 #include <system_error>
@@ -89,10 +91,10 @@ bool HasMeshContent(const MeshData* data)
  * same slot. The renderer skips an already-resident slot, so the Editor no
  * longer checks residency - it cannot see it. Skip empty geometry, including pooled meshes whose source file failed to load.
  */
-void PostMeshUpload(RenderRequestSink& renderer, int objectId, std::shared_ptr<const MeshData> data)
+void PostMeshUpload(render::RenderRequestSink& renderer, int objectId, std::shared_ptr<const MeshData> data)
 {
 	if (HasMeshContent(data.get()))
-		renderer.Post(UploadMeshRequest{objectId, std::move(data)});
+		renderer.Post(render::UploadMeshRequest{objectId, std::move(data)});
 }
 
 /**
@@ -101,10 +103,10 @@ void PostMeshUpload(RenderRequestSink& renderer, int objectId, std::shared_ptr<c
  * The use_shadow test reads the Scene, so it stays here; the renderer only
  * allocates the GPU-only maps for the light type.
  */
-void PostLightUpload(RenderRequestSink& renderer, const Light& light)
+void PostLightUpload(render::RenderRequestSink& renderer, const Light& light)
 {
 	if (!light.use_shadow) return;
-	renderer.Post(CreateLightGpuRequest{light.GetObjectID(), light.light_type});
+	renderer.Post(render::CreateLightGpuRequest{light.GetObjectID(), light.light_type});
 }
 
 /**
@@ -113,9 +115,9 @@ void PostLightUpload(RenderRequestSink& renderer, const Light& light)
  * @p regenerate is false on the idempotent scene-upload path (skip if resident)
  * and true when the environment itself changed and its cubemaps are stale.
  */
-void PostEnvironmentUpload(RenderRequestSink& renderer, const Environment& env, bool regenerate)
+void PostEnvironmentUpload(render::RenderRequestSink& renderer, const Environment& env, bool regenerate)
 {
-	renderer.Post(UploadEnvironmentRequest{env.GetObjectID(), env.GetEquirectData(), regenerate});
+	renderer.Post(render::UploadEnvironmentRequest{env.GetObjectID(), env.GetEquirectData(), regenerate});
 }
 
 /**
@@ -197,7 +199,7 @@ int PoolShader(neurus::ResourceManager& resources,
 
 } // anonymous namespace
 
-Editor::Editor(RenderRequestSink* renderer, std::shared_ptr<const BuiltInRenderData> renderDefaults)
+Editor::Editor(render::RenderRequestSink* renderer, std::shared_ptr<const BuiltInRenderData> renderDefaults)
 	: ed_scene(std::make_unique<Scene>())
 	, ed_resources(std::make_unique<ResourceManager>())
 	, ed_operations(ed_eventBus)
@@ -217,89 +219,155 @@ void Editor::Initialize()
 	// Mesh/light GPU upload happens after the window is shown and the surface is
 	// ready: see UploadSceneResources(), called from the scene load lifecycle.
 
-	ed_eventBus.Subscribe<MeshImportEvent>([this](const MeshImportEvent& e) {
+	ed_eventBus.Subscribe<editor::intent::ImportMeshFile>([this](const editor::intent::ImportMeshFile& e) {
 		OnMeshImport(e.path);
 		neurus::notify::Repaint(ed_eventBus);
 	});
 
 	// Shader lifecycle: the Editor owns the pool, so it creates/imports shader
-	// assets here and emits ObjectShaderAddRequested for SceneController to
-	// link. The UI asks for the default pair (ShaderCreateEvent), a script
-	// composes a new bundle (ShaderCreateRequested), and load_shader imports an
-	// asset with no mesh (ShaderImportRequested).
-	ed_eventBus.Subscribe<ShaderCreateEvent>([this](const ShaderCreateEvent& e) {
-		OnShaderCreateEvent(e);
+	// assets here and emits editor::event::ObjectShaderAddRequested for SceneController to
+	// link. The UI asks for the default pair (editor::intent::CreateDefaultMeshShader), a script
+	// composes a new bundle (editor::intent::CreateMeshShader), and load_shader imports an
+	// asset with no mesh (editor::intent::ImportShader).
+	ed_eventBus.Subscribe<editor::intent::CreateDefaultMeshShader>([this](const editor::intent::CreateDefaultMeshShader& e) {
+		OnCreateDefaultMeshShader(e);
 	});
-	ed_eventBus.Subscribe<ShaderCreateRequested>([this](const ShaderCreateRequested& e) {
+	ed_eventBus.Subscribe<editor::intent::CreateMeshShader>([this](const editor::intent::CreateMeshShader& e) {
 		OnShaderCreate(e);
 	});
-	ed_eventBus.Subscribe<ShaderImportRequested>([this](const ShaderImportRequested& e) {
-		OnShaderImportRequested(e);
+	ed_eventBus.Subscribe<editor::intent::ImportShader>([this](const editor::intent::ImportShader& e) {
+		OnImportShader(e);
 	});
-	ed_eventBus.Subscribe<CameraAddEvent>([this](const CameraAddEvent&) {
+	ed_eventBus.Subscribe<editor::intent::AddDefaultCamera>([this](const editor::intent::AddDefaultCamera&) {
 		OnCameraAdd();
 		neurus::notify::Repaint(ed_eventBus);
 	});
-	ed_eventBus.Subscribe<LightAddEvent>([this](const LightAddEvent&) {
+	ed_eventBus.Subscribe<editor::intent::AddPointLight>([this](const editor::intent::AddPointLight&) {
 		OnLightAdd();
 		neurus::notify::Repaint(ed_eventBus);
 	});
-	ed_eventBus.Subscribe<SunLightAddEvent>([this](const SunLightAddEvent&) {
+	ed_eventBus.Subscribe<editor::intent::AddSunLight>([this](const editor::intent::AddSunLight&) {
 		OnSunLightAdd();
 		neurus::notify::Repaint(ed_eventBus);
 	});
-	ed_eventBus.Subscribe<SpotLightAddEvent>([this](const SpotLightAddEvent&) {
+	ed_eventBus.Subscribe<editor::intent::AddSpotLight>([this](const editor::intent::AddSpotLight&) {
 		OnSpotLightAdd();
 		neurus::notify::Repaint(ed_eventBus);
 	});
 
 	// Script/command content creation. The Editor owns the ResourceManager, so
 	// these requests land here; the creation itself still forwards the usual
-	// SceneObjectAddRequested, which keeps the undo entry unchanged.
-	ed_eventBus.Subscribe<MeshImportRequested>([this](const MeshImportRequested& e) {
-		OnMeshImportRequested(e);
+	// editor::event::SceneObjectAddRequested, which keeps the undo entry unchanged.
+	ed_eventBus.Subscribe<editor::intent::ImportMesh>([this](const editor::intent::ImportMesh& e) {
+		OnImportMesh(e);
 		neurus::notify::Repaint(ed_eventBus);
 	});
-	ed_eventBus.Subscribe<CameraAddRequested>([this](const CameraAddRequested& e) {
-		OnCameraAddRequested(e);
+	ed_eventBus.Subscribe<editor::intent::AddCamera>([this](const editor::intent::AddCamera& e) {
+		OnAddCamera(e);
 		neurus::notify::Repaint(ed_eventBus);
 	});
-	ed_eventBus.Subscribe<ObjectDuplicateRequested>([this](const ObjectDuplicateRequested& e) {
-		OnObjectDuplicateRequested(e);
+	ed_eventBus.Subscribe<editor::intent::DuplicateObject>([this](const editor::intent::DuplicateObject& e) {
+		OnDuplicateObject(e);
 		neurus::notify::Repaint(ed_eventBus);
-	});
-
-	// Shader creation, loading and removal are handled by ShaderController via
-	// the event bus; the Editor supplies the mutable pool in ControllerContext.
-
-	// Undo/redo of Create Shader: redo relinks the pooled RenderShader by UID;
-	// undo drops the reference (the pool keeps the shader). No version bump: the
-	// per-mesh (objectId, version) pipeline cache handles the relink.
-	ed_eventBus.Subscribe<ShaderLinkRestored>([this](const ShaderLinkRestored& e) {
-		auto mesh = ed_resources->Get<Mesh>(e.objectUid);
-		if (!mesh) return;
-		auto shader = ed_resources->Get<RenderShader>(e.shaderId);
-		if (!shader)
-		{
-			NEURUS_ERR("[Editor] ShaderLinkRestored: shader " << e.shaderId << " not pooled");
-			return;
-		}
-		mesh->SetObjShader(shader);
-		neurus::notify::Mutated(ed_eventBus);
-	});
-	ed_eventBus.Subscribe<ShaderUnlinkRestored>([this](const ShaderUnlinkRestored& e) {
-		auto mesh = ed_resources->Get<Mesh>(e.objectUid);
-		if (!mesh) return;
-		mesh->SetObjShader(nullptr);
-		neurus::notify::Mutated(ed_eventBus);
 	});
 
 	// Undo/redo replay their inverse events synchronously (never queued), so
 	// the mutation applies in-place and cannot reorder against live input.
-	ed_eventBus.Subscribe<OperationRejected>([this](const OperationRejected& request) {
+	ed_eventBus.Subscribe<editor::event::OperationRejected>([this](const editor::event::OperationRejected& request) {
 		ed_operations.RejectScope(request.error);
 	});
-	ed_eventBus.Subscribe<RenderGraphFlushRequested>([this](const RenderGraphFlushRequested& request) {
+	ed_eventBus.Subscribe<editor::intent::CreateGraphDocument>([this](const auto& request) {
+		if (request.projectEpoch != ed_projectEpoch || ed_renderManager->GraphData())
+			return;
+		std::string error;
+		ed_eventBus.Emit(editor::intent::CreateRenderGraph{&error});
+		if (!error.empty())
+			NEURUS_ERR("[Editor] Could not create project render graph: " << error);
+	});
+	const auto matchesGraph = [this](const GraphDocumentTarget& target) {
+		const auto view = GetRenderGraphView();
+		return view.graph && view.projectEpoch == target.projectEpoch && view.revision == target.revision
+		    && view.graph->GetObjectID() == target.graphUid;
+	};
+	ed_eventBus.Subscribe<editor::intent::AddGraphDocumentNode>([this](const auto& request) {
+		const auto view = GetRenderGraphView();
+		const int uid = view.graph ? view.graph->GetObjectID() : 0;
+		if (request.target.projectEpoch != view.projectEpoch || request.target.graphUid != uid
+		    || request.target.revision != view.revision)
+			return;
+		if (!std::isfinite(request.x) || !std::isfinite(request.y))
+		{
+			ed_renderManager->SetGraphEditError("Graph layout coordinates must be finite");
+			return;
+		}
+		ed_eventBus.Emit(editor::event::ShaderEditingFinishRequested{});
+		ed_operations.BeginCommandScope("Add Graph Node");
+		std::string error, node;
+		try
+		{
+			if (!uid)
+				ed_eventBus.Emit(editor::intent::CreateRenderGraph{&error});
+			if (error.empty())
+				ed_eventBus.Emit(editor::intent::AddRenderGraphNode{
+					"CustomComputePass", {}, &node, &error, std::pair{request.x, request.y}});
+			if (error.empty())
+			{
+				const auto diagnostics = ValidateCPUGraph(*ed_renderManager->GraphData(), ed_renderManager->Defaults());
+				if (!diagnostics.empty()) error = diagnostics.front().message;
+			}
+			if (error.empty())
+				ed_eventBus.Emit(editor::event::GraphNodeSelectionRequested{
+					ed_renderManager->GraphData()->GetObjectID(), node});
+		}
+		catch (const std::exception& failure)
+		{
+			error = failure.what();
+		}
+		const auto commitError = ed_operations.EndCommandScope(error.empty());
+		if (error.empty()) error = commitError;
+		ed_renderManager->SetGraphEditError(std::move(error));
+	});
+	ed_eventBus.Subscribe<editor::intent::MoveGraphDocumentNode>([this, matchesGraph](const auto& request) {
+		if (!matchesGraph(request.target))
+			return;
+		try
+		{
+			ed_eventBus.Emit(editor::event::GraphNodePositionSetRequested{request.target.graphUid, request.node, request.x, request.y});
+			ed_renderManager->SetGraphEditError({});
+		}
+		catch (const std::exception& failure)
+		{
+			ed_renderManager->SetGraphEditError(failure.what());
+		}
+	});
+	ed_eventBus.Subscribe<editor::intent::SelectGraphDocumentNode>([this, matchesGraph](const auto& request) {
+		if (matchesGraph(request.target))
+			ed_eventBus.Emit(editor::event::GraphNodeSelectionRequested{request.target.graphUid, request.node});
+	});
+	ed_eventBus.Subscribe<editor::intent::SetGraphDocumentConnection>([this, matchesGraph](const auto& request) {
+		if (!matchesGraph(request.target))
+			return;
+		std::string error;
+		if (request.source)
+			ed_eventBus.Emit(editor::intent::ConnectRenderGraph{*request.source, request.destination, &error});
+		else
+			ed_eventBus.Emit(editor::intent::DisconnectRenderGraph{request.destination, &error});
+		ed_renderManager->SetGraphEditError(std::move(error));
+	});
+	ed_eventBus.Subscribe<editor::intent::SetGraphDocumentAlias>([this, matchesGraph](const auto& request) {
+		if (!matchesGraph(request.target))
+			return;
+		try
+		{
+			ed_eventBus.Emit(editor::event::GraphAliasSetRequested{request.target.graphUid, request.item, request.alias});
+			ed_renderManager->SetGraphEditError({});
+		}
+		catch (const std::exception& failure)
+		{
+			ed_renderManager->SetGraphEditError(failure.what());
+		}
+	});
+	ed_eventBus.Subscribe<editor::event::GraphFlushRequested>([this](const editor::event::GraphFlushRequested& request) {
 		try
 		{
 			ed_operations.FlushGraphDrafts(request.diagnostics);
@@ -312,13 +380,17 @@ void Editor::Initialize()
 			*request.error = failure.what();
 		}
 	});
-	ed_eventBus.Subscribe<UndoRequested>([this](const UndoRequested&) {
+	ed_eventBus.Subscribe<editor::intent::Undo>([this](const editor::intent::Undo&) {
+		ed_eventBus.Emit(editor::event::ShaderEditingFinishRequested{});
 		ed_operations.Undo();
 	});
-	ed_eventBus.Subscribe<RedoRequested>([this](const RedoRequested&) {
+	ed_eventBus.Subscribe<editor::intent::Redo>([this](const editor::intent::Redo&) {
+		ed_eventBus.Emit(editor::event::ShaderEditingFinishRequested{});
 		ed_operations.Redo();
 	});
 
+
+	InitializeShaderEditing();
 
 	// --- Register controllers ---
 	// Controllers take only the ControllerContext, which carries the event dispatch,
@@ -326,7 +398,7 @@ void Editor::Initialize()
 	// the viewport and the gizmo state.
 	//
 	// TransformGizmoController and CameraController share no event type, so their
-	// relative order has no dispatch consequence: the gizmo handles MouseMoveEvent
+	// relative order has no dispatch consequence: the gizmo handles editor::intent::MouseMove
 	// and reads the cursor from e.position, while the camera controller handles the
 	// Camera* events the Editor derives from that same event.
 	RegisterController<CameraController>();
@@ -344,12 +416,12 @@ void Editor::Initialize()
 	// handler removes the objects, then this one republishes the active camera.
 	// Without it, deleting the activated camera would leave the viewport pointing
 	// at a camera that is no longer the document's view for the rest of Process().
-	ed_eventBus.Subscribe<SceneObjectDeleteRequested>([this](const SceneObjectDeleteRequested&) {
+	ed_eventBus.Subscribe<editor::event::SceneObjectDeleteRequested>([this](const editor::event::SceneObjectDeleteRequested&) {
 		PublishActiveCamera();
 	});
 
-	// --- Subscribe to EnvironmentChanged to regenerate IBL cubemaps on demand ---
-	ed_eventBus.Subscribe<EnvironmentChanged>([this](const EnvironmentChanged& e) {
+	// --- Subscribe to editor::event::EnvironmentChanged to regenerate IBL cubemaps on demand ---
+	ed_eventBus.Subscribe<editor::event::EnvironmentChanged>([this](const editor::event::EnvironmentChanged& e) {
 		neurus::notify::Repaint(ed_eventBus);
 		if (!ed_renderer) return;
 		auto it = GetScene().env_list.find(e.envId);
@@ -367,11 +439,11 @@ void Editor::Initialize()
 
 	// --- On-demand GPU upload for objects entering the scene (live add or
 	// undo/redo replay) and lights whose shadow was just enabled ---
-	ed_eventBus.Subscribe<SceneObjectGpuUploadRequested>([this](const SceneObjectGpuUploadRequested& e) {
+	ed_eventBus.Subscribe<editor::event::SceneObjectGpuUploadRequested>([this](const editor::event::SceneObjectGpuUploadRequested& e) {
 		OnSceneObjectGpuUpload(e.objectUid);
 	});
 
-	ed_eventBus.Subscribe<MouseMoveEvent>([this](const MouseMoveEvent& e) {
+	ed_eventBus.Subscribe<editor::intent::MouseMove>([this](const editor::intent::MouseMove& e) {
 		// Retained FIRST and unconditionally: the cursor is a property of the
 		// viewport, not of the scene, and the null-camera return below would
 		// otherwise swallow it. The viewport dirties its own gizmo guide from
@@ -388,11 +460,11 @@ void Editor::Initialize()
 		if (e.middleHeld)
 		{
 			if (e.modifiers & Input::Mod_Ctrl)
-				ed_eventBus.Emit(CameraPushEvent{cam->GetObjectID(), e.delta.x, e.delta.y});
+				ed_eventBus.Emit(editor::event::CameraPushRequested{cam->GetObjectID(), e.delta.x, e.delta.y});
 			else if (e.modifiers & Input::Mod_Shift)
-				ed_eventBus.Emit(CameraSlideEvent{cam->GetObjectID(), e.delta.x, e.delta.y});
+				ed_eventBus.Emit(editor::event::CameraSlideRequested{cam->GetObjectID(), e.delta.x, e.delta.y});
 			else
-				ed_eventBus.Emit(CameraRotateEvent{cam->GetObjectID(), e.delta.x, e.delta.y});
+				ed_eventBus.Emit(editor::event::CameraRotateRequested{cam->GetObjectID(), e.delta.x, e.delta.y});
 		}
 	});
 
@@ -400,32 +472,32 @@ void Editor::Initialize()
 	// collapses to one undo entry. Left and right close a modal transform gesture
 	// instead - emitted unconditionally and dropped by the controller when no
 	// gesture is live.
-	ed_eventBus.Subscribe<MousePressEvent>([this](const MousePressEvent& e) {
-		if (e.button == Input::Left)  { ed_eventBus.Emit(GizmoConfirmed{}); return; }
-		if (e.button == Input::Right) { ed_eventBus.Emit(GizmoCancelled{}); return; }
+	ed_eventBus.Subscribe<editor::intent::MousePress>([this](const editor::intent::MousePress& e) {
+		if (e.button == Input::Left)  { ed_eventBus.Emit(editor::intent::ConfirmGizmo{}); return; }
+		if (e.button == Input::Right) { ed_eventBus.Emit(editor::intent::CancelGizmo{}); return; }
 		if (e.button != Input::Middle) return;
 		if (const Camera* cam = ed_viewport.GetCamera())
-			ed_eventBus.Emit(CameraDragBegin{cam->GetObjectID()});
+			ed_eventBus.Emit(editor::event::CameraDragBeginRequested{cam->GetObjectID()});
 	});
-	ed_eventBus.Subscribe<MouseReleaseEvent>([this](const MouseReleaseEvent& e) {
+	ed_eventBus.Subscribe<editor::intent::MouseRelease>([this](const editor::intent::MouseRelease& e) {
 		if (e.button != Input::Middle) return;
 		if (const Camera* cam = ed_viewport.GetCamera())
-			ed_eventBus.Emit(CameraDragEnd{cam->GetObjectID()});
+			ed_eventBus.Emit(editor::event::CameraDragEndRequested{cam->GetObjectID()});
 	});
 
-	ed_eventBus.Subscribe<MouseScrollEvent>([this](const MouseScrollEvent& e) {
+	ed_eventBus.Subscribe<editor::intent::MouseScroll>([this](const editor::intent::MouseScroll& e) {
 		const Camera* cam = ed_viewport.GetCamera();
 		if (!cam) return;
 
 		if (std::abs(e.delta) > 0.001f)
-			ed_eventBus.Emit(CameraZoomEvent{cam->GetObjectID(), e.delta});
+			ed_eventBus.Emit(editor::event::CameraZoomRequested{cam->GetObjectID(), e.delta});
 	});
 
 	// --- Pure UI->Editor intents: wrap the active scene, forward dedicated events ---
-	ed_eventBus.Subscribe<ObjectClicked>([this](const ObjectClicked& e) {
-		ed_eventBus.Emit(ObjectSelected{ e.objectUid, e.modifiers });
+	ed_eventBus.Subscribe<editor::intent::ObjectClicked>([this](const editor::intent::ObjectClicked& e) {
+		ed_eventBus.Emit(editor::intent::SelectObject{ e.objectUid, e.modifiers });
 	});
-	ed_eventBus.Subscribe<DeleteRequested>([this](const DeleteRequested&) {
+	ed_eventBus.Subscribe<editor::intent::DeleteSelection>([this](const editor::intent::DeleteSelection&) {
 		// Stamp the gesture with the current selection: the controller takes an
 		// explicit UID list, so the Delete key and a command share one handler.
 		// An empty selection does nothing.
@@ -436,7 +508,7 @@ void Editor::Initialize()
 				selected.push_back(obj->GetObjectID());
 		}
 		if (selected.empty()) return;
-		ed_eventBus.Emit(DeleteObjectsRequested{std::move(selected)});
+		ed_eventBus.Emit(editor::intent::DeleteObjects{std::move(selected)});
 	});
 
 	// --- Viewport keystrokes -> modal transform intents ---
@@ -444,33 +516,33 @@ void Editor::Initialize()
 	// controller is the single place that decides it is meaningless. Dispatch is
 	// synchronous, so a mode key that arrived in the same frame has already been
 	// applied to the gesture before the axis key behind it is emitted.
-	ed_eventBus.Subscribe<KeyPressEvent>([this](const KeyPressEvent& e) {
+	ed_eventBus.Subscribe<editor::intent::KeyPress>([this](const editor::intent::KeyPress& e) {
 		switch (e.key)
 		{
-		case Input::Key_G: ed_eventBus.Emit(GizmoModeRequested{ActiveUid(GetScene()), GizmoMode::Move});   break;
-		case Input::Key_R: ed_eventBus.Emit(GizmoModeRequested{ActiveUid(GetScene()), GizmoMode::Rotate}); break;
-		case Input::Key_S: ed_eventBus.Emit(GizmoModeRequested{ActiveUid(GetScene()), GizmoMode::Scale});  break;
+		case Input::Key_G: ed_eventBus.Emit(editor::intent::SetGizmoMode{ActiveUid(GetScene()), GizmoMode::Move});   break;
+		case Input::Key_R: ed_eventBus.Emit(editor::intent::SetGizmoMode{ActiveUid(GetScene()), GizmoMode::Rotate}); break;
+		case Input::Key_S: ed_eventBus.Emit(editor::intent::SetGizmoMode{ActiveUid(GetScene()), GizmoMode::Scale});  break;
 
-		case Input::Key_X: ed_eventBus.Emit(GizmoAxisRequested{GizmoAxis::X}); break;
-		case Input::Key_Y: ed_eventBus.Emit(GizmoAxisRequested{GizmoAxis::Y}); break;
-		case Input::Key_Z: ed_eventBus.Emit(GizmoAxisRequested{GizmoAxis::Z}); break;
+		case Input::Key_X: ed_eventBus.Emit(editor::intent::SetGizmoAxis{GizmoAxis::X}); break;
+		case Input::Key_Y: ed_eventBus.Emit(editor::intent::SetGizmoAxis{GizmoAxis::Y}); break;
+		case Input::Key_Z: ed_eventBus.Emit(editor::intent::SetGizmoAxis{GizmoAxis::Z}); break;
 
 		// W is the fourth member of that set, not a separate feature: it names the
 		// screen as the constraint, which is exactly GizmoAxis::None - the view plane
 		// for Move, uniform for Scale, the view axis for Rotate.
-		case Input::Key_W: ed_eventBus.Emit(GizmoAxisRequested{GizmoAxis::None}); break;
+		case Input::Key_W: ed_eventBus.Emit(editor::intent::SetGizmoAxis{GizmoAxis::None}); break;
 
-		case Input::Key_Return: ed_eventBus.Emit(GizmoConfirmed{}); break;
-		case Input::Key_Escape: ed_eventBus.Emit(GizmoCancelled{}); break;
+		case Input::Key_Return: ed_eventBus.Emit(editor::intent::ConfirmGizmo{}); break;
+		case Input::Key_Escape: ed_eventBus.Emit(editor::intent::CancelGizmo{}); break;
 
 		default: break;
 		}
 	});
 
-	// --- Subscribe to RenderResetEvent to reset temporal accumulation ---
-	ed_eventBus.Subscribe<RenderResetEvent>([this](const RenderResetEvent&) {
+	// --- Subscribe to editor::event::RenderInvalidated to reset temporal accumulation ---
+	ed_eventBus.Subscribe<editor::event::RenderInvalidated>([this](const editor::event::RenderInvalidated&) {
 		if (ed_renderer)
-			ed_renderer->Post(ResetAccumulationRequest{});
+			ed_renderer->Post(render::ResetAccumulationRequest{});
 
 		// Second consumer on the same signal: this is the "something visible
 		// changed" broadcast, so it is exactly when the overlays may have gone
@@ -480,8 +552,30 @@ void Editor::Initialize()
 		ed_viewport.MarkOverlaysDirty();
 	});
 
-	ed_eventBus.Subscribe<RenderGraphCommitRequested>([this](const RenderGraphCommitRequested& change) {
-		const auto diagnostics = ed_renderManager->Diagnostics();
+	ed_eventBus.Subscribe<editor::event::GraphCommitRequested>([this](const editor::event::GraphCommitRequested& change) {
+		ed_renderManager->InvalidateGraphView();
+		auto diagnostics = ed_renderManager->Diagnostics();
+		if (change.allowCustomShaderDrafts && change.shaderUids.empty())
+		{
+			// A structure draft can add a required input before it has matching
+			// bytecode. Let interactive wiring repair that node; publication below
+			// still requires a completely valid executable graph.
+			std::set<std::string> drafts;
+			for (const auto& node : ed_renderManager->Graph().nodes)
+			{
+				if (node->data.pass != "CustomComputePass" || !node->data.shader) continue;
+				try
+				{
+					ValidatePassShader(node->data.pass, *node->data.shader, ed_renderManager->Defaults());
+				}
+				catch (const std::invalid_argument& failure)
+				{
+					NEURUS_LOG("[Editor] Keeping custom shader draft while editing connections: " << failure.what());
+					drafts.insert(node->name);
+				}
+			}
+			std::erase_if(diagnostics, [&](const auto& diagnostic) { return drafts.contains(diagnostic.node); });
+		}
 		if (!diagnostics.empty())
 		{
 			const auto& d = diagnostics.front();
@@ -492,14 +586,18 @@ void Editor::Initialize()
 		for (int uid : change.shaderUids)
 			if (const auto shader = ed_resources->Get<ShaderData>(uid))
 				shader->BumpVersion();
-		if (change.topologyChanged)
+		// A graph snapshot names shader versions as well as topology. Publish the
+		// updated identity together with its upload, even when sockets did not change.
+		const bool publishGraph = change.topologyChanged || std::ranges::any_of(change.shaderUids,
+			[this](int uid) { return ed_renderManager->ReferencesShader(uid); });
+		if (publishGraph)
 			ed_renderManager->Publish();
 		for (int uid : change.shaderUids)
-			if (const auto shader = ed_resources->Get<ShaderData>(uid))
+			if (const auto shader = ed_resources->Get<ShaderData>(uid); shader && shader->IsValid())
 			{
-				if (!change.topologyChanged || !ed_renderManager->ReferencesShader(uid))
+				if (!publishGraph || !ed_renderManager->ReferencesShader(uid))
 					ed_renderManager->UploadShader(*shader);
-				ed_eventBus.Emit(ShaderCompiled{uid, true});
+				ed_eventBus.Emit(editor::event::ShaderCompiled{uid, true});
 			}
 		notify::Mutated(ed_eventBus);
 	});
@@ -510,10 +608,13 @@ void Editor::Initialize()
 	// and warms. The compile handlers emit synchronously, so the request is
 	// already posted when the compile returns - before the frame is handed off -
 	// and no frame draws with the pass default. Keyed on the shader's object id.
-	ed_eventBus.Subscribe<ShaderCompiled>([this](const ShaderCompiled& e) {
+	ed_eventBus.Subscribe<editor::event::ShaderCompiled>([this](const editor::event::ShaderCompiled& e) {
+		const bool usedByGraph = ed_renderManager->ReferencesShader(e.shaderObjectId);
+		if (usedByGraph)
+			ed_renderManager->InvalidateGraphView();
 		if (!ed_renderer) return;
 		auto shader = ed_resources->Get<ShaderData>(e.shaderObjectId);
-		if (!shader) return;
+		if (!shader || !shader->IsValid()) return;
 		bool usedByMesh = false;
 		// Live meshes only: a deferred mesh reads its current shader when the
 		// pool materializes it, so it already sees this compile and must not be
@@ -523,57 +624,59 @@ void Editor::Initialize()
 			if (mesh && mesh->o_shader && mesh->o_shader->GetObjectID() == e.shaderObjectId)
 				usedByMesh = true;
 		});
-		const bool usedByGraph = ed_renderManager->ReferencesShader(e.shaderObjectId);
 		if (usedByGraph && !e.uploaded)
 			ed_renderManager->Publish();
 		if (usedByMesh && shader->GetType() == ShaderType::VERTEX)
 		{
 			if (!usedByGraph && !e.uploaded)
-				ed_renderer->Post(MakeUploadShaderRequest(*shader));
-			ed_renderer->Post(MakeEnsurePipelineRequest(*shader));
+				ed_renderer->Post(render::MakeUploadShaderRequest(*shader));
+			ed_renderer->Post(render::MakeEnsurePipelineRequest(*shader));
 		}
 	});
 
 	// --- Selection moves the resting handle, and selection alone emits no
-	// RenderResetEvent ---
+	// editor::event::RenderInvalidated ---
 	//
 	// Selecting an object is not a scene modification, so the broadcast above
 	// never fires for it; the handle still has to move to the newly active object.
 	// All three paths are covered: a live click, an explicit deselect, and the
 	// absolute set an undo/redo replay applies.
-	ed_eventBus.Subscribe<ObjectSelected>([this](const ObjectSelected&) {
+	ed_eventBus.Subscribe<editor::intent::SelectObject>([this](const editor::intent::SelectObject&) {
 		ed_viewport.MarkGizmoDirty();
 	});
-	ed_eventBus.Subscribe<ObjectDeselected>([this](const ObjectDeselected&) {
+	ed_eventBus.Subscribe<editor::intent::DeselectObject>([this](const editor::intent::DeselectObject&) {
 		ed_viewport.MarkGizmoDirty();
 	});
-	ed_eventBus.Subscribe<SelectionChanged>([this](const SelectionChanged&) {
+	ed_eventBus.Subscribe<editor::event::SelectionRestoreRequested>([this](const editor::event::SelectionRestoreRequested&) {
+		ed_viewport.MarkGizmoDirty();
+	});
+	ed_eventBus.Subscribe<editor::event::GraphNodeSelectionRequested>([this](const editor::event::GraphNodeSelectionRequested&) {
 		ed_viewport.MarkGizmoDirty();
 	});
 
 	// --- A native-window expose asks for one fresh present ---
 	// Qt cannot repaint the Vulkan surface, and a converged renderer presents
 	// nothing on its own, so the overlays are marked stale: Edit() then posts
-	// RedrawOverlaysRequest and the image already drawn is presented again.
-	ed_eventBus.Subscribe<ViewportExposed>([this](const ViewportExposed&) {
+	// render::RedrawOverlaysRequest and the image already drawn is presented again.
+	ed_eventBus.Subscribe<editor::intent::ViewportExposed>([this](const editor::intent::ViewportExposed&) {
 		ed_viewport.MarkOverlaysDirty();
 	});
 
 	// --- Scene mutation GPU-sync + dirty subscriptions (SceneController /
 	// ObjectController) ---
-	ed_eventBus.Subscribe<SceneModified>([this](const SceneModified&) {
+	ed_eventBus.Subscribe<editor::event::SceneModified>([this](const editor::event::SceneModified&) {
 		ed_dirty = true;
 	});
 
-	ed_eventBus.Subscribe<LightGpuChanged>([this](const LightGpuChanged& e) {
+	ed_eventBus.Subscribe<editor::event::LightDataInvalidated>([this](const editor::event::LightDataInvalidated& e) {
 		if (!ed_renderer) return;
 		auto light = ed_resources->Get<Light>(e.objectUid);
 		if (!light) return;
 		// Snapshot scene values; the renderer converts and rewrites the SSBO entry.
-		ed_renderer->Post(UpdateLightRequest{e.objectUid, MakeLightSnapshot(*light)});
+		ed_renderer->Post(render::UpdateLightRequest{e.objectUid, render::MakeLightSnapshot(*light)});
 	});
 
-	ed_eventBus.Subscribe<LightingRebuild>([this](const LightingRebuild&) {
+	ed_eventBus.Subscribe<editor::event::LightingInvalidated>([this](const editor::event::LightingInvalidated&) {
 		UploadLighting();
 	});
 
@@ -618,6 +721,11 @@ const RenderGraphData& Editor::GetRenderGraph() const
 	return ed_renderManager->Graph();
 }
 
+RenderGraphView Editor::GetRenderGraphView() const
+{
+	return ed_renderManager->GraphView(ed_projectEpoch);
+}
+
 RenderManager& Editor::GetRenderManager()
 {
 	return *ed_renderManager;
@@ -656,7 +764,7 @@ void Editor::PublishActiveCamera(bool extentChanged)
 	const glm::uvec2 size = ed_viewport.Size();
 	if ((changed || extentChanged) && size.x != 0u && size.y != 0u)
 	{
-		ed_eventBus.Emit(CameraResizeEvent{
+		ed_eventBus.Emit(editor::event::CameraResizeRequested{
 			active->GetObjectID(),
 			static_cast<int>(size.x), static_cast<int>(size.y)});
 	}
@@ -755,7 +863,7 @@ void Editor::BuildSnapshot(const Scene* scene,
 		// The per-mesh pipeline is cached under the shader id plus the shader
 		// version, so those two numbers are the whole reference - the Shader
 		// object itself never travels.
-		if (mesh->o_shader)
+		if (mesh->o_shader && mesh->o_shader->IsValid())
 		{
 			inst.shaderObjectId = mesh->o_shader->GetObjectID();
 			inst.shaderVersion  = mesh->o_shader->GetVersion();
@@ -834,11 +942,11 @@ void Editor::UpdateScriptContext(ScriptContext& ctx)
 	ctx.resources = ed_resources.get();
 	ctx.graphDiagnostics = [this]() {
 		std::vector<CPUGraphDiagnostic> problems;
-		ed_eventBus.Emit(RenderGraphFlushRequested{&problems});
+		ed_eventBus.Emit(editor::event::GraphFlushRequested{&problems});
 		return problems.empty() ? ed_renderManager->Diagnostics() : problems;
 	};
 	ctx.graphProvider = [this]() {
-		ed_eventBus.Emit(RenderGraphFlushRequested{});
+		ed_eventBus.Emit(editor::event::GraphFlushRequested{});
 		const auto& authored = ed_renderManager->GraphData();
 		ScriptGraphView view{ &ed_renderManager->Graph(), std::nullopt, ed_projectEpoch };
 		if (authored)
@@ -862,6 +970,8 @@ void Editor::NewScene()
 		// The outgoing scene's GPU resources go with it (this drains the device
 		// first). Nothing is uploaded in return: the new scene is empty.
 		ed_operations.Clear(); // Finish any pending edits against the outgoing resources.
+		ed_eventBus.Emit(editor::event::ShaderEditingCancelRequested{});
+		ed_shaderCreateError.reset();
 		DropSceneGpuResources();
 
 		ed_scene = std::make_unique<Scene>();
@@ -1012,6 +1122,8 @@ void Editor::BeginLoad()
 	// The outgoing scene's GPU resources go with it (this drains the device
 	// first); the project's own objects are uploaded by FinishLoad().
 	ed_operations.Clear(); // Finish any pending edits against the outgoing resources.
+	ed_eventBus.Emit(editor::event::ShaderEditingCancelRequested{});
+	ed_shaderCreateError.reset();
 	DropSceneGpuResources();
 
 	ed_scene = std::make_unique<Scene>();
@@ -1061,7 +1173,7 @@ void Editor::OnMeshImport(const std::string& path)
 		NEURUS_ERR("Failed to import mesh: " << error);
 }
 
-void Editor::OnMeshImportRequested(const MeshImportRequested& e)
+void Editor::OnImportMesh(const editor::intent::ImportMesh& e)
 {
 	ObjectCreateResult local;
 	ObjectCreateResult& result = e.result != nullptr ? *e.result : local;
@@ -1116,7 +1228,7 @@ int Editor::ImportMeshObject(const std::string& path, const std::string& name,
 			mesh->o_name = unique.empty() ? name : unique;
 		}
 
-		ed_eventBus.Emit(SceneObjectAddRequested{mesh->GetObjectID()});
+		ed_eventBus.Emit(editor::event::SceneObjectAddRequested{mesh->GetObjectID()});
 		NEURUS_LOG("[Editor] Imported mesh: " << storedPath << " as " << mesh->o_name);
 		return mesh->GetObjectID();
 	}
@@ -1126,7 +1238,7 @@ int Editor::ImportMeshObject(const std::string& path, const std::string& name,
 	}
 }
 
-void Editor::OnShaderCreate(const ShaderCreateRequested& e)
+void Editor::OnShaderCreate(const editor::intent::CreateMeshShader& e)
 {
 	ShaderRequestResult local;
 	ShaderRequestResult& result = e.result != nullptr ? *e.result : local;
@@ -1177,19 +1289,19 @@ void Editor::OnShaderCreate(const ShaderCreateRequested& e)
 	const int shaderUid = PoolShader(*ed_resources, shader, shaderName);
 	result.shaderUid = shaderUid;
 
-	ed_eventBus.Emit(ObjectShaderAddRequested{ e.objectUid, shaderUid });
-	ed_eventBus.Emit(ShaderCompiled{ shaderUid });
+	ed_eventBus.Emit(editor::event::ObjectShaderAddRequested{ e.objectUid, shaderUid });
+	ed_eventBus.Emit(editor::event::ShaderCompiled{ shaderUid });
 	neurus::notify::Mutated(ed_eventBus);
 }
 
-void Editor::OnShaderCreateEvent(const ShaderCreateEvent& e)
+void Editor::OnCreateDefaultMeshShader(const editor::intent::CreateDefaultMeshShader& e)
 {
-	ShaderCreateRequested request;
+	editor::intent::CreateMeshShader request;
 	request.objectUid = e.objectUid;
 	OnShaderCreate(request);
 }
 
-void Editor::OnShaderImportRequested(const ShaderImportRequested& e)
+void Editor::OnImportShader(const editor::intent::ImportShader& e)
 {
 	ShaderRequestResult local;
 	ShaderRequestResult& result = e.result != nullptr ? *e.result : local;
@@ -1254,7 +1366,7 @@ void Editor::OnCameraAdd()
 		NEURUS_ERR("Failed to add camera: " << error);
 }
 
-void Editor::OnCameraAddRequested(const CameraAddRequested& e)
+void Editor::OnAddCamera(const editor::intent::AddCamera& e)
 {
 	ObjectCreateResult local;
 	ObjectCreateResult& result = e.result != nullptr ? *e.result : local;
@@ -1276,7 +1388,7 @@ int Editor::AddCameraObject(const std::string& name, std::string& error)
 			const std::string unique = ed_resources->SetName(camera->GetObjectID(), name);
 			camera->o_name = unique.empty() ? name : unique;
 		}
-		ed_eventBus.Emit(SceneObjectAddRequested{camera->GetObjectID()});
+		ed_eventBus.Emit(editor::event::SceneObjectAddRequested{camera->GetObjectID()});
 		NEURUS_LOG("[Editor] Added camera at (0, -5, 2) as " << camera->o_name);
 		return camera->GetObjectID();
 	}
@@ -1343,7 +1455,7 @@ int Editor::DuplicateObject(int sourceUid, const std::string& name, std::string&
 		const std::string unique = ed_resources->SetName(uid, resolvedName);
 		pooled->o_name = unique.empty() ? resolvedName : unique;
 
-		ed_eventBus.Emit(SceneObjectAddRequested{uid});
+		ed_eventBus.Emit(editor::event::SceneObjectAddRequested{uid});
 		return uid;
 	}
 	catch (const std::exception& e) {
@@ -1352,7 +1464,7 @@ int Editor::DuplicateObject(int sourceUid, const std::string& name, std::string&
 	}
 }
 
-void Editor::OnObjectDuplicateRequested(const ObjectDuplicateRequested& e)
+void Editor::OnDuplicateObject(const editor::intent::DuplicateObject& e)
 {
 	ObjectCreateResult local;
 	ObjectCreateResult& result = e.result != nullptr ? *e.result : local;
@@ -1369,9 +1481,9 @@ void Editor::OnLightAdd()
 		light->SetPosition(glm::vec3(3.0f, 3.0f, 3.0f));
 		light->SetRadius(0.01f);
 		// The shadow-map upload happens on demand when the add is processed; the
-		// light SSBO rebuild happens via LightingRebuild after the controller
+		// light SSBO rebuild happens via editor::event::LightingInvalidated after the controller
 		// registers the light in the scene.
-		ed_eventBus.Emit(SceneObjectAddRequested{light->GetObjectID()});
+		ed_eventBus.Emit(editor::event::SceneObjectAddRequested{light->GetObjectID()});
 		NEURUS_LOG("[Editor] Added point light at (3, 3, 3)");
 	}
 	catch (const std::exception& e) {
@@ -1388,8 +1500,8 @@ void Editor::OnSunLightAdd()
 		light->SetRotation(glm::vec3(-90.0f, 0.0f, 0.0f));
 		light->use_shadow = true;
 		// The shadow-map upload happens on demand when the add is processed; the
-		// SSBO rebuild via LightingRebuild.
-		ed_eventBus.Emit(SceneObjectAddRequested{light->GetObjectID()});
+		// SSBO rebuild via editor::event::LightingInvalidated.
+		ed_eventBus.Emit(editor::event::SceneObjectAddRequested{light->GetObjectID()});
 		NEURUS_LOG("[Editor] Added sun light at (0, 0, 10)");
 	}
 	catch (const std::exception& e) {
@@ -1409,8 +1521,8 @@ void Editor::OnSpotLightAdd()
 		light->SetOuterCutoff(0.85f);   // ~32 deg outer cone half-angle
 		light->use_shadow = true;
 		// The shadow-map upload happens on demand when the add is processed; the
-		// SSBO rebuild via LightingRebuild.
-		ed_eventBus.Emit(SceneObjectAddRequested{light->GetObjectID()});
+		// SSBO rebuild via editor::event::LightingInvalidated.
+		ed_eventBus.Emit(editor::event::SceneObjectAddRequested{light->GetObjectID()});
 		NEURUS_LOG("[Editor] Added spot light at (0, 0, 6) pointing down");
 	}
 	catch (const std::exception& e) {
@@ -1424,7 +1536,7 @@ void Editor::OnSpotLightAdd()
  * GPU caches are scene-scoped, so objects re-added live or replayed from undo -
  * or a light whose shadow was just enabled - may lack cached resources. Upload
  * on demand through the shared helpers (skip if already cached); light SSBO
- * updates stay with LightingRebuild.
+ * updates stay with editor::event::LightingInvalidated.
  */
 void Editor::OnSceneObjectGpuUpload(int objectUid)
 {
@@ -1478,7 +1590,7 @@ void Editor::UploadEnvironmentIBL()
 	// resident, because regenerating cubemaps is by far the most expensive step
 	// of a scene upload, and residency is a fact only the renderer can see now.
 	// The skip stays sound across a scene replacement: this scene's load posted
-	// DropSceneResourcesRequest first, and FIFO execution evicts the old cache
+	// render::DropSceneResourcesRequest first, and FIFO execution evicts the old cache
 	// before this upload runs - so a UID restored from the project file never
 	// finds the previous scene's entry stale under it.
 	NEURUS_LOG("[Editor] Using environment (ID " << envId << ")");
@@ -1506,12 +1618,12 @@ void Editor::UploadSceneResources()
 		PostMeshUpload(*ed_renderer, mesh->GetObjectID(), mesh->o_mesh.shared());
 
 		// Scene load compiles shaders inside cereal's hook, which cannot reach
-		// the event bus, so no ShaderCompiled fires. Warm each mesh's pipeline
+		// the event bus, so no editor::event::ShaderCompiled fires. Warm each mesh's pipeline
 		// once here instead.
 		if (mesh->o_shader)
 		{
-			ed_renderer->Post(MakeUploadShaderRequest(*mesh->o_shader));
-			ed_renderer->Post(MakeEnsurePipelineRequest(*mesh->o_shader));
+			ed_renderer->Post(render::MakeUploadShaderRequest(*mesh->o_shader));
+			ed_renderer->Post(render::MakeEnsurePipelineRequest(*mesh->o_shader));
 		}
 	}
 
@@ -1552,14 +1664,14 @@ void Editor::UploadSceneResources()
 void Editor::DropSceneGpuResources()
 {
 	if (!ed_renderer) return;
-	ed_renderer->Post(DropSceneResourcesRequest{});
+	ed_renderer->Post(render::DropSceneResourcesRequest{});
 }
 
 void Editor::UploadLighting()
 {
 	if (!ed_renderer) return;
 	// Publish owned scene values; GPU layout conversion stays in the renderer.
-	ed_renderer->Post(MakeUpdateLightingRequest(ed_scene->light_list));
+	ed_renderer->Post(render::MakeUpdateLightingRequest(ed_scene->light_list));
 }
 
 // =========================================================================
@@ -1591,7 +1703,7 @@ void Editor::Edit()
 		// nothing. It is still inside Edit(), i.e. before this tick's snapshot is
 		// published (RenderRequestSink.hpp) - posting after would cost one tick.
 		if (ed_renderer)
-			ed_renderer->Post(RedrawOverlaysRequest{});
+			ed_renderer->Post(render::RedrawOverlaysRequest{});
 	}
 }
 

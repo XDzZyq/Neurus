@@ -110,10 +110,10 @@ public:
 
 signals:
 	/** @brief Emitted when the name button is clicked. */
-	void objectClicked(const ObjectClicked& e);
+	void objectClicked(const editor::intent::ObjectClicked& e);
 
 	/** @brief Emitted when either visibility toggle changes. */
-	void visibilityChanged(const VisibilityChanged& e);
+	void visibilityChanged(const editor::intent::SetVisibility& e);
 
 private:
 	/** @brief Sets the eye button colorize effect from current checked state. */
