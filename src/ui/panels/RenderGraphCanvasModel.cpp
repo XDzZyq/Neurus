@@ -1,10 +1,14 @@
 #include "ui/panels/RenderGraphCanvasModel.hpp"
 
 #include "asset/data/RenderGraphData.hpp"
+#include "asset/data/ShaderData.hpp"
+#include "asset/data/render_graph/PassKinds.hpp"
 #include "asset/data/render_graph/CPUGraphValidation.hpp"
 #include "asset/data/render_graph/PassShaderCatalog.hpp"
 #include "asset/data/render_graph/PortSource.hpp"
 #include "editor/contexts/RenderGraphView.hpp"
+#include "ui/Icons.hpp"
+#include "ui/items/NodeEditorStyle.hpp"
 #include "ui/utils/I18n.hpp"
 
 #include <QtNodes/NodeData>
@@ -45,6 +49,14 @@ QStringList RenderGraphCanvasModel::Rebuild(const RenderGraphView& view, Abstrac
 		node.alias = QString::fromStdString(pass->data.alias);
 		node.pass = QString::fromStdString(pass->data.pass);
 		node.active = active.contains(pass->name);
+		std::optional<ShaderType> shaderType;
+		if (pass->data.shader)
+			shaderType = pass->data.shader->GetType();
+		else if (const auto* kind = FindPassKind(pass->data.pass); kind && !kind->shaders.empty())
+			shaderType = kind->shaders.front().computePath.empty() ? ShaderType::VERTEX : ShaderType::COMPUTE;
+		if (shaderType)
+			node.icon = Icons::GetIcon(*shaderType == ShaderType::COMPUTE
+				? "render_graph:compute_node" : "render_graph:render_node");
 		const auto* ports = view.catalog ? &view.catalog->Ports() : nullptr;
 		const auto* builtin = ports ? ports->FindPassPorts(pass->data.pass) : nullptr;
 		const auto external = ports ? ports->ExternalInputs(pass->data.pass) : std::vector<std::string>{};
@@ -222,6 +234,8 @@ QVariant RenderGraphCanvasModel::nodeData(NodeId id, NodeRole role) const
 	if (!nodeExists(id))
 		return {};
 	const auto& node = m_nodes[id];
+	if (role == node_editor_style::HEADER_ICON_ROLE)
+		return node.icon;
 	switch (role)
 	{
 	case NodeRole::Caption:

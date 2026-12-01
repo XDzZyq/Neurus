@@ -134,6 +134,8 @@ qt_add_resources(neurus_ui "icons"
 		"${CMAKE_SOURCE_DIR}/res/ui/icons/editor/preview_visible.svg"
 		"${CMAKE_SOURCE_DIR}/res/ui/icons/editor/render_invisible.svg"
 		"${CMAKE_SOURCE_DIR}/res/ui/icons/editor/render_visible.svg"
+		"${CMAKE_SOURCE_DIR}/res/ui/icons/render_graph/render_node.svg"
+		"${CMAKE_SOURCE_DIR}/res/ui/icons/render_graph/compute_node.svg"
 )
 
 # Qt resource file (application icon - used for the window and taskbar icon)

@@ -3,6 +3,7 @@
 #include "asset/data/render_graph/GraphEndpoint.hpp"
 
 #include <QtNodes/AbstractGraphModel>
+#include <QIcon>
 #include <QPointF>
 #include <QSize>
 #include <QStringList>
@@ -69,6 +70,7 @@ private:
 		QString pass;
 		QString alias;
 		QString error;
+		QIcon icon;
 		std::vector<Port> inputs, outputs;
 		QPointF position;
 		QSize size;

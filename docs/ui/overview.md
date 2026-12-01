@@ -60,7 +60,7 @@ Docks that host a `UIPanel` are created through `UIManager::MakeDock()`, which t
 
 Choose **View → Open Render Graph Editor**. A project using the built-in graph shows a single **Create Render Graph** button. Clicking it creates a project copy of the built-in passes through Editor history. Undoing creation returns to the button.
 
-The authored graph opens in the panel's `NodeEditor` widget. Each pass shows its named sockets. Wires into the Scene Outputs card identify the producers of `color`, `depth`, and `object_id`. During refresh the panel reads the Editor-owned `RenderGraphData` through `UIContext`. A project epoch and change revision tell the canvas when to refresh its display items. Panning and zooming are local to the dock.
+The authored graph opens in the panel's `NodeEditor` widget. Each pass shows its named sockets and a render or compute shader icon centered vertically at the right of its header, with equal top, right, and bottom margins. The icon follows the assigned shader, or the pass's built-in shader when none is assigned. Scene Outputs has no shader icon. Wires into the Scene Outputs card identify the producers of `color`, `depth`, and `object_id`. During refresh the panel reads the Editor-owned `RenderGraphData` through `UIContext`. A project epoch and change revision tell the canvas when to refresh its display items. Panning and zooming are local to the dock.
 
 Selecting a pass shows its shader in the Shader Editor and clears scene-object selection. Selecting an object clears graph-node selection. Graph selection is saved with the document and supports undo/redo; switching between the two domains restores both selections in one history step. Selection refreshes do not rebuild the graph or interrupt a node drag.
 

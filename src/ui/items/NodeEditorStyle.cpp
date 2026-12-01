@@ -8,6 +8,7 @@
 #include <QtNodes/internal/NodeGraphicsObject.hpp>
 
 #include <QFontMetricsF>
+#include <QIcon>
 #include <QPainterPath>
 #include <QWidget>
 
@@ -74,6 +75,21 @@ public:
 			painter->drawLine(header.bottomLeft(), header.bottomRight());
 			painter->restore();
 			QRectF row = header.adjusted(spacing, 0, -spacing, 0);
+			const auto icon = model.nodeData(id, HEADER_ICON_ROLE).value<QIcon>();
+			if (!icon.isNull())
+			{
+				const qreal side = std::min(20.0, header.height());
+				const qreal margin = (header.height() - side) / 2;
+				const QRectF iconRect(header.right() - margin - side, header.top() + margin, side, side);
+				const qreal scale = painter->device()->devicePixelRatioF() * painter->worldTransform().m11();
+				auto pixmap = icon.pixmap(QSize(20, 20), std::max(1.0, scale));
+				QPainter tint(&pixmap);
+				tint.setCompositionMode(QPainter::CompositionMode_SourceIn);
+				tint.fillRect(pixmap.rect(), ink);
+				tint.end();
+				painter->drawPixmap(iconRect, pixmap, QRectF(pixmap.rect()));
+				row.setRight(iconRect.left() - spacing / 2);
+			}
 			if (hasTitle && hasLabel)
 				row.setHeight(headerHeight / 2);
 			if (hasTitle)
