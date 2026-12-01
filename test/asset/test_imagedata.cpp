@@ -28,6 +28,7 @@ TEST(ImageDataTest, PixelFormatMetadata)
 		{"RGBA16SN", PixelFormat::RGBA16SN, 8, 4, false},
 		{"R8U", PixelFormat::R8U, 1, 1, false},
 		{"R8S", PixelFormat::R8S, 1, 1, false},
+		{"R32F", PixelFormat::R32F, 4, 1, false},
 		{"Undefined", PixelFormat::Undefined, 0, 4, false},
 	};
 	for (const auto& sample : cases)

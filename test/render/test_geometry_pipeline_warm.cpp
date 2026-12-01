@@ -28,6 +28,8 @@
 #include "shader/RenderShader.hpp"
 #include "shader/ShaderLibrary.hpp"
 #include "shader/ShaderGenerator.hpp"
+#include "shader/ShaderParser.hpp"
+#include "asset/data/ImageData.hpp"
 
 #include "asset/data/MeshData.hpp"
 #include "scene/Camera.hpp"
@@ -36,6 +38,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <sstream>
 
 using namespace neurus;
 
@@ -419,4 +422,32 @@ TEST_F(GeometryPipelineWarmTest, UploadedMeshShaderWithDifferentCameraBindingRej
 	Scene scene;
 	BuildScene(scene, {MakeMesh(shader)});
 	EXPECT_EQ(RecordFrame(scene).drawCalls, 1u);
+}
+
+
+TEST_F(GeometryPipelineWarmTest, MissingEmissionOutputsRejectPipelineAndClearFallbackEmission)
+{
+	if (!m_hasVulkan) GTEST_SKIP() << "No Vulkan-capable GPU found.";
+	auto shader = MakeShader("LegacyGeometry");
+	auto& fragment = shader->GetFragment();
+	std::istringstream source(fragment.code);
+	std::string code, line;
+	while (std::getline(source, line))
+		if (line.find("gEmission") == std::string::npos) code += line + '\n';
+	fragment.code = std::move(code);
+	fragment.parsed = ShaderParser::ParseShaderCode(fragment.code, ShaderType::FRAGMENT);
+	ASSERT_EQ(fragment.parsed.pass_list.size(), 5u);
+	fragment.spv.clear();
+	ASSERT_TRUE(shader->CompileToSpv());
+	ASSERT_TRUE(UploadShader(*shader));
+	EXPECT_FALSE(m_geometryPass->EnsureMeshPipeline(*m_renderCache, render::MakeEnsurePipelineRequest(*shader)));
+	EXPECT_EQ(m_renderCache->GetPipelineCache().Get(shader->GetObjectID()), nullptr);
+	Scene scene;
+	BuildScene(scene, {MakeMesh(shader)});
+	ASSERT_EQ(RecordFrame(scene).drawCalls, 1u);
+	auto image = m_renderCache->GetAttachment(AttachmentName::EmissionStrength, {kWidth, kHeight})
+		.ReadImageData(*m_device, PhysicalDevice(), *m_queue, m_graphicsQueueFamily);
+	ASSERT_NE(image, nullptr);
+	const auto* values = reinterpret_cast<const float*>(image->GetPixelData().data());
+	for (size_t i = 0; i < kWidth * kHeight; ++i) EXPECT_FLOAT_EQ(values[i], 0.0f);
 }

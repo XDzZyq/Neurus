@@ -695,6 +695,7 @@ vk::Format Image::ToVkFormat(const PixelFormat fmt)
 	case PixelFormat::RGBA32F:      return vk::Format::eR32G32B32A32Sfloat;
 	case PixelFormat::RGBA16F:      return vk::Format::eR16G16B16A16Sfloat;
 	case PixelFormat::R8U:          return vk::Format::eR8Unorm;
+	case PixelFormat::R32F:         return vk::Format::eR32Sfloat;
 	case PixelFormat::R32U:         return vk::Format::eR32Uint;
 	case PixelFormat::D32F:         return vk::Format::eD32Sfloat;
 	case PixelFormat::BGRA8U:       return vk::Format::eB8G8R8A8Unorm;
@@ -723,6 +724,7 @@ PixelFormat Image::FromVkFormat(const vk::Format format)
 	case vk::Format::eR16G16B16A16Snorm:    return PixelFormat::RGBA16SN;
 	case vk::Format::eR8Srgb:               return PixelFormat::R8S;
 	case vk::Format::eR32Uint:              return PixelFormat::R32U;
+	case vk::Format::eR32Sfloat:            return PixelFormat::R32F;
 	default:                                return PixelFormat::Undefined;
 	}
 }
@@ -745,6 +747,7 @@ uint32_t Image::PixelByteSize(const vk::Format format)
 	case vk::Format::eR8Unorm:
 	case vk::Format::eR8Srgb:
 		return 1;
+	case vk::Format::eR32Sfloat:
 	case vk::Format::eD32Sfloat:
 		return 4;
 	case vk::Format::eR32Uint:

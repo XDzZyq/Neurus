@@ -348,6 +348,8 @@ protected:
 		input("gAlbedo",            neurus::AttachmentName::Albedo);
 		input("gAlpha",             neurus::AttachmentName::Albedo);
 		input("gMetallicRoughness", neurus::AttachmentName::MetallicRoughness);
+		input("gEmissionColor", neurus::AttachmentName::EmissionColor);
+		input("gEmissionStrength", neurus::AttachmentName::EmissionStrength);
 		input("gHDRColor",          neurus::AttachmentName::HDRColor);
 		input("gInput",             neurus::AttachmentName::ComposedOutput);
 		input("U_AO",               neurus::AttachmentName::SSAO);
@@ -356,6 +358,8 @@ protected:
 		output("gNormal",            neurus::AttachmentName::Normal);
 		output("gAlbedo",            neurus::AttachmentName::Albedo);
 		output("gMetallicRoughness", neurus::AttachmentName::MetallicRoughness);
+		output("gEmissionColor", neurus::AttachmentName::EmissionColor);
+		output("gEmissionStrength", neurus::AttachmentName::EmissionStrength);
 		output("gObjectID",          neurus::AttachmentName::IDBuffer);
 		output("depth",              neurus::AttachmentName::Depth);
 		output("outputSSAO",         neurus::AttachmentName::SSAO);

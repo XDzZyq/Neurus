@@ -325,7 +325,7 @@ TEST_F(EditorCommandAdapterTest, GraphStatusReportsBuiltInWithoutCreatingProject
 	EXPECT_EQ(graph.at("source"), "builtin");
 	EXPECT_TRUE(graph.at("uid").is_null());
 	EXPECT_EQ(graph.at("node_count"), 7);
-	EXPECT_EQ(graph.at("edge_count"), 15);
+	EXPECT_EQ(graph.at("edge_count"), 17);
 	EXPECT_EQ(graph.at("outputs").at("color").at("node"), "fxaa");
 	EXPECT_EQ(graph.at("outputs").at("object_id").at("port"), "gObjectID");
 	EXPECT_TRUE(graph.at("diagnostics").empty());

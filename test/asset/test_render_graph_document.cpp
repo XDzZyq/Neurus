@@ -590,7 +590,9 @@ TEST(RenderGraphDocument, MissingCustomShaderPreservesSavedSocketsAndEdges)
 	compose->data.outputAliases[compose->outputs.front()->name] = "Composed color";
 	auto contract = *ports.FindPassPorts("ComposePass");
 	for (auto& port : contract.ports)
-		port.name = port.direction == neurus::PortDirection::Input ? "customInput" : "customOutput";
+		port.name = port.direction == neurus::PortDirection::Input
+			? (port.binding == 0 ? "customInput" : "customInput" + std::to_string(port.binding))
+			: "customOutput";
 	graph.sceneOutputs["color"] = {"compose", "outputComposed"};
 	neurus::ReconcilePassPorts(graph, *compose, contract);
 	const auto record = Deserialize(Serialize(neurus::project::ToRecord(graph)));
@@ -725,4 +727,74 @@ TEST(RenderGraphDocument, CustomComputeKeepsInvalidAssignedShaderAndRejectsMissi
 	EXPECT_EQ(FindNode(*restored, "custom")->data.shader.get(), shader.get());
 	record.nodes.back().shaderUid = 2147483647;
 	EXPECT_THROW(neurus::project::FromRecord(record, problems, &resources), std::invalid_argument);
+}
+
+
+TEST(RenderGraphDocument, EmissionConnectionsAndFormatsRoundTrip)
+{
+	const auto ports = neurus::test::MakeRealPortSource();
+	const RenderGraphData graph(ports);
+	const auto record = Deserialize(Serialize(neurus::project::ToRecord(graph)));
+	std::vector<std::string> problems;
+	const auto restored = neurus::project::FromRecord(record, problems);
+	ASSERT_TRUE(problems.empty());
+	EXPECT_TRUE(neurus::ValidateCPUGraph(*restored, ports).empty());
+	const auto* compose = FindNode(*restored, "compose");
+	ASSERT_NE(compose, nullptr);
+	for (const auto& input : compose->inputs)
+	{
+		if (input->name != "gEmissionColor" && input->name != "gEmissionStrength") continue;
+		ASSERT_TRUE(input->IsConnected());
+		const auto* output = input->incoming.from;
+		EXPECT_EQ(output->owner->name, "geometry");
+		EXPECT_EQ(output->name, input->name);
+		ASSERT_TRUE(output->data.tag);
+		EXPECT_EQ(output->data.tag->format, input->name == "gEmissionColor"
+			? neurus::GraphFormat::Rgba16f : neurus::GraphFormat::R32Sfloat);
+	}
+}
+
+TEST(RenderGraphDocument, LegacyBuiltInGraphRestoresEmissionWithoutChangingExistingEdges)
+{
+	const auto ports = neurus::test::MakeRealPortSource();
+	const RenderGraphData graph(ports);
+	auto record = neurus::project::ToRecord(graph);
+	const auto emission = [](const auto& port) {
+		return port.name == "gEmissionColor" || port.name == "gEmissionStrength";
+	};
+	for (auto& node : record.nodes)
+	{
+		std::erase_if(node.inputs, emission);
+		std::erase_if(node.outputs, emission);
+		node.inputAliases.erase("gEmissionColor");
+		node.inputAliases.erase("gEmissionStrength");
+		node.outputAliases.erase("gEmissionColor");
+		node.outputAliases.erase("gEmissionStrength");
+	}
+	std::erase_if(record.edges, [](const auto& edge) { return edge.toPort.starts_with("gEmission"); });
+	const auto existingEdges = record.edges;
+	std::vector<std::string> problems;
+	const auto restored = neurus::project::FromRecord(Deserialize(Serialize(record)), problems);
+	ASSERT_TRUE(problems.empty());
+	EXPECT_TRUE(neurus::ValidateCPUGraph(*restored, ports).empty());
+	const auto upgraded = neurus::project::ToRecord(*restored);
+	EXPECT_EQ(upgraded.edges.size(), existingEdges.size() + 2);
+	for (const auto& edge : existingEdges)
+		EXPECT_NE(std::ranges::find(upgraded.edges, edge), upgraded.edges.end());
+
+	// An unresolved custom shader must not turn its old sockets into a built-in
+	// interface. Preserve the saved topology so validation can name the mismatch.
+	for (auto& node : record.nodes)
+		if (node.pass == "GeometryPass" || node.pass == "ComposePass") node.shaderUid = 2147483647;
+	const auto custom = neurus::project::FromRecord(Deserialize(Serialize(record)), problems);
+	ASSERT_TRUE(problems.empty());
+	const auto preserved = neurus::project::ToRecord(*custom);
+	EXPECT_EQ(preserved.edges, record.edges);
+	ASSERT_EQ(preserved.nodes.size(), record.nodes.size());
+	for (size_t i = 0; i < record.nodes.size(); ++i)
+	{
+		EXPECT_EQ(preserved.nodes[i].inputs, record.nodes[i].inputs);
+		EXPECT_EQ(preserved.nodes[i].outputs, record.nodes[i].outputs);
+	}
+	EXPECT_FALSE(neurus::ValidateCPUGraph(*custom, ports).empty());
 }

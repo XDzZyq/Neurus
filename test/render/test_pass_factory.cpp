@@ -53,7 +53,7 @@ TEST(BuiltInRenderDataTest, PortsComeFromTheShaders)
 
 	const CPUPorts* geometry = catalog.FindPassPorts("GeometryPass");
 	ASSERT_NE(geometry, nullptr);
-	EXPECT_EQ(geometry->Outputs().size(), 6u);  // five fragment outputs + depth
+	EXPECT_EQ(geometry->Outputs().size(), 8u);  // seven fragment outputs + depth
 	EXPECT_TRUE(geometry->Inputs().empty());
 	ASSERT_NE(geometry->Find("depth", PortDirection::Output), nullptr);
 

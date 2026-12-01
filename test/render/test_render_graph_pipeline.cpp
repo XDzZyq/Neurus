@@ -15,6 +15,9 @@
 #include "asset/data/ImageData.hpp"
 #include "shader/BuiltInRenderData.hpp"
 #include "shader/ComputeShader.hpp"
+#include "shader/RenderShader.hpp"
+#include "asset/data/MeshData.hpp"
+#include "scene/Mesh.hpp"
 #include "shader/ShaderLibrary.hpp"
 #include "shader/ShaderParser.hpp"
 #include "render/DeferredRenderer.hpp"
@@ -26,6 +29,7 @@
 #include "scene/Scene.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <memory>
 #include <utility>
 
@@ -574,4 +578,83 @@ TEST_F(RenderGraphPipelineTest, CustomShaderCompilationFailureUndoAndResizeKeepC
 	extent = vk::Extent2D{101, 67};
 	m_renderer->HandleResize(extent.width, extent.height);
 	ASSERT_NO_FATAL_FAILURE(expectColor(0, 0x3c00));
+}
+
+
+TEST_F(RenderGraphPipelineTest, GeometryEmissionComposesInLinearSpaceBeforeGamma)
+{
+	if (!HasVulkan()) GTEST_SKIP() << "No Vulkan-capable GPU found.";
+	ASSERT_NO_FATAL_FAILURE(CreateRenderer());
+	ASSERT_NO_FATAL_FAILURE(DrawOneFrame());
+
+	auto data = m_resources.Load<neurus::MeshData>();
+	ASSERT_TRUE(data->LoadObjFromString(
+		"v -0.8 0 -0.8\nv 0.8 0 -0.8\nv 0 0 0.8\n"
+		"vn 0 -1 0\nf 1//1 2//1 3//1\n"));
+	auto mesh = m_resources.Load<neurus::Mesh>();
+	mesh->o_mesh = data;
+	neurus::Scene scene;
+	scene.UseMesh(mesh);
+	auto camera = CreateTestCamera(kWidth, kHeight);
+	scene.UseCamera(camera);
+	scene.ActivateCamera(camera->GetObjectID());
+	m_renderer->Post(neurus::render::UploadMeshRequest{mesh->GetObjectID(), data});
+	neurus::RenderConfig config;
+	config.r_transparent = true;
+
+	for (const float strength : {0.0f, 2.0f})
+	{
+		std::shared_ptr<neurus::RenderShader> shader = neurus::ShaderLibrary::LoadRenderShader(
+			"emission", "res/shaders/render/gbuffer.vert.glsl", "res/shaders/render/gbuffer.frag.glsl");
+		ASSERT_NE(shader, nullptr);
+		m_resources.Register(shader);
+		auto& fragment = shader->GetFragment();
+		fragment.code.insert(fragment.code.rfind('}'),
+			"\ngEmissionColor = vec3(0.25, 0.5, 0.75);\ngEmissionStrength = " + std::to_string(strength) + ";\n");
+		fragment.parsed = neurus::ShaderParser::ParseShaderCode(fragment.code, neurus::ShaderType::FRAGMENT);
+		fragment.spv.clear();
+		ASSERT_TRUE(shader->CompileToSpv());
+		mesh->o_shader = shader;
+		m_renderer->Post(neurus::render::MakeUploadShaderRequest(*shader));
+		m_renderer->Post(neurus::render::MakeEnsurePipelineRequest(*shader));
+		for (const float gamma : {1.0f, 2.0f})
+		{
+			SCOPED_TRACE("strength=" + std::to_string(strength) + " gamma=" + std::to_string(gamma));
+			config.r_gamma = gamma;
+			neurus::RenderFrameSnapshot snapshot;
+			neurus::RenderContext context;
+			PublishFrame(m_renderer->GetRenderCache(), context, snapshot, &scene, &config);
+			m_renderer->Post(neurus::render::ResetAccumulationRequest{});
+			ASSERT_NO_THROW(m_renderer->DrawFrame(context));
+			m_renderer->WaitIdle();
+			ASSERT_TRUE(m_renderer->LastGraphReport().compiled);
+			auto read = [&](neurus::AttachmentName name) {
+				return m_renderer->GetRenderCache().GetAttachment(name, {kWidth, kHeight})
+					.ReadImageData(*m_device, PhysicalDevice(), *m_queue, m_graphicsQueueFamily);
+			};
+			const auto color = read(neurus::AttachmentName::EmissionColor);
+			const auto scalar = read(neurus::AttachmentName::EmissionStrength);
+			const auto hdr = read(neurus::AttachmentName::HDRColor);
+			const auto composed = read(neurus::AttachmentName::ComposedOutput);
+			ASSERT_TRUE(color && scalar && hdr && composed);
+			EXPECT_EQ(scalar->GetFormat(), neurus::PixelFormat::R32F);
+			const size_t center = (kHeight / 2) * kWidth + kWidth / 2;
+			const auto* values = reinterpret_cast<const float*>(scalar->GetPixelData().data());
+			EXPECT_FLOAT_EQ(values[center], strength);
+			EXPECT_FLOAT_EQ(values[0], 0.0f);
+			const auto* emission = reinterpret_cast<const uint16_t*>(color->GetPixelData().data());
+			const auto* lit = reinterpret_cast<const uint16_t*>(hdr->GetPixelData().data());
+			const auto* result = reinterpret_cast<const uint16_t*>(composed->GetPixelData().data());
+			ASSERT_GT(HalfToFloat(lit[4 * center + 3]), 0.99f);
+			for (size_t channel = 0; channel < 3; ++channel)
+			{
+				const float expectedColor = 0.25f * static_cast<float>(channel + 1);
+				EXPECT_FLOAT_EQ(HalfToFloat(emission[4 * center + channel]), expectedColor);
+				EXPECT_EQ(emission[channel], 0u);
+				const float expected = std::pow(HalfToFloat(lit[4 * center + channel])
+					+ expectedColor * strength, 1.0f / gamma);
+				EXPECT_NEAR(HalfToFloat(result[4 * center + channel]), expected, 0.003f);
+			}
+		}
+	}
 }

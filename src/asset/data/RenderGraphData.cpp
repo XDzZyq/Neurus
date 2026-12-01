@@ -59,6 +59,8 @@ std::optional<GraphOutputTag> BuiltInOutputTag(std::string_view kind, std::strin
 		{"GeometryPass", "gNormal", {GraphFormat::Rgba16f,    GraphUsage::ColorSampled}},
 		{"GeometryPass", "gAlbedo", {GraphFormat::Rgba8Srgb,  GraphUsage::ColorSampled}},
 		{"GeometryPass", "gMetallicRoughness", {GraphFormat::Rgba8Unorm, GraphUsage::ColorSampled}},
+		{"GeometryPass", "gEmissionColor", {GraphFormat::Rgba16f, GraphUsage::ColorSampled}},
+		{"GeometryPass", "gEmissionStrength", {GraphFormat::R32Sfloat, GraphUsage::ColorSampled}},
 		{"GeometryPass", "gObjectID", {GraphFormat::R32Uint,    GraphUsage::ColorSampled}},
 		{"GeometryPass", "depth", {GraphFormat::D32Sfloat,  GraphUsage::DepthSampled}},
 		{"ShadowDepthPass", "point_shadow", {GraphFormat::None, GraphUsage::Logical}},
@@ -129,7 +131,8 @@ RenderGraphData::RenderGraphData(const IPortSource& ports)
 	geometry->data.alias = "Geometry";
 	geometry->data.outputAliases = {
 		{"gPosition", "Position"}, {"gNormal", "Normal"}, {"gAlbedo", "Base Color"},
-		{"gMetallicRoughness", "Metallic / Roughness"}, {"gObjectID", "Object ID"}, {"depth", "Depth"}};
+		{"gMetallicRoughness", "Metallic / Roughness"}, {"gObjectID", "Object ID"}, {"depth", "Depth"},
+		{"gEmissionColor", "Emission Color"}, {"gEmissionStrength", "Emission Strength"}};
 
 	NodeType* shadowDepth = addNode("shadow_depth", "ShadowDepthPass", 0, 300);
 	shadowDepth->data.alias = "Shadow Depth";
@@ -158,7 +161,8 @@ RenderGraphData::RenderGraphData(const IPortSource& ports)
 
 	NodeType* compose = addNode("compose", "ComposePass", 1240, 0);
 	compose->data.alias = "Composition";
-	compose->data.inputAliases = {{"gHDRColor", "HDR Color"}};
+	compose->data.inputAliases = {{"gHDRColor", "HDR Color"},
+		{"gEmissionColor", "Emission Color"}, {"gEmissionStrength", "Emission Strength"}};
 	compose->data.outputAliases = {{"outputComposed", "Color"}};
 
 	NodeType* fxaa = addNode("fxaa", "FXAAPass", 1580, 0);
@@ -185,6 +189,8 @@ RenderGraphData::RenderGraphData(const IPortSource& ports)
 	connect(*shadowIntensity, "outputShadow", *lighting, "U_ShadowArray");
 
 	connect(*lighting, "outputImage", *compose, "gHDRColor");
+	connect(*geometry, "gEmissionColor", *compose, "gEmissionColor");
+	connect(*geometry, "gEmissionStrength", *compose, "gEmissionStrength");
 	connect(*compose, "outputComposed", *fxaa, "gInput");
 
 	sceneOutputs["color"] = {fxaa->name, "outputFXAA"};

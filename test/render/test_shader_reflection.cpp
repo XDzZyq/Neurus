@@ -198,7 +198,9 @@ TEST(ShaderReflection, ComposeInterface)
 	const std::array<const neurus::ShaderData*, 1> shaders = {shader.get()};
 	const ReflectedDescriptorLayout layout = neurus::ReflectDescriptorLayout(shaders);
 
-	ASSERT_EQ(layout.bindings.size(), 2u);
+	ASSERT_EQ(layout.bindings.size(), 4u);
+	ExpectBinding(layout, 2, vk::DescriptorType::eCombinedImageSampler, kCompute);
+	ExpectBinding(layout, 3, vk::DescriptorType::eCombinedImageSampler, kCompute);
 	ExpectBinding(layout, 0, vk::DescriptorType::eCombinedImageSampler, kCompute);
 	ExpectBinding(layout, 1, vk::DescriptorType::eStorageImage, kCompute);
 

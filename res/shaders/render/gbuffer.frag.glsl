@@ -6,12 +6,14 @@ layout(location = 1) in vec3 fragNormalVS;
 layout(location = 2) in vec2 fragUV;
 layout(location = 3) flat in uint fragObjectID;
 
-// --- MRT outputs (5-colour G-Buffer) ---
+// --- MRT outputs (7-colour G-Buffer) ---
 layout(location = 0) out vec4 gPosition;
 layout(location = 1) out vec4 gNormal;
 layout(location = 2) out vec4 gAlbedo;
 layout(location = 3) out vec4 gMetallicRoughness;
 layout(location = 4) out uint gObjectID;
+layout(location = 5) out vec3 gEmissionColor;
+layout(location = 6) out float gEmissionStrength;
 
 void main()
 {
@@ -29,4 +31,8 @@ void main()
 
 	// Object ID (rasterized from vertex shader push constant)
 	gObjectID = fragObjectID;
+
+	// Linear emission is independent of scene lighting.
+	gEmissionColor = vec3(0.0);
+	gEmissionStrength = 0.0;
 }

@@ -20,6 +20,7 @@
 #include "render_api/RenderFrameSnapshot.hpp"
 #include "render_api/RenderRequests.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstring>
@@ -73,7 +74,7 @@ GeometryPass::GeometryPass(const vk::raii::Device& device,
 	BuildPipeline(device, "GeometryPass");
 
 	NEURUS_LOG("[GeometryPass] shader=" << (p_shader ? "OK" : "FAIL")
-	          << " colorAttachments=5"
+	          << " colorAttachments=7"
 	          << " depthAttachments=1"
 	          << " vertexStride=" << p_vertexLayout.GetStride());
 }
@@ -120,7 +121,9 @@ void GeometryPass::ConfigureGBufferPipeline(PipelineBuilder& builder)
 		vk::Format::eR16G16B16A16Sfloat,
 		vk::Format::eR8G8B8A8Srgb,
 		vk::Format::eR8G8B8A8Unorm,
-		vk::Format::eR32Uint
+		vk::Format::eR32Uint,
+		vk::Format::eR16G16B16A16Sfloat,
+		vk::Format::eR32Sfloat
 	});
 	builder.SetDepthFormat(vk::Format::eD32Sfloat);
 	builder.SetDepthStencil(true, true, vk::CompareOp::eLess);
@@ -137,7 +140,7 @@ void GeometryPass::ConfigureGBufferPipeline(PipelineBuilder& builder)
 	                         vk::FrontFace::eClockwise);
 	builder.SetMultisampling();
 
-	for (int i = 0; i < 5; ++i)
+	for (int i = 0; i < 7; ++i)
 		builder.AddColorBlendAttachment(kBlendNone);
 }
 
@@ -183,6 +186,25 @@ bool GeometryPass::EnsureMeshPipeline(RenderCache& cache, const render::EnsurePi
 		return false;
 	}
 
+	// A shader missing an emission output must not leave another mesh's emission
+	// in a covered pixel. Reject the incompatible pipeline and use the pass default.
+	const auto& outputs = shader->GetStage(ShaderType::FRAGMENT).parsed.pass_list;
+	const auto& expectedOutputs = p_shader->GetStage(ShaderType::FRAGMENT).parsed.pass_list;
+	for (const auto& expectedOutput : expectedOutputs)
+	{
+		if (std::ranges::none_of(outputs, [&](const S_IO& output) {
+			return output.location == expectedOutput.location && output.type == expectedOutput.type
+			    && (output.type != ParaType::NONE || output.typeName == expectedOutput.typeName);
+		}))
+		{
+			NEURUS_ERR("[GeometryPass] Rejected mesh shader " << request.shaderId
+			           << ": missing or incompatible G-Buffer output at location " << expectedOutput.location
+			           << "; using the pass default. Add vec3 output at location 5 and float output at location 6, "
+			           << "assign both in main(), and recompile to retain this material.");
+			return false;
+		}
+	}
+
 	Pipeline pipeline = CreatePerMeshPipeline(*shader);
 	if (!*pipeline.pipeline)
 		return false;
@@ -211,8 +233,11 @@ PassStats GeometryPass::Record(vk::CommandBuffer cmdBuf, const PassFrame& frame)
 	Image* gAlbedo            = frame.resources.Output("gAlbedo");
 	Image* gMetallicRoughness = frame.resources.Output("gMetallicRoughness");
 	Image* gObjectID          = frame.resources.Output("gObjectID");
+	Image* gEmissionColor     = frame.resources.Output("gEmissionColor");
+	Image* gEmissionStrength  = frame.resources.Output("gEmissionStrength");
 	Image* depth              = frame.resources.Output("depth");
-	if (!gPosition || !gNormal || !gAlbedo || !gMetallicRoughness || !gObjectID || !depth)
+	if (!gPosition || !gNormal || !gAlbedo || !gMetallicRoughness || !gObjectID
+	    || !gEmissionColor || !gEmissionStrength || !depth)
 	{
 		NEURUS_ERR("[GeometryPass] graph did not provide the G-Buffer output set");
 		return stats;
@@ -227,16 +252,18 @@ PassStats GeometryPass::Record(vk::CommandBuffer cmdBuf, const PassFrame& frame)
 		return stats;
 	}
 
-	const std::array<Image*, 5> gBufferColorAttachments = {
+	const std::array<Image*, 7> gBufferColorAttachments = {
 		gPosition,
 		gNormal,
 		gAlbedo,
 		gMetallicRoughness,
 		gObjectID,
+		gEmissionColor,
+		gEmissionStrength,
 	};
 
 	std::vector<vk::ImageView> colorViews;
-	colorViews.reserve(5);
+	colorViews.reserve(7);
 	for (Image* attachment : gBufferColorAttachments)
 	{
 		Barrier::Transition(cmdBuf, *attachment, ImageState::ColorAttachment);

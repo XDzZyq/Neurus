@@ -147,7 +147,8 @@ TEST_F(ActiveShaderTest, PooledEditsSurviveSelectionAndCompileOnlyOnRequest)
 		    || std::holds_alternative<neurus::render::CompileRenderGraphRequest>(r);
 	}));
 	std::string tinted = before.code;
-	const auto position = tinted.find("hdrSample.rgb");
+	// Tint the final color read, not the earlier emission accumulation assignment.
+	const auto position = tinted.rfind("hdrSample.rgb");
 	ASSERT_NE(position, std::string::npos);
 	tinted.replace(position, std::string("hdrSample.rgb").size(), "hdrSample.rgb * vec3(1.0, 0.25, 0.25)");
 	Code(target, stage, tinted);
@@ -268,7 +269,8 @@ TEST_F(ActiveShaderTest, SerializedCompileUndoRestoresBytecodeAndEditableStructu
 	editor.OnUIEvent(neurus::editor::intent::SetEditorShaderField{target, stage, neurus::ShaderSection::Uniforms,
 		0, -1, "name", "unfinishedInput"});
 	auto tinted = before.code;
-	const auto position = tinted.find("hdrSample.rgb");
+	// Tint the final color read, not the earlier emission accumulation assignment.
+	const auto position = tinted.rfind("hdrSample.rgb");
 	ASSERT_NE(position, std::string::npos);
 	tinted.replace(position, std::string("hdrSample.rgb").size(), "hdrSample.rgb * vec3(1.0, 0.25, 0.25)");
 	Code(target, stage, tinted);
@@ -306,7 +308,8 @@ TEST_F(ActiveShaderTest, MissingStageArtifactsKeepHistoryAndRemainUncompiledAfte
 	const auto shader = editor.GetResourceManager().Get<neurus::ShaderData>(target.shaderUid);
 	const auto before = shader->GetStage(stage);
 	auto tinted = before.code;
-	const auto position = tinted.find("hdrSample.rgb");
+	// Tint the final color read, not the earlier emission accumulation assignment.
+	const auto position = tinted.rfind("hdrSample.rgb");
 	ASSERT_NE(position, std::string::npos);
 	tinted.replace(position, std::string("hdrSample.rgb").size(), "hdrSample.rgb * vec3(1.0, 0.25, 0.25)");
 	editor.GetEventQueue().Emit(neurus::editor::intent::SetShaderUnitCode{

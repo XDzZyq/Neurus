@@ -67,6 +67,8 @@ TEST(ResourceTag, PhysicalImageConfiguration)
 		 vk::Format::eR8G8B8A8Srgb, color, ImageType::e2D, 1},
 		{"unorm", Tag(GraphFormat::Rgba8Unorm, GraphUsage::ColorSampled),
 		 vk::Format::eR8G8B8A8Unorm, color, ImageType::e2D, 1},
+		{"emission strength", Tag(GraphFormat::R32Sfloat, GraphUsage::ColorSampled),
+		 vk::Format::eR32Sfloat, color, ImageType::e2D, 1},
 		{"ID", Tag(GraphFormat::R32Uint, GraphUsage::ColorSampled),
 		 vk::Format::eR32Uint, color, ImageType::e2D, 1},
 		{"shadow array", Tag(GraphFormat::R8Unorm, GraphUsage::StorageSampled,
