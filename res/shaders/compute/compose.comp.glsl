@@ -2,7 +2,7 @@
 // ---------------------------------------------------------------------------
 // Compose Compute Shader - tone map the HDR scene image
 //
-// Reads HDRColor (RGBA16F), applies gamma correction, and writes the final
+// Reads HDRColor and linear emission color/strength, applies gamma correction, and writes the final
 // composed image to the output attachment. This is the last scene pass: the
 // selection highlight, the debug overlay and the gizmo are blended over the
 // result afterwards by the overlay engine, which is why nothing here knows
@@ -16,6 +16,8 @@ layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
 
 // --- Input ---
 layout(binding = 0) uniform sampler2D gHDRColor;
+layout(binding = 2) uniform sampler2D gEmissionColor;
+layout(binding = 3) uniform sampler2D gEmissionStrength;
 
 // --- Output ---
 layout(rgba16f, binding = 1) uniform writeonly image2D outputComposed;
@@ -62,6 +64,11 @@ void main()
 		imageStore(outputComposed, pixelCoord, vec4(bgColor, 1.0));
 		return;
 	}
+
+	// Add emission in linear HDR space before display gamma.
+	vec3 emission = texelFetch(gEmissionColor, pixelCoord, 0).rgb;
+	float strength = max(texelFetch(gEmissionStrength, pixelCoord, 0).r, 0.0);
+	hdrSample.rgb += max(emission, vec3(0.0)) * strength;
 
 	// Gamma correction
 	float invGamma = 1.0 / max(gamma, 0.01);

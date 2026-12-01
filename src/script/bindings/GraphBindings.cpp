@@ -200,7 +200,7 @@ void RegisterTags(py::module_& render)
 		.value("none", GraphFormat::None).value("rgba16f", GraphFormat::Rgba16f)
 		.value("rgba8_srgb", GraphFormat::Rgba8Srgb).value("rgba8_unorm", GraphFormat::Rgba8Unorm)
 		.value("r8_unorm", GraphFormat::R8Unorm).value("r32_uint", GraphFormat::R32Uint)
-		.value("d32_sfloat", GraphFormat::D32Sfloat);
+		.value("d32_sfloat", GraphFormat::D32Sfloat).value("r32_sfloat", GraphFormat::R32Sfloat);
 	py::enum_<GraphUsage>(render, "GraphUsage")
 		.value("logical", GraphUsage::Logical).value("color_sampled", GraphUsage::ColorSampled)
 		.value("storage_sampled", GraphUsage::StorageSampled).value("depth_sampled", GraphUsage::DepthSampled);

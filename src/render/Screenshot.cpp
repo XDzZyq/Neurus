@@ -86,6 +86,7 @@ static uint32_t vkFormatByteSize(vk::Format format)
 	case vk::Format::eR8Unorm:
 	case vk::Format::eR8Srgb:
 		return 1;
+	case vk::Format::eR32Sfloat:
 	case vk::Format::eD32Sfloat:
 		return 4;
 	case vk::Format::eR32Uint:
@@ -603,6 +604,8 @@ int Screenshot::CaptureAllAttachments(const vk::raii::Device& device,
 		AttachmentName::Normal,
 		AttachmentName::Albedo,
 		AttachmentName::MetallicRoughness,
+		AttachmentName::EmissionColor,
+		AttachmentName::EmissionStrength,
 		AttachmentName::IDBuffer,
 		AttachmentName::HDRColor,
 		AttachmentName::SSAO,

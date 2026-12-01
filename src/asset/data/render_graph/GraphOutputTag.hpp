@@ -28,6 +28,7 @@ enum class GraphFormat : std::uint8_t
 	R8Unorm,
 	R32Uint,
 	D32Sfloat,
+	R32Sfloat,
 };
 
 /// @brief Vulkan usage family an output socket needs.

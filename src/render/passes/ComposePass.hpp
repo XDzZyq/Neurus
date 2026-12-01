@@ -37,7 +37,7 @@ class RenderCache;
 /**
  * @brief Final scene compositing compute pass.
  *
- * Reads HDRColor (RGBA16F) as a combined image sampler, applies gamma
+ * Reads HDRColor and adds linear emission color times strength, applies gamma
  * correction, and writes to ComposedOutput (RGBA16F storage image).
  */
 class ComposePass : public ComputePass

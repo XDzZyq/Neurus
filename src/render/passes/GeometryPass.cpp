@@ -73,7 +73,7 @@ GeometryPass::GeometryPass(const vk::raii::Device& device,
 	BuildPipeline(device, "GeometryPass");
 
 	NEURUS_LOG("[GeometryPass] shader=" << (p_shader ? "OK" : "FAIL")
-	          << " colorAttachments=5"
+	          << " colorAttachments=7"
 	          << " depthAttachments=1"
 	          << " vertexStride=" << p_vertexLayout.GetStride());
 }
@@ -120,7 +120,9 @@ void GeometryPass::ConfigureGBufferPipeline(PipelineBuilder& builder)
 		vk::Format::eR16G16B16A16Sfloat,
 		vk::Format::eR8G8B8A8Srgb,
 		vk::Format::eR8G8B8A8Unorm,
-		vk::Format::eR32Uint
+		vk::Format::eR32Uint,
+		vk::Format::eR16G16B16A16Sfloat,
+		vk::Format::eR32Sfloat
 	});
 	builder.SetDepthFormat(vk::Format::eD32Sfloat);
 	builder.SetDepthStencil(true, true, vk::CompareOp::eLess);
@@ -137,7 +139,7 @@ void GeometryPass::ConfigureGBufferPipeline(PipelineBuilder& builder)
 	                         vk::FrontFace::eClockwise);
 	builder.SetMultisampling();
 
-	for (int i = 0; i < 5; ++i)
+	for (int i = 0; i < 7; ++i)
 		builder.AddColorBlendAttachment(kBlendNone);
 }
 
@@ -211,8 +213,11 @@ PassStats GeometryPass::Record(vk::CommandBuffer cmdBuf, const PassFrame& frame)
 	Image* gAlbedo            = frame.resources.Output("gAlbedo");
 	Image* gMetallicRoughness = frame.resources.Output("gMetallicRoughness");
 	Image* gObjectID          = frame.resources.Output("gObjectID");
+	Image* gEmissionColor     = frame.resources.Output("gEmissionColor");
+	Image* gEmissionStrength  = frame.resources.Output("gEmissionStrength");
 	Image* depth              = frame.resources.Output("depth");
-	if (!gPosition || !gNormal || !gAlbedo || !gMetallicRoughness || !gObjectID || !depth)
+	if (!gPosition || !gNormal || !gAlbedo || !gMetallicRoughness || !gObjectID
+	    || !gEmissionColor || !gEmissionStrength || !depth)
 	{
 		NEURUS_ERR("[GeometryPass] graph did not provide the G-Buffer output set");
 		return stats;
@@ -227,16 +232,18 @@ PassStats GeometryPass::Record(vk::CommandBuffer cmdBuf, const PassFrame& frame)
 		return stats;
 	}
 
-	const std::array<Image*, 5> gBufferColorAttachments = {
+	const std::array<Image*, 7> gBufferColorAttachments = {
 		gPosition,
 		gNormal,
 		gAlbedo,
 		gMetallicRoughness,
 		gObjectID,
+		gEmissionColor,
+		gEmissionStrength,
 	};
 
 	std::vector<vk::ImageView> colorViews;
-	colorViews.reserve(5);
+	colorViews.reserve(7);
 	for (Image* attachment : gBufferColorAttachments)
 	{
 		Barrier::Transition(cmdBuf, *attachment, ImageState::ColorAttachment);

@@ -18,7 +18,7 @@ TEST(PassTypeTest, AttachmentsAndClearValuesMatchPassType)
 		bool depth;
 	};
 	constexpr PassCase cases[] = {
-		{"geometry", Type::G_BUFFER, 5, true},
+		{"geometry", Type::G_BUFFER, 7, true},
 		{"lighting", Type::LIGHTING, 1, false},
 		{"shadow", Type::SHADOW, 0, true},
 		{"composite", Type::COMPOSITE, 1, false},

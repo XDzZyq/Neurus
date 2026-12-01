@@ -4,7 +4,7 @@
  *
  * Records the first phase of the deferred rendering pipeline: draws all opaque
  * geometry into the G-Buffer colour attachments (Position, Normal, Albedo,
- * MetallicRoughness, IDBuffer) and the Depth attachment using
+ * MetallicRoughness, IDBuffer, EmissionColor, EmissionStrength) and the Depth attachment using
  * VK_KHR_dynamic_rendering.
  *
  * @note No PBR lighting - only geometry data is written to the G-Buffer.
@@ -34,8 +34,8 @@ namespace render { struct EnsurePipelineRequest; }  // render_api/RenderRequests
 /**
  * @brief G-Buffer geometry pass using dynamic rendering.
  *
- * Creates a graphics pipeline with 5 MRT colour attachments (Position, Normal,
- * Albedo, MetallicRoughness, IDBuffer) + depth.
+ * Creates a graphics pipeline with 7 MRT colour attachments (Position, Normal,
+ * Albedo, MetallicRoughness, IDBuffer, EmissionColor, EmissionStrength) + depth.
  *
  * Non-copyable, movable.
  */

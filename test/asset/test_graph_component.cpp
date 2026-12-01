@@ -237,6 +237,12 @@ TEST_F(GraphComponent, InactiveGraphResolvesShadersStoredLaterInPool)
 	for (const auto& output : compose->outputs)
 		second->AddOutput(output->name)->data = output->data;
 	ASSERT_TRUE(graph->Connect(compose->outputs.front().get(), second->inputs.front().get()));
+	// The second composition still consumes both geometry emission inputs.
+	for (size_t i = 1; i < compose->inputs.size(); ++i)
+	{
+		ASSERT_TRUE(compose->inputs[i]->IsConnected());
+		ASSERT_TRUE(graph->Connect(compose->inputs[i]->incoming.from, second->inputs[i].get()));
+	}
 	graph->sceneOutputs["color"] = {second->name, second->outputs.front()->name};
 
 	neurus::ResourceManager restored;

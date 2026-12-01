@@ -174,3 +174,23 @@ a history-aware prune for long live-coding sessions is tracked separately
 The debug and gizmo overlay passes share the `overlay_line` / `overlay_point`
 shader pair, and the wireframe uses `debug_wire.frag.glsl`. Their behavior is
 described in the Debug overlay and Gizmo pass sections of [Passes](passes.md).
+
+
+## Authoring emission
+
+A geometry fragment shader exposes RGB emission and strength independently:
+
+```glsl
+layout(location = 5) out vec3 gEmissionColor;
+layout(location = 6) out float gEmissionStrength;
+
+// Inside main(), after the other G-buffer outputs:
+gEmissionColor = vec3(1.0, 0.2, 0.05);
+gEmissionStrength = 3.0;
+```
+
+Values are linear, and ComposePass adds their product before applying gamma.
+Keep both outputs assigned on every fragment path, including zero strength
+for non-emissive surfaces. New mesh shaders created from GeometryPass include
+both declarations and zero defaults in the editable structure and source.
+Graph-assigned shaders must match the full built-in port contract.

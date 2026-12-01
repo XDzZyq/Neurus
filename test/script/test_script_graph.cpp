@@ -60,12 +60,14 @@ TEST_F(ScriptGraphTest, ConsoleQueueCommitsAndReportsRejectedGraphEdits)
 TEST_F(ScriptGraphTest, BypassAndRestoreUsesSocketViewsAndOneUndoEntry)
 {
 	ASSERT_TRUE(Run(R"PY(
-assert g.uid is None and len(g.nodes) == 7 and len(g.edges) == 15
+assert g.uid is None and len(g.nodes) == 7 and len(g.edges) == 17
 assert g.outputs["color"].source.node == "fxaa" and not g.validate()
 g.create()
 compose = g.nodes["compose"]
 assert compose.kind == "ComposePass" and compose.shader is None
 assert compose.inputs["gHDRColor"].source.node == "lighting"
+assert compose.inputs["gEmissionColor"].source.node == "geometry"
+assert compose.inputs["gEmissionStrength"].source.node == "geometry"
 g.connect(compose.outputs["outputComposed"], g.outputs["color"])
 assert g.outputs["color"].source.name == "outputComposed"
 assert g.nodes["fxaa"].inputs["gInput"].source.node == "compose"
@@ -154,12 +156,16 @@ g.create()
 s = g.nodes["compose"].create_shader()
 other = g.add("ComposePass", id="other")
 g.connect(g.nodes["lighting"].outputs["outputImage"], other.inputs["gHDRColor"])
+for channel in ("gEmissionColor", "gEmissionStrength"):
+    g.connect(g.nodes["geometry"].outputs[channel], other.inputs[channel])
 other.shader = s
 assert other.shader.uid == s.uid
 renamed = g.rename("other", "postprocess")
 g.connect(renamed.outputs["outputComposed"], g.outputs["color"])
 assert g.outputs["color"].source.node == "postprocess"
 assert any(edge.to_node == "postprocess" for edge in g.edges)
+assert renamed.inputs["gEmissionColor"].source.node == "geometry"
+assert renamed.inputs["gEmissionStrength"].source.node == "geometry"
 renamed.shader = None
 assert renamed.shader is None and g.nodes["compose"].shader.uid == s.uid
 )PY")) << engine.LastRunMessage();

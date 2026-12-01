@@ -69,7 +69,7 @@ public:
 	 * @brief Captures all G-Buffer, post-chain and overlay attachments.
 	 *
 	 * Iterates the screen-space attachments (Position, Normal, Albedo,
-	 * MetallicRoughness, IDBuffer, HDRColor, SSAO, SSR, OverlayOutput - the last
+	 * MetallicRoughness, EmissionColor, EmissionStrength, IDBuffer, HDRColor, SSAO, SSR, OverlayOutput - the last
 	 * being what the swapchain blit reads, i.e. the presented image plus overlays),
 	 * exports shadow cubemaps as equirectangular projections, and dumps shadow
 	 * intensity array layers.

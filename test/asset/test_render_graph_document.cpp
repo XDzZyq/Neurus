@@ -590,7 +590,9 @@ TEST(RenderGraphDocument, MissingCustomShaderPreservesSavedSocketsAndEdges)
 	compose->data.outputAliases[compose->outputs.front()->name] = "Composed color";
 	auto contract = *ports.FindPassPorts("ComposePass");
 	for (auto& port : contract.ports)
-		port.name = port.direction == neurus::PortDirection::Input ? "customInput" : "customOutput";
+		port.name = port.direction == neurus::PortDirection::Input
+			? (port.binding == 0 ? "customInput" : "customInput" + std::to_string(port.binding))
+			: "customOutput";
 	graph.sceneOutputs["color"] = {"compose", "outputComposed"};
 	neurus::ReconcilePassPorts(graph, *compose, contract);
 	const auto record = Deserialize(Serialize(neurus::project::ToRecord(graph)));
@@ -725,4 +727,29 @@ TEST(RenderGraphDocument, CustomComputeKeepsInvalidAssignedShaderAndRejectsMissi
 	EXPECT_EQ(FindNode(*restored, "custom")->data.shader.get(), shader.get());
 	record.nodes.back().shaderUid = 2147483647;
 	EXPECT_THROW(neurus::project::FromRecord(record, problems, &resources), std::invalid_argument);
+}
+
+
+TEST(RenderGraphDocument, EmissionConnectionsAndFormatsRoundTrip)
+{
+	const auto ports = neurus::test::MakeRealPortSource();
+	const RenderGraphData graph(ports);
+	const auto record = Deserialize(Serialize(neurus::project::ToRecord(graph)));
+	std::vector<std::string> problems;
+	const auto restored = neurus::project::FromRecord(record, problems);
+	ASSERT_TRUE(problems.empty());
+	EXPECT_TRUE(neurus::ValidateCPUGraph(*restored, ports).empty());
+	const auto* compose = FindNode(*restored, "compose");
+	ASSERT_NE(compose, nullptr);
+	for (const auto& input : compose->inputs)
+	{
+		if (input->name != "gEmissionColor" && input->name != "gEmissionStrength") continue;
+		ASSERT_TRUE(input->IsConnected());
+		const auto* output = input->incoming.from;
+		EXPECT_EQ(output->owner->name, "geometry");
+		EXPECT_EQ(output->name, input->name);
+		ASSERT_TRUE(output->data.tag);
+		EXPECT_EQ(output->data.tag->format, input->name == "gEmissionColor"
+			? neurus::GraphFormat::Rgba16f : neurus::GraphFormat::R32Sfloat);
+	}
 }
