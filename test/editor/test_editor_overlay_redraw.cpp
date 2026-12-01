@@ -33,6 +33,7 @@
 #include "editor/Editor.hpp"
 #include "editor/events/GizmoEvents.hpp"
 #include "editor/events/SceneEvents.hpp"
+#include "editor/events/CameraEvents.hpp"
 #include "render_api/RenderRequestSink.hpp"
 #include "render_api/RenderRequests.hpp"
 #include "scene/Camera.hpp"
@@ -94,6 +95,7 @@ struct OverlayFixture
 		editor.NewScene();
 
 		auto camera = editor.GetResourceManager().Load<Camera>();
+		camera->SetPosition(glm::vec3(0.0f, -3.0f, 1.0f)); // distinct from its look-at target
 		uid = camera->GetObjectID();
 		editor.GetScene().UseCamera(camera);
 
@@ -125,6 +127,16 @@ struct OverlayFixture
 TEST(EditorOverlayRedraw, SelectionChange_PostsExactlyOneRedrawAndNoReset)
 {
 	OverlayFixture f;
+	f.editor.HandleViewportResize(glm::uvec2(800, 600), glm::uvec2(800, 600));
+	f.editor.Edit();
+	f.sink.Clear();
+	const auto highlightedSegments = [&]() {
+		const auto snapshot = f.editor.BuildSnapshot();
+		const auto orange = PackOverlayColor(glm::vec4(1.0f, 0.55f, 0.0f, 1.0f));
+		return std::count_if(snapshot.gizmoDraw.segments.begin(), snapshot.gizmoDraw.segments.end(),
+			[orange](const auto& segment) { return segment.rgba == orange; });
+	};
+	EXPECT_EQ(highlightedSegments(), 0);
 
 	f.editor.OnUIEvent(editor::intent::SelectObject{f.uid, 0});
 	f.editor.Edit();
@@ -136,6 +148,7 @@ TEST(EditorOverlayRedraw, SelectionChange_PostsExactlyOneRedrawAndNoReset)
 	    << "selecting is not a scene edit; restarting accumulation would discard "
 	       "the converged image for a click";
 	EXPECT_EQ(f.sink.Size(), 1u) << "one overlay rebuild, one request";
+	EXPECT_EQ(highlightedSegments(), 10) << "Selected camera frustum uses the selection color";
 	f.sink.Clear();
 
 	f.editor.OnUIEvent(editor::intent::SelectObject{0, 0}); // background click clears the selection
@@ -143,6 +156,7 @@ TEST(EditorOverlayRedraw, SelectionChange_PostsExactlyOneRedrawAndNoReset)
 
 	EXPECT_EQ(f.sink.Count<render::RedrawOverlaysRequest>(), 1u);
 	EXPECT_EQ(f.sink.Size(), 1u);
+	EXPECT_EQ(highlightedSegments(), 0) << "Deselecting restores black scene gizmos";
 }
 
 /**
@@ -195,4 +209,43 @@ TEST(EditorOverlayRedraw, GizmoArm_PostsResetAndRedraw)
 
 	EXPECT_EQ(f.sink.Count<render::ResetAccumulationRequest>(), 1u);
 	EXPECT_EQ(f.sink.Count<render::RedrawOverlaysRequest>(), 1u);
+}
+
+TEST(EditorOverlayRedraw, LightRadiusAndViewportOrbit_RebuildUnselectedWireframes)
+{
+	RecordingSink sink;
+	Editor editor(&sink);
+	editor.Initialize();
+	editor.NewScene();
+	editor.HandleViewportResize(glm::uvec2(800, 600), glm::uvec2(800, 600));
+	// Remove the default objects so every segment belongs to this point light.
+	editor.GetScene().ClearObjects();
+	auto light = editor.GetResourceManager().Load<Light>(POINTLIGHT);
+	editor.GetScene().UseLight(light);
+	editor.OnUIEvent(editor::intent::SetLightRadius{light->GetObjectID(), 0.5f});
+	editor.Edit();
+	sink.Clear();
+	const auto before = editor.BuildSnapshot();
+	ASSERT_EQ(before.gizmoDraw.segments.size(), 96u);
+	EXPECT_NEAR(glm::length(before.gizmoDraw.segments.front().a - light->GetPosition()), 0.5f, 1e-5f);
+
+	editor.OnUIEvent(editor::intent::SetLightRadius{light->GetObjectID(), 1.25f});
+	editor.Edit();
+	EXPECT_EQ(sink.Count<render::RedrawOverlaysRequest>(), 1u);
+	const auto resized = editor.BuildSnapshot();
+	ASSERT_EQ(resized.gizmoDraw.segments.size(), 96u);
+	EXPECT_NEAR(glm::length(resized.gizmoDraw.segments.front().a - light->GetPosition()), 1.25f, 1e-5f);
+	sink.Clear();
+
+	const Camera* view = editor.GetViewport().GetCamera();
+	ASSERT_NE(view, nullptr);
+	editor.GetEventQueue().Emit(editor::event::CameraRotateRequested{view->GetObjectID(), 100.0f, 30.0f});
+	editor.Edit();
+	EXPECT_EQ(sink.Count<render::RedrawOverlaysRequest>(), 1u);
+	const auto orbited = editor.BuildSnapshot();
+	ASSERT_EQ(orbited.gizmoDraw.segments.size(), 96u);
+	EXPECT_GT(glm::length(orbited.gizmoDraw.segments.front().a - resized.gizmoDraw.segments.front().a), 0.01f);
+	for (const auto& segment : orbited.gizmoDraw.segments)
+		EXPECT_NEAR(glm::dot(segment.a - light->GetPosition(), editor.GetViewport().ViewAxis()), 0.0f, 1e-5f);
+	EXPECT_FALSE(editor.GetViewport().Gizmo().IsActive());
 }

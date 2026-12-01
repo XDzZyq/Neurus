@@ -39,6 +39,7 @@
 #include "render_api/overlay/GizmoDrawList.hpp"
 #include "render_api/overlay/OverlayGeometry.hpp"
 #include "scene/Scene.hpp"
+#include "editor/viewport/SceneGizmoGeometry.hpp"
 
 #include <glm/glm.hpp>
 
@@ -330,6 +331,34 @@ TEST_F(GizmoPassTest, NullPayload_LeavesImageAndCacheUntouched)
 	EXPECT_EQ(lit.count, 0) << "No gesture must leave the shaded image alone";
 	EXPECT_EQ(m_cache->GetGizmoCache().GetFrameCount(), 0u)
 		<< "A null payload must not even allocate a ring slot";
+}
+
+TEST_F(GizmoPassTest, PointLightWireframe_DrawsBlackCircleOnWhiteThroughNearDepth)
+{
+	if (!m_hasVulkan) GTEST_SKIP() << "No Vulkan GPU.";
+	auto light = m_resources.Load<Light>(POINTLIGHT);
+	light->SetRadius(1.0f);
+	m_scene.UseLight(light);
+	GizmoDrawList list;
+	AppendSceneGizmos(m_scene, *m_camera, list);
+	ASSERT_FALSE(list.Empty());
+	PrimeAttachments(0.0f, AttachmentName::ComposedOutput, glm::vec4(1.0f));
+	EXPECT_EQ(RunPass(&list).drawCalls, 1u);
+	const auto rgb = ReadRGB();
+	int darkPixels = 0;
+	for (const auto& pixel : rgb)
+	{
+		if (pixel.r < 0.5f && pixel.g < 0.5f && pixel.b < 0.5f)
+			++darkPixels;
+	}
+	EXPECT_GT(darkPixels, 40) << "Black light wireframe must survive alpha blending";
+	EXPECT_LT(darkPixels, 200) << "A circle outline must not fill the disc";
+	// At 64 pixels the fixed marker's antialiasing reaches the center pixel.
+	// The gap between marker and radius rings must still preserve the backdrop.
+	const glm::vec3 gap = rgb[(kRes / 2) * kRes + kRes / 2 + 4];
+	EXPECT_GT(gap.r, 0.99f);
+	EXPECT_GT(gap.g, 0.99f);
+	EXPECT_GT(gap.b, 0.99f);
 }
 
 // ===========================================================================

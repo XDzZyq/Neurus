@@ -1,6 +1,6 @@
 /**
  * @file GizmoDrawBuilder.hpp
- * @brief Turns the transform gizmo - armed or resting - into the overlay payload.
+ * @brief Builds light/camera wireframes and the armed or resting transform handle.
  *
  * Owned by value by the Editor; it subscribes to nothing and mutates nothing, so
  * only a Rebuild() the owner asks for can change the picture.
@@ -14,8 +14,8 @@
  *
  * Guide length, arc radius and arrowhead size are fixed pixel budgets, so a
  * camera change marks the list dirty even though the gesture did not move.
- * Nothing armed and nothing selected produces a cleared list rather than no
- * list, so nothing downstream has to distinguish null from empty.
+ * Scene wireframes remain visible with nothing selected or armed. A frame with
+ * no visible shapes or handle produces a cleared list rather than no list.
  */
 
 #pragma once
@@ -26,11 +26,12 @@ namespace neurus
 {
 
 class EditorViewport;
+class Scene;
 class TransformGizmo;
 struct TransformSnapshot;
 
 /**
- * @brief Flattens the resting handle or one modal gesture into segments and sprites.
+ * @brief Flattens scene wireframes and transform handles into segments and sprites.
  *
  * Non-copyable: the renderer holds a pointer to the list this object owns.
  */
@@ -51,12 +52,13 @@ public:
 	 *             one is armed, the selection's active object otherwise - or nullptr
 	 *             when there is none. A gesture whose target was deleted mid-drag
 	 *             passes nullptr and falls back to the frozen Before() snapshot.
+	 * @param scene Optional scene whose visible light/camera shapes precede the handle.
 	 *
-	 * An invalid viewport, a pivot behind the eye, or nothing armed *and* no @p live
-	 * all clear the list and return.
+	 * An invalid viewport clears the list. A pivot behind the eye or no live handle
+	 * omits only the transform guides, preserving any visible scene wireframes.
 	 */
 	void Rebuild(const TransformGizmo& gizmo, const EditorViewport& vp,
-	             const TransformSnapshot* live);
+	             const TransformSnapshot* live, const Scene* scene = nullptr);
 
 	/// @brief This frame's guides.
 	const GizmoDrawList& List() const { return m_list; }

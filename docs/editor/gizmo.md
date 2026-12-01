@@ -3,6 +3,34 @@
 Neurus's modal transform handle (Blender-style G / R / S) is a separate system
 from the debug overlay: it is transient editor UI, not scene content.
 
+## Light and camera wireframes
+
+`GizmoDrawBuilder` also appends scene-object outlines through
+`SceneGizmoGeometry`. These are derived editor aids, not pooled debug objects:
+they use `GizmoDrawList` and `GizmoPass`, remain visible without selection, and
+do not depend on the debug-draw toggle. They respect each object's viewport
+visibility; disabling its render contribution does not hide its editor outline.
+Unselected outlines are black. Selected light and camera outlines use the same
+orange RGB as the selection highlight, including every object in a multi-selection.
+
+- Point lights show two view-facing circles: the emitter's physical radius and
+  a fixed 0.15-unit marker. The marker remains visible even at zero emitter radius;
+  neither radius is affected by object scale.
+- Sun lights show a compact 0.15-unit ring perpendicular to the light direction
+  and a 1-unit direction line. This is a directional-light symbol, not a finite
+  light source or shadow range.
+- Spot lights show a 1-unit cone with a circular rim and four sides. Its angle
+  follows the outer cutoff and its axis follows the light direction.
+- Cameras show a compact 1-unit frustum with an up marker. It extends toward the
+  look-at target along the cached view matrix's negative Z axis; its width/height
+  follow FOV and aspect.
+  The camera currently used by the viewport is omitted.
+
+Scene outlines precede transform handles, so the colored axes remain on top.
+The existing overlay invalidation rebuilds them after property edits, transforms,
+visibility and selection changes, undo and removal. `Editor::BuildSnapshot` copies the combined
+payload by value; the renderer never reads live scene objects to build gizmos.
+
 ## A gizmo handle is not a scene object
 
 A gizmo handle must not reuse `DebugLine` / `DebugPoints` / `DebugMesh`. It is not

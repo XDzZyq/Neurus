@@ -2,9 +2,9 @@
  * @file GizmoDrawBuilder.cpp
  * @brief Implementation of the resting handle and the modal gizmo's guide geometry.
  *
- * Everything here is sized as a fixed *pixel* budget divided by the pixels-per-
- * world-unit at the pivot's depth, so the guide holds its apparent size as the
- * camera dollies.
+ * Transform guides are sized as fixed pixel budgets divided by the pixels-per-
+ * world-unit at the pivot's depth. SceneGizmoGeometry supplies the separate
+ * world-space light and camera wireframes.
  *
  * Each mode decorates the ends of its guide differently, so the picture says which
  * gesture is live before anything has moved: Move gets an arrowhead, Scale a box
@@ -19,6 +19,7 @@
 #include <glm/glm.hpp>
 
 #include "editor/viewport/EditorViewport.hpp"
+#include "editor/viewport/SceneGizmoGeometry.hpp"
 #include "editor/viewport/TransformGizmo.hpp"
 
 namespace neurus
@@ -210,7 +211,7 @@ void AppendPivot(GizmoDrawList& list, const glm::vec3& pivot)
 } // namespace
 
 void GizmoDrawBuilder::Rebuild(const TransformGizmo& gizmo, const EditorViewport& vp,
-                               const TransformSnapshot* live)
+                               const TransformSnapshot* live, const Scene* scene)
 {
 	if (!m_dirty)
 		return;
@@ -221,7 +222,10 @@ void GizmoDrawBuilder::Rebuild(const TransformGizmo& gizmo, const EditorViewport
 	if (!vp.IsValid())
 		return;
 
-	// With nothing armed and no live anchor there is nothing to draw at all. An armed
+	if (scene)
+		AppendSceneGizmos(*scene, *vp.GetCamera(), m_list);
+
+	// With nothing armed and no live anchor there are no transform guides. An armed
 	// gesture survives losing its anchor (deleted mid-drag) by falling back to its
 	// frozen snapshot.
 	const bool armed = gizmo.IsActive();
