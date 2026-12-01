@@ -7,8 +7,8 @@
 #include <vector>
 
 #include "controllers/Controllers.hpp"
-#include "editor/RenderGraphView.hpp"
-#include "editor/ShaderEditorView.hpp"
+#include "editor/contexts/RenderGraphView.hpp"
+#include "editor/contexts/ShaderEditorView.hpp"
 #include "editor/viewport/EditorViewport.hpp"
 #include "editor/events/EventBus.hpp"
 #include "editor/operations/HistoryView.hpp"

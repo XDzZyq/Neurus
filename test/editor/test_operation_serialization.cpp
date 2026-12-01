@@ -170,6 +170,31 @@ TEST_F(OperationSerializationTest, SelectionStateOp_RoundTrip)
 	EXPECT_EQ(m_scene.selections.GetActiveObject(), m_light.get());
 }
 
+TEST_F(OperationSerializationTest, MissingGraphSelectionFieldsDefaultDuringReplay)
+{
+	const int uid = m_mesh->GetObjectID();
+	std::stringstream stream;
+	stream << R"({"op":{"before":{"selectedUids":[],"activeUid":0},)"
+	       << R"("after":{"selectedUids":[)" << uid << R"(],"activeUid":)" << uid << "}}}";
+	auto restored = std::make_unique<SetSelectionOp>();
+	{
+		cereal::JSONInputArchive input(stream);
+		ASSERT_NO_THROW(input(cereal::make_nvp("op", *restored)));
+	}
+	auto ctx = OperationTestAccess::Context(m_eventBus);
+	restored->Apply(ctx);
+	ASSERT_TRUE(m_scene.selections.IsSelected(m_mesh.get()));
+	EXPECT_EQ(m_scene.selections.GetActiveObject(), m_mesh.get());
+	std::vector<std::unique_ptr<Operation>> undo;
+	undo.push_back(std::move(restored));
+	m_operations.RestoreHistory(std::move(undo), {});
+	m_operations.Undo();
+	EXPECT_EQ(m_scene.selections.GetSelectionCount(), 0u);
+	m_operations.Redo();
+	EXPECT_TRUE(m_scene.selections.IsSelected(m_mesh.get()));
+	EXPECT_EQ(m_scene.selections.GetActiveObject(), m_mesh.get());
+}
+
 TEST_F(OperationSerializationTest, SceneObjectAddOp_RoundTrip)
 {
 	auto mesh = m_resources.Load<Mesh>(m_resources.Load<MeshData>());

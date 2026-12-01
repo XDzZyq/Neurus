@@ -20,6 +20,7 @@
 
 #include "glm/glm.hpp"
 
+#include "core/Serialize.hpp"
 #include "editor/events/SceneEvents.hpp"
 #include "editor/operations/Operation.hpp"
 #include "scene/GlmSerialization.hpp"
@@ -474,8 +475,8 @@ struct SelectionState
 	void serialize(Archive& ar)
 	{
 		ar(cereal::make_nvp("selectedUids", selectedUids),
-		   cereal::make_nvp("activeUid", activeUid), CEREAL_NVP(graphUid),
-		   CEREAL_NVP(selectedNodes), CEREAL_NVP(activeNode));
+		   cereal::make_nvp("activeUid", activeUid));
+		archive::Optional(ar, CEREAL_NVP(graphUid), CEREAL_NVP(selectedNodes), CEREAL_NVP(activeNode));
 	}
 };
 

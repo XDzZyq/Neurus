@@ -45,6 +45,9 @@
 #include <vector>
 
 #include <cereal/archives/json.hpp>
+#include <cereal/types/map.hpp>
+#include <cereal/types/string.hpp>
+#include <cereal/types/vector.hpp>
 #include <nlohmann/json.hpp>
 
 #include "app/Preferences.hpp"
@@ -191,6 +194,68 @@ std::map<int, int> AuthoredShaderBindings(const nlohmann::json& document)
 }
 
 } // namespace
+
+TEST(SerializeOptional, ScalarVectorAndMapDefaultsAreIndependent)
+{
+	int scalar = 7;
+	std::vector<int> items{1, 2};
+	std::map<std::string, std::string> aliases{{"name", "Label"}};
+	const auto initialItems = items;
+	const auto initialAliases = aliases;
+	int tail = 0;
+	std::istringstream input(R"({"tail":42})");
+	cereal::JSONInputArchive ar(input);
+	EXPECT_EQ(archive::Optional(ar, CEREAL_NVP(scalar), CEREAL_NVP(items), CEREAL_NVP(aliases), CEREAL_NVP(tail)), 3u);
+	EXPECT_EQ(scalar, 7);
+	EXPECT_EQ(items, initialItems);
+	EXPECT_EQ(aliases, initialAliases);
+	EXPECT_EQ(tail, 42);
+}
+
+TEST(SerializeOptional, ScalarVectorAndMapPresentFieldsRoundTrip)
+{
+	int scalar = 7;
+	std::vector<int> items{1, 2};
+	std::map<std::string, std::string> aliases{{"name", "Label"}};
+	std::ostringstream output;
+	{
+		cereal::JSONOutputArchive ar(output);
+		EXPECT_EQ(archive::Optional(ar, CEREAL_NVP(scalar), CEREAL_NVP(items), CEREAL_NVP(aliases)), 0u);
+	}
+	scalar = 0;
+	items.clear();
+	aliases.clear();
+	std::istringstream input(output.str());
+	cereal::JSONInputArchive ar(input);
+	EXPECT_TRUE(archive::OptionalField(ar, CEREAL_NVP(scalar)));
+	EXPECT_TRUE(archive::OptionalField(ar, CEREAL_NVP(items)));
+	EXPECT_TRUE(archive::OptionalField(ar, CEREAL_NVP(aliases)));
+	EXPECT_EQ(scalar, 7);
+	EXPECT_EQ(items, (std::vector<int>{1, 2}));
+	EXPECT_EQ(aliases, (std::map<std::string, std::string>{{"name", "Label"}}));
+}
+
+TEST(SerializeOptional, MalformedPresentScalarsVectorsAndMapEntriesThrow)
+{
+	for (const auto* json : {
+		R"({"scalar":"bad"})",
+		R"({"items":{}})",
+		R"({"items":[false]})",
+		R"({"aliases":null})",
+		R"({"aliases":[{"key":"name"}]})",
+		R"({"aliases":[{"value":"Label"}]})",
+		R"({"aliases":[{"key":"name","value":7}]})"})
+	{
+		SCOPED_TRACE(json);
+		int scalar = 0;
+		std::vector<int> items;
+		std::map<std::string, std::string> aliases;
+		std::istringstream input(json);
+		cereal::JSONInputArchive ar(input);
+		EXPECT_THROW(archive::Optional(ar, CEREAL_NVP(scalar), CEREAL_NVP(items), CEREAL_NVP(aliases)),
+		             cereal::Exception);
+	}
+}
 
 // =======================================================================
 // 1. The written format is unchanged

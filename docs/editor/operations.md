@@ -226,6 +226,12 @@ the upload even when the shader's sockets are unchanged, including during undo/r
 Undoing a first successful compile restores the absence of an artifact exactly. Graph passes
 then use their built-in shader, and meshes use their default pipeline; no empty bytecode is uploaded.
 
+`archive::Optional` handles missing `beforeSpv` and `afterSpv` fields with empty
+artifacts. Replay restores that uncompiled state without compiling the saved source.
+Present malformed artifacts reject the history. Optional graph UID, selected-node
+and active-node fields in object-selection endpoints default to no graph selection.
+There is no separate history migration or format-version compatibility path.
+
 ## Persisting the history stacks
 
 The undo/redo stacks are saved into the project file via `HistoryComponent`

@@ -12,6 +12,7 @@
 #include <map>
 #include <tuple>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -182,6 +183,7 @@ public:
 			return "compiled shader has no compute entry point";
 		if (WorkgroupSize() != std::array<uint32_t, 3>{shader.local_size_x, shader.local_size_y, shader.local_size_z})
 			return "edited workgroup size does not match compiled shader; compile the shader first";
+		std::set<uint32_t> compiledBindings;
 		for (const auto& [id, variable] : m_variables)
 		{
 			const auto [pointer, storage] = variable;
@@ -190,6 +192,7 @@ public:
 				continue;
 			if (storage != spv::StorageClass::UniformConstant || decoration.descriptorSet != 0)
 				return "custom compute supports only image descriptors in set 0";
+			compiledBindings.insert(*decoration.binding);
 			const auto uniform = std::ranges::find_if(shader.uniform_list, [&](const S_Uniform& value) {
 				return value.binding >= 0 && static_cast<uint32_t>(value.binding) == *decoration.binding;
 			});
@@ -220,6 +223,11 @@ public:
 			                  ? spv::ImageFormat::Rgba16f : spv::ImageFormat::Rgba8;
 			if (image[5] != static_cast<uint32_t>(format))
 				return "edited image format does not match compiled shader; compile the shader first";
+		}
+		for (const auto& uniform : shader.uniform_list)
+		{
+			if (uniform.binding < 0 || !compiledBindings.contains(static_cast<uint32_t>(uniform.binding)))
+				return "shader port '" + uniform.name + "' has no matching compiled descriptor; compile the shader first";
 		}
 		return {};
 	}

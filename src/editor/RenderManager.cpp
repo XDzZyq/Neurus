@@ -1,5 +1,5 @@
 #include "editor/RenderManager.hpp"
-#include "editor/RenderGraphView.hpp"
+#include "editor/contexts/RenderGraphView.hpp"
 
 #include "shader/BuiltInRenderData.hpp"
 #include "asset/data/ShaderData.hpp"

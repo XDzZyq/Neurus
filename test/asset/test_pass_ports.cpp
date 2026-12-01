@@ -300,3 +300,28 @@ TEST(CPUPorts, CustomComputeRejectsUnsupportedDescriptorsAndStaleCompiledInterfa
 	ASSERT_NO_THROW(neurus::ShaderLibrary::CompileEditedUnit(unit, neurus::ShaderType::COMPUTE, "set one", false));
 	rejected();
 }
+
+TEST(CPUPorts, CustomComputeRejectsAddedUncompiledImageBindings)
+{
+	neurus::BuiltInRenderData defaults;
+	auto shader = defaults.CreatePassShader("CustomComputePass", "custom");
+	auto& unit = shader->GetStage(neurus::ShaderType::COMPUTE);
+	const auto original = unit;
+	ASSERT_EQ(original.parsed.uniform_list.size(), 2u);
+	for (const auto& declaration : original.parsed.uniform_list)
+	{
+		SCOPED_TRACE(declaration.name);
+		auto added = declaration;
+		added.name = "uncompiledImage";
+		added.binding = 7;
+		unit.parsed.uniform_list.push_back(added);
+		const neurus::ShaderData* shaders[] = {shader.get()};
+		EXPECT_TRUE(neurus::ExtractPassPorts("CustomComputePass", shaders).problems.empty());
+		EXPECT_EQ(unit.spv, original.spv);
+		EXPECT_THROW(neurus::ValidatePassShader("CustomComputePass", *shader, defaults), std::invalid_argument);
+		unit = original;
+	}
+	// Names are editable labels; descriptor identity is the binding and image contract.
+	unit.parsed.uniform_list[0].name = "renamedInput";
+	EXPECT_NO_THROW(neurus::ValidatePassShader("CustomComputePass", *shader, defaults));
+}

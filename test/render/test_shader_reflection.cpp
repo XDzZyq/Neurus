@@ -6,6 +6,9 @@
 #include <gtest/gtest.h>
 
 #include "render/render_graph/ShaderReflection.hpp"
+#include "asset/data/render_graph/CPUGraphValidation.hpp"
+#include "shader/BuiltInRenderData.hpp"
+#include "shader/ShaderCompiler.hpp"
 #include "shader/ComputeShader.hpp"
 #include "shader/RenderShader.hpp"
 #include "shader/ShaderLibrary.hpp"
@@ -15,6 +18,34 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+
+TEST(ShaderReflection, CustomComputePreservesUnusedImageBindingsWithOptimization)
+{
+	neurus::BuiltInRenderData defaults;
+	neurus::ComputeShader shader("optimized custom");
+	auto& unit = shader.GetStage(neurus::ShaderType::COMPUTE);
+	unit.code = R"(#version 450
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+layout(binding = 0) uniform sampler2D inputImage;
+layout(binding = 2) uniform sampler2D unusedInput;
+layout(rgba16f, binding = 1) uniform writeonly image2D outputImage;
+void main()
+{
+	ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+	if (any(greaterThanEqual(pixel, imageSize(outputImage)))) return;
+	imageStore(outputImage, pixel, texelFetch(inputImage, pixel, 0));
+})";
+	ASSERT_NO_THROW(neurus::ShaderLibrary::CompileEditedUnit(unit, neurus::ShaderType::COMPUTE, "custom", false));
+	neurus::ShaderCompiler compiler;
+	compiler.SetOptimizationLevel(shaderc_optimization_level_performance);
+	unit.spv = compiler.CompileGlslToSpv(unit.code, shaderc_glsl_compute_shader, "main", "optimized custom");
+	ASSERT_FALSE(unit.spv.empty()) << compiler.GetErrorMessage();
+	const neurus::ShaderData* shaders[] = {&shader};
+	const auto ports = neurus::ExtractPassPorts("CustomComputePass", shaders);
+	EXPECT_TRUE(ports.problems.empty());
+	EXPECT_EQ(ports.Inputs().size(), 2u);
+	EXPECT_NO_THROW(neurus::ValidatePassShader("CustomComputePass", shader, defaults));
+}
 
 namespace {
 

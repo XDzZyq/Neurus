@@ -19,8 +19,8 @@
 
 #pragma once
 
-#include "editor/RenderGraphView.hpp"
-#include "editor/ShaderEditorView.hpp"
+#include "editor/contexts/RenderGraphView.hpp"
+#include "editor/contexts/ShaderEditorView.hpp"
 
 #include <vector>
 

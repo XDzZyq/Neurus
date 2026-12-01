@@ -6,8 +6,8 @@ add_library(neurus_editor STATIC
 	components/HistoryComponent.cpp
 	components/EditorComponent.cpp
 	Editor.hpp
-	RenderGraphView.hpp
-	ShaderEditorView.hpp
+	contexts/RenderGraphView.hpp
+	contexts/ShaderEditorView.hpp
 	EditorShader.cpp
 	operations/ShaderEditOperations.hpp
 	Editor.cpp

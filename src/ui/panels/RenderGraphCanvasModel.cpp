@@ -4,7 +4,7 @@
 #include "asset/data/render_graph/CPUGraphValidation.hpp"
 #include "asset/data/render_graph/PassShaderCatalog.hpp"
 #include "asset/data/render_graph/PortSource.hpp"
-#include "editor/RenderGraphView.hpp"
+#include "editor/contexts/RenderGraphView.hpp"
 #include "ui/utils/I18n.hpp"
 
 #include <QtNodes/NodeData>

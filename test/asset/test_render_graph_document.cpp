@@ -15,6 +15,7 @@
 #include "shader/BuiltInRenderData.hpp"
 
 #include <cereal/archives/json.hpp>
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <optional>
@@ -229,6 +230,110 @@ TEST(RenderGraphDocument, RoundTripPreservesTopology)
 			EXPECT_EQ(copy->nodes[i]->outputs[p]->name,
 			          graph.nodes[i]->outputs[p]->name);
 		}
+	}
+}
+
+TEST(RenderGraphDocument, MissingAliasesAndSelectionUseDefaults)
+{
+	const auto ports = neurus::test::MakeRealPortSource();
+	const RenderGraphData graph(ports);
+	auto expected = neurus::project::ToRecord(graph);
+	auto document = nlohmann::ordered_json::parse(Serialize(expected));
+	for (auto& node : document["graph"]["nodes"])
+	{
+		node.erase("alias");
+		node.erase("inputAliases");
+		node.erase("outputAliases");
+	}
+	document["graph"].erase("selectedNodes");
+	document["graph"].erase("activeNode");
+	for (auto& node : expected.nodes)
+	{
+		node.alias.clear();
+		node.inputAliases.clear();
+		node.outputAliases.clear();
+	}
+
+	const auto restored = Deserialize(document.dump());
+	EXPECT_EQ(restored, expected);
+	std::vector<std::string> problems;
+	const auto copy = neurus::project::FromRecord(restored, problems);
+	ASSERT_TRUE(problems.empty());
+	EXPECT_EQ(copy->Hash(), graph.Hash());
+	EXPECT_EQ(neurus::project::ToRecord(*copy), expected);
+	EXPECT_TRUE(neurus::ValidateCPUGraph(*copy, ports).empty());
+}
+
+TEST(RenderGraphDocument, MissingPresentationFieldsKeepTheirSiblings)
+{
+	RenderGraphRecord original;
+	RenderGraphNodeRecord node;
+	node.name = "custom";
+	node.pass = "CustomComputePass";
+	node.shaderUid = 42;
+	node.alias = "Custom pass";
+	node.inputAliases["inputImage"] = "Source";
+	node.outputAliases["outputImage"] = "Result";
+	original.nodes.push_back(node);
+	original.selectedNodes = {node.name};
+	original.activeNode = node.name;
+	for (const std::string field : {"alias", "inputAliases", "outputAliases", "selectedNodes", "activeNode"})
+	{
+		SCOPED_TRACE(field);
+		auto document = nlohmann::ordered_json::parse(Serialize(original));
+		auto expected = original;
+		if (field == "selectedNodes" || field == "activeNode")
+			document["graph"].erase(field);
+		else
+			document["graph"]["nodes"][0].erase(field);
+		if (field == "alias") expected.nodes[0].alias.clear();
+		if (field == "inputAliases") expected.nodes[0].inputAliases.clear();
+		if (field == "outputAliases") expected.nodes[0].outputAliases.clear();
+		if (field == "selectedNodes") expected.selectedNodes.clear();
+		if (field == "activeNode") expected.activeNode.clear();
+		EXPECT_EQ(Deserialize(document.dump()), expected);
+	}
+}
+
+TEST(RenderGraphDocument, PresentMalformedAliasesAndSelectionAreRejected)
+{
+	RenderGraphRecord record;
+	RenderGraphNodeRecord node;
+	node.name = "node";
+	node.pass = "CustomComputePass";
+	node.inputAliases["inputImage"] = "Source";
+	node.outputAliases["outputImage"] = "Result";
+	record.nodes.push_back(node);
+	const auto saved = nlohmann::ordered_json::parse(Serialize(record));
+	std::vector<nlohmann::ordered_json> corrupt;
+	corrupt.push_back(saved);
+	corrupt.back()["graph"]["nodes"][0]["alias"] = 42;
+	for (const auto* field : {"inputAliases", "outputAliases"})
+	{
+		corrupt.push_back(saved);
+		corrupt.back()["graph"]["nodes"][0][field] = nullptr;
+		corrupt.push_back(saved);
+		corrupt.back()["graph"]["nodes"][0][field] = nlohmann::ordered_json::object();
+		for (const auto* member : {"key", "value"})
+		{
+			corrupt.push_back(saved);
+			corrupt.back()["graph"]["nodes"][0][field][0].erase(member);
+			corrupt.push_back(saved);
+			corrupt.back()["graph"]["nodes"][0][field][0][member] = 42;
+		}
+	}
+	corrupt.push_back(saved);
+	corrupt.back()["graph"]["selectedNodes"] = "node";
+	corrupt.push_back(saved);
+	corrupt.back()["graph"]["selectedNodes"] = nlohmann::ordered_json::array({42});
+	corrupt.push_back(saved);
+	corrupt.back()["graph"]["selectedNodes"] = nlohmann::ordered_json::object();
+	corrupt.push_back(saved);
+	corrupt.back()["graph"]["activeNode"] = false;
+	for (const auto& document : corrupt)
+	{
+		SCOPED_TRACE(document.dump());
+		EXPECT_THROW(Deserialize(document.dump()), cereal::Exception);
 	}
 }
 

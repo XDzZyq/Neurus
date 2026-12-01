@@ -8,7 +8,7 @@
 #include <cereal/archives/json.hpp>
 
 #include "editor/Editor.hpp"
-#include "editor/RenderGraphView.hpp"
+#include "editor/contexts/RenderGraphView.hpp"
 #include "editor/RenderManager.hpp"
 #include "editor/components/HistoryComponent.hpp"
 #include "editor/events/ConfigEvents.hpp"

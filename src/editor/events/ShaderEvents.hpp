@@ -15,7 +15,7 @@
 
 #include "asset/data/shader/ShaderStruct.hpp"
 #include "editor/events/AssetEvents.hpp"
-#include "editor/ShaderEditorView.hpp"
+#include "editor/contexts/ShaderEditorView.hpp"
 
 namespace neurus {
 

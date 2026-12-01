@@ -335,6 +335,11 @@ Editor resolves the active default/custom shader for `ShaderEditorView` and rout
 Shader to the mesh or graph creation contract. Application supplies that view through
 `UIContext`; the panel does not resolve scene ownership itself.
 
+`ShaderEditorView` and `RenderGraphView` are public read-only contracts under
+`editor/contexts/`. Their data is borrowed for one main-thread refresh. Internal
+`ControllerContext` and `OperationContext` stay with controllers and operations,
+respectively; their mutable services and replay authority are not UI contracts.
+
 The panel emits user intentions with a captured project epoch and owner assignment.
 Editor validates that context and emits concrete UID-based events: `editor::event::ShaderCodeSetRequested`,
 `editor::event::ShaderFieldSetRequested`, and the resolved gesture/compile actions. Adding a field resolves

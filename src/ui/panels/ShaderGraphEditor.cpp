@@ -1,7 +1,7 @@
 #include "ui/panels/ShaderGraphEditor.hpp"
 
 #include "asset/data/RenderGraphData.hpp"
-#include "editor/RenderGraphView.hpp"
+#include "editor/contexts/RenderGraphView.hpp"
 #include "ui/items/NodeEditor.hpp"
 #include "ui/panels/RenderGraphCanvasModel.hpp"
 #include "ui/utils/I18n.hpp"

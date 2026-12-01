@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 #include <cereal/archives/json.hpp>
+#include <nlohmann/json.hpp>
 #include <sstream>
 
 #include "editor/components/HistoryComponent.hpp"
@@ -13,6 +14,7 @@
 #include "editor/events/GraphEvents.hpp"
 #include "editor/events/SceneEvents.hpp"
 #include "editor/events/ShaderEvents.hpp"
+#include "editor/operations/PassShaderStageOperation.hpp"
 #include "render_api/RenderRequestSink.hpp"
 #include "render_api/RenderRequests.hpp"
 #include "scene/Mesh.hpp"
@@ -29,6 +31,18 @@ public:
 	void Post(neurus::render::RenderRequest&& request) override { requests.push_back(std::move(request)); }
 	std::vector<neurus::render::RenderRequest> requests;
 };
+
+void RemoveHistoryArtifacts(nlohmann::json& value, bool before, bool after)
+{
+	if (value.is_object())
+	{
+		if (before) value.erase("beforeSpv");
+		if (after) value.erase("afterSpv");
+	}
+	if (value.is_structured())
+		for (auto& child : value)
+			RemoveHistoryArtifacts(child, before, after);
+}
 
 class ActiveShaderTest : public ::testing::Test
 {
@@ -285,6 +299,81 @@ TEST_F(ActiveShaderTest, SerializedCompileUndoRestoresBytecodeAndEditableStructu
 	EXPECT_EQ(shader->GetStage(stage).spv, compiled);
 }
 
+TEST_F(ActiveShaderTest, MissingStageArtifactsKeepHistoryAndRemainUncompiledAfterResaving)
+{
+	const auto target = Create().target;
+	const auto stage = neurus::ShaderType::COMPUTE;
+	const auto shader = editor.GetResourceManager().Get<neurus::ShaderData>(target.shaderUid);
+	const auto before = shader->GetStage(stage);
+	auto tinted = before.code;
+	const auto position = tinted.find("hdrSample.rgb");
+	ASSERT_NE(position, std::string::npos);
+	tinted.replace(position, std::string("hdrSample.rgb").size(), "hdrSample.rgb * vec3(1.0, 0.25, 0.25)");
+	editor.GetEventQueue().Emit(neurus::editor::intent::SetShaderUnitCode{
+		target.shaderUid, static_cast<int>(stage), tinted});
+	const auto compiled = shader->GetStage(stage).spv;
+	ASSERT_NE(compiled, before.spv);
+	const auto historySize = editor.GetHistory().undo.size();
+	neurus::project::HistoryComponent history(editor.GetOperations());
+	auto save = [&]() {
+		std::ostringstream stream;
+		{
+			cereal::JSONOutputArchive output(stream);
+			history.Save(output);
+		}
+		return stream.str();
+	};
+	const auto current = nlohmann::json::parse(save());
+	for (const auto missing : {std::pair{true, true}, std::pair{true, false}, std::pair{false, true}})
+	{
+		SCOPED_TRACE(::testing::PrintToString(missing));
+		auto missingArtifacts = current;
+		RemoveHistoryArtifacts(missingArtifacts, missing.first, missing.second);
+		history.LoadJson(missingArtifacts.dump());
+		ASSERT_EQ(editor.GetHistory().undo.size(), historySize);
+		// Saving the defaults must preserve the absence of compiled artifacts.
+		history.LoadJson(save());
+		ASSERT_EQ(editor.GetHistory().undo.size(), historySize);
+		sink.requests.clear();
+		editor.GetOperations().Undo();
+		EXPECT_EQ(shader->GetStage(stage).code, before.code);
+		EXPECT_EQ(shader->GetStage(stage).spv, missing.first ? std::vector<uint32_t>{} : before.spv);
+		ASSERT_EQ(editor.GetHistory().redo.size(), 1u);
+		EXPECT_EQ(std::ranges::any_of(sink.requests, [&](const auto& request) {
+			const auto* upload = std::get_if<neurus::render::UploadShaderRequest>(&request);
+			return upload && upload->stages.at(stage).spv == before.spv;
+		}), !missing.first);
+		// The inverse on the redo stack carries the same defaulted artifacts.
+		history.LoadJson(save());
+		editor.GetOperations().Redo();
+		EXPECT_EQ(shader->GetStage(stage).code, tinted);
+		EXPECT_EQ(shader->GetStage(stage).spv, missing.second ? std::vector<uint32_t>{} : compiled);
+		EXPECT_EQ(editor.GetHistory().undo.size(), historySize);
+	}
+}
+
+TEST(PassShaderEditing, MalformedPresentArtifactsAreNotTreatedAsMissing)
+{
+	neurus::SetPassShaderStageOp operation;
+	std::ostringstream stream;
+	{
+		cereal::JSONOutputArchive output(stream);
+		output(cereal::make_nvp("operation", operation));
+	}
+	const auto saved = nlohmann::json::parse(stream.str());
+	for (const auto* field : {"beforeSpv", "afterSpv"})
+		for (const auto& invalid : {nlohmann::json("invalid"), nlohmann::json::array({"invalid"})})
+		{
+			SCOPED_TRACE(field);
+			auto corrupt = saved;
+			corrupt["operation"][field] = invalid;
+			std::istringstream input(corrupt.dump());
+			cereal::JSONInputArchive archive(input);
+			neurus::SetPassShaderStageOp restored;
+			EXPECT_THROW(archive(cereal::make_nvp("operation", restored)), cereal::Exception);
+		}
+}
+
 TEST_F(ActiveShaderTest, FirstGraphCompileUndoRestoresMissingArtifactAndBuiltinFallback)
 {
 	const auto target = Create().target;
@@ -304,6 +393,19 @@ TEST_F(ActiveShaderTest, FirstGraphCompileUndoRestoresMissingArtifactAndBuiltinF
 		const auto* upload = std::get_if<neurus::render::UploadShaderRequest>(&request);
 		return upload && upload->shaderId == target.shaderUid;
 	}));
+	// A saved empty beforeSpv must remain uncompiled after loading.
+	std::stringstream saved;
+	neurus::project::HistoryComponent history(editor.GetOperations());
+	const auto historySize = editor.GetHistory().undo.size();
+	{
+		cereal::JSONOutputArchive output(saved);
+		history.Save(output);
+	}
+	{
+		cereal::JSONInputArchive input(saved);
+		history.Load(input);
+	}
+	ASSERT_EQ(editor.GetHistory().undo.size(), historySize);
 
 	sink.requests.clear();
 	ASSERT_NO_THROW(editor.GetOperations().Undo());

@@ -2,6 +2,7 @@
 
 #include "asset/data/shader/ShaderStage.hpp"
 #include "asset/data/shader/ShaderUnit.hpp"
+#include "core/Serialize.hpp"
 #include "editor/events/ShaderEvents.hpp"
 #include "editor/operations/GraphOperation.hpp"
 
@@ -54,8 +55,8 @@ public:
 	void serialize(Archive& ar)
 	{
 		ar(CEREAL_NVP(m_uid), CEREAL_NVP(m_stage), CEREAL_NVP(m_before), CEREAL_NVP(m_after), CEREAL_NVP(m_portsChanged));
-		// Edited CPU text need not match the previous bytecode. History owns the exact artifacts.
-		ar(cereal::make_nvp("beforeSpv", m_before.spv), cereal::make_nvp("afterSpv", m_after.spv));
+		// Editable source may differ from the artifact; absent bytecode stays uncompiled.
+		archive::Optional(ar, cereal::make_nvp("beforeSpv", m_before.spv), cereal::make_nvp("afterSpv", m_after.spv));
 	}
 
 private:

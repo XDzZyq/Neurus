@@ -4,6 +4,10 @@ The deferred pipeline is a document the Editor owns and the renderer uploads ont
 
 ## The document
 
+Node aliases, socket aliases and graph selection use `archive::Optional` to load
+missing fields with empty defaults. Topology and shader references retain their
+normal loading rules. Present malformed display metadata is rejected.
+
 The CPU document, `RenderGraphData`, derives from `UID` and `Graph<CPUPort, CPUNode>`. The editor keeps the authored graph in the resource pool. The built-in default and published snapshots use the same type and stay outside the pool.
 
 - a node payload, `CPUNode`, holds the pass kind, a `PassShaderRef` and the graph-editor position. `Graph::Node::name` is the document id.
@@ -99,6 +103,11 @@ existing render-extent allocation path.
 Invalid custom shaders and incompatible graph edits keep the last successfully
 published graph. They never silently replace an assigned effect with the
 identity shader. Only an absent shader assignment selects the identity recipe.
+Custom image bindings must match the compiled descriptors in both directions;
+adding a declaration requires compilation before publication. Shader compilation
+preserves unused bindings even with optimization enabled, so valid unused inputs
+retain their declared graph sockets. Artifacts missing declared bindings require
+explicit shader compilation before publication.
 Editable invalid shader structure remains available for correction, with graph
 diagnostics. Resource allocation retains the existing lazy cache behavior.
 Interactive wiring can repair an incompatible custom structure draft while the
