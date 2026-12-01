@@ -178,7 +178,7 @@ bool EditorViewport::RebuildOverlays(const Scene& scene)
 	// keeps the builder a pure geometry flattener.
 	TransformSnapshot anchor{};
 	const bool hasAnchor = GizmoAnchor(scene, anchor);
-	v_gizmoDraw.Rebuild(v_gizmo, *this, hasAnchor ? &anchor : nullptr);
+	v_gizmoDraw.Rebuild(v_gizmo, *this, hasAnchor ? &anchor : nullptr, &scene);
 
 	return rebuilt;
 }

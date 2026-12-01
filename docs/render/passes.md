@@ -22,7 +22,7 @@ flowchart TD
         ssao["SSAOPass<br/>AO into an R8 attachment"]
         intensity["ShadowIntensityPass<br/>jittered eval, EMA over the budget"]
         lighting["LightingPass<br/>G-Buffer + AO + shadows -> HDRColor"]
-        compose["ComposePass<br/>tone map + gamma"]
+        compose["ComposePass<br/>emission + gamma"]
         fxaa["FXAAPass<br/>only when AA is FXAA"]
         tail["scene tail<br/>ComposedOutput | FXAAOutput"]
 
@@ -175,7 +175,13 @@ Hiding a debug object means not flattening it. `DebugDrawList` has no per-primit
 
 ## Gizmo pass
 
-`GizmoPass` draws the modal transform handle's guides, which are not Scene objects at all - the Editor synthesizes them from `TransformGizmo` state into a `GizmoDrawList` every frame. It is not to be confused with `DebugPass` above, which draws the scene's `DebugLine` / `DebugPoints` / `DebugMesh` *objects*. The name used to belong to the selection-outline compute pass, renamed to `SelectionOutlinePass` so that "gizmo" means exactly one thing in this renderer.
+`GizmoPass` draws transform handles and light/camera wireframes (black when
+unselected, selection-orange when selected). Editor's
+`GizmoDrawBuilder` combines the derived scene shapes from `SceneGizmoGeometry`
+with transform guides in one owned `GizmoDrawList`; scene shapes precede the
+handles. `DebugPass` above continues to draw the scene's `DebugLine`,
+`DebugPoints` and `DebugMesh` objects. See [light and camera wireframes](../editor/gizmo.md#light-and-camera-wireframes)
+for shape and visibility rules.
 
 - **Position: last in the frame**, after `DebugPass`, into the same overlay image with `LOAD_OP_LOAD` (`OverlayOutput` under `OverlayEngine` - the same `SetTarget()` contract, defaulting to `ComposedOutput`). `OverlayEngine::RebuildGraph()` therefore adds an **explicit** `Connect(debugNode, OverlayOutput, gizmoNode)` edge: this pass declares no depth socket, so unlike `DebugPass` it shares no other resource with the chain and its topological position would otherwise be unconstrained. Two consecutive raster passes writing one attachment need no new barrier code - `Barrier::Transition` does not early-out when `before == after`, so transitioning a target `DebugPass` already left in `ColorAttachment` still emits the write-after-write dependency.
 - **The blit source is `OverlayEngine::OutputAttachment()`**, not `GizmoPass::GetTarget()`: `OverlayOutput` is the end of the frame whether or not either overlay pass drew anything. `Record()` either leaves the target in `ColorAttachment` or does not touch it, and the blit transitions it either way.
@@ -212,3 +218,21 @@ Hiding a debug object means not flattening it. `DebugDrawList` has no per-primit
 - **Serialized** via cereal for project save/load.
 - **Live-update**: passes read `ctx.Frame().Settings()` each frame - no cast, and never null: with no published config it resolves to `DefaultRenderConfig()` (`src/core/RenderConfig.hpp`), so the in-class member initializers are the only place a default is written. **A pass must not spell a fallback literal of its own** (`cfg ? cfg->x : 0.0005f` is how the shadow bias came to differ 40x from the declaration). Scalar param changes take effect on the next `DrawFrame()`.
 - **Shadow bias flow**: `RenderConfigPanel` slider -> `configValueChanged` -> `Editor::SetRenderConfig` -> copied into the frame by `BuildSnapshot()` -> `ShadowIntensityPass` reads `ctx.Frame().Settings().r_shadow_bias`.
+
+
+## Geometry emission and composition
+
+Geometry writes seven color targets plus depth. The existing position, normal,
+albedo, metallic/roughness and object ID outputs keep locations 0-4. Emission
+adds `gEmissionColor` (`vec3`, location 5) and `gEmissionStrength` (`float`,
+location 6). Color uses an RGBA16F image with unused alpha for portable color
+attachment support; strength uses a separate R32F image. Both clear to zero,
+and the built-in material writes zero emission.
+
+The default graph connects these two outputs directly to ComposePass bindings
+2 and 3. Compose adds `max(color, 0) * max(strength, 0)` to the lit linear HDR
+RGB before gamma correction. Emission is therefore independent of direct
+lighting, AO and shadows. Background pixels retain the existing checkerboard
+or environment behavior. This channel does not make a mesh illuminate other
+objects. Attachment screenshots include both emission images; scalar PNG
+previews clamp strength to [0, 1], while GPU readback preserves float values.

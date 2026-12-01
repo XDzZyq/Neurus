@@ -881,6 +881,10 @@ RenderCache::AttachmentConfig RenderCache::ConfigFor(const AttachmentName name)
 		return { vk::Format::eR8G8B8A8Srgb, kColorAttachmentUsage, e2D };
 	case AttachmentName::MetallicRoughness:
 		return { vk::Format::eR8G8B8A8Unorm, kColorAttachmentUsage, e2D };
+	case AttachmentName::EmissionColor:
+		return { vk::Format::eR16G16B16A16Sfloat, kColorAttachmentUsage, e2D };
+	case AttachmentName::EmissionStrength:
+		return { vk::Format::eR32Sfloat, kColorAttachmentUsage, e2D };
 	case AttachmentName::Depth:
 		return { vk::Format::eD32Sfloat, kDepthAttachmentUsage, eDS };
 
@@ -959,6 +963,8 @@ const char* AttachmentNameToString(const AttachmentName name)
 	case AttachmentName::Albedo:            return "Albedo";
 	case AttachmentName::MetallicRoughness: return "MetallicRoughness";
 	case AttachmentName::Depth:             return "Depth";
+	case AttachmentName::EmissionColor:     return "EmissionColor";
+	case AttachmentName::EmissionStrength:  return "EmissionStrength";
 	case AttachmentName::HDRColor:          return "HDRColor";
 	case AttachmentName::SSAO:              return "SSAO";
 	case AttachmentName::SSR:               return "SSR";

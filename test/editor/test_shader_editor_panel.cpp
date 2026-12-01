@@ -542,7 +542,8 @@ TEST(ShaderEditorPanelViewTest, GraphShaderCreateDraftSwitchAndExplicitCompileUs
 	EXPECT_EQ(shader->GetStage(ShaderType::COMPUTE).spv, originalSpv);
 	EXPECT_EQ(shader->GetStage(ShaderType::COMPUTE).code, "#version 450\nvoid main() { invalid; }");
 	std::string tinted = originalCode;
-	const auto position = tinted.find("hdrSample.rgb");
+	// Tint the final color read, not the earlier emission accumulation assignment.
+	const auto position = tinted.rfind("hdrSample.rgb");
 	ASSERT_NE(position, std::string::npos);
 	tinted.replace(position, std::string("hdrSample.rgb").size(), "hdrSample.rgb * vec3(1.0, 0.25, 0.25)");
 	code->setPlainText(QString::fromStdString(tinted));

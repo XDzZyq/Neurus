@@ -196,6 +196,14 @@ bool ImageData::SavePNG(const std::string& path, bool remapSigned) const
 	{
 		pngData = ConvertHalfToU8(im_pixelData.data(), im_width, im_height, remapSigned);
 	}
+	else if (im_format == PixelFormat::R32F)
+	{
+		const auto* src = reinterpret_cast<const float*>(im_pixelData.data());
+		const size_t count = static_cast<size_t>(im_width) * im_height;
+		pngData.resize(count);
+		for (size_t i = 0; i < count; ++i)
+			pngData[i] = static_cast<uint8_t>((std::isfinite(src[i]) ? std::clamp(src[i], 0.0f, 1.0f) : 0.0f) * 255.0f);
+	}
 	else if (im_format == PixelFormat::R32U)
 	{
 		// Convert R32_UINT → RGBA8: map each uint32 ID to a visible colour.
@@ -250,10 +258,10 @@ bool ImageData::SaveHDR(const std::string& path) const
 	{
 		for (uint32_t x = 0; x < im_width; ++x)
 		{
-			const size_t idx = (static_cast<size_t>(y) * im_width + x) * 4;
-			const float r = src[idx + 0];
-			const float g = src[idx + 1];
-			const float b = src[idx + 2];
+			const size_t idx = (static_cast<size_t>(y) * im_width + x) * ChannelCount();
+			const float r = src[idx];
+			const float g = im_format == PixelFormat::R32F ? r : src[idx + 1];
+			const float b = im_format == PixelFormat::R32F ? r : src[idx + 2];
 
 			// Find maximum channel and encode as RGBE
 			const float maxVal = std::max({r, g, b});

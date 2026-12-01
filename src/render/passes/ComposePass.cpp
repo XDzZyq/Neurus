@@ -106,13 +106,17 @@ PassStats ComposePass::Record(vk::CommandBuffer cmdBuf, const PassFrame& frame)
 
 	Image* input  = frame.resources.Input("gHDRColor");
 	Image* output = frame.resources.Output("outputComposed");
-	if (!input || !output)
+	Image* emissionColor = frame.resources.Input("gEmissionColor");
+	Image* emissionStrength = frame.resources.Input("gEmissionStrength");
+	if (!input || !output || !emissionColor || !emissionStrength)
 	{
-		NEURUS_ERR("[ComposePass] graph did not provide gHDRColor/outputComposed");
+		NEURUS_ERR("[ComposePass] graph did not provide the composition input/output set");
 		return stats;
 	}
 
 	Barrier::Transition(cmdBuf, *input, ImageState::ColorShaderRead);
+	Barrier::Transition(cmdBuf, *emissionColor, ImageState::ColorShaderRead);
+	Barrier::Transition(cmdBuf, *emissionStrength, ImageState::ColorShaderRead);
 	Barrier::Transition(cmdBuf, *output, ImageState::ShaderWrite);
 
 	cmdBuf.bindPipeline(vk::PipelineBindPoint::eCompute, *p_pipelines[0].pipeline);

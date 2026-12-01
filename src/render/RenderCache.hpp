@@ -84,6 +84,9 @@ enum class AttachmentName
 	ShadowDepth,        ///< Per-light shadow depth maps (logical bundle).
 	ShadowIntensity,    ///< Unified shadow-intensity 2D array.
 
+	// Linear emission channels.
+	EmissionColor,     ///< Linear RGB emission color (RGBA16F; alpha unused)
+	EmissionStrength,  ///< Emission multiplier (R32F)
 	// Count sentinel
 	Count,
 };

@@ -358,9 +358,9 @@ TEST_F(ShaderParserTest, ParseFile_GbufferFrag_FragmentInterface)
 {
     const auto& s = ParseSuccessfully("res/shaders/render/gbuffer.frag.glsl");
 
-    // gbuffer.frag.glsl has 5 MRT outputs: gPosition(0), gNormal(1), gAlbedo(2), gMetallicRoughness(3), gObjectID(4)
-    EXPECT_EQ(s.pass_list.size(), 5u)
-        << "gbuffer.frag.glsl should have 5 render-pass outputs (MRT)";
+    // gbuffer.frag.glsl has 7 MRT outputs, including RGB emission and scalar strength.
+    EXPECT_EQ(s.pass_list.size(), 7u)
+        << "gbuffer.frag.glsl should have 7 render-pass outputs (MRT)";
 
     // gbuffer.frag.glsl has 4 inputs: fragWorldPos(0), fragNormalVS(1), fragUV(2), fragObjectID(3)
     // layout(location=N) in - stored in AB_list (not input_list)

@@ -60,10 +60,10 @@ TEST(CPUPorts, GeometryOutputs)
 
 	EXPECT_TRUE(ports.problems.empty());
 	const auto outputs = ports.Outputs();
-	ASSERT_EQ(outputs.size(), 5u);
+	ASSERT_EQ(outputs.size(), 7u);
 
 	const std::vector<std::string> names = {
-		"gPosition", "gNormal", "gAlbedo", "gMetallicRoughness", "gObjectID",
+		"gPosition", "gNormal", "gAlbedo", "gMetallicRoughness", "gObjectID", "gEmissionColor", "gEmissionStrength",
 	};
 	for (size_t i = 0; i < names.size(); ++i)
 	{
@@ -71,6 +71,8 @@ TEST(CPUPorts, GeometryOutputs)
 		EXPECT_EQ(outputs[i].location, static_cast<uint32_t>(i));
 	}
 	EXPECT_EQ(outputs[4].type, "uint");
+	EXPECT_EQ(outputs[5].type, "vec3");
+	EXPECT_EQ(outputs[6].type, "float");
 	EXPECT_TRUE(ports.Inputs().empty());
 }
 
@@ -89,7 +91,7 @@ TEST(CPUPorts, GeometryDeclaredDepth)
 		neurus::ExtractPassPorts("GeometryPass", shaders, declared);
 
 	EXPECT_TRUE(ports.problems.empty());
-	ASSERT_EQ(ports.Outputs().size(), 6u);
+	ASSERT_EQ(ports.Outputs().size(), 8u);
 
 	const neurus::CPUPort* depth =
 		ports.Find("depth", neurus::PortDirection::Output);
@@ -177,7 +179,7 @@ TEST(CPUPorts, PostProcessingPorts)
 		const std::array<const neurus::ShaderData*, 1> shaders = {shader.get()};
 		const auto ports = neurus::ExtractPassPorts(entry.pass, shaders);
 		EXPECT_TRUE(ports.problems.empty());
-		ASSERT_EQ(ports.Inputs().size(), 1u);
+		ASSERT_EQ(ports.Inputs().size(), std::string(entry.pass) == "ComposePass" ? 3u : 1u);
 		ASSERT_EQ(ports.Outputs().size(), 1u);
 		EXPECT_EQ(ports.Inputs()[0].name, entry.input);
 		EXPECT_EQ(ports.Inputs()[0].binding, 0u);

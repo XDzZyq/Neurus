@@ -54,6 +54,9 @@ enum class PixelFormat
 
 	/** 1 × 32-bit unsigned integer — per-pixel object ID. */
 	R32U,
+
+	/** 1 x 32-bit IEEE 754 float - linear scalar color data. */
+	R32F,
 };
 
 // ---------------------------------------------------------------------------
@@ -81,6 +84,7 @@ inline uint32_t PixelByteSize(PixelFormat fmt)
 	case PixelFormat::RGBA16SN:  return 8;
 	case PixelFormat::R8S:       return 1;
 	case PixelFormat::R32U:      return 4;
+	case PixelFormat::R32F:      return 4;
 	default:                     return 0;
 	}
 }
@@ -97,6 +101,7 @@ inline uint32_t ChannelCount(PixelFormat fmt)
 	case PixelFormat::R8U:
 	case PixelFormat::R8S:
 	case PixelFormat::R32U:
+	case PixelFormat::R32F:
 		return 1;
 	case PixelFormat::RGBA8U:
 	case PixelFormat::RGBA8S:
@@ -127,7 +132,8 @@ inline bool IsSRGB(PixelFormat fmt)
 inline bool IsHDR(PixelFormat fmt)
 {
 	return fmt == PixelFormat::RGBA32F
-	    || fmt == PixelFormat::RGBA16F;
+	    || fmt == PixelFormat::RGBA16F
+	    || fmt == PixelFormat::R32F;
 }
 
 /** @brief True if the format is BGRA byte order. */

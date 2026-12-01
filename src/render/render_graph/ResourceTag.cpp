@@ -26,6 +26,7 @@ vk::Format FormatFromTag(const GraphOutputTag& tag)
 	case GraphFormat::Rgba8Unorm: return vk::Format::eR8G8B8A8Unorm;
 	case GraphFormat::R8Unorm:    return vk::Format::eR8Unorm;
 	case GraphFormat::R32Uint:    return vk::Format::eR32Uint;
+	case GraphFormat::R32Sfloat:  return vk::Format::eR32Sfloat;
 	case GraphFormat::D32Sfloat:  return vk::Format::eD32Sfloat;
 	case GraphFormat::None:
 		break;

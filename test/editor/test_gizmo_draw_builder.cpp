@@ -35,6 +35,10 @@
 #include "editor/viewport/TransformGizmo.hpp"
 #include "scene/Camera.hpp"
 #include "scene/Transform.hpp"
+#include "scene/Scene.hpp"
+#include "asset/ResourceManager.hpp"
+#include "editor/Editor.hpp"
+#include "render_api/RenderRequests.hpp"
 
 #include <glm/glm.hpp>
 
@@ -161,6 +165,205 @@ protected:
 	GizmoDrawBuilder m_builder;
 	Transform3D      m_target;
 };
+
+TEST_F(GizmoDrawBuilderTest, PointLightRadiusAndFixedMarker_AreBlackViewFacingCirclesWithoutSelection)
+{
+	ResourceManager resources;
+	Scene scene;
+	auto light = resources.Load<Light>(POINTLIGHT);
+	light->SetPosition(glm::vec3(1.0f, 2.0f, 3.0f));
+	light->SetRadius(0.75f);
+	scene.UseLight(light);
+
+	m_vp.RebuildOverlays(scene);
+	const auto& list = m_vp.GizmoList();
+	ASSERT_EQ(list.segments.size(), 2 * kChords);
+	EXPECT_TRUE(list.points.empty());
+	EXPECT_TRUE(m_vp.DebugList().segments.empty());
+	for (size_t i = 0; i < list.segments.size(); ++i)
+	{
+		const auto& segment = list.segments[i];
+		EXPECT_EQ(segment.rgba, 0xFF000000u);
+		EXPECT_NEAR(glm::length(segment.a - light->GetPosition()), i < kChords ? 0.75f : 0.15f, 1e-5f);
+		EXPECT_NEAR(glm::dot(segment.a - light->GetPosition(), m_vp.ViewAxis()), 0.0f, 1e-5f);
+	}
+	EXPECT_LT(glm::length(list.segments[kChords - 1].b - list.segments.front().a), 1e-5f);
+	EXPECT_LT(glm::length(list.segments.back().b - list.segments[kChords].a), 1e-5f);
+
+	RenderFrameSnapshot snapshot;
+	Editor::BuildSnapshot(&scene, RenderConfig{}, &m_cam, nullptr, &list, snapshot);
+	EXPECT_FALSE(snapshot.hasDebugDraw);
+	EXPECT_EQ(snapshot.gizmoDraw.segments.size(), 2 * kChords);
+	light->SetRadius(0.01f);
+	m_vp.MarkOverlaysDirty();
+	m_vp.RebuildOverlays(scene);
+	EXPECT_NEAR(glm::length(m_vp.GizmoList().segments.front().a - light->GetPosition()), 0.01f, 1e-5f);
+	EXPECT_NEAR(glm::length(m_vp.GizmoList().segments[kChords].a - light->GetPosition()), 0.15f, 1e-5f);
+	// Published geometry is owned; subsequent editor changes cannot resize it.
+	EXPECT_NEAR(glm::length(snapshot.gizmoDraw.segments.front().a - light->GetPosition()), 0.75f, 1e-5f);
+	light->SetRadius(0.0f);
+	m_vp.MarkOverlaysDirty();
+	m_vp.RebuildOverlays(scene);
+	ASSERT_EQ(m_vp.GizmoList().segments.size(), kChords);
+	EXPECT_NEAR(glm::length(m_vp.GizmoList().segments.front().a - light->GetPosition()), 0.15f, 1e-5f);
+}
+
+TEST_F(GizmoDrawBuilderTest, SunDirectionAndSpotCone_FollowLightRotationAndCutoff)
+{
+	ResourceManager resources;
+	Scene scene;
+	auto sun = resources.Load<Light>(SUNLIGHT);
+	sun->SetPosition(glm::vec3(2.0f, 1.0f, 0.0f));
+	sun->SetRotation(glm::vec3(35.0f, 0.0f, 70.0f));
+	scene.UseLight(sun);
+	m_vp.RebuildOverlays(scene);
+	const auto& sunLines = m_vp.GizmoList().segments;
+	ASSERT_EQ(sunLines.size(), kChords + 1);
+	EXPECT_LT(glm::length(sunLines.back().a - sun->GetPosition()), 1e-5f);
+	EXPECT_LT(glm::length(sunLines.back().b - sun->GetPosition() - sun->GetDirection()), 1e-5f);
+	for (size_t i = 0; i < kChords; ++i)
+		EXPECT_NEAR(glm::dot(sunLines[i].a - sun->GetPosition(), sun->GetDirection()), 0.0f, 1e-5f);
+
+	scene.ClearObjects();
+	auto spot = resources.Load<Light>(SPOTLIGHT);
+	spot->SetRotation(glm::vec3(-35.0f, 0.0f, 50.0f));
+	spot->SetOuterCutoff(0.8f);
+	scene.UseLight(spot);
+	m_vp.MarkOverlaysDirty();
+	m_vp.RebuildOverlays(scene);
+	const auto& cone = m_vp.GizmoList().segments;
+	ASSERT_EQ(cone.size(), kChords + 4);
+	for (size_t i = kChords; i < cone.size(); ++i)
+	{
+		EXPECT_LT(glm::length(cone[i].a - spot->GetPosition()), 1e-5f);
+		EXPECT_NEAR(glm::dot(glm::normalize(cone[i].b - cone[i].a), spot->GetDirection()), 0.8f, 1e-5f);
+	}
+}
+
+TEST_F(GizmoDrawBuilderTest, AreaLightRectangleAndDirection_MatchLightingPlaneAndSelection)
+{
+	ResourceManager resources;
+	Scene scene;
+	auto light = resources.Load<Light>(AREALIGHT);
+	light->SetPosition(glm::vec3(2.0f, -1.0f, 3.0f));
+	light->SetRotation(glm::vec3(-35.0f, 20.0f, 50.0f));
+	scene.UseLight(light);
+	for (const float sign : {1.0f, -1.0f})
+	{
+		light->SetScale(glm::vec3(sign * 2.0f, 3.0f, 0.5f));
+		for (const float ratio : {0.5f, 2.0f})
+		{
+			light->SetRatio(ratio);
+			const auto emitter = render::MakeLightSnapshot(*light);
+			const glm::vec3 normal = glm::normalize(glm::cross(emitter.areaRight, emitter.areaUp));
+			m_vp.MarkOverlaysDirty();
+			m_vp.RebuildOverlays(scene);
+			const auto& lines = m_vp.GizmoList().segments;
+			ASSERT_EQ(lines.size(), 5u);
+			EXPECT_TRUE(m_vp.DebugList().segments.empty());
+			size_t edges = 0, directions = 0;
+			for (const auto& line : lines)
+			{
+				EXPECT_EQ(line.rgba, 0xFF000000u);
+				EXPECT_FLOAT_EQ(line.width, 2.0f);
+				if (glm::length(line.a - emitter.position) < 1e-5f)
+				{
+					++directions;
+					EXPECT_LT(glm::length(line.b - emitter.position - normal), 1e-5f);
+					continue;
+				}
+				++edges;
+				for (const auto& point : {line.a, line.b})
+				{
+					const glm::vec3 offset = point - emitter.position;
+					EXPECT_NEAR(glm::dot(offset, normal), 0.0f, 1e-5f);
+					EXPECT_NEAR(std::abs(glm::dot(offset, glm::normalize(emitter.areaRight))), 2.0f * ratio, 1e-5f);
+					EXPECT_NEAR(std::abs(glm::dot(offset, glm::normalize(emitter.areaUp))), 0.5f, 1e-5f);
+				}
+				EXPECT_TRUE(std::abs(SegLength(line) - 4.0f * ratio) < 1e-5f
+				            || std::abs(SegLength(line) - 1.0f) < 1e-5f);
+			}
+			EXPECT_EQ(edges, 4u);
+			EXPECT_EQ(directions, 1u);
+		}
+	}
+	scene.selections.Select(light.get(), false);
+	m_vp.MarkOverlaysDirty();
+	m_vp.RebuildOverlays(scene);
+	EXPECT_EQ(CountSegments(m_vp.GizmoList(), PackOverlayColor(glm::vec4(1.0f, 0.55f, 0.0f, 1.0f))), 5u);
+}
+
+TEST_F(GizmoDrawBuilderTest, CameraFrustum_UsesViewDirectionFovAndAspect)
+{
+	Editor editor(nullptr);
+	editor.Initialize();
+	editor.NewScene();
+	editor.CreateDefaultScene("res/obj/sphere.obj");
+	ASSERT_EQ(editor.GetScene().cam_list.size(), 1u);
+	auto camera = editor.GetScene().cam_list.begin()->second;
+	Scene scene;
+	scene.UseCamera(camera);
+	const auto checkFrustum = [&]() {
+		m_vp.MarkOverlaysDirty();
+		m_vp.RebuildOverlays(scene);
+		const auto& lines = m_vp.GizmoList().segments;
+		ASSERT_EQ(lines.size(), 10u);
+		const glm::vec3 forward = glm::normalize(camera->cam_tar - camera->GetPosition());
+		glm::vec3 center(0.0f);
+		for (size_t i = 0; i < 8; i += 2)
+		{
+			EXPECT_LT(glm::length(lines[i].a - camera->GetPosition()), 1e-5f);
+			EXPECT_GT(glm::dot(lines[i].b - camera->GetPosition(), forward), 0.0f)
+				<< "The frustum must face the look-at target, not extend behind the camera";
+			const glm::vec4 corner = camera->GetViewMatrix() * glm::vec4(lines[i].b, 1.0f);
+			EXPECT_NEAR(corner.z, -1.0f, 1e-5f);
+			EXPECT_NEAR(std::abs(corner.y), std::tan(glm::radians(camera->cam_pers * 0.5f)), 1e-5f);
+			EXPECT_NEAR(std::abs(corner.x), camera->cam_w / camera->cam_h * std::abs(corner.y), 1e-5f);
+			const glm::vec4 clip = camera->GetProjectionMatrix() * corner;
+			EXPECT_GT(clip.w, 0.0f);
+			EXPECT_NEAR(std::abs(clip.x / clip.w), 1.0f, 1e-5f);
+			EXPECT_NEAR(std::abs(clip.y / clip.w), 1.0f, 1e-5f);
+			center += lines[i].b * 0.25f;
+		}
+		EXPECT_LT(glm::length(center - camera->GetPosition() - forward), 1e-5f);
+	};
+	checkFrustum(); // Actual starter camera and target from Editor::CreateDefaultScene.
+	camera->SetPosition(glm::vec3(2.0f, 1.0f, 3.0f));
+	camera->SetTarPos(glm::vec3(-1.0f, 2.0f, 0.0f));
+	camera->ChangeCamRatio(2.0f, 1.0f);
+	checkFrustum();
+	// Looking through a scene camera must not draw its own frame over the image.
+	m_vp.SetCamera(camera.get());
+	m_vp.MarkOverlaysDirty();
+	m_vp.RebuildOverlays(scene);
+	EXPECT_TRUE(m_vp.GizmoList().Empty());
+}
+
+TEST_F(GizmoDrawBuilderTest, SceneGizmos_FollowViewportVisibilityAndDisappearOnRemoval)
+{
+	ResourceManager resources;
+	Scene scene;
+	auto light = resources.Load<Light>(POINTLIGHT);
+	light->SetRadius(0.5f);
+	light->is_rendered = false;
+	scene.UseLight(light);
+	m_vp.RebuildOverlays(scene);
+	EXPECT_FALSE(m_vp.GizmoList().Empty()) << "Render visibility does not hide editor aids";
+
+	light->is_viewport = false;
+	m_vp.MarkOverlaysDirty();
+	m_vp.RebuildOverlays(scene);
+	EXPECT_TRUE(m_vp.GizmoList().Empty());
+
+	light->is_viewport = true;
+	m_vp.MarkOverlaysDirty();
+	m_vp.RebuildOverlays(scene);
+	ASSERT_FALSE(m_vp.GizmoList().Empty());
+	scene.ClearObjects();
+	m_vp.MarkOverlaysDirty();
+	m_vp.RebuildOverlays(scene);
+	EXPECT_TRUE(m_vp.GizmoList().Empty());
+}
 
 // ===========================================================================
 // A. The dirty gate — contract 1

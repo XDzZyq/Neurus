@@ -18,8 +18,9 @@ style), and every subsystem - scene, camera, shaders and tests - follows it.
 
 ## View Space and Projection
 
-- View space is **left-handed** (`GLM_FORCE_DEPTH_ZERO_TO_ONE`): `+Z` is forward
-  from camera, NDC Z range is `[0, 1]`.
+- Camera view space is **right-handed**: `-Z` points forward toward the look-at
+  target. `GLM_FORCE_DEPTH_ZERO_TO_ONE` controls the NDC depth range `[0, 1]`,
+  not handedness; it does not make positive view-space Z point forward.
 - Camera projection requires `proj[1][1] *= -1` to flip Y for Vulkan NDC
   (NDC Y=-1 at top, Y=+1 at bottom).
 

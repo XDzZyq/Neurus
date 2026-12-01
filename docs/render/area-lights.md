@@ -13,7 +13,9 @@ scale controls size. The radius row is hidden for area lights. Aspect edits use
 `area_ratio` serialization preserves old projects. The Add menu and
 `neurus object add --type area-light` create the same scene light type. CLI
 `object set --ratio 2` edits aspect ratio; position, rotation and scale use the
-normal object commands.
+normal object commands. The GizmoPass outline matches the emitter rectangle and
+shows a one-unit direction line from its center. It shares the other lights'
+two-pixel lines and selection highlight color.
 
 Editor publishes owned rectangle half-axes in light snapshots and upload
 requests. Renderer converts these values to a 64-byte std140 area-light record,

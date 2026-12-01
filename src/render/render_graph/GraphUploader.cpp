@@ -53,6 +53,8 @@ std::optional<AttachmentName> LegacyAttachmentFor(const std::string& key)
 		{"geometry/gNormal",           AttachmentName::Normal},
 		{"geometry/gAlbedo",           AttachmentName::Albedo},
 		{"geometry/gMetallicRoughness", AttachmentName::MetallicRoughness},
+		{"geometry/gEmissionColor", AttachmentName::EmissionColor},
+		{"geometry/gEmissionStrength", AttachmentName::EmissionStrength},
 		{"shadow_intensity/outputShadow", AttachmentName::ShadowIntensity},
 		{"ssao/outputSSAO",            AttachmentName::SSAO},
 		{"lighting/outputImage",       AttachmentName::HDRColor},

@@ -28,6 +28,8 @@ add_library(neurus_editor STATIC
 	viewport/TransformGizmo.cpp
 	viewport/GizmoDrawBuilder.hpp
 	viewport/GizmoDrawBuilder.cpp
+	viewport/SceneGizmoGeometry.hpp
+	viewport/SceneGizmoGeometry.cpp
 	controllers/SceneController.hpp
 	controllers/SceneController.cpp
 	controllers/ObjectController.hpp

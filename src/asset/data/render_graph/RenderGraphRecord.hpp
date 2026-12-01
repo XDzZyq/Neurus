@@ -43,7 +43,7 @@ void serialize(Archive& ar, GraphOutputTag& tag)
 			value = static_cast<Enum>(raw);
 		}
 	};
-	field("format", tag.format, GraphFormat::D32Sfloat);
+	field("format", tag.format, GraphFormat::R32Sfloat);
 	field("usage", tag.usage, GraphUsage::DepthSampled);
 	field("extent", tag.extent, GraphExtent::Shadow);
 	field("layers", tag.layers, GraphLayers::Lights);

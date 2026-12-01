@@ -229,3 +229,14 @@ Per-frame profiling answers whether the renderer is **CPU-bound** (command recor
 **Counters**: each pass reports its own draw/dispatch counts by returning a `PassStats { drawCalls, dispatches }` from `Record()` - passes are stateless with respect to profiling (no members, no reset). `RenderContext` carries no profiling data - it stays an immutable per-frame snapshot. `RenderGraph::Execute` aggregates the returned `PassStats` into each `PassProfile` and sums them into the frame totals.
 
 **Surface**: `DeferredRenderer::DrawFrame()` returns the `FrameProfile`; the Application layer assembles the `UIContext` each frame (the Editor never produces it) and sets `UIContext::profile` to the returned profile (a typed `const FrameProfile*`, forward-declared in `UIContext.hpp`). The ProfilingPanel reads it directly and renders the per-pass timings as a tree (frame totals + per-pass rows).
+
+
+### Emission ports in saved graphs
+
+The geometry outputs `gEmissionColor` (RGBA16F) and `gEmissionStrength`
+(R32F) feed the corresponding ComposePass samplers. The `R32Sfloat` format
+is appended to the serialized format enum, preserving older numeric values;
+Python graph authoring exposes it as `r32_sfloat`.
+
+Saved graphs must include both emission outputs and their connections to
+ComposePass. Regenerate graphs saved with the older interface.
