@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <map>
+#include <optional>
 
 namespace neurus {
 using namespace QtNodes;
@@ -47,6 +48,8 @@ QStringList RenderGraphCanvasModel::Rebuild(const RenderGraphView& view, Abstrac
 		const auto* ports = view.catalog ? &view.catalog->Ports() : nullptr;
 		const auto* builtin = ports ? ports->FindPassPorts(pass->data.pass) : nullptr;
 		const auto external = ports ? ports->ExternalInputs(pass->data.pass) : std::vector<std::string>{};
+		const auto custom = builtin && pass->data.pass == "CustomComputePass"
+		                  ? std::optional{EffectivePassPorts(pass->data, *ports)} : std::nullopt;
 		for (const auto& input : pass->inputs)
 		{
 			const auto name = QString::fromStdString(input->name);
@@ -56,7 +59,9 @@ QStringList RenderGraphCanvasModel::Rebuild(const RenderGraphView& view, Abstrac
 			const auto alias = found == pass->data.inputAliases.end() ? QString{} : QString::fromStdString(found->second);
 			const auto display = alias.isEmpty() ? name : alias;
 			const auto caption = isExternal ? I18n::instance().translate("%1 (external)").arg(display) : display;
-			node.inputs.push_back({name, caption, QString::fromStdString(input->data.type), isExternal, alias});
+			const auto* declared = custom ? custom->Find(input->name, PortDirection::Input) : nullptr;
+			const bool obsolete = custom && (!declared || declared->type != input->data.type);
+			node.inputs.push_back({name, caption, QString::fromStdString(input->data.type), isExternal, alias, obsolete});
 		}
 		for (const auto& output : pass->outputs)
 		{
@@ -208,7 +213,8 @@ bool RenderGraphCanvasModel::detachPossible(ConnectionId link) const
 	if (!connectionExists(link))
 		return false;
 	const auto& destination = m_nodes[link.inNodeId];
-	return destination.name.isEmpty() ? destination.inputs[link.inPortIndex].name != "color" : !destination.active;
+	return destination.name.isEmpty() ? destination.inputs[link.inPortIndex].name != "color"
+	                                 : !destination.active || destination.inputs[link.inPortIndex].obsolete;
 }
 
 QVariant RenderGraphCanvasModel::nodeData(NodeId id, NodeRole role) const
@@ -218,8 +224,10 @@ QVariant RenderGraphCanvasModel::nodeData(NodeId id, NodeRole role) const
 	const auto& node = m_nodes[id];
 	switch (role)
 	{
-	case NodeRole::Caption: return &node == &m_nodes.back() ? I18n::instance().translate("Scene Outputs")
-	                                                     : (node.alias.isEmpty() ? node.name : node.alias);
+	case NodeRole::Caption:
+		if (&node == &m_nodes.back()) return I18n::instance().translate("Scene Outputs");
+		if (!node.alias.isEmpty()) return node.alias;
+		return node.pass == "CustomComputePass" ? I18n::instance().translate("Empty Pass") : node.name;
 	case NodeRole::CaptionVisible: return true;
 	case NodeRole::Label:
 	case NodeRole::Type: return node.pass;

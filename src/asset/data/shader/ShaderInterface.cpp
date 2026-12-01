@@ -30,6 +30,8 @@ struct Decoration
 	uint32_t matrixStride = 0;
 	uint32_t offset = 0;
 	bool rowMajor = false;
+	bool nonReadable = false;
+	bool nonWritable = false;
 };
 
 struct Type
@@ -174,6 +176,54 @@ public:
 		return result;
 	}
 
+	std::string CustomComputeProblem(const ShaderStruct& shader) const
+	{
+		if (!m_entry)
+			return "compiled shader has no compute entry point";
+		if (WorkgroupSize() != std::array<uint32_t, 3>{shader.local_size_x, shader.local_size_y, shader.local_size_z})
+			return "edited workgroup size does not match compiled shader; compile the shader first";
+		for (const auto& [id, variable] : m_variables)
+		{
+			const auto [pointer, storage] = variable;
+			const auto& decoration = Decorations(id);
+			if (!decoration.binding && storage != spv::StorageClass::PushConstant)
+				continue;
+			if (storage != spv::StorageClass::UniformConstant || decoration.descriptorSet != 0)
+				return "custom compute supports only image descriptors in set 0";
+			const auto uniform = std::ranges::find_if(shader.uniform_list, [&](const S_Uniform& value) {
+				return value.binding >= 0 && static_cast<uint32_t>(value.binding) == *decoration.binding;
+			});
+			if (uniform == shader.uniform_list.end())
+				return "compiled descriptor has no matching shader port; compile the shader first";
+			const auto type = uniform->actualType.empty() ? ShaderStruct::ParseType(uniform->type) : uniform->actualType;
+			auto layout = Layout(m_types.at(pointer).operands.at(1));
+			const bool sampled = type == "sampler2D";
+			if (sampled)
+			{
+				if (layout.type != spv::Op::OpTypeSampledImage || layout.members.size() != 1)
+					return "compiled input is not a non-array sampler2D";
+				auto imageType = layout.members.front();
+				layout = std::move(imageType);
+			}
+			else if (type != "image2D" || !decoration.nonReadable || decoration.nonWritable)
+				return "compiled output must be a writeonly image2D";
+			const auto& image = layout.operands;
+			if (layout.type != spv::Op::OpTypeImage || image.size() < 6
+			    || image[0] != static_cast<uint32_t>(spv::Dim::Dim2D) || image[1] != 0
+			    || image[2] != 0 || image[3] != 0 || image[4] != (sampled ? 1u : 2u)
+			    || layout.members.size() != 1 || layout.members[0].type != spv::Op::OpTypeFloat
+			    || layout.members[0].operands != std::vector<uint32_t>{32})
+				return "compiled image does not match the custom 2D color image contract";
+			if (!sampled && uniform->imageFormat != "rgba16f" && uniform->imageFormat != "rgba8")
+				return "unsupported custom compute storage image format";
+			const auto format = sampled ? spv::ImageFormat::Unknown : uniform->imageFormat == "rgba16f"
+			                  ? spv::ImageFormat::Rgba16f : spv::ImageFormat::Rgba8;
+			if (image[5] != static_cast<uint32_t>(format))
+				return "edited image format does not match compiled shader; compile the shader first";
+		}
+		return {};
+	}
+
 private:
 	const Decoration& Decorations(uint32_t id) const
 	{
@@ -229,6 +279,8 @@ private:
 		case spv::Decoration::Location: result.location = args[1]; break;
 		case spv::Decoration::Component: result.component = args[1]; break;
 		case spv::Decoration::BuiltIn: result.builtin = true; break;
+		case spv::Decoration::NonReadable: result.nonReadable = true; break;
+		case spv::Decoration::NonWritable: result.nonWritable = true; break;
 		default: break;
 		}
 	}
@@ -297,6 +349,18 @@ private:
 };
 
 } // namespace
+
+std::string CustomComputeShaderInterfaceProblem(const ShaderUnit& stage)
+{
+	try
+	{
+		return StageInterface(stage.spv, spv::ExecutionModel::GLCompute).CustomComputeProblem(stage.parsed);
+	}
+	catch (const std::exception& failure)
+	{
+		return std::string("Cannot reflect custom compute interface: ") + failure.what();
+	}
+}
 
 std::string PassShaderInterfaceProblem(const ShaderUnit& expected, const ShaderUnit& selected, ShaderType stage)
 {

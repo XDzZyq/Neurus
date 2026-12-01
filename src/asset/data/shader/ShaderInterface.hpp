@@ -21,6 +21,9 @@ std::string PassShaderInterfaceProblem(const ShaderStruct& expected, std::span<c
                                        const ShaderStruct& selected, std::span<const uint32_t> selectedSpv,
                                        ShaderType stage);
 
+/// Checks a custom compute shader's compiled resources and workgroup against its editable image-only contract.
+std::string CustomComputeShaderInterfaceProblem(const ShaderUnit& stage);
+
 /** Checks that every user fragment input has a compatible vertex output. */
 bool ValidateRenderShaderInterface(std::span<const uint32_t> vertex,
                                   std::span<const uint32_t> fragment,

@@ -26,7 +26,7 @@ public:
 
 	bool Empty() const { return m_edits.empty(); }
 	void FlushDrafts(IEventQueue& events, std::vector<CPUGraphDiagnostic>* diagnostics = nullptr) const;
-	void Commit(IEventQueue& events) const;
+	void Commit(IEventQueue& events, bool allowCustomShaderDrafts = false) const;
 	void DiscardCreations(IEventQueue& events) const;
 	static bool IsNoOp(const Operation& op);
 

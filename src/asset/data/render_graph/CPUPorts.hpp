@@ -38,7 +38,8 @@ enum class PortDirection
  * A fragment output has a @c location and binding 0; a compute image or sampler
  * has a @c binding and location 0. @c type is the GLSL type string, so the
  * renderer can choose a descriptor type without re-reading the shader.
- * The image tag belongs to an output socket and is empty in shader declarations.
+ * The image tag belongs to an output socket. Custom compute declarations also
+ * supply the tag derived from their storage-image format qualifier.
  */
 struct CPUPort
 {
@@ -105,6 +106,9 @@ bool IsSamplerPortType(std::string_view type);
 
 /// @brief True for a GLSL type that binds as a storage image.
 bool IsStorageImagePortType(std::string_view type);
+
+/// @brief Allocation policy for a supported custom compute storage image, or null for an unsupported format.
+std::optional<GraphOutputTag> CustomComputeOutputTag(std::string_view imageFormat);
 
 /**
  * @brief Extracts ports from every stage of every shader a pass owns.

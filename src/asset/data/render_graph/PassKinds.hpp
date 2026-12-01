@@ -128,7 +128,11 @@ inline constexpr PassShaderSource kFxaaShaders[] = {
 	{"fxaa", "", "", "res/shaders/compute/fxaa.comp.glsl"},
 };
 
-/// @brief One row per built-in scene pass.
+inline constexpr PassShaderSource kCustomComputeShaders[] = {
+	{"custom_compute", "", "", "res/shaders/compute/custom.comp.glsl"},
+};
+
+/// @brief Pass kinds and their default recipes; registration does not add a default graph node.
 inline constexpr PassKindInfo kPassKinds[] = {
 	{
 		"GeometryPass",
@@ -175,6 +179,13 @@ inline constexpr PassKindInfo kPassKinds[] = {
 	{
 		"FXAAPass",
 		kFxaaShaders,
+		{},
+		{},
+		{},
+	},
+	{
+		"CustomComputePass",
+		kCustomComputeShaders,
 		{},
 		{},
 		{},

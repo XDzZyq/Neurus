@@ -61,6 +61,7 @@ private:
 		QString type;
 		bool external = false;
 		QString alias;
+		bool obsolete = false;
 	};
 	struct Node
 	{

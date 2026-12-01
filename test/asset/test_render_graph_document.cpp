@@ -12,6 +12,7 @@
 #include "asset/data/ShaderData.hpp"
 #include "asset/ResourceManager.hpp"
 #include "asset/data/render_graph/CPUGraphValidation.hpp"
+#include "shader/BuiltInRenderData.hpp"
 
 #include <cereal/archives/json.hpp>
 
@@ -546,4 +547,77 @@ TEST(RenderGraphDocument, SelectionRoundTripAndClonePreserveExplicitActiveNodeWi
 	EXPECT_EQ(restored->selections.GetSelectedList(), graph.selections.GetSelectedList());
 	EXPECT_EQ(restored->selections.GetActiveObject(), "compose");
 	EXPECT_EQ(restored->Hash(), hash);
+}
+
+TEST(RenderGraphDocument, CustomComputeNodeRoundTripPreservesIdentityAndInactiveInputs)
+{
+	neurus::BuiltInRenderData defaults;
+	auto graph = defaults.Graph()->Clone();
+	neurus::CPUNode data;
+	data.pass = "CustomComputePass";
+	data.x = 2100;
+	data.y = 125;
+	auto* custom = graph->AddNode("custom", data);
+	neurus::ReconcilePassPorts(*graph, *custom, *defaults.Ports().FindPassPorts(data.pass));
+	EXPECT_FALSE(graph->ActiveNodes().contains("custom"));
+	EXPECT_TRUE(neurus::ValidateCPUGraph(*graph, defaults).empty());
+	ASSERT_TRUE(graph->Connect(FindNode(*graph, "fxaa")->outputs.front().get(), custom->inputs.front().get()));
+	graph->sceneOutputs["color"] = {"custom", "outputImage"};
+	EXPECT_TRUE(neurus::ValidateCPUGraph(*graph, defaults).empty());
+	const auto record = Deserialize(Serialize(neurus::project::ToRecord(*graph)));
+	std::vector<std::string> problems;
+	const auto restored = neurus::project::FromRecord(record, problems);
+	EXPECT_TRUE(problems.empty());
+	EXPECT_EQ(neurus::project::ToRecord(*restored), record);
+	EXPECT_TRUE(neurus::ValidateCPUGraph(*restored, defaults).empty());
+	FindNode(*restored, "custom")->outputs.front()->data.tag->format = neurus::GraphFormat::Rgba8Unorm;
+	EXPECT_TRUE(HasDiagnostic(neurus::ValidateCPUGraph(*restored, defaults), "custom", "incompatible"));
+}
+
+TEST(RenderGraphDocument, CustomComputeReconciliationPreservesConnectedDraftSockets)
+{
+	neurus::BuiltInRenderData defaults;
+	auto graph = defaults.Graph()->Clone();
+	neurus::CPUNode data;
+	data.pass = "CustomComputePass";
+	auto* custom = graph->AddNode("custom", data);
+	const auto initial = *defaults.Ports().FindPassPorts(data.pass);
+	neurus::ReconcilePassPorts(*graph, *custom, initial);
+	ASSERT_TRUE(graph->Connect(FindNode(*graph, "fxaa")->outputs.front().get(), custom->inputs.front().get()));
+	graph->sceneOutputs["color"] = {"custom", "outputImage"};
+	auto expanded = initial;
+	expanded.Add({"secondInput", neurus::PortDirection::Input, "sampler2D", 2});
+	neurus::ReconcilePassPorts(*graph, *custom, expanded);
+	ASSERT_EQ(custom->inputs.size(), 2u);
+	EXPECT_TRUE(custom->inputs.front()->IsConnected());
+	neurus::ReconcilePassPorts(*graph, *custom, initial);
+	ASSERT_EQ(custom->inputs.size(), 1u);
+	EXPECT_TRUE(custom->inputs.front()->IsConnected());
+	auto removed = initial;
+	removed.ports.erase(removed.ports.begin());
+	neurus::ReconcilePassPorts(*graph, *custom, removed);
+	ASSERT_EQ(custom->inputs.size(), 1u);
+	EXPECT_TRUE(custom->inputs.front()->IsConnected());
+	neurus::ReconcilePassPorts(*graph, *custom, initial);
+	EXPECT_TRUE(neurus::ValidateCPUGraph(*graph, defaults).empty());
+}
+
+TEST(RenderGraphDocument, CustomComputeKeepsInvalidAssignedShaderAndRejectsMissingShader)
+{
+	neurus::BuiltInRenderData defaults;
+	neurus::ResourceManager resources;
+	const auto shader = resources.Load<TestShader>();
+	auto graph = defaults.Graph()->Clone();
+	neurus::CPUNode data;
+	data.pass = "CustomComputePass";
+	data.shader = shader;
+	auto* custom = graph->AddNode("custom", data);
+	neurus::ReconcilePassPorts(*graph, *custom, *defaults.Ports().FindPassPorts(data.pass));
+	auto record = Deserialize(Serialize(neurus::project::ToRecord(*graph)));
+	std::vector<std::string> problems;
+	const auto restored = neurus::project::FromRecord(record, problems, &resources);
+	ASSERT_TRUE(problems.empty());
+	EXPECT_EQ(FindNode(*restored, "custom")->data.shader.get(), shader.get());
+	record.nodes.back().shaderUid = 2147483647;
+	EXPECT_THROW(neurus::project::FromRecord(record, problems, &resources), std::invalid_argument);
 }

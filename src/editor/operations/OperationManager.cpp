@@ -57,7 +57,7 @@ void OperationManager::Submit(std::unique_ptr<Operation> op)
 	// The controller already changed the document. Only its inverse is needed on rejection.
 	try
 	{
-		GraphOperationBatch(*op).Commit(op_bus);
+		GraphOperationBatch(*op).Commit(op_bus, true);
 	}
 	catch (...)
 	{
@@ -323,7 +323,7 @@ void OperationManager::Apply(Operation& op, bool historyReplay)
 	{
 		try
 		{
-			GraphOperationBatch(op).Commit(op_bus);
+			GraphOperationBatch(op).Commit(op_bus, true);
 		}
 		catch (...)
 		{

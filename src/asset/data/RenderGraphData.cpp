@@ -10,6 +10,7 @@
 #include "asset/data/render_graph/PassKinds.hpp"
 #include "asset/data/render_graph/PortSource.hpp"
 
+#include <algorithm>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -69,6 +70,7 @@ std::optional<GraphOutputTag> BuiltInOutputTag(std::string_view kind, std::strin
 		{"LightingPass", "outputImage", {GraphFormat::Rgba16f, GraphUsage::StorageSampled}},
 		{"ComposePass", "outputComposed", {GraphFormat::Rgba16f, GraphUsage::StorageSampled}},
 		{"FXAAPass", "outputFXAA", {GraphFormat::Rgba16f, GraphUsage::StorageSampled}},
+		{"CustomComputePass", "outputImage", {GraphFormat::Rgba16f, GraphUsage::StorageSampled}},
 	};
 	for (const auto& output : tags)
 		if (output.kind == kind && output.port == port)
@@ -352,6 +354,8 @@ CPUPorts EffectivePassPorts(const CPUNode& node, const IPortSource& catalog)
 	if (!node.shader)
 		return *builtin;
 	const ShaderData* shaders[] = {node.shader.get()};
+	if (node.pass == "CustomComputePass")
+		return ExtractPassPorts(node.pass, shaders);
 	return WithShaderPortNames(*builtin, ExtractPassPorts(node.pass, shaders));
 }
 
@@ -359,6 +363,67 @@ void ReconcilePassPorts(RenderGraphData& graph, RenderGraphData::NodeType& node,
 {
 	if (!ports.problems.empty())
 		throw std::invalid_argument(node.name + ": " + ports.problems.front());
+	if (node.data.pass == "CustomComputePass")
+	{
+		// Keep connected obsolete sockets as diagnostics, so draft interface edits
+		// cannot discard user wiring and undo can restore the original contract.
+		const auto findPort = [&](const auto& socket) -> const CPUPort* {
+			if (const auto* named = ports.Find(socket->name, socket->data.direction);
+			    named && named->type == socket->data.type)
+				return named;
+			const auto* role = ports.FindRole(socket->data);
+			if (role && role->name != socket->name
+			    && (role->direction == PortDirection::Input ? FindInput(node, role->name) != nullptr
+			                                              : FindOutput(node, role->name) != nullptr))
+				return nullptr;
+			return role;
+		};
+		const auto selectedOutput = [&](const auto& socket) {
+			return std::ranges::any_of(graph.sceneOutputs, [&](const auto& output) {
+				return output.second.node == node.name && output.second.port == socket->name;
+			});
+		};
+		for (size_t i = node.inputs.size(); i > 0; --i)
+			if (!findPort(node.inputs[i - 1]) && !node.inputs[i - 1]->IsConnected())
+				node.inputs.erase(node.inputs.begin() + i - 1);
+		for (size_t i = node.outputs.size(); i > 0; --i)
+			if (!findPort(node.outputs[i - 1]) && node.outputs[i - 1]->targets.empty() && !selectedOutput(node.outputs[i - 1]))
+				node.outputs.erase(node.outputs.begin() + i - 1);
+		const auto oldOutputs = graph.sceneOutputs;
+		const auto reconcile = [&](auto& sockets, auto& aliases) {
+			// A shader edit may temporarily remove a socket. Keep its display alias
+			// so undoing that edit can restore the label with the declaration.
+			auto renamedAliases = aliases;
+			for (auto& socket : sockets)
+			{
+				const auto* port = findPort(socket);
+				const auto name = port ? port->name : socket->name;
+				if (const auto alias = aliases.find(socket->name); alias != aliases.end() && name != socket->name)
+				{
+					renamedAliases.erase(socket->name);
+					renamedAliases.insert_or_assign(name, alias->second);
+				}
+				if (!port)
+					continue;
+				if (port->direction == PortDirection::Output)
+					for (auto& [key, endpoint] : graph.sceneOutputs)
+						if (endpoint.node == node.name && oldOutputs.at(key).port == socket->name)
+							endpoint.port = port->name;
+				socket->name = port->name;
+				socket->data = *port;
+			}
+			aliases = std::move(renamedAliases);
+		};
+		reconcile(node.inputs, node.data.inputAliases);
+		reconcile(node.outputs, node.data.outputAliases);
+		for (const auto& port : ports.Inputs())
+			if (!FindInput(node, port.name))
+				node.AddInput(port.name)->data = port;
+		for (const auto& port : ports.Outputs())
+			if (!FindOutput(node, port.name))
+				node.AddOutput(port.name)->data = port;
+		return;
+	}
 	const auto roleFor = [&](const auto& socket) {
 		return ports.FindRole(socket->data);
 	};

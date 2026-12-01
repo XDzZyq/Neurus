@@ -10,9 +10,16 @@
 #include <QtNodes/internal/NodeGraphicsObject.hpp>
 
 #include <QFile>
+#include <QApplication>
+#include <QCursor>
 #include <QLabel>
 #include <QInputDialog>
+#include <QLineEdit>
+#include <QMenu>
+#include <QPlainTextEdit>
 #include <QPushButton>
+#include <QShortcut>
+#include <QTextEdit>
 #include <QVBoxLayout>
 
 namespace neurus {
@@ -20,6 +27,7 @@ namespace neurus {
 ShaderGraphEditor::ShaderGraphEditor(QWidget* parent)
 	: UIPanel(kType, nullptr, parent)
 {
+	setFocusPolicy(Qt::StrongFocus);
 	auto model = std::make_unique<RenderGraphCanvasModel>();
 	m_model = model.get();
 	m_canvas = new NodeEditor(std::move(model), this);
@@ -49,6 +57,10 @@ ShaderGraphEditor::ShaderGraphEditor(QWidget* parent)
 		if (m_projectEpoch && !m_graphUid)
 			emit createRequested(editor::intent::CreateGraphDocument{*m_projectEpoch});
 	});
+	auto* addShortcut = new QShortcut(QKeySequence(Qt::SHIFT | Qt::Key_A), this);
+	addShortcut->setContext(Qt::WidgetWithChildrenShortcut);
+	addShortcut->setAutoRepeat(false);
+	connect(addShortcut, &QShortcut::activated, this, &ShaderGraphEditor::ShowAddMenu);
 	connect(m_canvas, &NodeEditor::nodeSelected, this, [this](QtNodes::NodeId id) {
 		const auto name = id == QtNodes::InvalidNodeId ? QString{} : m_model->Name(id);
 		emit selectionRequested({DocumentTarget(), name.toStdString()});
@@ -99,7 +111,31 @@ ShaderGraphEditor::ShaderGraphEditor(QWidget* parent)
 
 GraphDocumentTarget ShaderGraphEditor::DocumentTarget() const
 {
-	return {m_projectEpoch.value(), m_graphUid.value(), m_revision};
+	return {m_projectEpoch.value(), m_graphUid.value_or(0), m_revision};
+}
+
+void ShaderGraphEditor::ShowAddMenu()
+{
+	const auto* focus = QApplication::focusWidget();
+	if (!m_projectEpoch || m_canvas->HasActiveGesture()
+	    || qobject_cast<const QLineEdit*>(focus) || qobject_cast<const QPlainTextEdit*>(focus)
+	    || qobject_cast<const QTextEdit*>(focus))
+		return;
+	const auto target = DocumentTarget();
+	const auto* anchor = m_canvas->isVisible() ? m_canvas->viewport() : this;
+	auto point = anchor->mapFromGlobal(QCursor::pos());
+	if (!anchor->rect().contains(point))
+		point = anchor->rect().center();
+	const auto position = m_canvas->isVisible() ? m_canvas->mapToScene(point) : QPointF{};
+	auto* menu = new QMenu(this);
+	menu->setObjectName("renderGraphAddMenu");
+	menu->setAttribute(Qt::WA_DeleteOnClose);
+	auto* empty = menu->addAction(I18n::instance().translate("Empty Pass"));
+	connect(empty, &QAction::triggered, this, [this, target, position] {
+		emit nodeAddRequested({target, static_cast<float>(position.x()), static_cast<float>(position.y())});
+	});
+	connect(m_model, &QtNodes::AbstractGraphModel::modelReset, menu, &QMenu::close);
+	menu->popup(anchor->mapToGlobal(point));
 }
 
 void ShaderGraphEditor::Refresh(const UIContext& context)

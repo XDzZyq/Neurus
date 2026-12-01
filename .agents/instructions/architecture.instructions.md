@@ -86,6 +86,13 @@ cache a separate compiled structure. Structure edits refresh the graph view imme
 reconciling compatible socket names and showing unsupported interfaces as diagnostics.
 Source and structure edits save with the shader. Compile history owns the exact bytecode
 and edited stage values needed to undo publication without recompiling edited source.
+Custom compute nodes use the same graph document, publication and runtime mapping.
+Their CPU shader contracts derive supported image ports and resource tags; the
+renderer uses uploaded metadata and authored sockets without reading pooled shader
+data. Keep generic custom execution in a concrete render pass beside existing
+passes, with graph-owned descriptor writes and pass-owned barriers. An invalid
+assigned custom shader preserves the last working graph rather than selecting
+the identity recipe. Only a null shader assignment selects that recipe.
 Scene and graph selection are mutually exclusive;
 one selection operation records both domains, and selection alone never requests compilation.
 Script uses `IEventQueue` for

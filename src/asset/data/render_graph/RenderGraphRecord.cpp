@@ -7,6 +7,7 @@
 #include "core/IResourceLookup.hpp"
 
 #include <algorithm>
+#include <stdexcept>
 #include <utility>
 
 namespace neurus::project
@@ -113,9 +114,12 @@ std::unique_ptr<NodeType> RestoreNode(const RenderGraphNodeRecord& saved, const 
 	if (pool && saved.shaderUid)
 	{
 		auto shader = pool->Get<const ShaderData>(*saved.shaderUid);
-		if (shader && shader->IsValid())
+		if (shader && (shader->IsValid() || saved.pass == "CustomComputePass"))
 			node->data.shader = std::move(shader);
 	}
+	if (saved.pass == "CustomComputePass" && saved.shaderUid && !node->data.shader)
+		throw std::invalid_argument("Custom compute node '" + saved.name + "' references missing shader UID "
+		                            + std::to_string(*saved.shaderUid));
 
 	for (const auto& port : saved.inputs)
 		node->AddInput(port.name)->data = port;

@@ -63,12 +63,13 @@ void GraphOperationBatch::DiscardCreations(IEventQueue& events) const
 			events.Emit(editor::event::GraphCreationDiscardRequested{*uid});
 }
 
-void GraphOperationBatch::Commit(IEventQueue& events) const
+void GraphOperationBatch::Commit(IEventQueue& events, bool allowCustomShaderDrafts) const
 {
 	if (Empty())
 		return;
 	FlushDrafts(events);
 	editor::event::GraphCommitRequested change;
+	change.allowCustomShaderDrafts = allowCustomShaderDrafts;
 	for (const auto* edit : m_edits)
 	{
 		if (IsNoOp(*edit))

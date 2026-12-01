@@ -8,6 +8,7 @@
 #include "asset/data/render_graph/PassKinds.hpp"
 
 #include "../passes/ComposePass.hpp"
+#include "../passes/CustomComputePass.hpp"
 #include "../passes/FXAAPass.hpp"
 #include "../passes/GeometryPass.hpp"
 #include "../passes/LightingPass.hpp"
@@ -80,6 +81,10 @@ std::shared_ptr<const ShaderGPU> PassFactory::ShaderFor(std::string_view kind, s
 std::unique_ptr<Pass> PassFactory::Create(std::string_view kind,
                                           std::shared_ptr<const ShaderGPU> shader)
 {
+	if (kind == "CustomComputePass")
+	{
+		return std::make_unique<CustomComputePass>(m_device, m_physicalDevice, m_numSets, std::move(shader));
+	}
 	if (kind == "GeometryPass")
 	{
 		return std::make_unique<GeometryPass>(m_device, m_physicalDevice, std::move(shader));

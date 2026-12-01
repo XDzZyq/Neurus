@@ -40,6 +40,7 @@ public:
 	~NodeEditor() override;
 	QtNodes::BasicGraphicsScene& Scene() { return *m_scene; }
 	void FitDocument();
+	bool HasActiveGesture() const { return m_wire.has_value() || m_moving || m_panning; }
 
 signals:
 	void nodeMoveRequested(QtNodes::NodeId id, QPointF position);

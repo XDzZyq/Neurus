@@ -17,6 +17,7 @@
 #include "render/render_graph/PassFactory.hpp"
 
 #include <string>
+#include <stdexcept>
 
 using namespace neurus;
 
@@ -40,6 +41,7 @@ TEST_F(PassFactoryTest, AllSevenKindsExist)
 	EXPECT_NE(factory.Find("ShadowIntensityPass"), nullptr);
 	EXPECT_NE(factory.Find("ComposePass"), nullptr);
 	EXPECT_NE(factory.Find("FXAAPass"), nullptr);
+	EXPECT_NE(factory.Find("CustomComputePass"), nullptr);
 
 	EXPECT_EQ(factory.Find("NopePass"), nullptr);
 }
@@ -123,4 +125,46 @@ TEST_F(PassFactoryTest, CustomNodeInstancesCacheOnlyWhileOwned)
 	same.reset();
 	EXPECT_TRUE(old.expired());
 	EXPECT_NE(factory.Acquire("ComposePass", "first", shaderId), nullptr);
+}
+
+TEST_F(PassFactoryTest, CustomComputeInstancesHaveIndependentDescriptors)
+{
+	if (!HasVulkan())
+		GTEST_SKIP() << "No Vulkan-capable GPU found.";
+
+	const auto defaults = std::make_shared<const BuiltInRenderData>();
+	RenderCache cache(*m_device, PhysicalDevice(), defaults);
+	PassFactory factory(*m_device, PhysicalDevice(), 2, *m_queue, m_graphicsQueueFamily, cache);
+	auto shader = defaults->CreatePassShader("CustomComputePass", "Shared custom shader");
+	m_resources.Register(shader);
+	cache.UseShader(UploadManager::UploadShader(*m_device, render::MakeUploadShaderRequest(*shader)));
+
+	auto first = factory.Acquire("CustomComputePass", "first", shader->GetObjectID());
+	auto second = factory.Acquire("CustomComputePass", "second", shader->GetObjectID());
+	ASSERT_NE(first, nullptr);
+	ASSERT_NE(second, nullptr);
+	EXPECT_NE(first, second);
+	EXPECT_NE(first->GraphDescriptorSet(0), second->GraphDescriptorSet(0));
+	EXPECT_NE(first->GraphDescriptorSet(0), first->GraphDescriptorSet(1));
+	EXPECT_EQ(first->GetShaders().front(), second->GetShaders().front());
+	EXPECT_EQ(first, factory.Acquire("CustomComputePass", "first", shader->GetObjectID()));
+}
+
+TEST_F(PassFactoryTest, CustomComputeRejectsUnsupportedWorkgroupBeforePipelineCreation)
+{
+	if (!HasVulkan())
+		GTEST_SKIP() << "No Vulkan-capable GPU found.";
+
+	const auto defaults = std::make_shared<const BuiltInRenderData>();
+	RenderCache cache(*m_device, PhysicalDevice(), defaults);
+	PassFactory factory(*m_device, PhysicalDevice(), 2, *m_queue, m_graphicsQueueFamily, cache);
+	auto shader = defaults->CreatePassShader("CustomComputePass", "Invalid custom dispatch");
+	m_resources.Register(shader);
+	auto upload = render::MakeUploadShaderRequest(*shader);
+	// Keep module bytecode valid: this exercises the renderer's device-limit
+	// guard independently from the CPU publication guard on edited shaders.
+	upload.stages.at(ShaderType::COMPUTE).parsed.local_size_x =
+		PhysicalDevice().getProperties().limits.maxComputeWorkGroupSize[0] + 1;
+	cache.UseShader(UploadManager::UploadShader(*m_device, upload));
+	EXPECT_THROW(factory.Acquire("CustomComputePass", "invalid", shader->GetObjectID()), std::invalid_argument);
 }

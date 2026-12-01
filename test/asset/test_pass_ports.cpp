@@ -6,6 +6,9 @@
 #include <gtest/gtest.h>
 
 #include "asset/data/render_graph/CPUPorts.hpp"
+#include "asset/data/render_graph/CPUGraphValidation.hpp"
+#include "asset/data/shader/ShaderInterface.hpp"
+#include "shader/BuiltInRenderData.hpp"
 #include "shader/ComputeShader.hpp"
 #include "shader/RenderShader.hpp"
 #include "shader/ShaderLibrary.hpp"
@@ -218,4 +221,82 @@ TEST(CPUPorts, ConflictingBindingIsReported)
 	EXPECT_EQ(ports.ports.size(), 1u);
 	ASSERT_EQ(ports.problems.size(), 1u);
 	EXPECT_NE(ports.problems[0].find("a"), std::string::npos);
+}
+
+TEST(CPUPorts, CustomComputeIdentityHasTypedImageContract)
+{
+	neurus::BuiltInRenderData defaults;
+	const auto shader = defaults.ShaderFor("custom_compute");
+	ASSERT_TRUE(shader);
+	EXPECT_EQ(defaults.Graph()->nodes.size(), 7u);
+	const auto* ports = defaults.Ports().FindPassPorts("CustomComputePass");
+	ASSERT_NE(ports, nullptr);
+	ASSERT_EQ(ports->Inputs().size(), 1u);
+	ASSERT_EQ(ports->Outputs().size(), 1u);
+	EXPECT_EQ(ports->Inputs()[0].name, "inputImage");
+	EXPECT_EQ(ports->Outputs()[0].name, "outputImage");
+	EXPECT_EQ(ports->Outputs()[0].tag, neurus::CustomComputeOutputTag("rgba16f"));
+	EXPECT_NO_THROW(neurus::ValidatePassShader("CustomComputePass", *shader, defaults));
+	EXPECT_FALSE(neurus::CustomComputeOutputTag("rgba32f"));
+	EXPECT_FALSE(neurus::CustomComputeOutputTag("r8"));
+}
+
+TEST(CPUPorts, CustomComputeSupportsAdditionalImageBindingsAndLocalSize)
+{
+	neurus::BuiltInRenderData defaults;
+	neurus::ComputeShader shader("custom");
+	auto& unit = shader.GetStage(neurus::ShaderType::COMPUTE);
+	unit.code = R"(#version 450
+layout(local_size_x = 8, local_size_y = 4, local_size_z = 1) in;
+layout(binding = 2) uniform sampler2D firstImage;
+layout(binding = 4) uniform sampler2D secondImage;
+layout(rgba16f, binding = 7) uniform writeonly image2D firstOutput;
+layout(rgba8, binding = 8) uniform writeonly image2D secondOutput;
+void main()
+{
+	ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+	if (any(greaterThanEqual(pixel, imageSize(firstOutput)))) return;
+	vec4 color = texelFetch(firstImage, pixel, 0) + texelFetch(secondImage, pixel, 0);
+	imageStore(firstOutput, pixel, color);
+	imageStore(secondOutput, pixel, color);
+})";
+	ASSERT_NO_THROW(neurus::ShaderLibrary::CompileEditedUnit(unit, neurus::ShaderType::COMPUTE, "custom", false));
+	const neurus::ShaderData* shaders[] = {&shader};
+	const auto ports = neurus::ExtractPassPorts("CustomComputePass", shaders);
+	EXPECT_TRUE(ports.problems.empty());
+	EXPECT_EQ(ports.Inputs().size(), 2u);
+	ASSERT_EQ(ports.Outputs().size(), 2u);
+	EXPECT_EQ(ports.Outputs()[1].tag, neurus::CustomComputeOutputTag("rgba8"));
+	EXPECT_NO_THROW(neurus::ValidatePassShader("CustomComputePass", shader, defaults));
+}
+
+TEST(CPUPorts, CustomComputeRejectsUnsupportedDescriptorsAndStaleCompiledInterface)
+{
+	neurus::BuiltInRenderData defaults;
+	auto shader = defaults.CreatePassShader("CustomComputePass", "custom");
+	auto& unit = shader->GetStage(neurus::ShaderType::COMPUTE);
+	const auto original = unit;
+	const auto rejected = [&] {
+		EXPECT_THROW(neurus::ValidatePassShader("CustomComputePass", *shader, defaults), std::invalid_argument);
+		unit = original;
+	};
+	unit.parsed.uniform_list[1].qualifiers.clear();
+	rejected();
+	unit.parsed.uniform_list[1].imageFormat = "rgba8";
+	rejected();
+	unit.parsed.uniform_list[0].binding = 3;
+	rejected();
+	unit.parsed.uniform_list[0].count = 2;
+	rejected();
+	unit.parsed.local_size_x = 8;
+	rejected();
+	unit.parsed.uniform_list[1].binding = 0;
+	rejected();
+	unit.parsed.push_constants.push_back({"value", 0, 4, "float"});
+	rejected();
+	const auto at = unit.code.find("binding = 0");
+	ASSERT_NE(at, std::string::npos);
+	unit.code.replace(at, std::string("binding = 0").size(), "set = 1, binding = 0");
+	ASSERT_NO_THROW(neurus::ShaderLibrary::CompileEditedUnit(unit, neurus::ShaderType::COMPUTE, "set one", false));
+	rejected();
 }

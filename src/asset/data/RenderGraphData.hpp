@@ -34,8 +34,8 @@ class ShaderData;
  * @brief Node payload of the CPU graph: one pass instance plus its editor state.
  *
  * The node's document id is `Graph::Node::name`, which the graph editor and the
- * script API use. A pass kind names a built-in factory entry; @c shader owns the
- * selected CPU shader (null selects the built-in), and the position is layout that
+ * script API use. A pass kind names a factory entry; @c shader owns the
+ * selected CPU shader (null selects the kind's default recipe), and the position is layout that
  * the renderer never reads.
  */
 struct CPUNode

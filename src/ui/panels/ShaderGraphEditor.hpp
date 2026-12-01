@@ -26,12 +26,14 @@ public:
 
 signals:
 	void createRequested(const neurus::editor::intent::CreateGraphDocument& request);
+	void nodeAddRequested(const neurus::editor::intent::AddGraphDocumentNode& request);
 	void nodeMoveRequested(const neurus::editor::intent::MoveGraphDocumentNode& request);
 	void connectionRequested(const neurus::editor::intent::SetGraphDocumentConnection& request);
 	void aliasRequested(const neurus::editor::intent::SetGraphDocumentAlias& request);
 	void selectionRequested(const neurus::editor::intent::SelectGraphDocumentNode& request);
 
 private:
+	void ShowAddMenu();
 	GraphDocumentTarget DocumentTarget() const;
 	std::optional<std::uint64_t> m_projectEpoch;
 	std::optional<int> m_graphUid;

@@ -73,6 +73,7 @@ std::vector<CPUGraphDiagnostic> ValidateCPUGraph(const RenderGraphData& graph,
 
 	for (const auto& node : graph.nodes)
 	{
+		const bool custom = node->data.pass == "CustomComputePass";
 		const CPUPorts* builtin = ports.FindPassPorts(node->data.pass);
 		if (!builtin)
 		{
@@ -90,7 +91,7 @@ std::vector<CPUGraphDiagnostic> ValidateCPUGraph(const RenderGraphData& graph,
 			if (!outputs.insert(output->name).second)
 				diagnostics.push_back({node->name, output->name, "duplicate output socket"});
 			const auto* port = contract.Find(output->name, PortDirection::Output);
-			const auto* role = port ? builtin->FindRole(*port) : nullptr;
+			const auto* role = custom ? port : port ? builtin->FindRole(*port) : nullptr;
 			if (!role)
 				diagnostics.push_back({node->name, output->name, "output port is no longer declared"});
 			else if (!Matches(output->data, *port))
@@ -101,7 +102,8 @@ std::vector<CPUGraphDiagnostic> ValidateCPUGraph(const RenderGraphData& graph,
 				continue;
 			}
 			const auto& tag = *output->data.tag;
-			const auto expected = role ? BuiltInOutputTag(node->data.pass, role->name) : std::nullopt;
+			const auto expected = custom ? (port ? port->tag : std::nullopt)
+			                            : role ? BuiltInOutputTag(node->data.pass, role->name) : std::nullopt;
 			if (expected && (expected->format != tag.format || expected->usage != tag.usage ||
 			    (tag.usage != GraphUsage::Logical && (expected->extent != tag.extent || expected->layers != tag.layers))))
 				diagnostics.push_back({node->name, output->name, "image tag is incompatible with the pass attachment"});
@@ -130,6 +132,10 @@ std::vector<CPUGraphDiagnostic> ValidateCPUGraph(const RenderGraphData& graph,
 			if (input->IsConnected() && input->incoming.from->data.tag)
 			{
 				const auto& source = *input->incoming.from->data.tag;
+				if (custom && (source.extent != GraphExtent::Render || source.layers != GraphLayers::Single
+				    || source.format == GraphFormat::D32Sfloat || source.format == GraphFormat::R32Uint
+				    || (source.usage != GraphUsage::ColorSampled && source.usage != GraphUsage::StorageSampled)))
+					diagnostics.push_back({node->name, input->name, "custom compute input requires a render-sized 2D color image"});
 				const bool shadow = node->data.pass == "ShadowIntensityPass" && role
 				                 && (role->name == "u_ShadowCube" || role->name == "u_SunShadowMap"
 				                     || role->name == "spot_shadow");
@@ -191,6 +197,16 @@ void ValidatePassShader(std::string_view passKind, const ShaderData& shader, con
 	CPUPorts selectedPorts = ExtractPassPorts(std::string(passKind), selectedShaders);
 	if (!selectedPorts.problems.empty())
 		throw std::invalid_argument(std::string(passKind) + ": " + selectedPorts.problems.front());
+	if (passKind == "CustomComputePass")
+	{
+		if (shader.HasStage(ShaderType::VERTEX) || shader.HasStage(ShaderType::FRAGMENT)
+		    || shader.HasStage(ShaderType::GEOMETRY))
+			throw std::invalid_argument("CustomComputePass requires only a compute stage");
+		const auto problem = CustomComputeShaderInterfaceProblem(shader.GetStage(ShaderType::COMPUTE));
+		if (!problem.empty())
+			throw std::invalid_argument("CustomComputePass: " + problem);
+		return;
+	}
 	const std::array<const ShaderData*, 1> expectedShaders = {expected.get()};
 	const CPUPorts expectedPorts = ExtractPassPorts(std::string(passKind), expectedShaders);
 	if (!selectedPorts.SameRoles(expectedPorts))

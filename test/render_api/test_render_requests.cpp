@@ -78,6 +78,9 @@ TEST(RenderRequestValues, ShaderUploadOwnsBytesAndMetadataAfterSourceEditsAndDel
 	stage.path = "source.comp";
 	stage.code = "editable source";
 	stage.parsed.Main = "editable function body";
+	stage.parsed.local_size_x = 8;
+	stage.parsed.local_size_y = 4;
+	stage.parsed.local_size_z = 1;
 	shader->BumpVersion();
 	const int uid = shader->GetObjectID();
 	const int allocations = resources.NextId();
@@ -86,6 +89,7 @@ TEST(RenderRequestValues, ShaderUploadOwnsBytesAndMetadataAfterSourceEditsAndDel
 
 	stage.spv[1] = 99;
 	stage.parsed.uniform_list[0].name = "edited";
+	stage.parsed.local_size_x = 32;
 	shader->BumpVersion();
 	const auto edited = render::MakeUploadShaderRequest(*shader);
 	EXPECT_EQ(edited.shaderId, upload.shaderId);
@@ -103,6 +107,9 @@ TEST(RenderRequestValues, ShaderUploadOwnsBytesAndMetadataAfterSourceEditsAndDel
 	ASSERT_EQ(uploaded.parsed.uniform_list.size(), 1u);
 	EXPECT_EQ(uploaded.parsed.uniform_list[0].name, "target");
 	EXPECT_TRUE(uploaded.parsed.Main.empty());
+	EXPECT_EQ(uploaded.parsed.local_size_x, 8u);
+	EXPECT_EQ(uploaded.parsed.local_size_y, 4u);
+	EXPECT_EQ(uploaded.parsed.local_size_z, 1u);
 }
 
 TEST(RenderRequestValues, CompiledGraphRequestStripsShaderReferencesAndKeepsIdentity)

@@ -367,6 +367,11 @@ bool ReconcileStagePorts(const ControllerContext& ctx, const ShaderData& shader)
 		auto ports = EffectivePassPorts(node->data, catalog);
 		if (!ports.problems.empty())
 			throw std::invalid_argument(node->name + ": " + ports.problems.front());
+		if (node->data.pass == "CustomComputePass")
+		{
+			changed.emplace_back(node.get(), std::move(ports));
+			continue;
+		}
 
 		bool renamed = false;
 		const auto check = [&](const auto& sockets) {
@@ -384,9 +389,14 @@ bool ReconcileStagePorts(const ControllerContext& ctx, const ShaderData& shader)
 		if (renamed)
 			changed.emplace_back(node.get(), std::move(ports));
 	}
+	bool reconciled = false;
 	for (auto& [node, ports] : changed)
+	{
+		const auto before = project::ToRecord(*node);
 		ReconcilePassPorts(*graph, *node, ports);
-	return !changed.empty();
+		reconciled |= before != project::ToRecord(*node);
+	}
+	return reconciled;
 }
 
 // Structure edits are CPU document edits. Keep their graph feedback independent of compilation.

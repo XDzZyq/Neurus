@@ -9,6 +9,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace neurus::project { struct RenderGraphNodeRecord; }
@@ -36,6 +37,13 @@ struct GraphDocumentTarget
 };
 
 namespace editor::intent {
+
+/// Adds a custom compute node. A zero graph UID addresses the unmaterialized default.
+struct AddGraphDocumentNode
+{
+	GraphDocumentTarget target;
+	float x, y;
+};
 
 struct SelectGraphDocumentNode
 {
@@ -125,6 +133,8 @@ struct GraphCommitRequested
 {
 	bool topologyChanged = false;
 	std::set<int> shaderUids;
+	/// Interactive topology edits can repair an incompatible custom shader draft.
+	bool allowCustomShaderDrafts = false;
 };
 
 } // namespace editor::event
@@ -136,6 +146,7 @@ struct AddRenderGraphNode
 	std::string kind, id;
 	std::string* createdId;
 	std::string* error = nullptr;
+	std::optional<std::pair<float, float>> position;
 };
 struct RemoveRenderGraphNode
 {
@@ -223,6 +234,16 @@ struct GraphNodeMembershipSetRequested
 	bool active = false;
 };
 
+/// Restores/removes one disconnected socket while retaining its document identity.
+struct GraphSocketMembershipSetRequested
+{
+	int graphUid;
+	std::string node;
+	CPUPort port;
+	std::size_t index;
+	bool present;
+};
+
 struct GraphNodeRenameRequested
 {
 	int graphUid;
@@ -244,11 +265,18 @@ struct GraphOutputTagSetRequested
 	const std::optional<GraphOutputTag>& tag;
 };
 
+// A shader assignment owns only the socket declarations it changes, not graph topology.
+struct GraphShaderSockets
+{
+	std::vector<CPUPort> inputs, outputs;
+};
+
 struct GraphNodeShaderSetRequested
 {
 	int graphUid;
 	const std::string& node;
 	int shaderUid;
+	const GraphShaderSockets* sockets = nullptr;
 };
 
 } // namespace editor::event

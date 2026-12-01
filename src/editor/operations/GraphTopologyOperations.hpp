@@ -89,6 +89,37 @@ private:
 	bool m_selected = false, m_active = false;
 };
 
+/// Prunes an obsolete shader socket only after its last wire has been removed.
+class GraphSocketOp : public GraphOperation
+{
+public:
+	GraphSocketOp() = default;
+	GraphSocketOp(int uid, std::string node, CPUPort port, size_t index, bool present)
+		: m_uid(uid), m_node(std::move(node)), m_port(std::move(port)), m_index(index), m_present(present) {}
+
+	void Apply(OperationContext& ctx) override
+	{
+		ctx.events.Emit(editor::event::GraphSocketMembershipSetRequested{m_uid, m_node, m_port, m_index, m_present});
+	}
+	std::unique_ptr<Operation> Inverse() const override
+	{
+		return std::make_unique<GraphSocketOp>(m_uid, m_node, m_port, m_index, !m_present);
+	}
+	std::string Label() const override { return m_present ? "Restore Graph Socket" : "Remove Graph Socket"; }
+	template<class Archive> void serialize(Archive& ar)
+	{
+		ar(CEREAL_NVP(m_uid), CEREAL_NVP(m_node), CEREAL_NVP(m_port), CEREAL_NVP(m_index), CEREAL_NVP(m_present),
+		   cereal::make_nvp("direction", m_port.direction));
+	}
+
+private:
+	int m_uid = 0;
+	std::string m_node;
+	CPUPort m_port;
+	size_t m_index = 0;
+	bool m_present = true;
+};
+
 class RenameGraphNodeOp : public GraphOperation
 {
 public:
@@ -171,23 +202,44 @@ private:
 	std::optional<GraphOutputTag> m_before, m_after;
 };
 
+namespace editor::event {
+
+template<class Archive>
+void serialize(Archive& ar, GraphShaderSockets& sockets)
+{
+	ar(cereal::make_nvp("inputs", sockets.inputs), cereal::make_nvp("outputs", sockets.outputs));
+	if constexpr (Archive::is_loading::value)
+		for (auto& port : sockets.outputs) port.direction = PortDirection::Output;
+}
+
+} // namespace editor::event
+
 class SetGraphShaderOp : public GraphOperation
 {
 public:
 	SetGraphShaderOp() = default;
-	SetGraphShaderOp(int uid, std::string node, int before, int after, bool created = false)
-		: m_uid(uid), m_node(std::move(node)), m_before(before), m_after(after), m_created(created) {}
+	SetGraphShaderOp(int uid, std::string node, int before, int after, bool created = false,
+	                 std::optional<editor::event::GraphShaderSockets> beforeSockets = {},
+	                 std::optional<editor::event::GraphShaderSockets> afterSockets = {})
+		: m_uid(uid), m_node(std::move(node)), m_before(before), m_after(after), m_created(created),
+		  m_beforeSockets(std::move(beforeSockets)), m_afterSockets(std::move(afterSockets)) {}
 
-	void Apply(OperationContext& ctx) override { ctx.events.Emit(editor::event::GraphNodeShaderSetRequested{m_uid, m_node, m_after}); }
+	void Apply(OperationContext& ctx) override
+	{
+		ctx.events.Emit(editor::event::GraphNodeShaderSetRequested{
+			m_uid, m_node, m_after, m_afterSockets ? &*m_afterSockets : nullptr});
+	}
 	std::unique_ptr<Operation> Inverse() const override
 	{
-		return std::make_unique<SetGraphShaderOp>(m_uid, m_node, m_after, m_before);
+		return std::make_unique<SetGraphShaderOp>(m_uid, m_node, m_after, m_before, false, m_afterSockets, m_beforeSockets);
 	}
 	std::optional<int> CreatedResource() const override { return m_created ? std::optional{m_after} : std::nullopt; }
 	std::string Label() const override { return "Set Graph Node Shader"; }
 	template<class Archive> void serialize(Archive& ar)
 	{
 		ar(CEREAL_NVP(m_uid), CEREAL_NVP(m_node), CEREAL_NVP(m_before), CEREAL_NVP(m_after));
+		// Histories saved before custom passes restore their shader-derived built-in ports.
+		archive::Optional(ar, CEREAL_NVP(m_beforeSockets), CEREAL_NVP(m_afterSockets));
 	}
 
 private:
@@ -195,6 +247,7 @@ private:
 	std::string m_node;
 	int m_before = 0, m_after = 0;
 	bool m_created = false; // Only used while this edit is uncommitted.
+	std::optional<editor::event::GraphShaderSockets> m_beforeSockets, m_afterSockets;
 };
 
 } // namespace neurus

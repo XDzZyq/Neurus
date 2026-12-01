@@ -97,8 +97,8 @@ public:
 	 * @brief Validates a graph clone, uploads its distinct custom shaders and posts a compile request.
 	 *
 	 * A document that fails CPU validation posts nothing and keeps the previous
-	 * graph drawing; a node whose shader fails @c ValidatePassShader falls back to
-	 * the built-in shader.
+	 * graph drawing; a built-in node whose shader fails @c ValidatePassShader falls back to
+	 * the built-in shader. An invalid custom compute shader keeps the previous graph.
 	 */
 	void Publish();
 	void UploadShader(const ShaderData& shader);

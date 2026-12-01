@@ -1407,3 +1407,295 @@ TEST(EditorRenderGraph, QueuedCreateUsesDisplayedProjectAndRecordsOneUndoEntry)
 	editor.GetOperations().Undo();
 	EXPECT_EQ(editor.GetRenderGraphView().graph, nullptr);
 }
+
+TEST(EditorRenderGraph, AddCustomNodeMaterializesPositionsAndSelectsInOneUndoStep)
+{
+	RecordingSink sink;
+	neurus::Editor editor(&sink);
+	editor.Initialize();
+	editor.NewScene();
+	const auto view = editor.GetRenderGraphView();
+	editor.OnUIEvent(neurus::editor::intent::AddGraphDocumentNode{
+		{view.projectEpoch, 0, view.revision}, 123.0f, -45.0f});
+	editor.Edit();
+	const auto& graph = editor.GetRenderGraph();
+	ASSERT_EQ(graph.nodes.size(), 8u);
+	const auto& node = *graph.nodes.back();
+	EXPECT_EQ(node.name, "empty_pass");
+	EXPECT_EQ(node.data.pass, "CustomComputePass");
+	EXPECT_EQ(node.data.x, 123.0f);
+	EXPECT_EQ(node.data.y, -45.0f);
+	EXPECT_FALSE(node.data.shader);
+	ASSERT_EQ(node.inputs.size(), 1u);
+	ASSERT_EQ(node.outputs.size(), 1u);
+	EXPECT_EQ(node.inputs.front()->name, "inputImage");
+	EXPECT_EQ(node.outputs.front()->name, "outputImage");
+	EXPECT_EQ(graph.selections.GetActiveObject(), node.name);
+	EXPECT_FALSE(graph.ActiveNodes().contains(node.name));
+	EXPECT_EQ(graph.sceneOutputs.at("color").node, "fxaa");
+	ASSERT_TRUE(neurus::ValidateCPUGraph(graph, editor.GetRenderManager().Defaults()).empty());
+	ASSERT_EQ(editor.GetOperations().GetUndoStack().size(), 1u);
+	const auto record = neurus::project::ToRecord(graph);
+	editor.GetOperations().Undo();
+	EXPECT_FALSE(editor.GetRenderManager().GraphData());
+	editor.GetOperations().Redo();
+	EXPECT_EQ(neurus::project::ToRecord(editor.GetRenderGraph()), record);
+	EXPECT_EQ(editor.GetRenderGraph().selections.GetActiveObject(), "empty_pass");
+	const auto shaderView = editor.GetActiveShaderView();
+	EXPECT_TRUE(shaderView.canCreate);
+	EXPECT_TRUE(shaderView.readOnly);
+	ASSERT_EQ(shaderView.stages.size(), 1u);
+	EXPECT_EQ(shaderView.stages.front().stage, neurus::ShaderType::COMPUTE);
+
+	editor.OnUIEvent(neurus::editor::intent::CreateEditorShader{shaderView.target});
+	editor.Edit();
+	EXPECT_GT(editor.GetActiveShaderView().target.shaderUid, 0);
+	EXPECT_FALSE(editor.GetActiveShaderView().readOnly);
+	EXPECT_EQ(editor.GetOperations().GetUndoStack().size(), 2u);
+	editor.GetOperations().Undo();
+	EXPECT_TRUE(editor.GetActiveShaderView().canCreate);
+}
+
+TEST(EditorRenderGraph, AddCustomNodeRejectsStaleTargetsAndInvalidPositions)
+{
+	neurus::Editor editor(nullptr);
+	editor.Initialize();
+	editor.NewScene();
+	const auto first = editor.GetRenderGraphView();
+	const neurus::editor::intent::AddGraphDocumentNode stale{{first.projectEpoch, 0, first.revision}, 1.0f, 2.0f};
+	editor.OnUIEvent(stale);
+	editor.NewScene();
+	editor.Edit();
+	EXPECT_FALSE(editor.GetRenderManager().GraphData());
+	EXPECT_TRUE(editor.GetOperations().GetUndoStack().empty());
+	const auto current = editor.GetRenderGraphView();
+	const neurus::GraphDocumentTarget target{current.projectEpoch, 0, current.revision};
+	editor.OnUIEvent(neurus::editor::intent::AddGraphDocumentNode{
+		target, std::numeric_limits<float>::infinity(), 0.0f});
+	editor.Edit();
+	EXPECT_FALSE(editor.GetRenderManager().GraphData());
+	EXPECT_TRUE(editor.GetOperations().GetUndoStack().empty());
+
+	const auto updated = editor.GetRenderGraphView();
+	const neurus::editor::intent::AddGraphDocumentNode add{{updated.projectEpoch, 0, updated.revision}, 1.0f, 2.0f};
+	editor.OnUIEvent(add);
+	editor.OnUIEvent(add);
+	editor.Edit();
+	EXPECT_EQ(editor.GetRenderGraph().nodes.size(), 8u);
+	EXPECT_EQ(editor.GetOperations().GetUndoStack().size(), 1u);
+}
+
+namespace {
+
+int CreateCustomDraftPass(neurus::Editor& editor, bool extraInput)
+{
+	auto& events = editor.GetEventQueue();
+	events.Emit(neurus::editor::intent::CreateRenderGraph{});
+	std::string node;
+	events.Emit(neurus::editor::intent::AddRenderGraphNode{"CustomComputePass", "custom", &node});
+	int shaderUid = 0;
+	events.Emit(neurus::editor::intent::CreateRenderGraphShader{node, &shaderUid});
+	if (extraInput)
+	{
+		auto source = editor.GetResourceManager().Get<neurus::ShaderData>(shaderUid)
+			->GetStage(neurus::ShaderType::COMPUTE).code;
+		source.insert(source.find("void main"), "layout(binding = 2) uniform sampler2D extraInput;\n\n");
+		events.Emit(neurus::editor::intent::SetShaderUnitCode{shaderUid, static_cast<int>(neurus::ShaderType::COMPUTE), source});
+	}
+	return shaderUid;
+}
+
+void AddUnsupportedCustomUniform(neurus::Editor& editor, int uid)
+{
+	const auto stage = neurus::ShaderType::COMPUTE;
+	const auto shader = editor.GetResourceManager().Get<neurus::ShaderData>(uid);
+	const int index = static_cast<int>(shader->GetStage(stage).parsed.uniform_list.size());
+	const neurus::S_Uniform unsupported{
+		"unsupported", neurus::ShaderStruct::ParseType("samplerCube"), 1, 7, {}, "samplerCube", {}};
+	editor.GetEventQueue().Emit(neurus::editor::event::ShaderElementSetRequested{
+		uid, stage, neurus::ShaderSection::Uniforms, -1, index, unsupported, true});
+}
+
+} // namespace
+
+TEST(EditorRenderGraph, CustomStructureInputCanBeWiredBeforeExplicitCompilation)
+{
+	neurus::Editor editor(nullptr);
+	editor.Initialize();
+	editor.NewScene();
+	const int uid = CreateCustomDraftPass(editor, false);
+	auto& events = editor.GetEventQueue();
+	events.Emit(neurus::editor::intent::ConnectRenderGraph{{"fxaa", "outputFXAA"}, {"custom", "inputImage"}});
+	events.Emit(neurus::editor::intent::ConnectRenderGraph{{"custom", "outputImage"}, {{}, "color"}});
+	const auto shader = editor.GetResourceManager().Get<neurus::ShaderData>(uid);
+	const auto stage = neurus::ShaderType::COMPUTE;
+	const auto bytes = shader->GetStage(stage).spv;
+	const neurus::S_Uniform extra{"extraInput", neurus::ShaderStruct::ParseType("sampler2D"), 1, 2, {}, "sampler2D", {}};
+	events.Emit(neurus::editor::event::ShaderElementSetRequested{
+		uid, stage, neurus::ShaderSection::Uniforms, -1, 2, extra, true});
+	const auto& node = *editor.GetRenderGraph().nodes.back();
+	ASSERT_EQ(node.inputs.size(), 2u);
+	EXPECT_FALSE(node.inputs.back()->IsConnected());
+	std::string error;
+	events.Emit(neurus::editor::intent::ConnectRenderGraph{{"compose", "outputComposed"}, {"custom", "extraInput"}, &error});
+	EXPECT_TRUE(error.empty()) << error;
+	ASSERT_TRUE(node.inputs.back()->IsConnected());
+	EXPECT_EQ(shader->GetStage(stage).spv, bytes);
+	events.Emit(neurus::editor::event::ShaderCompileRequested{uid, stage, true});
+	EXPECT_TRUE(shader->GetStage(stage).compileError.empty()) << shader->GetStage(stage).compileError;
+	EXPECT_TRUE(neurus::ValidateCPUGraph(editor.GetRenderGraph(), editor.GetRenderManager().Defaults()).empty());
+}
+
+TEST(EditorRenderGraph, ObsoleteCustomInputDisconnectRestoresSocketAndWireOnUndo)
+{
+	neurus::Editor editor(nullptr);
+	editor.Initialize();
+	editor.NewScene();
+	const int uid = CreateCustomDraftPass(editor, true);
+	auto& events = editor.GetEventQueue();
+	events.Emit(neurus::editor::intent::ConnectRenderGraph{{"fxaa", "outputFXAA"}, {"custom", "inputImage"}});
+	events.Emit(neurus::editor::intent::ConnectRenderGraph{{"compose", "outputComposed"}, {"custom", "extraInput"}});
+	events.Emit(neurus::editor::intent::ConnectRenderGraph{{"custom", "outputImage"}, {{}, "color"}});
+	const auto& node = *editor.GetRenderGraph().nodes.back();
+	const auto shader = editor.GetResourceManager().Get<neurus::ShaderData>(uid);
+	const auto stage = neurus::ShaderType::COMPUTE;
+	const auto extra = shader->GetStage(stage).parsed.uniform_list.back();
+	ASSERT_EQ(extra.name, "extraInput");
+	events.Emit(neurus::editor::event::ShaderElementSetRequested{
+		uid, stage, neurus::ShaderSection::Uniforms, -1, 2, extra, false});
+	ASSERT_EQ(node.inputs.size(), 2u);
+	ASSERT_TRUE(node.inputs.back()->IsConnected());
+	const auto history = editor.GetHistory().undo.size();
+	std::string error;
+	editor.GetOperations().BeginScriptScope("Reject incomplete custom graph");
+	events.Emit(neurus::editor::intent::DisconnectRenderGraph{{"custom", "extraInput"}, &error});
+	EXPECT_TRUE(error.empty()) << error;
+	error = editor.GetOperations().EndScriptScope();
+	EXPECT_FALSE(error.empty());
+	ASSERT_EQ(node.inputs.size(), 2u);
+	EXPECT_TRUE(node.inputs.back()->IsConnected());
+	EXPECT_EQ(editor.GetHistory().undo.size(), history);
+	error.clear();
+	events.Emit(neurus::editor::intent::DisconnectRenderGraph{{"custom", "extraInput"}, &error});
+	EXPECT_TRUE(error.empty()) << error;
+	ASSERT_EQ(node.inputs.size(), 1u);
+	EXPECT_EQ(editor.GetHistory().undo.size(), history + 1);
+
+	std::stringstream saved;
+	{
+		cereal::JSONOutputArchive archive(saved);
+		neurus::project::HistoryComponent(editor.GetOperations()).Save(archive);
+	}
+	{
+		cereal::JSONInputArchive archive(saved);
+		neurus::project::HistoryComponent(editor.GetOperations()).Load(archive);
+	}
+	editor.GetOperations().Undo();
+	ASSERT_EQ(node.inputs.size(), 2u);
+	EXPECT_EQ(node.inputs.back()->name, "extraInput");
+	ASSERT_TRUE(node.inputs.back()->IsConnected());
+	EXPECT_EQ(node.inputs.back()->incoming.from->owner->name, "compose");
+	editor.GetOperations().Redo();
+	EXPECT_EQ(node.inputs.size(), 1u);
+}
+
+TEST(EditorRenderGraph, CustomShaderCompileUndoRetainsTemporarilyRemovedSocketAlias)
+{
+	neurus::Editor editor(nullptr);
+	editor.Initialize();
+	editor.NewScene();
+	const int uid = CreateCustomDraftPass(editor, true);
+	auto& events = editor.GetEventQueue();
+	const auto& graph = editor.GetRenderGraph();
+	const auto& node = *graph.nodes.back();
+	events.Emit(neurus::editor::event::GraphAliasSetRequested{
+		graph.GetObjectID(), {"custom", neurus::PortDirection::Input, "extraInput"}, "Second color"});
+	const auto shader = editor.GetResourceManager().Get<neurus::ShaderData>(uid);
+	const auto stage = neurus::ShaderType::COMPUTE;
+	const auto before = neurus::project::ToRecord(node);
+	const auto original = editor.GetRenderManager().Defaults().ShaderFor("custom_compute")->GetStage(stage).code;
+	events.Emit(neurus::editor::intent::SetShaderUnitCode{uid, static_cast<int>(stage), original});
+	ASSERT_EQ(node.inputs.size(), 1u);
+	EXPECT_EQ(node.data.inputAliases.at("extraInput"), "Second color");
+	editor.GetOperations().Undo();
+	EXPECT_EQ(neurus::project::ToRecord(node), before);
+	editor.GetOperations().Redo();
+	EXPECT_EQ(node.inputs.size(), 1u);
+	EXPECT_EQ(node.data.inputAliases.at("extraInput"), "Second color");
+}
+
+TEST(EditorRenderGraph, RemovingInvalidCustomDraftRestoresNodeAndWiresOnUndo)
+{
+	neurus::Editor editor(nullptr);
+	editor.Initialize();
+	editor.NewScene();
+	const int uid = CreateCustomDraftPass(editor, false);
+	auto& events = editor.GetEventQueue();
+	events.Emit(neurus::editor::intent::ConnectRenderGraph{{"fxaa", "outputFXAA"}, {"custom", "inputImage"}});
+	AddUnsupportedCustomUniform(editor, uid);
+	const auto before = neurus::project::ToRecord(editor.GetRenderGraph());
+	events.Emit(neurus::editor::intent::RemoveRenderGraphNode{"custom"});
+	ASSERT_EQ(editor.GetRenderGraph().nodes.size(), before.nodes.size() - 1);
+	editor.GetOperations().Undo();
+	EXPECT_EQ(neurus::project::ToRecord(editor.GetRenderGraph()), before);
+	ASSERT_FALSE(editor.GetHistory().redo.empty());
+	editor.GetOperations().Redo();
+	EXPECT_EQ(editor.GetRenderGraph().nodes.size(), before.nodes.size() - 1);
+}
+
+TEST(EditorRenderGraph, ClearingInvalidCustomDraftRestoresSavedSocketsAfterHistoryReload)
+{
+	neurus::Editor editor(nullptr);
+	editor.Initialize();
+	editor.NewScene();
+	const int uid = CreateCustomDraftPass(editor, true);
+	auto& events = editor.GetEventQueue();
+	AddUnsupportedCustomUniform(editor, uid);
+	const auto before = neurus::project::ToRecord(editor.GetRenderGraph());
+	events.Emit(neurus::editor::intent::SetRenderGraphShader{"custom", std::nullopt});
+	const auto& node = *editor.GetRenderGraph().nodes.back();
+	ASSERT_FALSE(node.data.shader);
+	ASSERT_EQ(node.inputs.size(), 1u);
+	const auto cleared = neurus::project::ToRecord(editor.GetRenderGraph());
+	const auto history = editor.GetHistory().undo.size();
+	std::string error;
+	events.Emit(neurus::editor::intent::SetRenderGraphShader{"custom", uid, &error});
+	EXPECT_FALSE(error.empty());
+	EXPECT_EQ(editor.GetHistory().undo.size(), history);
+	EXPECT_EQ(neurus::project::ToRecord(editor.GetRenderGraph()), cleared);
+
+	std::stringstream saved;
+	{
+		cereal::JSONOutputArchive archive(saved);
+		neurus::project::HistoryComponent(editor.GetOperations()).Save(archive);
+	}
+	{
+		cereal::JSONInputArchive archive(saved);
+		neurus::project::HistoryComponent(editor.GetOperations()).Load(archive);
+	}
+	editor.GetOperations().Undo();
+	EXPECT_EQ(neurus::project::ToRecord(editor.GetRenderGraph()), before);
+	ASSERT_FALSE(editor.GetHistory().redo.empty());
+	editor.GetOperations().Redo();
+	EXPECT_EQ(neurus::project::ToRecord(editor.GetRenderGraph()), cleared);
+}
+
+TEST(EditorRenderGraph, RejectedCustomDraftShaderClearRestoresAssignmentAndWiring)
+{
+	neurus::Editor editor(nullptr);
+	editor.Initialize();
+	editor.NewScene();
+	const int uid = CreateCustomDraftPass(editor, true);
+	auto& events = editor.GetEventQueue();
+	events.Emit(neurus::editor::intent::ConnectRenderGraph{{"fxaa", "outputFXAA"}, {"custom", "inputImage"}});
+	events.Emit(neurus::editor::intent::ConnectRenderGraph{{"compose", "outputComposed"}, {"custom", "extraInput"}});
+	events.Emit(neurus::editor::intent::ConnectRenderGraph{{"custom", "outputImage"}, {{}, "color"}});
+	AddUnsupportedCustomUniform(editor, uid);
+	const auto before = neurus::project::ToRecord(editor.GetRenderGraph());
+	const auto history = editor.GetHistory().undo.size();
+	std::string error;
+	events.Emit(neurus::editor::intent::SetRenderGraphShader{"custom", std::nullopt, &error});
+	EXPECT_FALSE(error.empty());
+	EXPECT_EQ(editor.GetHistory().undo.size(), history);
+	EXPECT_EQ(neurus::project::ToRecord(editor.GetRenderGraph()), before);
+}

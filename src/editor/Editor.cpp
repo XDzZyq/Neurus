@@ -29,6 +29,7 @@
 
 #include "render_api/RenderFrameSnapshot.hpp"
 #include "shader/RenderShader.hpp"
+#include "shader/BuiltInRenderData.hpp"
 #include "script/ScriptContext.hpp"
 
 #include "core/Log.hpp"
@@ -56,6 +57,7 @@
 #include <cstring>
 #include <filesystem>
 #include <optional>
+#include <set>
 #include <span>
 #include <stdexcept>
 #include <system_error>
@@ -287,6 +289,44 @@ void Editor::Initialize()
 		return view.graph && view.projectEpoch == target.projectEpoch && view.revision == target.revision
 		    && view.graph->GetObjectID() == target.graphUid;
 	};
+	ed_eventBus.Subscribe<editor::intent::AddGraphDocumentNode>([this](const auto& request) {
+		const auto view = GetRenderGraphView();
+		const int uid = view.graph ? view.graph->GetObjectID() : 0;
+		if (request.target.projectEpoch != view.projectEpoch || request.target.graphUid != uid
+		    || request.target.revision != view.revision)
+			return;
+		if (!std::isfinite(request.x) || !std::isfinite(request.y))
+		{
+			ed_renderManager->SetGraphEditError("Graph layout coordinates must be finite");
+			return;
+		}
+		ed_eventBus.Emit(editor::event::ShaderEditingFinishRequested{});
+		ed_operations.BeginCommandScope("Add Graph Node");
+		std::string error, node;
+		try
+		{
+			if (!uid)
+				ed_eventBus.Emit(editor::intent::CreateRenderGraph{&error});
+			if (error.empty())
+				ed_eventBus.Emit(editor::intent::AddRenderGraphNode{
+					"CustomComputePass", {}, &node, &error, std::pair{request.x, request.y}});
+			if (error.empty())
+			{
+				const auto diagnostics = ValidateCPUGraph(*ed_renderManager->GraphData(), ed_renderManager->Defaults());
+				if (!diagnostics.empty()) error = diagnostics.front().message;
+			}
+			if (error.empty())
+				ed_eventBus.Emit(editor::event::GraphNodeSelectionRequested{
+					ed_renderManager->GraphData()->GetObjectID(), node});
+		}
+		catch (const std::exception& failure)
+		{
+			error = failure.what();
+		}
+		const auto commitError = ed_operations.EndCommandScope(error.empty());
+		if (error.empty()) error = commitError;
+		ed_renderManager->SetGraphEditError(std::move(error));
+	});
 	ed_eventBus.Subscribe<editor::intent::MoveGraphDocumentNode>([this, matchesGraph](const auto& request) {
 		if (!matchesGraph(request.target))
 			return;
@@ -514,7 +554,28 @@ void Editor::Initialize()
 
 	ed_eventBus.Subscribe<editor::event::GraphCommitRequested>([this](const editor::event::GraphCommitRequested& change) {
 		ed_renderManager->InvalidateGraphView();
-		const auto diagnostics = ed_renderManager->Diagnostics();
+		auto diagnostics = ed_renderManager->Diagnostics();
+		if (change.allowCustomShaderDrafts && change.shaderUids.empty())
+		{
+			// A structure draft can add a required input before it has matching
+			// bytecode. Let interactive wiring repair that node; publication below
+			// still requires a completely valid executable graph.
+			std::set<std::string> drafts;
+			for (const auto& node : ed_renderManager->Graph().nodes)
+			{
+				if (node->data.pass != "CustomComputePass" || !node->data.shader) continue;
+				try
+				{
+					ValidatePassShader(node->data.pass, *node->data.shader, ed_renderManager->Defaults());
+				}
+				catch (const std::invalid_argument& failure)
+				{
+					NEURUS_LOG("[Editor] Keeping custom shader draft while editing connections: " << failure.what());
+					drafts.insert(node->name);
+				}
+			}
+			std::erase_if(diagnostics, [&](const auto& diagnostic) { return drafts.contains(diagnostic.node); });
+		}
 		if (!diagnostics.empty())
 		{
 			const auto& d = diagnostics.front();

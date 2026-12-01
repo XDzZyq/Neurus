@@ -172,6 +172,9 @@ msgstr "绘制"
 msgid "E&xit"
 msgstr "退出(&X)"
 
+msgid "Empty Pass"
+msgstr "空通道"
+
 msgid "Enable IBL"
 msgstr "启用 IBL"
 

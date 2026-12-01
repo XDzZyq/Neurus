@@ -71,6 +71,8 @@ protected:
 		editor.GetEventQueue().Emit(neurus::editor::intent::CreateRenderGraph{});
 		QObject::connect(&panel, &neurus::ShaderGraphEditor::nodeMoveRequested,
 		                 [&](const auto& request) { editor.OnUIEvent(request); });
+		QObject::connect(&panel, &neurus::ShaderGraphEditor::nodeAddRequested,
+		                 [&](const auto& request) { editor.OnUIEvent(request); });
 		QObject::connect(&panel, &neurus::ShaderGraphEditor::connectionRequested,
 		                 [&](const auto& request) { editor.OnUIEvent(request); });
 		QObject::connect(&panel, &neurus::ShaderGraphEditor::selectionRequested,
@@ -204,6 +206,42 @@ TEST_F(GraphGestureTest, NodeClickSwitchesSelectionWithoutRebuildingTheCanvasAnd
 	Refresh();
 	EXPECT_TRUE(Node("compose")->isSelected());
 	EXPECT_EQ(editor.GetScene().selections.GetSelectionCount(), 0u);
+}
+
+TEST_F(GraphGestureTest, AddPopupCancelsWithoutEditingAndAddsOneCustomNode)
+{
+	const auto history = editor.GetHistory().undo.size();
+	panel.activateWindow();
+	view->setFocus();
+	QCoreApplication::processEvents();
+	QTest::keyClick(view, Qt::Key_A, Qt::ShiftModifier);
+	QCoreApplication::processEvents();
+	auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+	ASSERT_NE(menu, nullptr);
+	EXPECT_EQ(menu->objectName(), "renderGraphAddMenu");
+	ASSERT_EQ(menu->actions().size(), 1);
+	EXPECT_EQ(editor.GetRenderGraph().nodes.size(), 7u);
+	EXPECT_EQ(editor.GetHistory().undo.size(), history);
+	QTest::keyClick(menu, Qt::Key_Escape);
+	QCoreApplication::processEvents();
+	editor.Edit();
+	EXPECT_EQ(editor.GetHistory().undo.size(), history);
+	EXPECT_EQ(editor.GetRenderGraph().nodes.size(), 7u);
+
+	view->setFocus();
+	QTest::keyClick(view, Qt::Key_A, Qt::ShiftModifier);
+	QCoreApplication::processEvents();
+	menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+	ASSERT_NE(menu, nullptr);
+	QTest::mouseClick(menu, Qt::LeftButton, {}, menu->actionGeometry(menu->actions().front()).center());
+	QCoreApplication::processEvents();
+	editor.Edit();
+	Refresh();
+	EXPECT_EQ(editor.GetRenderGraph().nodes.size(), 8u);
+	EXPECT_EQ(editor.GetHistory().undo.size(), history + 1);
+	ASSERT_NE(Node("empty_pass"), nullptr);
+	EXPECT_TRUE(Node("empty_pass")->isSelected());
+	EXPECT_EQ(editor.GetRenderGraph().sceneOutputs.at("color").node, "fxaa");
 }
 
 TEST_F(GraphGestureTest, WheelAndBackgroundDragNavigateWithoutEditing)
@@ -718,4 +756,34 @@ TEST(NodeEditorPanelTest, ShowsDocumentWiresAndSceneOutputsAndRefreshesOnEdit)
 	second = FindGraphNode(view->scene(), "second");
 	ASSERT_NE(second, nullptr);
 	EXPECT_EQ(second->pos(), QPointF(0, 0));
+}
+
+TEST(NodeEditorPanelTest, AddPopupBeforeGraphCreationCarriesTheDisplayedTarget)
+{
+	neurus::ShaderGraphEditor panel;
+	neurus::UIContext context;
+	context.renderGraph.projectEpoch = 23;
+	context.renderGraph.revision = 7;
+	panel.Refresh(context);
+	std::vector<neurus::editor::intent::AddGraphDocumentNode> requests;
+	QObject::connect(&panel, &neurus::ShaderGraphEditor::nodeAddRequested,
+	                 [&](const auto& request) { requests.push_back(request); });
+	panel.resize(600, 400);
+	panel.show();
+	panel.activateWindow();
+	panel.setFocus();
+	QCoreApplication::processEvents();
+	QTest::keyClick(&panel, Qt::Key_A, Qt::ShiftModifier);
+	QCoreApplication::processEvents();
+	auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+	ASSERT_NE(menu, nullptr);
+	EXPECT_TRUE(requests.empty());
+	QTest::mouseClick(menu, Qt::LeftButton, {}, menu->actionGeometry(menu->actions().front()).center());
+	QCoreApplication::processEvents();
+	ASSERT_EQ(requests.size(), 1u);
+	EXPECT_EQ(requests.front().target.projectEpoch, 23u);
+	EXPECT_EQ(requests.front().target.graphUid, 0);
+	EXPECT_EQ(requests.front().target.revision, 7u);
+	EXPECT_EQ(requests.front().x, 0.0f);
+	EXPECT_EQ(requests.front().y, 0.0f);
 }
