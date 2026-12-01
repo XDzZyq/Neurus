@@ -175,7 +175,13 @@ Hiding a debug object means not flattening it. `DebugDrawList` has no per-primit
 
 ## Gizmo pass
 
-`GizmoPass` draws the modal transform handle's guides, which are not Scene objects at all - the Editor synthesizes them from `TransformGizmo` state into a `GizmoDrawList` every frame. It is not to be confused with `DebugPass` above, which draws the scene's `DebugLine` / `DebugPoints` / `DebugMesh` *objects*. The name used to belong to the selection-outline compute pass, renamed to `SelectionOutlinePass` so that "gizmo" means exactly one thing in this renderer.
+`GizmoPass` draws transform handles and light/camera wireframes (black when
+unselected, selection-orange when selected). Editor's
+`GizmoDrawBuilder` combines the derived scene shapes from `SceneGizmoGeometry`
+with transform guides in one owned `GizmoDrawList`; scene shapes precede the
+handles. `DebugPass` above continues to draw the scene's `DebugLine`,
+`DebugPoints` and `DebugMesh` objects. See [light and camera wireframes](../editor/gizmo.md#light-and-camera-wireframes)
+for shape and visibility rules.
 
 - **Position: last in the frame**, after `DebugPass`, into the same overlay image with `LOAD_OP_LOAD` (`OverlayOutput` under `OverlayEngine` - the same `SetTarget()` contract, defaulting to `ComposedOutput`). `OverlayEngine::RebuildGraph()` therefore adds an **explicit** `Connect(debugNode, OverlayOutput, gizmoNode)` edge: this pass declares no depth socket, so unlike `DebugPass` it shares no other resource with the chain and its topological position would otherwise be unconstrained. Two consecutive raster passes writing one attachment need no new barrier code - `Barrier::Transition` does not early-out when `before == after`, so transitioning a target `DebugPass` already left in `ColorAttachment` still emits the write-after-write dependency.
 - **The blit source is `OverlayEngine::OutputAttachment()`**, not `GizmoPass::GetTarget()`: `OverlayOutput` is the end of the frame whether or not either overlay pass drew anything. `Record()` either leaves the target in `ColorAttachment` or does not touch it, and the blit transitions it either way.

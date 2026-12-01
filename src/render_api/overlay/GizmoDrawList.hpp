@@ -1,9 +1,9 @@
 /**
  * @file GizmoDrawList.hpp
- * @brief Vulkan-free payload for the modal transform gizmo's guide geometry.
+ * @brief Vulkan-free payload for scene wireframes and transform gizmo guides.
  *
- * Holds transient interaction feedback that exists only while a modal
- * transform gesture is active, rebuilt on every cursor move and camera change.
+ * Holds derived light/camera outlines and transient transform interaction feedback,
+ * rebuilt on scene edits, selection changes and camera changes.
  * Deliberately smaller than DebugDrawList: no revision counter (the payload is
  * a handful of primitives and is written unconditionally), no x-ray split
  * (every guide must be visible through geometry), and no wire meshes.
@@ -23,15 +23,14 @@ namespace neurus
 {
 
 /**
- * @brief Everything the transform gizmo pass draws this frame.
+ * @brief Everything the gizmo pass draws this frame.
  *
- * Produced while a modal gesture is active and published unconditionally:
- * with nothing armed the list is cleared rather than absent, and the pass
- * early-outs on Empty().
+ * Published unconditionally: a frame without visible scene shapes or transform
+ * handles carries a cleared list, and the pass early-outs on Empty().
  */
 struct GizmoDrawList
 {
-	/// @brief Constraint axis lines and rotation-arc chords, in world space.
+	/// @brief Scene wireframes, constraint axes and rotation arcs, in world space.
 	std::vector<OverlaySegment> segments;
 
 	/// @brief Pivot marker and any handle dots, in world space.
