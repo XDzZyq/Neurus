@@ -525,10 +525,10 @@ public:
 	 * cubemap shadow atlas.  Maintains internal uid→SSBO-index and
 	 * uid→shadow-index maps for later per-light updates.
 	 *
-	 * @param lightDict  Map: light UID → variant<PointLightStruct, SunLightStruct, SpotLightStruct>.
+	 * @param lightDict  Map: light UID → variant<PointLightStruct, SunLightStruct, AreaLightStruct, SpotLightStruct>.
 	 */
 	void UpdateLighting(const std::unordered_map<int,
-	                    std::variant<PointLightStruct, SunLightStruct, SpotLightStruct>>& lightDict);
+	                    std::variant<PointLightStruct, SunLightStruct, AreaLightStruct, SpotLightStruct>>& lightDict);
 
 	/**
 	 * @brief True when UpdateLighting(lightDict) would replace an existing light SSBO.
@@ -542,11 +542,11 @@ public:
 	 * compares the per-kind counts against the live SSBO state, so it answers
 	 * for the same upload the full rebuild would perform.
 	 *
-	 * @param lightDict  Map: light UID to variant<PointLightStruct, SunLightStruct, SpotLightStruct>.
+	 * @param lightDict  Map: light UID to variant<PointLightStruct, SunLightStruct, AreaLightStruct, SpotLightStruct>.
 	 * @return true if the rebuild would resize (and so free) at least one SSBO.
 	 */
 	bool UpdateLightingReallocates(const std::unordered_map<int,
-	                    std::variant<PointLightStruct, SunLightStruct, SpotLightStruct>>& lightDict) const;
+	                    std::variant<PointLightStruct, SunLightStruct, AreaLightStruct, SpotLightStruct>>& lightDict) const;
 
 	/**
 	 * @brief Updates a single light in the SSBO without rebuilding the array.
@@ -560,7 +560,7 @@ public:
 	 * @param light     Variant containing the updated GPU struct.
 	 */
 	void UpdateLight(int lightUID,
-	                 const std::variant<PointLightStruct, SunLightStruct, SpotLightStruct>& light);
+	                 const std::variant<PointLightStruct, SunLightStruct, AreaLightStruct, SpotLightStruct>& light);
 
 	/**
 	 * @brief Returns the shadow map index for a light UID.

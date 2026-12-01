@@ -57,6 +57,11 @@ TEST(ShaderPorts, LightingPushConstantOffsets)
 
 	const auto& ir = shader->GetStage(neurus::ShaderType::COMPUTE).parsed;
 
+	const neurus::S_PushConstant* areaCount = FindPush(ir, "areaLightCount");
+	ASSERT_NE(areaCount, nullptr);
+	EXPECT_EQ(areaCount->offset, 12u);
+	EXPECT_EQ(areaCount->size, 4u);
+
 	const neurus::S_PushConstant* camera = FindPush(ir, "cameraPos");
 	ASSERT_NE(camera, nullptr);
 	EXPECT_EQ(camera->offset, 16u);
@@ -106,7 +111,7 @@ TEST(ShaderPorts, PassKindTable)
 	ASSERT_NE(lighting, nullptr);
 	ASSERT_EQ(lighting->shaders.size(), 1u);
 	EXPECT_EQ(lighting->shaders[0].computePath, "res/shaders/compute/pbr_lighting.comp.glsl");
-	EXPECT_EQ(lighting->optionalBindings.size(), 3u);
+	EXPECT_EQ(lighting->optionalBindings.size(), 4u);
 
 	const neurus::PassKindInfo* shadowDepth = neurus::FindPassKind("ShadowDepthPass");
 	ASSERT_NE(shadowDepth, nullptr);

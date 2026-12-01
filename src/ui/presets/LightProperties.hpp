@@ -52,6 +52,10 @@ public:
 
 	/** @brief Shows/hides the spot-cone rows (only meaningful for SPOTLIGHT). */
 	void setSpotConeVisible(bool visible);
+	/** @brief Shows rectangle shape controls, hiding the unused radius. */
+	void setAreaVisible(bool visible);
+	/** @brief Refreshes the rectangle aspect ratio. */
+	void setRatio(float ratio);
 
 	/** @brief Re-applies group/label/checkbox texts in the active language. */
 	void Retranslate();
@@ -59,6 +63,7 @@ public:
 signals:
 	void powerChanged(int objectId, float power);
 	void radiusChanged(int objectId, float radius);
+	void ratioChanged(int objectId, float ratio);
 	void shadowChanged(int objectId, bool enabled);
 	void cutoffChanged(int objectId, float cosine);
 	void outerCutoffChanged(int objectId, float cosine);
@@ -77,6 +82,10 @@ private:
 	ScalarSlider* m_powerSlider      = nullptr;
 	ScalarSlider* m_radiusSlider     = nullptr;
 	QCheckBox*    m_shadowChk        = nullptr;
+	QWidget*      m_ratioRow = nullptr;
+	QLabel*       m_ratioLabel = nullptr;
+	ScalarSlider* m_ratioSlider = nullptr;
+	float m_cachedRatio = -1.0f;
 	QWidget*      m_innerConeRow     = nullptr;
 	ScalarSlider* m_innerConeSlider  = nullptr;
 	QWidget*      m_outerConeRow     = nullptr;

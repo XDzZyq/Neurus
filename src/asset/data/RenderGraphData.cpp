@@ -156,7 +156,8 @@ RenderGraphData::RenderGraphData(const IPortSource& ports)
 	lighting->data.inputAliases = {
 		{"gPosition", "Position"}, {"gNormal", "Normal"}, {"gAlbedo", "Base Color"},
 		{"gMetallicRoughness", "Metallic / Roughness"}, {"U_AO", "Occlusion"},
-		{"U_Irradiance", "Diffuse IBL"}, {"U_Prefiltered", "Specular IBL"}, {"U_ShadowArray", "Shadows"}};
+		{"U_Irradiance", "Diffuse IBL"}, {"U_Prefiltered", "Specular IBL"}, {"U_ShadowArray", "Shadows"},
+		{"U_LTC1", "LTC Matrix"}, {"U_LTC2", "LTC Amplitude"}};
 	lighting->data.outputAliases = {{"outputImage", "HDR Color"}};
 
 	NodeType* compose = addNode("compose", "ComposePass", 1240, 0);

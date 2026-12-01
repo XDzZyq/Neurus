@@ -151,7 +151,7 @@ void RenderRequestExecutor::handle(const render::UpdateLightingRequest& request)
 	// first, so the replacement happens with nothing recorded against the old
 	// buffer. A first allocation destroys nothing and is left alone, so this
 	// waits only when the light set actually outgrows its allocation.
-	std::unordered_map<int, std::variant<PointLightStruct, SunLightStruct, SpotLightStruct>> lights;
+	std::unordered_map<int, std::variant<PointLightStruct, SunLightStruct, AreaLightStruct, SpotLightStruct>> lights;
 	for (const auto& [uid, light] : request.lights)
 		lights.emplace(uid, UploadManager::UploadLighting(light));
 	if (m_cache.UpdateLightingReallocates(lights))

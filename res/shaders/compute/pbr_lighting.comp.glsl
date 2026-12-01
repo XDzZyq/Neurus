@@ -100,13 +100,32 @@ layout(std140, binding = 11) buffer SpotLightBuffer
 	SpotLight spotLights[];
 };
 
+// LTC coefficients use the same fit and horizon clipping table as OpenGL.
+layout(binding = 13) uniform sampler2D U_LTC1;
+layout(binding = 14) uniform sampler2D U_LTC2;
+struct AreaLight
+{
+	vec3 pos;
+	float power;
+	vec3 right;
+	float pad0;
+	vec3 up;
+	float pad1;
+	vec3 color;
+	int shadowMapIndex;
+};
+layout(std140, binding = 12) buffer AreaLightBuffer
+{
+	AreaLight areaLights[];
+};
+
 // --- Push constants ---
 layout(push_constant) uniform PushConstants
 {
 	int lightCount;       // offset 0
 	int sunLightCount;    // offset 4
 	int spotLightCount;   // offset 8 – repurposed from former _pad0 slot
-	float _pad0;          // offset 12 – padding before vec4
+	int areaLightCount;   // offset 12
 	vec4 cameraPos;       // offset 16 (vec4 = 16-byte aligned)
 	mat4 view;            // offset 32 (mat4 = 64 bytes)
 	int iblEnabled;       // offset 96 (0 = IBL disabled, 1 = enabled)
@@ -180,6 +199,45 @@ vec3 FresnelSchlick(float cosTheta, vec3 F0)
 // ---------------------------------------------------------------------------
 // Main compute entry point
 // ---------------------------------------------------------------------------
+
+// Edge integral approximation from the LTC fit used by OpenGL (Heitz et al.).
+vec3 integrateLTCEdge(vec3 a, vec3 b)
+{
+	float x = clamp(dot(a, b), -1.0, 1.0);
+	float y = abs(x);
+	float v = (0.8543985 + (0.4965155 + 0.0145206 * y) * y)
+		/ (3.4175940 + (4.1616724 + y) * y);
+	float factor = x > 0.0 ? v : 0.5 * inversesqrt(max(1.0 - x * x, 1e-7)) - v;
+	return cross(a, b) * factor;
+}
+
+float evaluateLTC(vec3 N, vec3 V, vec3 P, mat3 inverseLTC, vec3 center, vec3 right, vec3 up)
+{
+	vec3 lightNormal = cross(right, up);
+	if (dot(lightNormal, lightNormal) < 1e-12 || dot(P - center, lightNormal) <= 0.0)
+		return 0.0;
+	vec3 tangent = V - N * dot(V, N);
+	if (dot(tangent, tangent) < 1e-8)
+		tangent = cross(abs(N.z) < 0.99 ? vec3(0, 0, 1) : vec3(0, 1, 0), N);
+	tangent = normalize(tangent);
+	mat3 transform = inverseLTC * transpose(mat3(tangent, cross(N, tangent), N));
+	vec3 corners[4] = vec3[4](
+		center + right + up, center - right + up,
+		center - right - up, center + right - up);
+	for (int i = 0; i < 4; ++i)
+	{
+		vec3 direction = transform * (corners[i] - P);
+		corners[i] = direction / max(length(direction), 1e-7);
+	}
+	vec3 integral = vec3(0.0);
+	for (int i = 0; i < 4; ++i)
+		integral += integrateLTCEdge(corners[i], corners[(i + 1) % 4]);
+	float magnitude = length(integral);
+	if (magnitude < 1e-7) return 0.0;
+	vec2 uv = vec2(-integral.z / magnitude * 0.5 + 0.5, magnitude);
+	uv = uv * (63.0 / 64.0) + vec2(0.5 / 64.0);
+	return magnitude * textureLod(U_LTC2, uv, 0.0).w;
+}
 
 void main()
 {
@@ -403,6 +461,24 @@ void main()
 		vec3 kD = (vec3(1.0) - F) * (1.0 - metallic);
 
 		Lo += (kD * albedo / PI + specular) * radiance;
+	}
+
+	// Integrate each finite rectangle rather than approximating it by a point.
+	vec2 ltcUV = vec2(roughness, sqrt(max(1.0 - NdotV, 0.0))) * (63.0 / 64.0) + vec2(0.5 / 64.0);
+	vec4 matrixFit = textureLod(U_LTC1, ltcUV, 0.0);
+	vec4 amplitudeFit = textureLod(U_LTC2, ltcUV, 0.0);
+	mat3 inverseLTC = mat3(vec3(matrixFit.x, 0.0, matrixFit.y),
+		vec3(0.0, 1.0, 0.0), vec3(matrixFit.z, 0.0, matrixFit.w));
+	for (int a = 0; a < areaLightCount; ++a)
+	{
+		AreaLight light = areaLights[a];
+		float diffuse = evaluateLTC(normalWS, V, worldPos, mat3(1.0), light.pos, light.right, light.up);
+		float specular = evaluateLTC(normalWS, V, worldPos, inverseLTC, light.pos, light.right, light.up);
+		vec3 fresnelAmplitude = F0 * amplitudeFit.x + (vec3(1.0) - F0) * amplitudeFit.y;
+		float visibility = light.shadowMapIndex < 0 ? 1.0
+			: 1.0 - texture(U_ShadowArray, vec3(uv, float(light.shadowMapIndex))).r;
+		Lo += light.color * light.power * visibility
+			* ((1.0 - metallic) * albedo * diffuse + fresnelAmplitude * specular);
 	}
 
 	// --- IBL (Image-Based Lighting) ---

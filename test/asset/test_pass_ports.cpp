@@ -134,7 +134,7 @@ TEST(CPUPorts, LightingPorts)
 	const neurus::CPUPorts ports = neurus::ExtractPassPorts("LightingPass", shaders);
 
 	EXPECT_TRUE(ports.problems.empty());
-	ASSERT_EQ(ports.Inputs().size(), 8u);
+	ASSERT_EQ(ports.Inputs().size(), 10u);
 	ASSERT_EQ(ports.Outputs().size(), 1u);
 
 	EXPECT_EQ(ports.Find("gPosition", neurus::PortDirection::Input)->binding, 0u);
@@ -152,6 +152,9 @@ TEST(CPUPorts, LightingPorts)
 	EXPECT_EQ(ports.Find("LightBuffer", neurus::PortDirection::Input), nullptr);
 	EXPECT_EQ(ports.Find("SunLightBuffer", neurus::PortDirection::Input), nullptr);
 	EXPECT_EQ(ports.Find("SpotLightBuffer", neurus::PortDirection::Input), nullptr);
+	EXPECT_EQ(ports.Find("AreaLightBuffer", neurus::PortDirection::Input), nullptr);
+	EXPECT_EQ(ports.Find("U_LTC1", neurus::PortDirection::Input)->binding, 13u);
+	EXPECT_EQ(ports.Find("U_LTC2", neurus::PortDirection::Input)->binding, 14u);
 }
 
 TEST(CPUPorts, PostProcessingPorts)

@@ -12,6 +12,7 @@
 #include "DescriptorLayout.hpp"
 #include "Image.hpp"
 #include "render/Barrier.hpp"
+#include "render/ShadowSampling.hpp"
 #include "render_api/RenderContext.hpp"
 #include "render_api/RenderFrameSnapshot.hpp"
 #include "core/Log.hpp"
@@ -398,7 +399,8 @@ PassStats ShadowIntensityPass::Record(vk::CommandBuffer cmdBuf, const PassFrame&
 		if (!ls.useShadow) continue;
 		if (!ls.visibleInViewport || !ls.rendered) continue;
 		if (ls.type != LightType::POINTLIGHT &&
-		    ls.type != LightType::SPOTLIGHT) continue;
+		    ls.type != LightType::SPOTLIGHT &&
+		    ls.type != LightType::AREALIGHT) continue;
 
 		p_currentLightUID = uid;
 
@@ -426,13 +428,14 @@ PassStats ShadowIntensityPass::Record(vk::CommandBuffer cmdBuf, const PassFrame&
 		                          {});
 
 		{
-			const glm::vec3 pos = ls.position;
+			const glm::vec3 pos = ls.type == LightType::AREALIGHT
+				? AreaShadowSamplePosition(ls, frame.ctx.planeJitter) : ls.position;
 
 			ShadowEvalPushConstants pc = {};
 			pc.lightPosX   = pos.x;
 			pc.lightPosY   = pos.y;
 			pc.lightPosZ   = pos.z;
-			pc.farPlane    = (ls.type == LightType::SPOTLIGHT)
+			pc.farPlane    = (ls.type == LightType::SPOTLIGHT || ls.type == LightType::AREALIGHT)
 				? Light::spot_shadow_far
 				: Light::point_shadow_far;
 			pc.bias        = shadowBias;
@@ -440,7 +443,9 @@ PassStats ShadowIntensityPass::Record(vk::CommandBuffer cmdBuf, const PassFrame&
 			pc.jitterX     = frame.ctx.jitter.x;
 			pc.jitterY     = frame.ctx.jitter.y;
 			pc.jitterZ     = frame.ctx.jitter.z;
-			pc.lightRadius = ls.radius;
+			// The area origin already includes the plane sample used by the depth
+			// pass. Do not apply the shader's spherical jitter a second time.
+			pc.lightRadius = ls.type == LightType::AREALIGHT ? 0.0f : ls.radius;
 			pc.alpha       = ComputeShadowAlpha(alphaMode, frame.ctx.iteration);
 			pc.frameCount  = static_cast<int32_t>(frame.ctx.iteration);
 

@@ -249,3 +249,34 @@ TEST(EditorOverlayRedraw, LightRadiusAndViewportOrbit_RebuildUnselectedWireframe
 		EXPECT_NEAR(glm::dot(segment.a - light->GetPosition(), editor.GetViewport().ViewAxis()), 0.0f, 1e-5f);
 	EXPECT_FALSE(editor.GetViewport().Gizmo().IsActive());
 }
+
+TEST(EditorOverlayRedraw, AreaLightRatioAndTransform_RebuildEmitterOutline)
+{
+	RecordingSink sink;
+	Editor editor(&sink);
+	editor.Initialize();
+	editor.NewScene();
+	editor.HandleViewportResize(glm::uvec2(800, 600), glm::uvec2(800, 600));
+	editor.GetScene().ClearObjects();
+	auto light = editor.GetResourceManager().Load<Light>(AREALIGHT);
+	editor.GetScene().UseLight(light);
+	const auto uid = light->GetObjectID();
+	auto expectWidth = [&](float width) {
+		editor.Edit();
+		EXPECT_EQ(sink.Count<render::RedrawOverlaysRequest>(), 1u);
+		const auto frame = editor.BuildSnapshot();
+		ASSERT_EQ(frame.gizmoDraw.segments.size(), 5u);
+		float longest = 0.0f;
+		for (const auto& line : frame.gizmoDraw.segments)
+			longest = std::max(longest, glm::length(line.b - line.a));
+		EXPECT_NEAR(longest, width, 1e-5f);
+		sink.Clear();
+	};
+	sink.Clear();
+	editor.OnUIEvent(editor::intent::SetLightRatio{uid, 3.0f});
+	expectWidth(6.0f);
+	editor.OnUIEvent(editor::intent::SetScale{uid, 2.0f, 1.0f, 0.5f});
+	expectWidth(12.0f);
+	editor.OnUIEvent(editor::intent::SetRotation{uid, -35.0f, 20.0f, 50.0f});
+	expectWidth(12.0f);
+}

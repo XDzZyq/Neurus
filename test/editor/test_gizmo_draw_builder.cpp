@@ -38,6 +38,7 @@
 #include "scene/Scene.hpp"
 #include "asset/ResourceManager.hpp"
 #include "editor/Editor.hpp"
+#include "render_api/RenderRequests.hpp"
 
 #include <glm/glm.hpp>
 
@@ -237,6 +238,59 @@ TEST_F(GizmoDrawBuilderTest, SunDirectionAndSpotCone_FollowLightRotationAndCutof
 		EXPECT_LT(glm::length(cone[i].a - spot->GetPosition()), 1e-5f);
 		EXPECT_NEAR(glm::dot(glm::normalize(cone[i].b - cone[i].a), spot->GetDirection()), 0.8f, 1e-5f);
 	}
+}
+
+TEST_F(GizmoDrawBuilderTest, AreaLightRectangleAndDirection_MatchLightingPlaneAndSelection)
+{
+	ResourceManager resources;
+	Scene scene;
+	auto light = resources.Load<Light>(AREALIGHT);
+	light->SetPosition(glm::vec3(2.0f, -1.0f, 3.0f));
+	light->SetRotation(glm::vec3(-35.0f, 20.0f, 50.0f));
+	scene.UseLight(light);
+	for (const float sign : {1.0f, -1.0f})
+	{
+		light->SetScale(glm::vec3(sign * 2.0f, 3.0f, 0.5f));
+		for (const float ratio : {0.5f, 2.0f})
+		{
+			light->SetRatio(ratio);
+			const auto emitter = render::MakeLightSnapshot(*light);
+			const glm::vec3 normal = glm::normalize(glm::cross(emitter.areaRight, emitter.areaUp));
+			m_vp.MarkOverlaysDirty();
+			m_vp.RebuildOverlays(scene);
+			const auto& lines = m_vp.GizmoList().segments;
+			ASSERT_EQ(lines.size(), 5u);
+			EXPECT_TRUE(m_vp.DebugList().segments.empty());
+			size_t edges = 0, directions = 0;
+			for (const auto& line : lines)
+			{
+				EXPECT_EQ(line.rgba, 0xFF000000u);
+				EXPECT_FLOAT_EQ(line.width, 2.0f);
+				if (glm::length(line.a - emitter.position) < 1e-5f)
+				{
+					++directions;
+					EXPECT_LT(glm::length(line.b - emitter.position - normal), 1e-5f);
+					continue;
+				}
+				++edges;
+				for (const auto& point : {line.a, line.b})
+				{
+					const glm::vec3 offset = point - emitter.position;
+					EXPECT_NEAR(glm::dot(offset, normal), 0.0f, 1e-5f);
+					EXPECT_NEAR(std::abs(glm::dot(offset, glm::normalize(emitter.areaRight))), 2.0f * ratio, 1e-5f);
+					EXPECT_NEAR(std::abs(glm::dot(offset, glm::normalize(emitter.areaUp))), 0.5f, 1e-5f);
+				}
+				EXPECT_TRUE(std::abs(SegLength(line) - 4.0f * ratio) < 1e-5f
+				            || std::abs(SegLength(line) - 1.0f) < 1e-5f);
+			}
+			EXPECT_EQ(edges, 4u);
+			EXPECT_EQ(directions, 1u);
+		}
+	}
+	scene.selections.Select(light.get(), false);
+	m_vp.MarkOverlaysDirty();
+	m_vp.RebuildOverlays(scene);
+	EXPECT_EQ(CountSegments(m_vp.GizmoList(), PackOverlayColor(glm::vec4(1.0f, 0.55f, 0.0f, 1.0f))), 5u);
 }
 
 TEST_F(GizmoDrawBuilderTest, CameraFrustum_UsesViewDirectionFovAndAspect)

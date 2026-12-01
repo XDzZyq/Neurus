@@ -357,10 +357,10 @@ LightGPU UploadManager::UploadLight(int uid, LightType type)
 // Variant-based UploadLighting (batch)
 // ---------------------------------------------------------------------------
 
-std::unordered_map<int, std::variant<PointLightStruct, SunLightStruct, SpotLightStruct>>
+std::unordered_map<int, std::variant<PointLightStruct, SunLightStruct, AreaLightStruct, SpotLightStruct>>
 UploadManager::UploadLighting(const std::unordered_map<int, ResourceRef<Light>>& lights)
 {
-	std::unordered_map<int, std::variant<PointLightStruct, SunLightStruct, SpotLightStruct>> result;
+	std::unordered_map<int, std::variant<PointLightStruct, SunLightStruct, AreaLightStruct, SpotLightStruct>> result;
 
 	for (const auto& [uid, light] : lights)
 	{
@@ -376,13 +376,13 @@ UploadManager::UploadLighting(const std::unordered_map<int, ResourceRef<Light>>&
 // Variant-based UploadLighting (single)
 // ---------------------------------------------------------------------------
 
-std::variant<PointLightStruct, SunLightStruct, SpotLightStruct>
+std::variant<PointLightStruct, SunLightStruct, AreaLightStruct, SpotLightStruct>
 UploadManager::UploadLighting(const Light& light)
 {
 	return UploadLighting(render::MakeLightSnapshot(light));
 }
 
-std::variant<PointLightStruct, SunLightStruct, SpotLightStruct>
+std::variant<PointLightStruct, SunLightStruct, AreaLightStruct, SpotLightStruct>
 UploadManager::UploadLighting(const LightSnapshot& light)
 {
 	if (light.type == LightType::POINTLIGHT)
@@ -439,6 +439,17 @@ UploadManager::UploadLighting(const LightSnapshot& light)
 		gpu.outerCutoff = light.spotOuterCutoff;
 		gpu.shadowMapIndex = -1;
 
+		return gpu;
+	}
+
+	else if (light.type == LightType::AREALIGHT)
+	{
+		AreaLightStruct gpu{};
+		gpu.posX = light.position.x; gpu.posY = light.position.y; gpu.posZ = light.position.z;
+		gpu.rightX = light.areaRight.x; gpu.rightY = light.areaRight.y; gpu.rightZ = light.areaRight.z;
+		gpu.upX = light.areaUp.x; gpu.upY = light.areaUp.y; gpu.upZ = light.areaUp.z;
+		gpu.colorR = light.color.r; gpu.colorG = light.color.g; gpu.colorB = light.color.b;
+		gpu.power = light.power;
 		return gpu;
 	}
 

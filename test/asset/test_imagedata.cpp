@@ -1,6 +1,11 @@
 #include <gtest/gtest.h>
 
 #include "asset/data/ImageData.hpp"
+#include "asset/BuiltInImages.hpp"
+#include <cmath>
+#include <algorithm>
+#include <stdexcept>
+#include <cstring>
 #include "asset/PixelFormat.hpp"
 
 #include <numeric>
@@ -202,4 +207,25 @@ TEST(ImageDataTest, ConstructorPreservesDimensionsFormatAndPixels)
 	EXPECT_EQ(image.GetHeight(), 2u);
 	EXPECT_EQ(image.GetFormat(), PixelFormat::RGBA8S);
 	EXPECT_EQ(image.GetPixelData(), pixels);
+}
+
+TEST(ImageDataTest, BuiltInLTCDecodesExactSignedFloatCoefficients)
+{
+	for (unsigned table = 1; table <= 2; ++table)
+	{
+		const auto data = BuiltInImages::LoadLTC(table);
+		ASSERT_EQ(data->GetFormat(), PixelFormat::RGBA32F);
+		ASSERT_EQ(data->GetWidth(), 64u);
+		ASSERT_EQ(data->GetHeight(), 64u);
+		std::vector<float> values(64 * 64 * 4);
+		std::memcpy(values.data(), data->GetPixelData().data(), values.size() * sizeof(float));
+		for (float value : values) EXPECT_TRUE(std::isfinite(value));
+		if (table == 1)
+		{
+			EXPECT_FLOAT_EQ(values[0], 1.0f);
+			EXPECT_FLOAT_EQ(values[3], 2e-5f);
+			EXPECT_TRUE(std::any_of(values.begin(), values.end(), [](float v) { return v < 0.0f; }));
+		}
+	}
+	EXPECT_THROW(BuiltInImages::LoadLTC(0), std::invalid_argument);
 }

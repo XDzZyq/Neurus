@@ -230,6 +230,8 @@ void PropertyPanel::Refresh(const UIContext& ctx)
 			m_lightProps->setCutoff(light->spot_cutoff);
 			m_lightProps->setOuterCutoff(light->spot_outer_cutoff);
 			m_lightProps->setSpotConeVisible(light->light_type == LightType::SPOTLIGHT);
+			m_lightProps->setAreaVisible(light->light_type == LightType::AREALIGHT);
+			m_lightProps->setRatio(light->area_ratio);
 		}
 		break;
 	}
@@ -457,6 +459,11 @@ void PropertyPanel::BuildTypeSubpanels()
 	QObject::connect(m_lightProps, &LightProperties::outerCutoffChanged, this,
 		[this](int /*objectId*/, float cosine) {
 			emit lightOuterCutoffChanged(editor::intent::SetLightOuterCutoff{m_activeObjectId, cosine});
+		});
+
+	QObject::connect(m_lightProps, &LightProperties::ratioChanged, this,
+		[this](int objectId, float ratio) {
+			emit lightRatioChanged(editor::intent::SetLightRatio{objectId, ratio});
 		});
 
 	// Environment

@@ -250,6 +250,9 @@ void Editor::Initialize()
 		OnSunLightAdd();
 		neurus::notify::Repaint(ed_eventBus);
 	});
+	ed_eventBus.Subscribe<editor::intent::AddAreaLight>([this](const editor::intent::AddAreaLight&) {
+		OnAreaLightAdd();
+	});
 	ed_eventBus.Subscribe<editor::intent::AddSpotLight>([this](const editor::intent::AddSpotLight&) {
 		OnSpotLightAdd();
 		neurus::notify::Repaint(ed_eventBus);
@@ -887,6 +890,9 @@ void Editor::BuildSnapshot(const Scene* scene,
 		ls.spotCutoff        = light->spot_cutoff;
 		ls.spotOuterCutoff   = light->spot_outer_cutoff;
 		ls.areaRatio         = light->area_ratio;
+		const glm::mat4 lightModel = light->GetModelMatrix();
+		ls.areaRight = glm::vec3(lightModel[0]) * light->area_ratio;
+		ls.areaUp = -glm::vec3(lightModel[2]);
 		ls.useShadow         = light->use_shadow;
 		ls.visibleInViewport = light->is_viewport;
 		ls.rendered          = light->is_rendered;
@@ -1507,6 +1513,14 @@ void Editor::OnSunLightAdd()
 	catch (const std::exception& e) {
 		NEURUS_ERR("Failed to add sun light: " << e.what());
 	}
+}
+
+void Editor::OnAreaLightAdd()
+{
+	auto light = ed_resources->Load<Light>(neurus::AREALIGHT, 10.0f, glm::vec3(1.0f));
+	light->SetPosition(glm::vec3(0.0f, 0.0f, 4.0f));
+	light->SetRotation(glm::vec3(-90.0f, 0.0f, 0.0f));
+	ed_eventBus.Emit(editor::event::SceneObjectAddRequested{light->GetObjectID()});
 }
 
 void Editor::OnSpotLightAdd()

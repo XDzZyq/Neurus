@@ -65,6 +65,7 @@ signals:
 	void lightRadiusChanged(const editor::intent::SetLightRadius& e);
 	void lightShadowChanged(const editor::intent::SetLightShadow& e);
 	void lightCutoffChanged(const editor::intent::SetLightCutoff& e);
+	void lightRatioChanged(const editor::intent::SetLightRatio& e);
 	void lightOuterCutoffChanged(const editor::intent::SetLightOuterCutoff& e);
 
 	// --- Environment ---

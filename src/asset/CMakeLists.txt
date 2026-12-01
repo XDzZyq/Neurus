@@ -9,6 +9,8 @@ add_library(neurus_asset_data STATIC
 	ResourceType.hpp
 	ResourceType.cpp
 	PixelFormat.hpp
+	BuiltInImages.hpp
+	BuiltInImages.cpp
 	registrations/DataRegistration.hpp
 	registrations/DataRegistration.cpp
 	data/ImageData.hpp

@@ -72,6 +72,9 @@ struct RenderContext
 	/// @brief Per-frame random unit-ball direction used to jitter shadow sampling.
 	glm::vec3 jitter{0.0f, 0.0f, 0.0f};
 
+	/// @brief Uniform Halton rectangle coordinates in [-1, 1] for area shadows.
+	glm::vec2 planeJitter{0.0f};
+
 	/// @brief Per-frame iteration counter (incremented each frame; reset on scene changes).
 	uint32_t iteration{0};
 

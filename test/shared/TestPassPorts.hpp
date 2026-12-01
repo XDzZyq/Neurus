@@ -117,7 +117,7 @@ inline FakePortSource MakeRealPortSource()
 	source.Set("ComposePass", ExtractPassPorts("ComposePass", composeShaders));
 	source.Set("FXAAPass", ExtractPassPorts("FXAAPass", fxaaShaders));
 
-	source.SetExternal("LightingPass", {"U_Irradiance", "U_Prefiltered"});
+	source.SetExternal("LightingPass", {"U_Irradiance", "U_Prefiltered", "U_LTC1", "U_LTC2"});
 	return source;
 }
 

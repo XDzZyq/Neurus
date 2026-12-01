@@ -31,6 +31,8 @@
 #include "render/passes/GeometryPass.hpp"
 #include "render_api/RenderContext.hpp"
 #include "render/Image.hpp"
+#include "render/Screenshot.hpp"
+#include "render/HaltonSequence.hpp"
 #include "render/Barrier.hpp"
 #include "render/RenderCache.hpp"
 #include "asset/data/ImageData.hpp"
@@ -266,5 +268,124 @@ TEST_F(ShadowIntensityTest, ShadowIntensity_MatchesExpectedAndReference)
 			GTEST_SKIP() << "Reference image generated. Re-run the test to compare.";
 		else
 			EXPECT_EQ(refResult, 0) << refResult << " pixel(s) differ from reference";
+	}
+}
+
+TEST_F(ShadowIntensityTest, AreaPlaneSampling_ProducesSoftShadowReference)
+{
+	if (!m_hasVulkan) GTEST_SKIP() << "No Vulkan-capable GPU found.";
+	auto& pd = PhysicalDevice();
+	auto resources = test::LoadSimpleShadow(m_resources, *m_device, pd, *m_queue, m_graphicsQueueFamily);
+	auto light = resources.scene->light_list.begin()->second;
+	light->light_type = AREALIGHT;
+	light->SetRotation(glm::vec3(-90.0f, 0.0f, 0.0f));
+	light->SetScale(glm::vec3(0.6f));
+	light->SetRatio(1.75f);
+	// The point fixture sees only +/-1.53 at the receiver. The finite rectangle
+	// broadens its penumbra beyond that crop; frame +/-2.86 to retain lit ground.
+	resources.scene->cam_list.begin()->second->ChangeCamPersp(110.0f);
+	EnsureMeshesUploaded(*m_renderCache, *resources.scene, *m_device, pd, *m_queue, m_graphicsQueueFamily);
+	EnsureLightShadowsUploaded(*m_renderCache, *resources.scene, *m_device, pd, *m_queue, m_graphicsQueueFamily);
+	const RenderConfig config = ShadowReferenceConfig();
+	RenderContext ctx{.width = kRes, .height = kRes};
+	RenderFrameSnapshot snapshot;
+	for (uint32_t sample = 0; sample < 32; ++sample)
+	{
+		ctx.iteration = sample;
+		ctx.planeJitter = glm::vec2(2.0f * HaltonSequence::Halton2(sample + 1) - 1.0f,
+			2.0f * HaltonSequence::Halton3(sample + 1) - 1.0f);
+		PublishFrame(*m_renderCache, ctx, snapshot, resources.scene.get(), &config);
+		auto& cmd = BeginCmd();
+		if (sample == 0)
+			RecordPass(*m_geometryPass, *cmd, *m_renderCache, ctx);
+		// Every sample needs depth rendered from its own emitter position.
+		RecordPass(*m_shadowDepthPass, *cmd, *m_renderCache, ctx);
+		RecordPass(*m_shadowIntensityPass, *cmd, *m_renderCache, ctx);
+		EndSubmitWait(cmd);
+	}
+	const auto layer = m_renderCache->GetShadowIntensityLayer(light->GetObjectID(), {kRes, kRes});
+	ASSERT_TRUE(layer.has_value());
+	const auto ref = test::ReferencePath::Make("area/AreaPlaneShadow.png");
+	ASSERT_TRUE(Screenshot::CaptureImageLayer(*m_device, pd, *m_queue, m_graphicsQueueFamily,
+		m_renderCache->GetShadowIntensityArray({kRes, kRes}), *layer, ref + ".tmp"));
+	const ImageData captured(ref + ".tmp");
+	size_t softPixels = 0, litPixels = 0, darkPixels = 0;
+	const auto& pixels = captured.GetPixelData();
+	for (size_t i = 0; i < pixels.size(); i += 4)
+	{
+		if (pixels[i] > 10 && pixels[i] < 245) ++softPixels;
+		if (pixels[i] <= 10) ++litPixels;
+		if (pixels[i] >= 245) ++darkPixels;
+	}
+	EXPECT_GT(softPixels, 100u);
+	EXPECT_GT(litPixels, 100u);
+	EXPECT_GT(darkPixels, 100u);
+	const int reference = test::CheckReferenceOrGenerate(ref, 2, 0.01);
+	if (reference == -1) GTEST_SKIP() << "Area shadow reference generated; rerun to compare.";
+	EXPECT_EQ(reference, 0);
+}
+
+TEST_F(ShadowIntensityTest, AreaSingleSampleMatchesTranslatedCubemapSource)
+{
+	if (!m_hasVulkan) GTEST_SKIP() << "No Vulkan-capable GPU found.";
+	auto& pd = PhysicalDevice();
+	auto resources = test::LoadSimpleShadow(m_resources, *m_device, pd, *m_queue, m_graphicsQueueFamily);
+	auto light = resources.scene->light_list.begin()->second;
+	light->SetRotation(glm::vec3(-55.0f, 20.0f, 30.0f));
+	light->SetScale(glm::vec3(1.2f, 0.8f, 0.6f));
+	light->SetRatio(1.75f);
+	light->SetRadius(0.0f);
+	resources.scene->cam_list.begin()->second->ChangeCamPersp(110.0f);
+	EnsureMeshesUploaded(*m_renderCache, *resources.scene, *m_device, pd, *m_queue, m_graphicsQueueFamily);
+	EnsureLightShadowsUploaded(*m_renderCache, *resources.scene, *m_device, pd, *m_queue, m_graphicsQueueFamily);
+	RenderConfig config = ShadowReferenceConfig();
+	config.r_sample_pf = 1;
+	config.r_sampling_count = 1;
+	RenderContext ctx{.width = kRes, .height = kRes};
+	ctx.jitter = glm::vec3(0.3f, -0.4f, 0.5f);
+	RenderFrameSnapshot snapshot;
+	const glm::vec3 center = light->GetPosition();
+	const glm::mat4 model = light->GetModelMatrix();
+	const auto capture = [&]() {
+		PublishFrame(*m_renderCache, ctx, snapshot, resources.scene.get(), &config);
+		auto& cmd = BeginCmd();
+		RecordPass(*m_geometryPass, *cmd, *m_renderCache, ctx);
+		RecordPass(*m_shadowDepthPass, *cmd, *m_renderCache, ctx);
+		RecordPass(*m_shadowIntensityPass, *cmd, *m_renderCache, ctx);
+		EndSubmitWait(cmd);
+		const auto layer = m_renderCache->GetShadowIntensityLayer(light->GetObjectID(), {kRes, kRes});
+		if (!layer) throw std::runtime_error("Missing single-sample shadow layer");
+		const auto path = test::ReferencePath::Make("area/AreaSingleSample.png.tmp");
+		if (!Screenshot::CaptureImageLayer(*m_device, pd, *m_queue, m_graphicsQueueFamily,
+			m_renderCache->GetShadowIntensityArray({kRes, kRes}), *layer, path))
+			throw std::runtime_error("Cannot capture single-sample shadow");
+		return ImageData(path).GetPixelData();
+	};
+	std::vector<uint8_t> previous;
+	for (const glm::vec2 sample : {glm::vec2(0.75f, -0.5f), glm::vec2(-0.75f, 0.5f)})
+	{
+		light->light_type = AREALIGHT;
+		light->SetPosition(center);
+		ctx.planeJitter = sample;
+		const auto area = capture();
+		// Zero-radius spot: same cubemap and far plane, no area sampling logic.
+		light->light_type = SPOTLIGHT;
+		light->SetPosition(center + glm::vec3(model[0]) * light->area_ratio * sample.x
+			- glm::vec3(model[2]) * sample.y);
+		const auto translated = capture();
+		size_t different = 0, lit = 0, shadowed = 0, soft = 0;
+		for (size_t i = 0; i < area.size(); i += 4)
+		{
+			if (area[i] != translated[i]) ++different;
+			if (area[i] == 0) ++lit;
+			else if (area[i] == 255) ++shadowed;
+			else ++soft;
+		}
+		EXPECT_EQ(different, 0u) << "Depth and intensity must use the same sampled emitter position";
+		EXPECT_GT(lit, 100u);
+		EXPECT_GT(shadowed, 100u);
+		EXPECT_EQ(soft, 0u) << "One subsample must produce a hard shadow";
+		if (!previous.empty()) EXPECT_NE(area, previous) << "Moving the sample must move the shadow";
+		previous = area;
 	}
 }

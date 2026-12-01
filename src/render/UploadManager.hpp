@@ -140,9 +140,9 @@ enum LightType : int;    // scene/Light.hpp
 	 * shadowMapIndex = -1; the caller assigns real shadow indices.
 	 *
 	 * @param lights  Map of light UID to shared pointers to Light objects.
-	 * @return Map: light UID -> variant<PointLightStruct, SunLightStruct, SpotLightStruct>.
+	 * @return Map: light UID -> variant<PointLightStruct, SunLightStruct, AreaLightStruct, SpotLightStruct>.
 	 */
-	static std::unordered_map<int, std::variant<PointLightStruct, SunLightStruct, SpotLightStruct>>
+	static std::unordered_map<int, std::variant<PointLightStruct, SunLightStruct, AreaLightStruct, SpotLightStruct>>
 	UploadLighting(const std::unordered_map<int, ResourceRef<Light>>& lights);
 
 	/**
@@ -153,13 +153,13 @@ enum LightType : int;    // scene/Light.hpp
 	 * struct for NONELIGHT.
 	 *
 	 * @param light  The light to convert.
-	 * @return variant<PointLightStruct, SunLightStruct, SpotLightStruct>.
+	 * @return variant<PointLightStruct, SunLightStruct, AreaLightStruct, SpotLightStruct>.
 	 */
-	static std::variant<PointLightStruct, SunLightStruct, SpotLightStruct>
+	static std::variant<PointLightStruct, SunLightStruct, AreaLightStruct, SpotLightStruct>
 	UploadLighting(const Light& light);
 
 	/** @brief Converts an owned scene-light snapshot to the renderer's GPU layout. */
-	static std::variant<PointLightStruct, SunLightStruct, SpotLightStruct>
+	static std::variant<PointLightStruct, SunLightStruct, AreaLightStruct, SpotLightStruct>
 	UploadLighting(const LightSnapshot& light);
 
 	/**

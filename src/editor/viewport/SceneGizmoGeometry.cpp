@@ -78,6 +78,23 @@ void appendLight(const Light& light, const Camera& viewCamera, GizmoDrawList& ou
 		appendCircle(out, center, u, v, SUN_RADIUS, rgba);
 		appendLine(out, center, center + direction * SYMBOL_LENGTH, rgba);
 		break;
+	case AREALIGHT:
+	{
+		// Match the half-axes and emitting side used by the LTC light snapshot.
+		const glm::mat4 model = light.GetModelMatrix();
+		const glm::vec3 right = glm::vec3(model[0]) * light.area_ratio;
+		const glm::vec3 up = -glm::vec3(model[2]);
+		const std::array<glm::vec3, 4> corners = {
+			center - right - up, center + right - up,
+			center + right + up, center - right + up,
+		};
+		for (size_t i = 0; i < corners.size(); ++i)
+			appendLine(out, corners[i], corners[(i + 1) % corners.size()], rgba);
+		const glm::vec3 normal = glm::cross(right, up);
+		if (glm::dot(normal, normal) >= 1e-12f)
+			appendLine(out, center, center + glm::normalize(normal) * SYMBOL_LENGTH, rgba);
+		break;
+	}
 	case SPOTLIGHT:
 	{
 		if (!std::isfinite(light.spot_outer_cutoff)) break;

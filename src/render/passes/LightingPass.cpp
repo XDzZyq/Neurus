@@ -229,6 +229,7 @@ PassStats LightingPass::Record(vk::CommandBuffer cmdBuf, const PassFrame& frame)
 		pc.lightCount     = lightingCache ? static_cast<int32_t>(lightingCache->GetPointLightCount()) : 0;
 		pc.sunLightCount  = lightingCache ? static_cast<int32_t>(lightingCache->GetSunLightCount()) : 0;
 		pc.spotLightCount = lightingCache ? static_cast<int32_t>(lightingCache->GetSpotLightCount()) : 0;
+		pc.areaLightCount = lightingCache ? static_cast<int32_t>(lightingCache->GetAreaLightCount()) : 0;
 
 		pc.camX = cameraPos.x;
 		pc.camY = cameraPos.y;
@@ -275,6 +276,8 @@ void LightingPass::CollectGraphBuffers(RenderCache& cache, uint32_t frameIndex,
 		out.push_back({5, point->GetDescriptorInfo(), vk::DescriptorType::eStorageBuffer});
 	if (const GPUBuffer* sun = lighting->GetSunLightSSBO())
 		out.push_back({6, sun->GetDescriptorInfo(), vk::DescriptorType::eStorageBuffer});
+	if (const GPUBuffer* area = lighting->GetAreaLightSSBO())
+		out.push_back({12, area->GetDescriptorInfo(), vk::DescriptorType::eStorageBuffer});
 	if (const GPUBuffer* spot = lighting->GetSpotLightSSBO())
 		out.push_back({11, spot->GetDescriptorInfo(), vk::DescriptorType::eStorageBuffer});
 }
@@ -282,6 +285,16 @@ void LightingPass::CollectGraphBuffers(RenderCache& cache, uint32_t frameIndex,
 void LightingPass::CollectGraphExternalImages(RenderCache& cache, const RenderContext& ctx,
                                               std::vector<GraphExternalImage>& out) const
 {
+	if (const LightingCache* lighting = cache.GetLightingCache())
+	{
+		for (unsigned table = 1; table <= 2; ++table)
+		{
+			const Texture& texture = lighting->GetLTC(table);
+			out.push_back({12 + table,
+				vk::DescriptorImageInfo(*texture.GetSampler(), *texture.GetImage()->ImageViewHandle(),
+					vk::ImageLayout::eShaderReadOnlyOptimal), vk::DescriptorType::eCombinedImageSampler});
+		}
+	}
 	const RenderFrameSnapshot& frame = ctx.Frame();
 	bool wroteIrradiance = false;
 	bool wroteSpecular = false;

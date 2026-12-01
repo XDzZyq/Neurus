@@ -311,3 +311,19 @@ TEST_F(DebugPropertyTest, PositionsChanged_IsUndoableAndRedoable)
 	ASSERT_EQ(m_dpoints->GetPoints().size(), 2u);
 	EXPECT_EQ(m_dpoints->GetPoints()[1], glm::vec3(2.0f, 2.0f, 2.0f));
 }
+
+TEST_F(ObjectControllerTest, AreaRatioIsUndoableAndRejectsNonPositiveValues)
+{
+	auto area = m_resources.Load<Light>(AREALIGHT);
+	m_eventBus.Emit(editor::intent::SetLightRatio{area->GetObjectID(), 2.5f});
+	EXPECT_FLOAT_EQ(area->area_ratio, 2.5f);
+	ASSERT_TRUE(m_operations.CanUndo());
+	m_operations.Undo();
+	EXPECT_FLOAT_EQ(area->area_ratio, 1.0f);
+	m_operations.Redo();
+	EXPECT_FLOAT_EQ(area->area_ratio, 2.5f);
+	const size_t historySize = m_operations.GetUndoStack().size();
+	m_eventBus.Emit(editor::intent::SetLightRatio{area->GetObjectID(), 0.0f});
+	EXPECT_FLOAT_EQ(area->area_ratio, 2.5f);
+	EXPECT_EQ(m_operations.GetUndoStack().size(), historySize);
+}

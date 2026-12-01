@@ -21,6 +21,9 @@ orange RGB as the selection highlight, including every object in a multi-selecti
   light source or shadow range.
 - Spot lights show a 1-unit cone with a circular rim and four sides. Its angle
   follows the outer cutoff and its axis follows the light direction.
+- Area lights show their transformed XZ rectangle, including scale and aspect
+  ratio, with a 1-unit line pointing out of the emitting side. Mirroring an
+  emitter axis also flips the direction line to match LTC lighting.
 - Cameras show a compact 1-unit frustum with an up marker. It extends toward the
   look-at target along the cached view matrix's negative Z axis; its width/height
   follow FOV and aspect.
