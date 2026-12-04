@@ -13,18 +13,45 @@
 #include "cli/subcommands/SnapshotCommand.hpp"
 #include "cli/subcommands/StatusCommand.hpp"
 #include "cli/subcommands/UseCommand.hpp"
+#include "platform/PlatformSystem.hpp"
 
 #include <CLI/CLI.hpp>
 
 #include <algorithm>
 #include <exception>
+#include <iomanip>
 #include <iostream>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <vector>
 
 namespace neurus::cli
 {
+namespace
+{
+
+std::string welcomeText(const CLI::App& app)
+{
+	std::ostringstream text;
+	// Two character columns per tile keep the inverted logo square in a terminal.
+	text << "\n"
+		"    ░░▒▒▓▓██    N E U R U S\n"
+		"  ░░  ░░▒▒▓▓    Real-time renderer\n"
+		"  ▒▒░░  ░░▒▒\n"
+		"  ▓▓▒▒░░  ░░    neurus <command> [options]\n"
+		"  ██▓▓▒▒░░      Start a session: neurus open\n"
+		"\n  Commands\n\n";
+	for (const auto* command : app.get_subcommands([](const CLI::App*) { return true; }))
+		text << "  " << std::left << std::setw(12) << command->get_name()
+			<< command->get_description() << '\n';
+	text << "\n  Help        neurus <command> --help\n"
+		"  Options     neurus --help\n"
+		"  Version     neurus --version\n\n";
+	return text.str();
+}
+
+} // namespace
 
 int RunCli(const std::vector<std::string>& arguments)
 {
@@ -55,6 +82,16 @@ int RunCli(const std::vector<std::string>& arguments)
 	{
 		for (auto& command : commands)
 			command->Register(app, globals);
+
+		if (arguments.size() <= 1)
+		{
+			if (!platform::WriteUtf8(stdout, welcomeText(app)))
+			{
+				std::cerr << "neurus: failed to write welcome output\n";
+				return 1;
+			}
+			return static_cast<int>(CliExit::Ok);
+		}
 	}
 	catch (const std::exception& error)
 	{

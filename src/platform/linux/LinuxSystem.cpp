@@ -18,6 +18,13 @@ bool IsTerminal(std::FILE* stream)
 	return stream != nullptr && ::isatty(::fileno(stream)) != 0;
 }
 
+bool WriteUtf8(std::FILE* stream, std::string_view text)
+{
+	return stream != nullptr
+		&& (text.empty() || std::fwrite(text.data(), 1, text.size(), stream) == text.size())
+		&& std::fflush(stream) == 0;
+}
+
 bool BundleProvidesAppIcon()
 {
 	// No app bundle exists on Linux, so the runtime window icon is the only

@@ -52,6 +52,33 @@ TEST(CliParse, ParseErrorsExitWithUsageCode)
 	EXPECT_EQ(RunCli({"neurus", "--help"}), static_cast<int>(CliExit::Ok));
 }
 
+TEST(CliParse, VersionPrintsOnlyTheVersionNumber)
+{
+	testing::internal::CaptureStdout();
+	const int code = RunCli({"neurus", "--version"});
+	const std::string output = testing::internal::GetCapturedStdout();
+	EXPECT_EQ(code, static_cast<int>(CliExit::Ok));
+	EXPECT_EQ(output, "0.1.0\n");
+}
+
+TEST(CliParse, NoArgumentsPrintsWelcomeWithoutAnError)
+{
+	for (const auto& arguments : {std::vector<std::string>{"neurus"}, std::vector<std::string>{}})
+	{
+		testing::internal::CaptureStdout();
+		testing::internal::CaptureStderr();
+		const int code = RunCli(arguments);
+		const std::string output = testing::internal::GetCapturedStdout();
+		const std::string error = testing::internal::GetCapturedStderr();
+		EXPECT_EQ(code, static_cast<int>(CliExit::Ok));
+		EXPECT_TRUE(error.empty());
+		EXPECT_NE(output.find("\u2591\u2591\u2592\u2592\u2593\u2593\u2588\u2588"), std::string::npos);
+		EXPECT_NE(output.find("neurus <command> [options]"), std::string::npos);
+		EXPECT_NE(output.find("Launch a named background Neurus session."), std::string::npos);
+		EXPECT_NE(output.find("neurus <command> --help"), std::string::npos);
+	}
+}
+
 TEST(CliParse, RejectsInvalidCloseOptions)
 {
 	CloseOptions options;

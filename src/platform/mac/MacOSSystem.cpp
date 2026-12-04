@@ -18,6 +18,13 @@ bool IsTerminal(std::FILE* stream)
 	return stream != nullptr && ::isatty(::fileno(stream)) != 0;
 }
 
+bool WriteUtf8(std::FILE* stream, std::string_view text)
+{
+	return stream != nullptr
+		&& (text.empty() || std::fwrite(text.data(), 1, text.size(), stream) == text.size())
+		&& std::fflush(stream) == 0;
+}
+
 bool BundleProvidesAppIcon()
 {
 	// Finder and the Dock draw the bundle icon; a window icon would replace it.
