@@ -231,6 +231,8 @@ validated user colors to the palette, and `ColorsFor(palette)` reads those actua
 roles for custom painting. Node surfaces, editor gutters, text, borders and icons
 therefore follow palette edits as well as theme switches. GLSL/Python syntax,
 severity, axes and node-socket semantic colors retain their scheme defaults.
+Active and selection defaults use the scene outline's orange, darkened in Light
+mode for readable text; both colors remain editable in Style preferences.
 Accent and selection foregrounds are derived independently to remain readable
 against the chosen fills. The built-in palettes pass the contrast tests; arbitrary
 user text/background combinations can still reduce contrast and can be reset.

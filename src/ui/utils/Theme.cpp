@@ -68,8 +68,9 @@ ThemeColors colorsForScheme(bool dark)
 	colors.text = QColor(dark ? "#edf1f7" : "#20252b");
 	colors.mutedText = QColor(dark ? "#b1bdcc" : "#56616d");
 	colors.border = QColor(dark ? "#8493a5" : "#76818e");
-	colors.active = QColor(dark ? "#9bc9ff" : "#245f9e");
-	colors.selected = QColor(dark ? "#8fc7ff" : "#245f9e");
+	// Match the scene outline's orange, darkened for readable text on light surfaces.
+	colors.active = QColor(dark ? "#ff8c00" : "#a35500");
+	colors.selected = colors.active;
 	colors.error = QColor(dark ? "#ff9b9b" : "#a5222b");
 	colors.warning = QColor(dark ? "#f3ca76" : "#805400");
 	colors.info = QColor(dark ? "#9bc9ff" : "#245f9e");
