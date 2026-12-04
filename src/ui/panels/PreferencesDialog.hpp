@@ -55,6 +55,9 @@ public:
 	void SyncFrom(const QString& language, int targetFps,
 	              const ScriptPreferencesUi& script);
 
+	/** @brief Re-seeds appearance controls without emitting preference changes. */
+	void SyncAppearance(const QString& theme, bool reducedMotion);
+
 	/// @return The script values currently shown in the dialog.
 	ScriptPreferencesUi ScriptPreferences() const;
 
@@ -64,6 +67,12 @@ signals:
 
 	/** @brief Emitted when the user picks a target FPS (0 = unlimited). */
 	void targetFpsChangeRequested(int fps);
+
+	/** @brief Emitted when the user selects auto, light or dark appearance. */
+	void themeChangeRequested(const QString& theme);
+
+	/** @brief Emitted when the user changes the reduced-motion preference. */
+	void reducedMotionChangeRequested(bool reducedMotion);
 
 	/** @brief Emitted when any Script Sandbox or Script Preload field changes. */
 	void scriptPreferencesChanged();
@@ -82,6 +91,9 @@ private:
 	QGroupBox*   m_generalGroup      = nullptr;
 	QComboBox*   m_languageCombo     = nullptr;
 	QComboBox*   m_fpsCombo          = nullptr;
+	QComboBox*   m_themeCombo        = nullptr;
+	QCheckBox*   m_reducedMotionCheck = nullptr;
+	QLabel*      m_themeLabel        = nullptr;
 	QLabel*      m_languageLabel     = nullptr;
 	QLabel*      m_fpsLabel          = nullptr;
 	QLabel*      m_pathLabel         = nullptr;

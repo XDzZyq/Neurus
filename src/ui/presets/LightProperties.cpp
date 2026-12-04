@@ -1,6 +1,7 @@
 #include "presets/LightProperties.hpp"
 #include "items/ScalarSlider.hpp"
 #include "ui/utils/I18n.hpp"
+#include "ui/utils/Theme.hpp"
 
 #include <QCheckBox>
 #include <QFont>
@@ -45,7 +46,7 @@ LightProperties::LightProperties(QWidget* parent)
 	outerLayout->addWidget(m_group);
 
 	auto* groupLayout = new QVBoxLayout(m_group);
-	groupLayout->setSpacing(6);
+	groupLayout->setSpacing(UiMetrics::SPACING);
 
 	// --- Row: Type label + type name (readonly, bold) ---
 	auto* typeRow = new QHBoxLayout();

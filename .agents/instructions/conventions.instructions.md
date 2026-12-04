@@ -207,6 +207,17 @@ NEURUS_ERR("Texture::createFromPixelData failed: " << e.what());
   links, and `CreateSurface` throws. Never call it from a Linux code path; the
   headless application builds its own instance and never creates a surface.
 
+## UI appearance
+
+- Define authored chrome colors in `src/ui/utils/Theme.cpp`; use palette roles
+  or semantic tokens in widgets and the shared `LoadStyleSheet` helper for QSS.
+- `UIManager` owns `Theme` explicitly. Apply styling on theme changes through
+  `UIPanel::Restyle`, never from per-frame `Refresh` paths.
+- Keep feedback transitions interruptible, at most 150 ms, and respect reduced
+  motion. Standalone widgets default to no animation for deterministic tests.
+- Never apply opacity effects or animations to the native Viewport surface.
+  See [UI appearance](../../docs/ui/overview.md#appearance-and-motion).
+
 ## Shader Conventions
 
 - GLSL source lives in `res/shaders/`.

@@ -59,6 +59,17 @@ PreferencesDialog::PreferencesDialog(const QString& language, int targetFps,
 	m_languageLabel = new QLabel(m_generalGroup);
 	form->addRow(m_languageLabel, m_languageCombo);
 
+	m_themeCombo = new QComboBox(m_generalGroup);
+	m_themeCombo->setObjectName(QStringLiteral("appearanceTheme"));
+	m_themeCombo->addItem(QString(), QStringLiteral("auto"));
+	m_themeCombo->addItem(QString(), QStringLiteral("light"));
+	m_themeCombo->addItem(QString(), QStringLiteral("dark"));
+	m_themeLabel = new QLabel(m_generalGroup);
+	form->addRow(m_themeLabel, m_themeCombo);
+	m_reducedMotionCheck = new QCheckBox(m_generalGroup);
+	m_reducedMotionCheck->setObjectName(QStringLiteral("appearanceReducedMotion"));
+	form->addRow(m_reducedMotionCheck);
+
 	// Target FPS: 0 = unlimited, otherwise frames per second.
 	m_fpsCombo = new QComboBox(m_generalGroup);
 	m_fpsCombo->addItem(QString(), 0);
@@ -125,12 +136,13 @@ PreferencesDialog::PreferencesDialog(const QString& language, int targetFps,
 	// --- Preferences file location ---
 	m_pathLabel = new QLabel(this);
 	m_pathLabel->setWordWrap(true);
-	m_pathLabel->setStyleSheet(QStringLiteral("QLabel { color: #888; }"));
+	m_pathLabel->setProperty("themeRole", "muted");
 	root->addWidget(m_pathLabel);
 
 	// --- Button row ---
 	auto* buttonRow = new QHBoxLayout();
 	m_resetBtn = new QPushButton(this);
+	m_resetBtn->setObjectName(QStringLiteral("preferencesResetDefaults"));
 	buttonRow->addWidget(m_resetBtn);
 	buttonRow->addStretch();
 	m_closeBtn = new QPushButton(this);
@@ -142,6 +154,12 @@ PreferencesDialog::PreferencesDialog(const QString& language, int targetFps,
 	        this, &PreferencesDialog::OnLanguageChanged);
 	connect(m_fpsCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
 	        this, &PreferencesDialog::OnTargetFpsChanged);
+	connect(m_themeCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
+	        this, [this](int index) {
+		        emit themeChangeRequested(m_themeCombo->itemData(index).toString());
+	        });
+	connect(m_reducedMotionCheck, &QCheckBox::toggled,
+	        this, &PreferencesDialog::reducedMotionChangeRequested);
 	connect(m_readRootsEdit, &QLineEdit::editingFinished,
 	        this, &PreferencesDialog::OnScriptFieldChanged);
 	connect(m_writeRootsEdit, &QLineEdit::editingFinished,
@@ -181,6 +199,11 @@ void PreferencesDialog::Retranslate()
 	m_generalGroup->setTitle(i18n.translate("General"));
 	m_languageLabel->setText(i18n.translate("Language"));
 	m_fpsLabel->setText(i18n.translate("Target FPS"));
+	m_themeLabel->setText(i18n.translate("Theme"));
+	m_themeCombo->setItemText(0, i18n.translate("Automatic"));
+	m_themeCombo->setItemText(1, i18n.translateCtx("Light", "Theme"));
+	m_themeCombo->setItemText(2, i18n.translateCtx("Dark", "Theme"));
+	m_reducedMotionCheck->setText(i18n.translate("Reduce motion"));
 
 	// Language combo: only the "auto" row is translated; the rest name their
 	// own language and read the same whatever the active one is.
@@ -254,6 +277,15 @@ void PreferencesDialog::SyncFrom(const QString& language, int targetFps,
 	m_syncing = false;
 }
 
+void PreferencesDialog::SyncAppearance(const QString& theme, bool reducedMotion)
+{
+	const QSignalBlocker themeBlock(m_themeCombo);
+	const QSignalBlocker motionBlock(m_reducedMotionCheck);
+	const int index = m_themeCombo->findData(theme);
+	m_themeCombo->setCurrentIndex(index >= 0 ? index : 0);
+	m_reducedMotionCheck->setChecked(reducedMotion);
+}
+
 ScriptPreferencesUi PreferencesDialog::ScriptPreferences() const
 {
 	ScriptPreferencesUi script;
@@ -301,6 +333,10 @@ void PreferencesDialog::OnResetDefaults()
 		m_fpsCombo->setCurrentIndex(2);  // triggers OnTargetFpsChanged
 	else
 		emit targetFpsChangeRequested(60);
+
+	SyncAppearance(QStringLiteral("auto"), false);
+	emit themeChangeRequested(QStringLiteral("auto"));
+	emit reducedMotionChangeRequested(false);
 
 	m_syncing = true;
 	m_readRootsEdit->clear();

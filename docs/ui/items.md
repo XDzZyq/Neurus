@@ -6,14 +6,14 @@ For Qt model/view helpers see [Models](models.md); for type-specific property ed
 
 ## Icons
 
-`Icons` (`src/ui/Icons.hpp`) is a fully static class providing lazy-loaded `QIcon` objects:
+`Icons` (`src/ui/Icons.hpp`) provides stateless factories for palette-aware SVG icons:
 
-- **`Icons::Initialize()`** - called once by `UIManager` during construction. Populates the hardcoded path registry (icon name -> Qt resource path). Safe to call multiple times (idempotent).
-- **`Icons::GetIcon(name)`** - returns `const QIcon&` from an internal cache. On first access it loads the SVG from the Qt resource system; subsequent calls return the cached instance.
+- **`Icons::Initialize()`** - compatibility no-op; factories need no initialization.
+- **`Icons::GetIcon(name)`** - returns a `QIcon` that owns a palette-aware rendering engine. Existing icons pick up the current palette at paint time.
 - **`Icons::GetIconPair(on, off)`** - pre-bakes an On/Off state pair into a single `QIcon`, so a toggle button does not string-build icon names and reload on every toggle.
 - **`Icons::ObjectIcon(goType)`** - returns the type icon for a scene object `GOType` (1=MESH, 3=LIGHT, 4=CAMERA, others fall back to MESH).
-- **Naming convention**: `"folder:name"` (e.g. `"scene:mesh"` -> scene/mesh.svg). The registry currently maps 10 icons across the `scene:` and `editor:` namespaces.
-- **Cache**: `std::unordered_map<std::string, QIcon>`, populated lazily per icon name.
+- **Naming convention**: `"folder:name"` (e.g. `"scene:mesh"` -> scene/mesh.svg), including `scene:`, `editor:` and `render_graph:` namespaces.
+- **Ownership**: each icon owns its source SVG icons; no process-wide mutable registry or cache.
 - **No instantiation needed** - all members are static, so any code in `src/ui/` can call `Icons::GetIcon(name)` directly.
 
 Icons are embedded in the binary via `qt_add_resources(neurus_ui "icons" PREFIX "/icons" ...)` in `src/ui/CMakeLists.txt`; SVGs live under `res/ui/icons/`.

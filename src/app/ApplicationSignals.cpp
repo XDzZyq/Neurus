@@ -137,6 +137,21 @@ void Application::WireSignals()
 	                     app_core->Prefs().Save(neurus::Preferences::DefaultPath());
 	                     ApplyTargetFps(fps);
 	                 });
+	QObject::connect(&uiEvents, &neurus::UIEvents::themeChangeRequested,
+	                 app_mainWindow.get(), [this](const QString& theme) {
+	                     if (theme != QStringLiteral("auto") && theme != QStringLiteral("light")
+	                         && theme != QStringLiteral("dark"))
+	                         return;
+	                     app_mainWindow->SetTheme(theme);
+	                     app_core->Prefs().theme = theme.toStdString();
+	                     app_core->Prefs().Save(neurus::Preferences::DefaultPath());
+	                 });
+	QObject::connect(&uiEvents, &neurus::UIEvents::reducedMotionChangeRequested,
+	                 app_mainWindow.get(), [this](bool reducedMotion) {
+	                     app_mainWindow->SetReducedMotion(reducedMotion);
+	                     app_core->Prefs().reducedMotion = reducedMotion;
+	                     app_core->Prefs().Save(neurus::Preferences::DefaultPath());
+	                 });
 	QObject::connect(
 		&uiEvents, &neurus::UIEvents::scriptPreferencesChangeRequested,
 		[this](const QString& readRoots, const QString& writeRoots,

@@ -4,7 +4,6 @@
 
 #include <QComboBox>
 #include <QEvent>
-#include <QFile>
 #include <QFileDialog>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -12,35 +11,16 @@
 #include <QMessageBox>
 #include <QScrollBar>
 #include <QStyle>
-#include <QTextStream>
 #include <QToolButton>
 #include <QVBoxLayout>
 
 #include "core/Log.hpp"
 #include "ui/utils/I18n.hpp"
+#include "ui/utils/StyleSheet.hpp"
+#include "ui/utils/Theme.hpp"
 
 namespace neurus
 {
-
-// --- QSS loading (static one-shot) ---
-namespace
-{
-
-QString LoadLogPanelStyle()
-{
-	static const QString s_style = []() {
-		QFile file(QStringLiteral(":/qml/logpanel.qss"));
-		if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
-			return QString();
-		QTextStream stream(&file);
-		const QString css = stream.readAll();
-		file.close();
-		return css;
-	}();
-	return s_style;
-}
-
-} // namespace
 
 // Counter format - one spelling shared by every update site.
 // N_ registers it with the extractor without translating it here.
@@ -50,8 +30,9 @@ LogPanel::LogPanel(QWidget* parent)
 	: UIPanel(PanelType::Log, "Log", parent)
 {
 	auto* root = new QVBoxLayout(this);
-	root->setContentsMargins(4, 4, 4, 4);
-	root->setSpacing(4);
+	root->setContentsMargins(UiMetrics::PANEL_MARGIN, UiMetrics::PANEL_MARGIN,
+		UiMetrics::PANEL_MARGIN, UiMetrics::PANEL_MARGIN);
+	root->setSpacing(UiMetrics::SPACING);
 
 	BuildToolbar();
 	root->addLayout(m_toolbar);
@@ -65,8 +46,22 @@ LogPanel::LogPanel(QWidget* parent)
 	m_view.setFocusPolicy(Qt::NoFocus);
 	m_view.setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
 	root->addWidget(&m_view, 1);
+	m_emptyLabel = new QLabel(this);
+	m_emptyLabel->setProperty("muted", true);
+	m_emptyLabel->setAlignment(Qt::AlignCenter);
+	m_emptyLabel->setWordWrap(true);
+	root->addWidget(m_emptyLabel, 1);
+	const auto updateEmptyState = [this] {
+		const bool empty = m_proxy.rowCount() == 0;
+		m_emptyLabel->setVisible(empty);
+		m_view.setVisible(!empty);
+	};
+	connect(&m_proxy, &QAbstractItemModel::rowsInserted, this, updateEmptyState);
+	connect(&m_proxy, &QAbstractItemModel::rowsRemoved, this, updateEmptyState);
+	connect(&m_proxy, &QAbstractItemModel::modelReset, this, updateEmptyState);
+	updateEmptyState();
 
-	setStyleSheet(LoadLogPanelStyle());
+	Restyle();
 
 	// Apply the active language (toolbar was built with English literals).
 	Retranslate();
@@ -76,9 +71,16 @@ LogPanel::LogPanel(QWidget* parent)
 // Retranslate - re-apply toolbar texts in the active language
 // =========================================================================
 
+void LogPanel::Restyle()
+{
+	setStyleSheet(LoadStyleSheet(":/qml/logpanel.qss", palette()));
+	m_view.viewport()->update();
+}
+
 void LogPanel::Retranslate()
 {
 	auto& i18n = I18n::instance();
+	m_emptyLabel->setText(i18n.translate("No logs to display"));
 
 	// Filter combo: re-text items in place (indices preserved, so the
 	// level-filter mapping in OnFilterChanged stays valid).

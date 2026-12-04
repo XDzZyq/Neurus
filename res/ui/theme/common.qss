@@ -1,0 +1,41 @@
+/* Scheme-independent geometry. Native widgets and ADS inherit QPalette. */
+QLabel[muted="true"], QLabel[themeRole="muted"] { color: @mutedText@; }
+QLabel[axis="x"] { color: @axisX@; font-weight: bold; }
+QLabel[axis="y"] { color: @axisY@; font-weight: bold; }
+QLabel[axis="z"] { color: @axisZ@; font-weight: bold; }
+
+QLineEdit, QPlainTextEdit, QTextEdit, QAbstractSpinBox, QComboBox {
+	color: palette(text);
+	background-color: palette(base);
+	selection-color: palette(highlighted-text);
+	selection-background-color: palette(highlight);
+	border: 1px solid @border@;
+	border-radius: 3px;
+	padding: 3px 5px;
+}
+QAbstractSpinBox QLineEdit { border: none; padding: 0; }
+QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus,
+QAbstractSpinBox:focus, QComboBox:focus {
+	border: 2px solid palette(highlight);
+}
+QPushButton:focus, QToolButton:focus {
+	border: 2px solid palette(highlight);
+}
+QGroupBox {
+	border: 1px solid @border@;
+	border-radius: 4px;
+	margin-top: 10px;
+	padding-top: 8px;
+}
+QGroupBox::title {
+	subcontrol-origin: margin;
+	subcontrol-position: top left;
+	left: 8px;
+	padding: 0 4px;
+}
+QToolTip {
+	color: palette(tool-tip-text);
+	background-color: palette(tool-tip-base);
+	border: 1px solid @border@;
+	padding: 4px;
+}

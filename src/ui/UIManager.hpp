@@ -17,12 +17,13 @@ class CDockWidget;
 }
 
 class QAction;
-class QLabel;
 class QMenu;
 
 namespace neurus {
 
 class PreferencesDialog;
+class Theme;
+class StatusMessage;
 
 class UIManager : public QMainWindow
 {
@@ -63,6 +64,12 @@ public:
 	 * @param ctx Read-only UI context for this frame.
 	 */
 	void Refresh(const UIContext& ctx);
+
+	/** @brief Applies auto, light or dark appearance to every dock immediately. */
+	void SetTheme(const QString& mode);
+
+	/** @brief Disables decorative motion without changing feedback content. */
+	void SetReducedMotion(bool reduced);
 
 	/**
 	 * @brief Returns typed pointer to a panel by its type.
@@ -163,6 +170,9 @@ private:
 	 */
 	void RetranslateAll();
 
+	/** @brief Fans a theme change out to every registered panel. */
+	void RestyleAll();
+
 	/** @brief Shows (or creates) the Preferences dialog. */
 	void OpenPreferences();
 
@@ -172,6 +182,8 @@ private:
 	void PopulateRedoMenu();
 
 	ads::CDockManager* win_dockManager = nullptr;
+	Theme* win_theme = nullptr; ///< Explicitly owned through Qt parent-child lifetime.
+	StatusMessage* win_statusMessage = nullptr;
 
 	/// True while full screen has DockWidgetFloatable locked; guards against
 	/// re-applying on the WindowStateChange events full screen also emits for
@@ -206,9 +218,6 @@ private:
 	QString            win_preferencesPath;    ///< ~/.neurus/preferences.json.
 	PreferencesDialog* win_preferencesDialog = nullptr; ///< Lazy-created; Qt parent owns.
 
-	// --- Texture Viewer placeholder dock (not a UIPanel) ---
-	ads::CDockWidget* win_textureDock  = nullptr;
-	QLabel*           win_textureLabel = nullptr;
 };
 
 } // namespace neurus

@@ -369,6 +369,8 @@ bool Application::InitVulkan()
 			app_core->Prefs().targetFps,
 			MakeScriptPreferencesUi(app_core->Prefs()),
 			QString::fromStdString(neurus::Preferences::DefaultPath()));
+		app_mainWindow->SetTheme(QString::fromStdString(app_core->Prefs().theme));
+		app_mainWindow->SetReducedMotion(app_core->Prefs().reducedMotion);
 		app_mainWindow->show();  // Must show before surface creation on macOS
 
 		NativeWindowHandle hwnd = app_mainWindow->getViewportHwnd();

@@ -103,6 +103,8 @@ TEST(PreferencesTest, CorruptFileIsReportedAndKeepsCurrentValues)
 	Preferences prefs;
 	prefs.language = "en";
 	prefs.targetFps = 120;
+	prefs.theme = "dark";
+	prefs.reducedMotion = true;
 
 	EXPECT_EQ(prefs.Load(path), LoadResult::Corrupt);
 
@@ -110,6 +112,8 @@ TEST(PreferencesTest, CorruptFileIsReportedAndKeepsCurrentValues)
 	// partial apply is what makes schema drift look like data loss.
 	EXPECT_EQ(prefs.language, "en");
 	EXPECT_EQ(prefs.targetFps, 120);
+	EXPECT_EQ(prefs.theme, "dark");
+	EXPECT_TRUE(prefs.reducedMotion);
 }
 
 TEST(PreferencesTest, BackupMovesTheFileAside)
@@ -144,6 +148,8 @@ TEST(PreferencesTest, SaveLoadRoundtrip)
 	Preferences prefs;
 	prefs.language = "auto";
 	prefs.targetFps = 30;
+	prefs.theme = "dark";
+	prefs.reducedMotion = true;
 	prefs.scriptPreload = {"numpy", "json"};
 	prefs.scriptSandboxReadRoots = {"D:/project"};
 	prefs.scriptSandboxWriteRoots = {"D:/project/out"};
@@ -168,6 +174,8 @@ TEST(PreferencesTest, SaveLoadRoundtrip)
 	EXPECT_EQ(loaded.Load(path), LoadResult::Ok);
 	EXPECT_EQ(loaded.language, "auto");
 	EXPECT_EQ(loaded.targetFps, 30);
+	EXPECT_EQ(loaded.theme, "dark");
+	EXPECT_TRUE(loaded.reducedMotion);
 	EXPECT_EQ(loaded.scriptPreload, prefs.scriptPreload);
 	EXPECT_EQ(loaded.scriptSandboxReadRoots, prefs.scriptSandboxReadRoots);
 	EXPECT_EQ(loaded.scriptSandboxWriteRoots, prefs.scriptSandboxWriteRoots);
@@ -220,7 +228,11 @@ TEST(PreferencesTest, MissingScriptPreloadKeepsTheDefault)
 
 	Preferences prefs;
 	prefs.scriptPreload = {"numpy"};
+	prefs.theme = "dark";
+	prefs.reducedMotion = true;
 	EXPECT_EQ(prefs.Load(path), LoadResult::Ok);
+	EXPECT_EQ(prefs.theme, "auto");
+	EXPECT_FALSE(prefs.reducedMotion);
 	EXPECT_TRUE(prefs.scriptPreload.empty());
 	EXPECT_TRUE(prefs.scriptSandboxReadRoots.empty());
 	EXPECT_TRUE(prefs.scriptSandboxWriteRoots.empty());
@@ -232,6 +244,29 @@ TEST(PreferencesTest, MissingScriptPreloadKeepsTheDefault)
 	EXPECT_EQ(prefs.scriptSandboxMemoryLimitMb, 0);
 	EXPECT_EQ(prefs.language, "en");
 	EXPECT_EQ(prefs.targetFps, 30);
+}
+
+TEST(PreferencesTest, AppearanceModesRoundTripAndInvalidModeUsesAutomatic)
+{
+	TempDir dir;
+	const std::string path = dir.filePath("preferences.json");
+	for (const std::string theme : {"auto", "light", "dark"})
+	{
+		Preferences prefs;
+		prefs.theme = theme;
+		ASSERT_TRUE(prefs.Save(path));
+		Preferences loaded;
+		ASSERT_EQ(loaded.Load(path), LoadResult::Ok);
+		EXPECT_EQ(loaded.theme, theme);
+	}
+	{
+		std::ofstream out(path, std::ios::binary);
+		out << "{ \"theme\": \"missing-theme\", \"reduced_motion\": true }";
+	}
+	Preferences loaded;
+	ASSERT_EQ(loaded.Load(path), LoadResult::Ok);
+	EXPECT_EQ(loaded.theme, "auto");
+	EXPECT_TRUE(loaded.reducedMotion);
 }
 
 // The shutdown save fires only when the live values differ from the loaded
@@ -259,6 +294,15 @@ TEST(PreferencesTest, EqualityFollowsEveryPersistedField)
 	loaded.targetFps = 60;
 	EXPECT_NE(loaded, prefs);
 	loaded.targetFps = prefs.targetFps;
+	EXPECT_EQ(loaded, prefs);
+
+	loaded.theme = "dark";
+	EXPECT_NE(loaded, prefs);
+	loaded.theme = prefs.theme;
+	EXPECT_EQ(loaded, prefs);
+	loaded.reducedMotion = true;
+	EXPECT_NE(loaded, prefs);
+	loaded.reducedMotion = prefs.reducedMotion;
 	EXPECT_EQ(loaded, prefs);
 
 	loaded.scriptPreload = {"numpy"};

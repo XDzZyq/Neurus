@@ -1,33 +1,33 @@
 QGraphicsView#renderGraphCanvas {
-	qproperty-canvasBackground: #f6f5f0;
-	qproperty-nodeBackground: #ffffff;
-	qproperty-nodeHeader: #edede7;
-	qproperty-inkColor: #252521;
-	qproperty-accentColor: #f4cc38;
-	qproperty-gridColor: #d0cfc7;
-	qproperty-mutedText: #464740;
-	qproperty-shadowColor: rgba(35, 34, 27, 34);
-	qproperty-imageColor: #25857d;
-	qproperty-arrayColor: #3b75ba;
-	qproperty-cubeColor: #865bb5;
-	qproperty-vector2Color: #a88424;
-	qproperty-vector3Color: #c16c36;
-	qproperty-vector4Color: #b94d43;
-	qproperty-scalarColor: #638535;
-	qproperty-integerColor: #bc4d78;
-	qproperty-depthColor: #526782;
-	qproperty-logicalColor: #756b5c;
+	qproperty-canvasBackground: @nodeCanvas@;
+	qproperty-nodeBackground: @nodeBackground@;
+	qproperty-nodeHeader: @nodeHeader@;
+	qproperty-inkColor: @nodeInk@;
+	qproperty-accentColor: @nodeAccent@;
+	qproperty-gridColor: @nodeGrid@;
+	qproperty-mutedText: @nodeMuted@;
+	qproperty-shadowColor: @nodeShadow@;
+	qproperty-imageColor: @portImage@;
+	qproperty-arrayColor: @portArray@;
+	qproperty-cubeColor: @portCube@;
+	qproperty-vector2Color: @portVector2@;
+	qproperty-vector3Color: @portVector3@;
+	qproperty-vector4Color: @portVector4@;
+	qproperty-scalarColor: @portScalar@;
+	qproperty-integerColor: @portInteger@;
+	qproperty-depthColor: @portDepth@;
+	qproperty-logicalColor: @portLogical@;
 	qproperty-nodeRadius: 6;
 	qproperty-wireWidth: 1.6;
-	background: #f6f5f0;
-	border: 1px solid #d6d4ca;
+	background: @nodeCanvas@;
+	border: 1px solid @border@;
 	border-radius: 4px;
 }
 
 QLabel#renderGraphDiagnostics {
-	background: #fff8d9;
-	color: #292823;
-	border-left: 3px solid #f4cc38;
+	background: palette(alternate-base);
+	color: palette(text);
+	border-left: 3px solid @warning@;
 	padding: 5px 8px;
 }
 
@@ -42,38 +42,38 @@ QTreeView::item {
 }
 
 QTreeView::item:hover {
-	border-color: #313131;
+	border-color: @border@;
 }
 
 QTreeView::item:selected {
-	background: #4A90D9;
-	color: white;
-	border-color: #4A90D9;
+	background: @selected@;
+	color: palette(highlighted-text);
+	border-color: @selected@;
 }
 
 QTreeView::item:selected:active {
-	background: #ff6f00;
-	color: white;
-	border-color: #ff6f00;
+	background: @active@;
+	color: palette(highlighted-text);
+	border-color: @active@;
 }
 
 QPushButton#sectionAddBtn {
-	border: 1px solid #3a3a3a;
+	border: 1px solid @border@;
 	border-radius: 2px;
-	background: #2a2a2a;
-	color: #cccccc;
+	background: palette(button);
+	color: palette(button-text);
 	font-weight: bold;
 	padding: 0;
 }
 
 QPushButton#sectionAddBtn:hover {
-	background: #4A90D9;
-	color: white;
-	border-color: #4A90D9;
+	background: @selected@;
+	color: palette(highlighted-text);
+	border-color: @selected@;
 }
 
 QPushButton#sectionAddBtn:pressed {
-	background: #ff6f00;
-	color: white;
-	border-color: #ff6f00;
+	background: @active@;
+	color: palette(highlighted-text);
+	border-color: @active@;
 }

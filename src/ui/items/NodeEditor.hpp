@@ -61,6 +61,7 @@ protected:
 	void keyReleaseEvent(QKeyEvent* event) override { QGraphicsView::keyReleaseEvent(event); }
 	void contextMenuEvent(QContextMenuEvent* event) override;
 	void drawBackground(QPainter* painter, const QRectF& rect) override;
+	void changeEvent(QEvent* event) override;
 	void drawForeground(QPainter* painter, const QRectF& rect) override;
 
 private:
@@ -75,6 +76,7 @@ private:
 	QString SocketCaption(Socket socket) const;
 	QPointF SocketPosition(Socket socket) const;
 	std::optional<QtNodes::ConnectionId> DropConnection(QPoint pos) const;
+	void ApplyPalette();
 	void CapturePointer();
 	void CancelGesture();
 	void EndGesture();
@@ -91,24 +93,24 @@ private:
 	std::optional<Socket> m_wire;
 	QPointF m_wireEnd;
 	// QSS supplies the canvas theme through qproperty-* declarations.
-	QColor m_canvasBackground = Qt::white;
-	QColor m_nodeBackground = Qt::white;
-	QColor m_nodeHeader = Qt::lightGray;
-	QColor m_inkColor = Qt::black;
-	QColor m_accentColor = Qt::yellow;
-	QColor m_gridColor = Qt::lightGray;
-	QColor m_mutedText = Qt::darkGray;
-	QColor m_shadowColor = Qt::transparent;
-	QColor m_imageColor = Qt::darkCyan;
-	QColor m_arrayColor = Qt::blue;
-	QColor m_cubeColor = Qt::darkMagenta;
-	QColor m_vector2Color = QColor(168, 132, 36);
-	QColor m_vector3Color = QColor(193, 108, 54);
-	QColor m_vector4Color = QColor(185, 77, 67);
-	QColor m_scalarColor = Qt::darkGreen;
-	QColor m_integerColor = Qt::darkRed;
-	QColor m_depthColor = Qt::darkBlue;
-	QColor m_logicalColor = Qt::darkGray;
+	QColor m_canvasBackground;
+	QColor m_nodeBackground;
+	QColor m_nodeHeader;
+	QColor m_inkColor;
+	QColor m_accentColor;
+	QColor m_gridColor;
+	QColor m_mutedText;
+	QColor m_shadowColor;
+	QColor m_imageColor;
+	QColor m_arrayColor;
+	QColor m_cubeColor;
+	QColor m_vector2Color;
+	QColor m_vector3Color;
+	QColor m_vector4Color;
+	QColor m_scalarColor;
+	QColor m_integerColor;
+	QColor m_depthColor;
+	QColor m_logicalColor;
 	qreal m_nodeRadius = 6;
 	qreal m_wireWidth = 1.6;
 };

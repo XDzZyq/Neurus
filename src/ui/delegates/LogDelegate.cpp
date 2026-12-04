@@ -8,6 +8,7 @@
 
 #include "core/Log.hpp"
 #include "ui/models/LogModel.hpp"
+#include "ui/utils/Theme.hpp"
 
 namespace neurus
 {
@@ -39,9 +40,10 @@ void LogDelegate::paint(QPainter* painter, const QStyleOptionViewItem& option,
 		painter->fillRect(opt.rect, opt.palette.base());
 
 	const int level = index.data(LogModel::LevelRole).toInt();
-	const QColor textColor = (level == static_cast<int>(LogLevel::Error))
-	                             ? QColor(211, 47, 47)   // red for errors (#d32f2f)
-	                             : QColor(48, 48, 48);   // dark gray for info (#303030)
+	const QColor textColor = (opt.state & QStyle::State_Selected)
+		? opt.palette.highlightedText().color()
+		: level == static_cast<int>(LogLevel::Error)
+			? ColorsFor(opt.palette).error : opt.palette.text().color();
 
 	QFont font = QFontDatabase::systemFont(QFontDatabase::FixedFont);
 	if (font.pointSize() < 1)

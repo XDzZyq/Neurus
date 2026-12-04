@@ -21,6 +21,12 @@ add_library(neurus_ui STATIC
 	Input.cpp
 	Icons.hpp
 	Icons.cpp
+	utils/Theme.hpp
+	utils/Theme.cpp
+	utils/StyleSheet.hpp
+	utils/StyleSheet.cpp
+	items/StatusMessage.hpp
+	items/StatusMessage.cpp
 	items/ScalarSlider.hpp
 	items/ScalarSlider.cpp
 	items/OutlinerRow.hpp
@@ -117,6 +123,15 @@ qt_add_resources(neurus_ui "neurus_ui_resources"
 		qml/outliner.qss
 		qml/shader_editor.qss
 		qml/logpanel.qss
+)
+
+# Shared palette-driven theme resources.
+file(GLOB NEURUS_THEME_STYLES CONFIGURE_DEPENDS
+	"${CMAKE_SOURCE_DIR}/res/ui/theme/*.qss")
+qt_add_resources(neurus_ui "themes"
+	PREFIX "/theme"
+	BASE "${CMAKE_SOURCE_DIR}/res/ui/theme"
+	FILES ${NEURUS_THEME_STYLES}
 )
 
 # Qt resource file (SVG icons)

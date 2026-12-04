@@ -135,6 +135,12 @@ signals:
 	 *  @param fps Frames per second (0 = unlimited). */
 	void targetFpsChangeRequested(int fps);
 
+	/** @brief Emitted when the user picks auto, light or dark appearance. */
+	void themeChangeRequested(const QString& theme);
+
+	/** @brief Emitted when the user changes the reduced-motion preference. */
+	void reducedMotionChangeRequested(bool reducedMotion);
+
 	/**
 	 * @brief Emitted when the Script Sandbox or Script Preload fields change.
 	 * @param readRoots Semicolon-separated sandbox read roots.
@@ -190,6 +196,8 @@ public:
 
 	void requestLanguageChange(const QString& language) { emit languageChangeRequested(language); }
 	void requestTargetFps(int fps) { emit targetFpsChangeRequested(fps); }
+	void requestThemeChange(const QString& theme) { emit themeChangeRequested(theme); }
+	void requestReducedMotion(bool reducedMotion) { emit reducedMotionChangeRequested(reducedMotion); }
 	void requestScriptPreferences(const QString& readRoots, const QString& writeRoots,
 	                              const QString& blockedModules, const QString& preload,
 	                              bool allowNetwork, bool allowSubprocess, bool allowCtypes,

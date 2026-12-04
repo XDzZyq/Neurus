@@ -111,6 +111,8 @@ Preferences::LoadResult Preferences::Load(const std::string& path)
 		// Each key independently: a file missing one of them still yields the
 		// other instead of Corrupt.
 		archive::Optional(ar, cereal::make_nvp("language", fresh.language),
+		                  cereal::make_nvp("theme", fresh.theme),
+		                  cereal::make_nvp("reduced_motion", fresh.reducedMotion),
 		                  cereal::make_nvp("target_fps", fresh.targetFps));
 
 		fresh.scriptPreload = std::move(script.preload);
@@ -129,7 +131,12 @@ Preferences::LoadResult Preferences::Load(const std::string& path)
 		return LoadResult::Corrupt;  // Fields untouched: nothing is destroyed.
 	}
 
+	if (fresh.theme != "auto" && fresh.theme != "light" && fresh.theme != "dark")
+		fresh.theme = "auto";
+
 	language  = fresh.language;
+	theme = fresh.theme;
+	reducedMotion = fresh.reducedMotion;
 	targetFps = fresh.targetFps;
 	scriptPreload = std::move(fresh.scriptPreload);
 	scriptSandboxReadRoots = std::move(fresh.scriptSandboxReadRoots);
@@ -249,6 +256,8 @@ bool Preferences::Save(const std::string& path) const
 
 		cereal::JSONOutputArchive ar(out);
 		ar(cereal::make_nvp("language", language),
+		   cereal::make_nvp("theme", theme),
+		   cereal::make_nvp("reduced_motion", reducedMotion),
 		   cereal::make_nvp("target_fps", targetFps),
 		   cereal::make_nvp("script", script));
 	}

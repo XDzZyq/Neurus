@@ -1,6 +1,7 @@
 #include "presets/MeshProperties.hpp"
 
 #include "ui/utils/I18n.hpp"
+#include "ui/utils/Theme.hpp"
 
 #include <QCheckBox>
 #include <QGroupBox>
@@ -24,7 +25,7 @@ MeshProperties::MeshProperties(QWidget* parent)
 	outerLayout->addWidget(m_group);
 
 	auto* innerLayout = new QVBoxLayout(m_group);
-	innerLayout->setSpacing(8);
+	innerLayout->setSpacing(UiMetrics::SPACING);
 
 	// --- Section: Asset ---
 	m_assetLabel = new QLabel(QStringLiteral("Asset"));
@@ -35,10 +36,10 @@ MeshProperties::MeshProperties(QWidget* parent)
 
 	// --- Row: Path label + mesh path ---
 	auto* pathRow = new QHBoxLayout();
-	pathRow->setSpacing(4);
+	pathRow->setSpacing(UiMetrics::SPACING);
 
 	m_pathPrefix = new QLabel(QStringLiteral("Path"));
-	m_pathPrefix->setStyleSheet(QStringLiteral("QLabel { color: #aaa; }"));
+	m_pathPrefix->setProperty("muted", true);
 	pathRow->addWidget(m_pathPrefix);
 
 	m_pathLabel = new QLabel();
@@ -47,7 +48,7 @@ MeshProperties::MeshProperties(QWidget* parent)
 	QFont pathFont = m_pathLabel->font();
 	pathFont.setPointSize(pathFont.pointSize() - 1);
 	m_pathLabel->setFont(pathFont);
-	m_pathLabel->setStyleSheet(QStringLiteral("QLabel { color: #aaa; }"));
+	m_pathLabel->setProperty("muted", true);
 	pathRow->addWidget(m_pathLabel, 1);
 
 	innerLayout->addLayout(pathRow);

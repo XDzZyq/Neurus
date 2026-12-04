@@ -9,6 +9,7 @@
 #include "core/RenderConfig.hpp"
 #include "ui/UIContext.hpp"
 #include "ui/utils/I18n.hpp"
+#include "ui/utils/Theme.hpp"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -63,8 +64,9 @@ RenderConfigPanel::RenderConfigPanel(QWidget* parent)
 	// --- Form container ---
 	auto* formContainer = new QWidget();
 	auto* formLayout = new QVBoxLayout(formContainer);
-	formLayout->setContentsMargins(6, 6, 6, 6);
-	formLayout->setSpacing(6);
+	formLayout->setContentsMargins(UiMetrics::PANEL_MARGIN, UiMetrics::PANEL_MARGIN,
+		UiMetrics::PANEL_MARGIN, UiMetrics::PANEL_MARGIN);
+	formLayout->setSpacing(UiMetrics::SPACING);
 
 	// --- Build sections ---
 	BuildShadowsSection();
@@ -188,7 +190,7 @@ void RenderConfigPanel::BuildShadowsSection()
 
 	auto* form = new QFormLayout(m_shadowsGroup);
 	form->setContentsMargins(8, 12, 8, 8);
-	form->setSpacing(4);
+	form->setSpacing(UiMetrics::SPACING);
 
 	m_shadowAlgCombo = addComboRow(form, "Algorithm",
 		{"None", "Shadow Mapping", "SDF Soft Shadow", "VSSM"});
@@ -215,7 +217,7 @@ void RenderConfigPanel::BuildAmbientOcclusionSection()
 
 	auto* form = new QFormLayout(m_aoGroup);
 	form->setContentsMargins(8, 12, 8, 8);
-	form->setSpacing(4);
+	form->setSpacing(UiMetrics::SPACING);
 
 	m_aoAlgCombo = addComboRow(form, "Algorithm", {"None", "SSAO"});
 	m_aoAlgCombo->setCurrentIndex(1);  // Default: SSAO
@@ -237,7 +239,7 @@ void RenderConfigPanel::BuildLightingSection()
 
 	auto* form = new QFormLayout(m_lightingGroup);
 	form->setContentsMargins(8, 12, 8, 8);
-	form->setSpacing(4);
+	form->setSpacing(UiMetrics::SPACING);
 
 	m_iblCheckBox = new QCheckBox("Enable IBL");
 	m_iblCheckBox->setChecked(true);
@@ -262,7 +264,7 @@ void RenderConfigPanel::BuildPostProcessingSection()
 
 	auto* form = new QFormLayout(m_postGroup);
 	form->setContentsMargins(8, 12, 8, 8);
-	form->setSpacing(4);
+	form->setSpacing(UiMetrics::SPACING);
 
 	m_aaCombo = addComboRow(form, "Anti-Aliasing", {"None", "MSAA", "FXAA"});
 
@@ -291,7 +293,7 @@ void RenderConfigPanel::BuildPipelineSection()
 
 	auto* form = new QFormLayout(m_pipelineGroup);
 	form->setContentsMargins(8, 12, 8, 8);
-	form->setSpacing(4);
+	form->setSpacing(UiMetrics::SPACING);
 
 	m_pipelineCombo = addComboRow(form, "Pipeline",
 		{"Forward", "Deferred"});

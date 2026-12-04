@@ -11,6 +11,7 @@
 #include "script/ScriptConsole.hpp"
 #include "ui/items/CodeEditor.hpp"
 #include "ui/utils/I18n.hpp"
+#include "ui/utils/Theme.hpp"
 
 namespace neurus
 {
@@ -19,12 +20,13 @@ ScriptConsolePanel::ScriptConsolePanel(QWidget* parent)
 	: UIPanel(PanelType::ScriptConsole, "Script Console", parent)
 {
 	auto* root = new QVBoxLayout(this);
-	root->setContentsMargins(4, 4, 4, 4);
-	root->setSpacing(4);
+	root->setContentsMargins(UiMetrics::PANEL_MARGIN, UiMetrics::PANEL_MARGIN,
+		UiMetrics::PANEL_MARGIN, UiMetrics::PANEL_MARGIN);
+	root->setSpacing(UiMetrics::SPACING);
 
 	auto* toolbar = new QHBoxLayout();
 	toolbar->setContentsMargins(0, 0, 0, 0);
-	toolbar->setSpacing(4);
+	toolbar->setSpacing(UiMetrics::SPACING);
 
 	m_runBtn = new QToolButton(this);
 	m_runFileBtn = new QToolButton(this);
@@ -99,6 +101,7 @@ void ScriptConsolePanel::Retranslate()
 	m_runFileBtn->setText(i18n.translate("Run File..."));
 	m_clearBtn->setText(i18n.translate("Clear"));
 	m_input->setPlaceholderText(i18n.translateCtx("Python snippet", "Placeholder"));
+	m_output->setPlaceholderText(i18n.translate("Script output appears here"));
 }
 
 bool ScriptConsolePanel::eventFilter(QObject* watched, QEvent* event)

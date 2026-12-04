@@ -1,6 +1,7 @@
 #include "presets/EnvironmentProperties.hpp"
 #include "items/ScalarSlider.hpp"
 #include "ui/utils/I18n.hpp"
+#include "ui/utils/Theme.hpp"
 
 #include <QGroupBox>
 #include <QHBoxLayout>
@@ -21,7 +22,7 @@ EnvironmentProperties::EnvironmentProperties(QWidget* parent)
 	outerLayout->addWidget(m_group);
 
 	auto* groupLayout = new QVBoxLayout(m_group);
-	groupLayout->setSpacing(6);
+	groupLayout->setSpacing(UiMetrics::SPACING);
 
 	// --- Section: Map ---
 	m_mapLabel = new QLabel(QStringLiteral("Map"));
@@ -32,7 +33,7 @@ EnvironmentProperties::EnvironmentProperties(QWidget* parent)
 
 	auto* pathRow = new QHBoxLayout();
 	m_pathPrefix = new QLabel(QStringLiteral("Path"));
-	m_pathPrefix->setStyleSheet(QStringLiteral("QLabel { color: #aaa; }"));
+	m_pathPrefix->setProperty("muted", true);
 	pathRow->addWidget(m_pathPrefix);
 
 	m_pathLabel = new QLabel();
@@ -41,7 +42,7 @@ EnvironmentProperties::EnvironmentProperties(QWidget* parent)
 	QFont pathFont = m_pathLabel->font();
 	pathFont.setPointSize(pathFont.pointSize() - 1);
 	m_pathLabel->setFont(pathFont);
-	m_pathLabel->setStyleSheet(QStringLiteral("QLabel { color: #aaa; }"));
+	m_pathLabel->setProperty("muted", true);
 	pathRow->addWidget(m_pathLabel, 1);
 	groupLayout->addLayout(pathRow);
 

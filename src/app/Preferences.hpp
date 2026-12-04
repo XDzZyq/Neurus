@@ -32,6 +32,12 @@ struct Preferences
 	/** @brief Active UI language code ("en", "zh_CN"). "auto" = system-detect. */
 	std::string language = "auto";
 
+	/** @brief UI appearance ("auto", "light", or "dark"); auto follows the OS. */
+	std::string theme = "auto";
+
+	/** @brief Disables decorative UI transitions without affecting rendering. */
+	bool reducedMotion = false;
+
 	/** @brief Render-loop target FPS (0 = unlimited, run as fast as possible). */
 	int targetFps = 60;
 

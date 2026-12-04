@@ -111,6 +111,9 @@ set(NEURUS_TEST_SOURCES
 	ui/test_code_highlighter_python.cpp
 	ui/test_script_console_panel.cpp
 	ui/test_preferences_dialog.cpp
+	ui/test_theme.cpp
+	ui/test_appearance.cpp
+	ui/test_widget_theme.cpp
 	ui/test_run_script_menu.cpp
 	app/test_preferences.cpp
 	platform/test_platform_paths.cpp

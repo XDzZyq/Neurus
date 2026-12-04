@@ -52,7 +52,12 @@ public:
 	explicit UIPanel(PanelType type, const char* nameKey = nullptr, QWidget* parent = nullptr)
 		: QWidget(parent)
 		, m_type(type)
-		, m_nameKey(nameKey && nameKey[0] ? nameKey : DefaultNameKey(type)) {}
+		, m_nameKey(nameKey && nameKey[0] ? nameKey : DefaultNameKey(type))
+	{
+		// Paint our own surface instead of exposing ADS's dock-border background.
+		// The native Vulkan viewport owns its pixels and must stay unpainted here.
+		setAutoFillBackground(type != PanelType::Viewport);
+	}
 	~UIPanel() override = default;
 
 	UIPanel(const UIPanel&) = delete;
@@ -105,6 +110,9 @@ public:
 	 * Panels without translatable text (e.g. Viewport) keep the default no-op.
 	 */
 	virtual void Retranslate() {}
+
+	/** @brief Re-applies palette-dependent styling after a theme change. */
+	virtual void Restyle() {}
 
 private:
 	/** @brief Returns the default dock-title key for a given PanelType. */

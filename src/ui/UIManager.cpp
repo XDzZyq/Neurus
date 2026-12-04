@@ -12,6 +12,9 @@
 #include "panels/Viewport.hpp"
 #include "ui/UIContext.hpp"
 #include "ui/utils/I18n.hpp"
+#include "ui/utils/Theme.hpp"
+#include "ui/utils/StyleSheet.hpp"
+#include "ui/items/StatusMessage.hpp"
 
 #include "core/Log.hpp"
 #include "ui/events/UIEvents.hpp"
@@ -21,16 +24,14 @@
 #include <QAction>
 #include <QEvent>
 #include <QFileDialog>
-#include <QFont>
-#include <QLabel>
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QStatusBar>
-#include <QVBoxLayout>
 
 #include <DockManager.h>
 #include <DockWidget.h>
+#include <DockWidgetTab.h>
 #include <DockAreaWidget.h>
 #include <FloatingDockContainer.h>
 
@@ -52,6 +53,7 @@ UIManager::UIManager(const QString& language, int targetFps,
 	, win_preferencesPath(preferencesPath)
 {
 	Icons::Initialize();
+	win_theme = new Theme(this);
 
 	setWindowTitle("Neurus");
 	resize(1600, 900);
@@ -60,14 +62,23 @@ UIManager::UIManager(const QString& language, int targetFps,
 	ads::CDockManager::setConfigFlag(ads::CDockManager::FocusHighlighting, true);
 
 	win_dockManager = new ads::CDockManager(this);
+	win_dockManager->setStylesheetColorSchemeBehavior(ads::CDockManager::FollowApplicationPalette);
 	// Create the status bar up front. QMainWindow::statusBar() creates it on
 	// first use, and the first error notification would then shrink the dock
 	// area and refit every splitter, so the layout of a just-opened project
 	// would no longer match its saved state and the project would read dirty.
-	statusBar();
+	win_statusMessage = new StatusMessage(statusBar());
+	statusBar()->addWidget(win_statusMessage, 1);
 
 	CreateDocks();
 	CreateMenus();
+	connect(win_theme, &Theme::themeChanged, this, &UIManager::RestyleAll);
+	connect(win_theme, &Theme::reducedMotionChanged, this, [this](bool reduced) {
+		win_statusMessage->SetReducedMotion(reduced);
+		if (auto* outliner = GetPanel<Outliner>())
+			outliner->SetReducedMotion(reduced);
+	});
+	RestyleAll();
 
 	// Language switch retranslates the whole window immediately, no restart.
 	connect(&I18n::instance(), &I18n::languageChanged,
@@ -88,6 +99,30 @@ UIManager::~UIManager()
 	// Release panel/dock pointers before Qt parent-child cleanup destroys them.
 	win_panels.clear();
 	win_docks.clear();
+}
+
+void UIManager::SetTheme(const QString& mode)
+{
+	win_theme->SetMode(mode);
+	if (win_preferencesDialog)
+		win_preferencesDialog->SyncAppearance(win_theme->Mode(), win_theme->ReducedMotion());
+}
+
+void UIManager::SetReducedMotion(bool reduced)
+{
+	win_theme->SetReducedMotion(reduced);
+	if (win_preferencesDialog)
+		win_preferencesDialog->SyncAppearance(win_theme->Mode(), win_theme->ReducedMotion());
+}
+
+void UIManager::RestyleAll()
+{
+	const QString tabStyle = LoadStyleSheet(QStringLiteral(":/theme/dock_tab.qss"), palette());
+	for (const auto& [type, dock] : win_docks)
+		dock->tabWidget()->setStyleSheet(tabStyle);
+	for (const auto& [type, widget] : win_panels)
+		if (auto* panel = qobject_cast<UIPanel*>(widget))
+			panel->Restyle();
 }
 
 // =========================================================================
@@ -484,8 +519,7 @@ void UIManager::DockFloatingPanels()
 	QStringList docked;
 	for (ads::CDockWidget* dock : stranded)
 	{
-		// Reverse-lookup the panel type to reuse the same fallback areas
-		// RepairOrphanedDocks() uses; the texture dock is not a UIPanel.
+		// Reverse-lookup the panel type to reuse RepairOrphanedDocks()'s fallback areas.
 		auto area = ads::BottomDockWidgetArea;
 		for (const auto& [type, registered] : win_docks)
 			if (registered == dock)
@@ -588,47 +622,28 @@ void UIManager::CreateDocks()
 	win_panels[PanelType::Profiling] = profilingPanel.release();
 	win_docks[PanelType::Profiling] = profilingDock;
 
-	// --- Bottom: Texture Viewer (placeholder, not a UIPanel) ---
-	win_textureLabel = new QLabel(I18n::instance().translateCtx("Texture Viewer", "Dock"));
-	win_textureLabel->setAlignment(Qt::AlignCenter);
-	QFont font = win_textureLabel->font();
-	font.setPointSize(14);
-	win_textureLabel->setFont(font);
-	auto* textureWrap = new QWidget();
-	auto* textureLayout = new QVBoxLayout(textureWrap);
-	textureLayout->addWidget(win_textureLabel);
-
-	win_textureDock = new ads::CDockWidget(win_dockManager,
-	                                     I18n::instance().translateCtx("Texture Viewer", "Dock"));
-	// Not a UIPanel, so MakeDock() cannot supply the id; set the stable ASCII
-	// objectName explicitly for the same serialization reason.
-	win_textureDock->setObjectName(QStringLiteral("dock.textureViewer"));
-	win_textureDock->setWidget(textureWrap);
-	win_textureDock->resize(300, 200);
-	win_textureDock->setMinimumSize(200, 150);
-	win_dockManager->addDockWidget(ads::BottomDockWidgetArea, win_textureDock);
-
-	// --- Bottom: Log Panel (tabbed onto Texture Viewer area) ---
+	// --- Bottom: Log Panel ---
 	auto logPanel = std::make_unique<neurus::LogPanel>();
 	auto* logPanelRaw = logPanel.get();
 	auto* logDock = MakeDock(logPanel.get());
 	logDock->setWidget(logPanel.get(), ads::CDockWidget::ForceNoScrollArea);
 	logDock->resize(640, 220);
 	logDock->setMinimumSize(320, 140);
-	win_dockManager->addDockWidget(ads::BottomDockWidgetArea, logDock,
-	                               win_textureDock->dockAreaWidget());
+	// ADS otherwise advertises a 60x40 minimum and can clip the content.
+	logDock->setMinimumSizeHintMode(ads::CDockWidget::MinimumSizeHintFromDockWidgetMinimumSize);
+	win_dockManager->addDockWidget(ads::BottomDockWidgetArea, logDock);
 	win_panels[PanelType::Log] = logPanel.release();
 	win_docks[PanelType::Log] = logDock;
 
 	// Error notifier: LogPanel signal -> status bar (3s).
 	QObject::connect(logPanelRaw, &neurus::LogPanel::errorNotified,
 	                 this, [this](int delta, const QString& first) {
-	                     statusBar()->showMessage(
+	                     win_statusMessage->ShowMessage(
 	                         I18n::instance().translateCtx("%1 new error(s): %2", "StatusBar")
-	                             .arg(delta).arg(first), 3000);
+	                             .arg(delta).arg(first));
 	                 });
 
-	// --- Bottom: Script Console (tabbed with the Log panel) ---
+	// --- Bottom: Script Console (below the Log panel) ---
 	auto scriptConsole = std::make_unique<neurus::ScriptConsolePanel>();
 	auto* scriptDock = MakeDock(scriptConsole.get());
 	scriptDock->setWidget(scriptConsole.get(), ads::CDockWidget::ForceNoScrollArea);
@@ -667,12 +682,6 @@ void UIManager::RetranslateAll()
 		panel->Retranslate();
 	}
 
-	// --- Texture Viewer placeholder (not a UIPanel) ---
-	if (win_textureDock)
-		win_textureDock->setWindowTitle(i18n.translateCtx("Texture Viewer", "Dock"));
-	if (win_textureLabel)
-		win_textureLabel->setText(i18n.translateCtx("Texture Viewer", "Dock"));
-
 	// --- Preferences dialog (if already opened) ---
 	if (win_preferencesDialog)
 		win_preferencesDialog->Retranslate();
@@ -702,6 +711,14 @@ void UIManager::OpenPreferences()
 		            win_targetFps = fps;
 		            neurus::UIEvents::instance().requestTargetFps(fps);
 		        });
+		connect(win_preferencesDialog, &PreferencesDialog::themeChangeRequested,
+		        this, [](const QString& mode) {
+		            UIEvents::instance().requestThemeChange(mode);
+		        });
+		connect(win_preferencesDialog, &PreferencesDialog::reducedMotionChangeRequested,
+		        this, [](bool reduced) {
+		            UIEvents::instance().requestReducedMotion(reduced);
+		        });
 		connect(win_preferencesDialog, &PreferencesDialog::scriptPreferencesChanged,
 		        this, [this]() {
 		            win_scriptPreferences = win_preferencesDialog->ScriptPreferences();
@@ -717,6 +734,7 @@ void UIManager::OpenPreferences()
 	// Re-seed the controls from the cache in case values changed since the
 	// dialog was last shown (e.g. after a Reset to Defaults).
 	win_preferencesDialog->SyncFrom(win_currentLanguage, win_targetFps, win_scriptPreferences);
+	win_preferencesDialog->SyncAppearance(win_theme->Mode(), win_theme->ReducedMotion());
 
 	win_preferencesDialog->show();
 	win_preferencesDialog->raise();
@@ -803,7 +821,6 @@ void UIManager::RepairOrphanedDocks()
 
 	for (const auto& [type, dock] : win_docks)
 		repair(dock, DefaultDockArea(type));
-	repair(win_textureDock, ads::BottomDockWidgetArea);
 
 	if (!repaired.isEmpty())
 		NEURUS_ERR("[UIManager] Saved layout did not claim these docks; restored "
@@ -827,6 +844,8 @@ void UIManager::RestoreDefaultLayout()
 
 	// Re-create the default dock arrangement (emits uiRecreated)
 	CreateDocks();
+	GetPanel<Outliner>()->SetReducedMotion(win_theme->ReducedMotion());
+	RestyleAll();
 }
 
 } // namespace neurus

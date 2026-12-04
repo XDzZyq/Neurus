@@ -1,41 +1,37 @@
-/* Log Panel stylesheet (light theme). Severity coloring lives in LogDelegate;
-   this file sets the chrome: list background, search bar + stats suffix,
-   toolbar buttons and combo popup. Matches the app's light-panel language:
-   near-white surfaces, dark text, #ff6f00 accent for active/toggle-on,
-   #4A90D9 for selection. */
+/* Log panel chrome uses the shared theme tokens; severity lives in LogDelegate. */
 
 QListView#logView {
-	background-color: #ffffff;
-	alternate-background-color: #f5f5f5;
-	border: 1px solid #d0d0d0;
+	background-color: palette(base);
+	alternate-background-color: palette(alternate-base);
+	border: 1px solid @border@;
 	outline: none;
-	color: #303030;
+	color: palette(text);
 }
 
 /* Search bar: bordered container that visually joins the search field with
    the INFO/ERROR counts suffix on the right. */
 QWidget#logSearchWrap {
-	background-color: #ffffff;
-	border: 1px solid #c8c8c8;
+	background-color: palette(base);
+	border: 1px solid @border@;
 	border-radius: 3px;
 }
 
 QWidget#logSearchWrap[focusState="true"] {
-	border-color: #ff6f00;
+	border-color: @active@;
 }
 
 QLineEdit#logSearch {
 	border: none;
 	background: transparent;
-	color: #1a1a1a;
-	selection-background-color: #4A90D9;
-	selection-color: #ffffff;
-	placeholder-text-color: #8a8a8a;
+	color: palette(text);
+	selection-background-color: palette(highlight);
+	selection-color: palette(highlighted-text);
+	placeholder-text-color: @mutedText@;
 	padding: 3px 0;
 }
 
 QLabel#logStats {
-	color: #8a8a8a;
+	color: @mutedText@;
 	font-size: 11px;
 	background: transparent;
 }
@@ -43,33 +39,33 @@ QLabel#logStats {
 QComboBox#logToolBtn,
 QToolButton#logToolBtn {
 	padding: 3px 8px;
-	border: 1px solid #c8c8c8;
+	border: 1px solid @border@;
 	border-radius: 3px;
-	background-color: #ffffff;
-	color: #1a1a1a;
+	background-color: palette(base);
+	color: palette(text);
 }
 
 QComboBox#logToolBtn:hover,
 QToolButton#logToolBtn:hover {
-	background-color: #f0f0f0;
-	border-color: #a0a0a0;
+	background-color: @hover@;
+	border-color: @border@;
 }
 
 QComboBox#logToolBtn:pressed,
 QToolButton#logToolBtn:pressed {
-	background-color: #e0e0e0;
+	background-color: palette(alternate-base);
 }
 
 /* Toggle-on state (auto-scroll/pause): solid accent so it is unmistakable
    on a white background. */
 QToolButton#logToolBtn:checked {
-	background-color: #ff6f00;
-	border-color: #e06000;
-	color: #ffffff;
+	background-color: @active@;
+	border-color: @active@;
+	color: @accentText@;
 }
 
 QToolButton#logToolBtn:checked:hover {
-	background-color: #e86500;
+	background-color: @active@;
 }
 
 QComboBox#logToolBtn::drop-down {
@@ -78,10 +74,10 @@ QComboBox#logToolBtn::drop-down {
 }
 
 QComboBox#logToolBtn QAbstractItemView {
-	background-color: #ffffff;
-	border: 1px solid #c8c8c8;
-	color: #1a1a1a;
-	selection-background-color: #4A90D9;
-	selection-color: #ffffff;
+	background-color: palette(base);
+	border: 1px solid @border@;
+	color: palette(text);
+	selection-background-color: palette(highlight);
+	selection-color: palette(highlighted-text);
 	outline: none;
 }

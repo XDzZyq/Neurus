@@ -115,6 +115,9 @@ msgstr "顶点属性"
 msgid "Auto-scroll"
 msgstr "自动滚动"
 
+msgid "Automatic"
+msgstr "自动"
+
 msgid "Bias"
 msgstr "偏移"
 
@@ -292,6 +295,9 @@ msgstr "移动平均"
 msgid "Name"
 msgstr "名称"
 
+msgid "No logs to display"
+msgstr "暂无日志"
+
 msgid "No object selected"
 msgstr "未选中对象"
 
@@ -366,6 +372,9 @@ msgstr "光线步进"
 
 msgid "Read roots"
 msgstr "读取根目录"
+
+msgid "Reduce motion"
+msgstr "减少动画"
 
 msgid "Remove"
 msgstr "移除"
@@ -457,6 +466,9 @@ msgstr "脚本预加载"
 msgid "Script Sandbox"
 msgstr "脚本沙盒"
 
+msgid "Script output appears here"
+msgstr "脚本输出将显示在此处"
+
 msgid "Shadow Mapping"
 msgstr "阴影映射"
 
@@ -513,6 +525,12 @@ msgstr "截取屏幕(&S)"
 
 msgid "Target FPS"
 msgstr "目标帧率"
+
+msgid "The scene is empty"
+msgstr "场景为空"
+
+msgid "Theme"
+msgstr "主题"
 
 msgid "Time limit (s)"
 msgstr "时间限制 (秒)"
@@ -650,10 +668,6 @@ msgid "Shader Editor"
 msgstr "着色器编辑器"
 
 msgctxt "Dock"
-msgid "Texture Viewer"
-msgstr "纹理查看器"
-
-msgctxt "Dock"
 msgid "Viewport"
 msgstr "视口"
 
@@ -681,6 +695,14 @@ msgctxt "StatusBar"
 msgid "%1 new error(s): %2"
 msgstr "新增 %1 个错误：%2"
 
+msgctxt "Theme"
+msgid "Dark"
+msgstr "深色"
+
+msgctxt "Theme"
+msgid "Light"
+msgstr "浅色"
+
 msgctxt "Tooltip"
 msgid "Frames accumulated before rendering stops."
 msgstr "累积多少帧后停止渲染。"
@@ -704,3 +726,7 @@ msgstr "运行代码片段（Ctrl+Enter）"
 msgctxt "Tooltip"
 msgid "Viewport visibility"
 msgstr "视口可见性"
+
+#~ msgctxt "Dock"
+#~ msgid "Texture Viewer"
+#~ msgstr "纹理查看器"

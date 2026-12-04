@@ -43,6 +43,7 @@ public:
 
 	/** @brief Re-applies toolbar labels / buttons in the active language. */
 	void Retranslate() override;
+	void Restyle() override;
 
 signals:
 	void shaderCreateRequested(const editor::intent::CreateEditorShader& e);

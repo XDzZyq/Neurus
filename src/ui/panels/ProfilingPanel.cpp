@@ -3,6 +3,7 @@
 #include "ui/UIContext.hpp"
 #include "render_api/ProfilingData.hpp"
 #include "ui/utils/I18n.hpp"
+#include "ui/utils/Theme.hpp"
 
 #include <QAbstractItemView>
 #include <QHeaderView>
@@ -21,7 +22,8 @@ ProfilingPanel::ProfilingPanel(QWidget* parent)
 	: UIPanel(PanelType::Profiling, "Profiling", parent)
 {
 	auto* layout = new QVBoxLayout(this);
-	layout->setContentsMargins(4, 4, 4, 4);
+	layout->setContentsMargins(UiMetrics::PANEL_MARGIN, UiMetrics::PANEL_MARGIN,
+		UiMetrics::PANEL_MARGIN, UiMetrics::PANEL_MARGIN);
 
 	m_tree = new QTreeWidget(this);
 	m_tree->setColumnCount(5);
@@ -74,7 +76,8 @@ void ProfilingPanel::Refresh(const UIContext& ctx)
 	if (!profile)
 	{
 		// No profile yet: hide every pooled row and reset detection.
-		m_frameHead->setHidden(true);
+		m_frameHead->setNoData();
+		m_frameHead->setHidden(false);
 		for (auto& row : m_rowPool)
 			row->setHidden(true);
 		m_hasProfile = false;

@@ -4,6 +4,7 @@
 #include <QRegularExpression>
 #include <QVector>
 #include <QTextCharFormat>
+#include <QPalette>
 
 namespace neurus {
 
@@ -22,6 +23,9 @@ public:
 
     void setLanguage(Language lang);
 
+    /** @brief Recolors syntax rules without changing the language or document. */
+    void ApplyPalette(const QPalette& palette);
+
 protected:
     void highlightBlock(const QString& text) override;
 
@@ -34,6 +38,7 @@ private:
     void applyPython();
 
     QVector<Rule> m_rules;
+    Language m_language = Language::GLSL;
     QRegularExpression m_multiLineStart;
     QRegularExpression m_multiLineEnd;
 

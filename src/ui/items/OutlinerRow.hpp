@@ -22,6 +22,8 @@
 
 class QLabel;
 class QPushButton;
+class QGraphicsColorizeEffect;
+class QPropertyAnimation;
 
 namespace neurus
 {
@@ -60,11 +62,11 @@ public:
 	 * Resets the visibility toggles and their icons; the stored UID is
 	 * dirty-checked, so a row already bound to the same object is untouched.
 	 *
-	 * @param icon      Type icon for this object.
+	 * @param goType    Scene object type; its icon is loaded only when the binding changes.
 	 * @param name      Display name shown in the row.
 	 * @param objectUid Scene object UID (0 = none).
 	 */
-	void setObject(const QIcon& icon, const QString& name, int objectUid);
+	void setObject(int goType, const QString& name, int objectUid);
 
 	/**
 	 * @brief Sets visibility toggle states without emitting signals.
@@ -94,6 +96,11 @@ public:
 	 */
 	void setRowIndex(int rowIndex);
 
+	/** @brief Re-applies the current palette to cached icons and row chrome. */
+	void Restyle();
+	/** @brief Stops in-flight transitions when reduced motion is enabled. */
+	void SetReducedMotion(bool reduced);
+
 	/**
 	 * @brief Re-applies the two visibility-toggle tooltips.
 	 *
@@ -121,12 +128,19 @@ private:
 
 	/** @brief Sets the render button colorize effect from current checked state. */
 	void setRenderBtnColor();
+	void TransitionColor(QGraphicsColorizeEffect* effect, QPropertyAnimation* animation,
+	                     const QColor& target);
 
 	QLabel*      m_typeLabel     = nullptr;
 	QPushButton* m_nameBtn       = nullptr;
 	QPushButton* m_eyeBtn        = nullptr;
 	QPushButton* m_renderBtn     = nullptr;
+	QPropertyAnimation* m_eyeAnimation = nullptr;
+	QPropertyAnimation* m_renderAnimation = nullptr;
+	QIcon        m_typeIcon;
+	bool         m_reducedMotion = true;
 	int          m_objectUid     = 0;
+	int          m_objectType    = -1;
 	int 		 m_mode          = -1;
 	int 		 m_idx           = -1;
 	bool         m_eyeVisible    = true;

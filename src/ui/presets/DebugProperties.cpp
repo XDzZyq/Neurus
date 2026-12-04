@@ -8,6 +8,7 @@
 #include "items/ColorButton.hpp"
 #include "items/ScalarSlider.hpp"
 #include "ui/utils/I18n.hpp"
+#include "ui/utils/Theme.hpp"
 
 #include "scene/ObjectID.hpp"
 
@@ -73,7 +74,7 @@ DebugProperties::DebugProperties(QWidget* parent)
 	outerLayout->addWidget(m_group);
 
 	auto* groupLayout = new QVBoxLayout(m_group);
-	groupLayout->setSpacing(6);
+	groupLayout->setSpacing(UiMetrics::SPACING);
 
 	BuildSharedRows(groupLayout);
 	BuildLineRows(groupLayout);
@@ -191,7 +192,7 @@ void DebugProperties::BuildPositionTable(QVBoxLayout* layout)
 	m_positionsBlock = new QWidget();
 	auto* blockLayout = new QVBoxLayout(m_positionsBlock);
 	blockLayout->setContentsMargins(0, 0, 0, 0);
-	blockLayout->setSpacing(4);
+	blockLayout->setSpacing(UiMetrics::SPACING);
 
 	m_positionsLabel = new QLabel("Positions");
 	blockLayout->addWidget(m_positionsLabel);

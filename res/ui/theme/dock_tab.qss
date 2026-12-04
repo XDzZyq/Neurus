@@ -1,0 +1,15 @@
+/* ADS uses relief roles for inactive text and gradients. Keep dock text and
+   focus on semantic palette roles, independently of the selected scheme. */
+ads--CDockWidgetTab, ads--CDockWidgetTab[activeTab="true"] {
+	background: palette(window);
+	border-right: 1px solid @border@;
+}
+ads--CDockWidgetTab QLabel, ads--CDockWidgetTab[activeTab="true"] QLabel {
+	color: palette(window-text);
+}
+ads--CDockWidgetTab[focused="true"] {
+	background: palette(highlight);
+}
+ads--CDockWidgetTab[focused="true"] QLabel {
+	color: palette(highlighted-text);
+}
