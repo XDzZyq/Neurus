@@ -19,6 +19,7 @@ class NodeEditor final : public QtNodes::GraphicsView
 	Q_PROPERTY(QColor nodeHeader MEMBER m_nodeHeader)
 	Q_PROPERTY(QColor inkColor MEMBER m_inkColor)
 	Q_PROPERTY(QColor accentColor MEMBER m_accentColor)
+	Q_PROPERTY(QColor accentText MEMBER m_accentText)
 	Q_PROPERTY(QColor gridColor MEMBER m_gridColor)
 	Q_PROPERTY(QColor mutedText MEMBER m_mutedText)
 	Q_PROPERTY(QColor shadowColor MEMBER m_shadowColor)
@@ -98,6 +99,7 @@ private:
 	QColor m_nodeHeader;
 	QColor m_inkColor;
 	QColor m_accentColor;
+	QColor m_accentText;
 	QColor m_gridColor;
 	QColor m_mutedText;
 	QColor m_shadowColor;

@@ -51,6 +51,7 @@ void NodeEditor::ApplyPalette()
 	m_nodeHeader = colors.nodeHeader;
 	m_inkColor = colors.nodeInk;
 	m_accentColor = colors.nodeAccent;
+	m_accentText = colors.accentText;
 	m_gridColor = colors.nodeGrid;
 	m_mutedText = colors.nodeMuted;
 	m_shadowColor = colors.nodeShadow;

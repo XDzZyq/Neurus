@@ -2,16 +2,29 @@
 #include "ui/items/StatusMessage.hpp"
 #include "ui/panels/Viewport.hpp"
 #include "ui/panels/LogPanel.hpp"
+#include "ui/panels/PreferencesDialog.hpp"
+#include "ui/events/UIEvents.hpp"
 #include "ui/utils/Theme.hpp"
 #include "ui/utils/I18n.hpp"
 
 #include <gtest/gtest.h>
 #include <QApplication>
+#include <QAction>
+#include <QComboBox>
 #include <QDir>
 #include <QGraphicsOpacityEffect>
 #include <QPropertyAnimation>
+#include <QPushButton>
+#include <QLineEdit>
+#include <QPainter>
+#include <QStyle>
 #include <QStyleHints>
+#include <QStyleOption>
+#include <QTabWidget>
 #include <QTimer>
+
+#include <DockWidget.h>
+#include <DockWidgetTab.h>
 
 using namespace neurus;
 
@@ -35,6 +48,48 @@ protected:
 	QPalette m_palette;
 	QString m_stylesheet;
 };
+
+TEST_F(AppearanceTest, ColdLightStartupUsesCurrentPaletteForDockHover)
+{
+	for (const auto& mode : {QStringLiteral("auto"), QStringLiteral("light")})
+	{
+		SCOPED_TRACE(mode.toStdString());
+		// Start from Qt's native palette, as a fresh process does before Theme
+		// is constructed. Auto must also work without a second SetMode apply.
+		qApp->setStyleSheet(QString());
+		QApplication::setPalette(QApplication::style()->standardPalette());
+		UIManager window(QStringLiteral("en"), 60, QString());
+		window.SetTheme(mode);
+		window.resize(1280, 800);
+		window.show();
+		QApplication::processEvents();
+		// QSS serializes tokens as #RRGGBB, so compare its 8-bit output rather
+		// than the higher-precision QColor returned by the blend calculation.
+		const QColor expectedHover(ColorsFor(QApplication::palette()).hover.name());
+		if (mode == QStringLiteral("light"))
+			ASSERT_EQ(QApplication::palette().color(QPalette::Window), ThemePalette(false).color(QPalette::Window));
+		for (const auto type : {PanelType::Viewport, PanelType::Outliner, PanelType::Log})
+		{
+			SCOPED_TRACE(UIPanel::PanelIdFor(type));
+			auto* dock = window.GetDock(type);
+			ASSERT_NE(dock, nullptr);
+			auto* tab = dock->tabWidget();
+			ASSERT_NE(tab, nullptr);
+			tab->ensurePolished();
+			QImage image(160, 32, QImage::Format_ARGB32_Premultiplied);
+			image.fill(Qt::transparent);
+			QStyleOption option;
+			option.initFrom(tab);
+			option.rect = image.rect();
+			option.state |= QStyle::State_Enabled | QStyle::State_MouseOver;
+			{
+				QPainter painter(&image);
+				tab->style()->drawPrimitive(QStyle::PE_Widget, &option, &painter, tab);
+			}
+			EXPECT_EQ(image.pixelColor(image.rect().center()), expectedHover);
+		}
+	}
+}
 
 TEST_F(AppearanceTest, LiveThemesReachEveryPanelWithoutEffectsOnViewport)
 {
@@ -114,6 +169,58 @@ TEST_F(AppearanceTest, StatusFeedbackIsImmediateByDefaultAndInterruptibleWhenEna
 	status.SetReducedMotion(true);
 	EXPECT_TRUE(status.text().isEmpty());
 	EXPECT_TRUE(status.toolTip().isEmpty());
+}
+
+TEST_F(AppearanceTest, PreferencesStyleEditsReachExistingPanelsAndTabsRemainAccessible)
+{
+	UIManager window(QStringLiteral("en"), 60, QString());
+	window.show();
+	window.SetTheme(QStringLiteral("dark"));
+	window.SetStyleColors(QStringLiteral("dark"), {{QStringLiteral("active"), QStringLiteral("#b9a3ff")}});
+	// Application owns persistence; this UI integration test supplies its live-apply receiver.
+	QObject::connect(&UIEvents::instance(), &UIEvents::styleColorsChangeRequested,
+		&window, &UIManager::SetStyleColors);
+	auto* preferences = window.findChild<QAction*>("preferencesAction");
+	ASSERT_NE(preferences, nullptr);
+	preferences->trigger();
+	QApplication::processEvents();
+	auto* dialog = window.findChild<PreferencesDialog*>();
+	ASSERT_NE(dialog, nullptr);
+	auto* tabs = dialog->findChild<QTabWidget*>("preferencesTabs");
+	auto* scheme = dialog->findChild<QComboBox*>("stylePaletteScheme");
+	auto* accent = dialog->findChild<QLineEdit*>("styleHex_active");
+	auto* close = dialog->findChild<QPushButton*>("preferencesClose");
+	ASSERT_NE(tabs, nullptr);
+	ASSERT_NE(scheme, nullptr);
+	ASSERT_NE(accent, nullptr);
+	ASSERT_NE(close, nullptr);
+	tabs->setCurrentIndex(2);
+	scheme->setCurrentIndex(scheme->findData(QStringLiteral("dark")));
+	EXPECT_EQ(accent->text(), QStringLiteral("#B9A3FF"));
+	accent->setText(QStringLiteral("#9bd5bc"));
+	QMetaObject::invokeMethod(accent, "editingFinished", Qt::DirectConnection);
+	QApplication::processEvents();
+	EXPECT_EQ(window.GetPanel<LogPanel>()->palette().color(QPalette::Accent), QColor("#9bd5bc"));
+	window.SetStyleColors(QStringLiteral("dark"), {});
+	for (const QString& mode : {QStringLiteral("dark"), QStringLiteral("light")})
+	{
+		window.SetTheme(mode);
+		scheme->setCurrentIndex(scheme->findData(mode));
+		for (int i = 0; i < tabs->count(); ++i)
+		{
+			tabs->setCurrentIndex(i);
+			QApplication::processEvents();
+			EXPECT_TRUE(close->visibleRegion().contains(close->rect().center()));
+			EXPECT_LE(dialog->minimumSizeHint().width(), 680);
+			const QString captureDirectory = qEnvironmentVariable("NEURUS_UI_CAPTURE_DIR");
+			if (!captureDirectory.isEmpty())
+			{
+				ASSERT_TRUE(QDir().mkpath(captureDirectory));
+				EXPECT_TRUE(dialog->grab().save(QDir(captureDirectory).filePath(
+					QStringLiteral("preferences-%1-%2.png").arg(mode).arg(i))));
+			}
+		}
+	}
 }
 
 } // namespace

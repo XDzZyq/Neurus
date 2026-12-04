@@ -45,14 +45,19 @@ The Application seeds it with plain values (`UIManager(language, targetFps, scri
 Panels are created in `CreateDocks()` and placed in dock areas:
 
 ```
-Left:   Viewport (tabbed with Render Graph Editor) | Shader Editor | Outliner
-Right:  Property Panel | Render Config
-Bottom: Profiling | Log | Script Console
+Left:   Outliner
+Center: Viewport | Render Graph Editor (tabs)
+Right:  Property Panel | Render Config (tabs)
+Bottom: Shader Editor | Profiling | Log | Script Console (tabs)
 ```
 
 - The Viewport is created **first** (an ADS requirement) and added to the left area, with closable disabled.
 - The unused Texture Viewer placeholder has been removed. Every remaining dock hosts a registered `UIPanel`.
 - Panels use `ads::CDockWidget::ForceNoScrollArea` where a scroll area would fight the hosted content.
+
+The default arrangement reserves most space for the viewport and groups utility
+panels into tabs. Existing projects retain their saved arrangement; **View >
+Restore Default Layout** adopts the new default.
 
 Docks are created through `UIManager::MakeDock()`, which titles them with the translated `PanelName()` and then overwrites `objectName` with the stable `PanelId()`.
 
@@ -194,20 +199,41 @@ Widgets must dirty-check before applying a value, so a per-frame push never figh
 App-level settings (distinct from the per-project `.neurus.json` files) live in `~/.neurus/preferences.json`, persisted with cereal JSON by the `Preferences` struct in `src/app/Preferences.hpp/cpp` - an **Application Layer** concept.
 
 Appearance settings are `theme` (`"auto"`, `"light"`, or `"dark"`) and
-`reduced_motion` (default `false`). Older files without these keys keep the
-defaults; an unknown theme code falls back to `"auto"`. Both apply immediately
-from Preferences and persist across restarts.
+`reduced_motion` (default `false`), with separate light and dark color overrides.
+Older files without these keys keep the defaults; an unknown theme code falls
+back to `"auto"`. Changes apply immediately and persist across restarts.
+
+Preferences has three tabs:
+
+- **Common**: UI language and target frame rate.
+- **Scripting**: sandbox permissions, limits and startup imports.
+- **Style**: appearance mode, reduced motion, and the light/dark palette editor.
+
+The palette editor selects which scheme to edit independently of the active
+appearance. Editing Dark while Light is active preserves the current Light
+appearance; the saved colors take effect when Dark becomes active, including an
+automatic OS switch. Each row offers a color picker and a `#RRGGBB` field for
+window, base, alternate base, text, muted text, border, accent and selection.
+Resetting the edited palette clears only that scheme's overrides. **Reset to
+Defaults** restores all preferences, including both palettes.
 
 ### Appearance and motion
 
 `UIManager` explicitly owns the `Theme` object in `src/ui/utils/Theme.hpp`.
+Controls use Qt's Fusion style as a consistent, palette-aware base across platforms.
 Automatic mode follows Qt's OS color-scheme notification. An explicit mode sets
 Qt's color-scheme preference and the application palette. ADS is pinned to
 `FollowApplicationPalette`, so floating docks, menus and dock chrome follow the
 same palette as their contents.
 
-All authored UI colors live in `Theme.cpp`. `ColorsFor(palette)` supplies semantic
-tokens for custom painting, code syntax, log severity, axes and node sockets.
+Built-in UI colors live in `Theme.cpp`. `ThemePalette(dark, overrides)` applies
+validated user colors to the palette, and `ColorsFor(palette)` reads those actual
+roles for custom painting. Node surfaces, editor gutters, text, borders and icons
+therefore follow palette edits as well as theme switches. GLSL/Python syntax,
+severity, axes and node-socket semantic colors retain their scheme defaults.
+Accent and selection foregrounds are derived independently to remain readable
+against the chosen fills. The built-in palettes pass the contrast tests; arbitrary
+user text/background combinations can still reduce contrast and can be reset.
 The shared `LoadStyleSheet` helper loads embedded styles and expands token
 references; native widgets use palette roles. Icons tint when painted, without
 a process-wide mutable cache. `UiMetrics` defines shared panel spacing and margins.
@@ -225,10 +251,15 @@ single-shot expiry timer, not a repaint loop.
 ### Persistence
 
 - Fields: `language` (`"en"` / `"zh_CN"`, or `"auto"` = follow the system UI language),
-  `theme`, `reduced_motion`, `target_fps` (0 = unlimited) and the nested `script`
+  `theme`, `reduced_motion`, `style_light_colors`, `style_dark_colors`,
+  `target_fps` (0 = unlimited) and the nested `script`
   object (the startup preload list plus the host sandbox policy external commands
   run under; see [Scripting](../script/overview.md#startup-preload) and
   [execution policy](../script/overview.md#execution-policy-and-the-sandbox)).
+- The two style maps hold optional overrides for `window`, `base`,
+  `alternateBase`, `text`, `mutedText`, `border`, `active` and `selected`.
+  Values must be exact `#RRGGBB` strings. Unknown keys and invalid values are
+  ignored; missing entries use the corresponding built-in color.
 - The script part is tree-like rather than a flat set of top-level keys:
 
   ```json

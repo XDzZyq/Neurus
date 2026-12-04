@@ -1,10 +1,9 @@
 QPushButton#outlinerNameBtn {
 	text-align: left;
 	border: 1px solid transparent;
-	border-radius: 10px;
+	border-radius: 4px;
 	background: transparent;
 	padding: 1px 4px;
-	font-size: 11px;
 }
 QPushButton#outlinerNameBtn:hover {
 	border-color: @border@;

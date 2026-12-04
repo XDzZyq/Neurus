@@ -13,8 +13,11 @@
 #include <QLineEdit>
 #include <QPushButton>
 #include <QSpinBox>
+#include <QTabWidget>
 
 #include "ui/panels/PreferencesDialog.hpp"
+#include "ui/items/ColorButton.hpp"
+#include "ui/utils/Theme.hpp"
 
 using namespace neurus;
 
@@ -115,4 +118,96 @@ TEST(PreferencesDialogTest, ResetRestoresAutomaticThemeAndMotion)
 	ASSERT_NE(motion, nullptr);
 	EXPECT_EQ(theme->currentData().toString(), QStringLiteral("auto"));
 	EXPECT_FALSE(motion->isChecked());
+}
+
+TEST(PreferencesDialogTest, OrganizesCommonScriptingAndStyleIntoSeparateTabs)
+{
+	PreferencesDialog dialog(QStringLiteral("en"), 60, ScriptPreferencesUi{},
+	                         QStringLiteral("preferences.json"));
+	auto* tabs = dialog.findChild<QTabWidget*>(QStringLiteral("preferencesTabs"));
+	ASSERT_NE(tabs, nullptr);
+	ASSERT_EQ(tabs->count(), 3);
+	EXPECT_EQ(tabs->widget(0)->objectName(), QStringLiteral("preferencesCommon"));
+	EXPECT_EQ(tabs->widget(1)->objectName(), QStringLiteral("preferencesScripting"));
+	EXPECT_EQ(tabs->widget(2)->objectName(), QStringLiteral("preferencesStyle"));
+	EXPECT_TRUE(tabs->widget(0)->isAncestorOf(dialog.findChild<QComboBox*>("preferencesLanguage")));
+	EXPECT_TRUE(tabs->widget(1)->isAncestorOf(dialog.findChild<QLineEdit*>("scriptReadRoots")));
+	EXPECT_TRUE(tabs->widget(2)->isAncestorOf(dialog.findChild<QComboBox*>("appearanceTheme")));
+	EXPECT_TRUE(tabs->widget(2)->isAncestorOf(dialog.findChild<QLineEdit*>("styleHex_active")));
+	EXPECT_LE(dialog.minimumSizeHint().width(), 680);
+}
+
+TEST(PreferencesDialogTest, ColorSyncIsSilentAndPaletteEditsRemainIndependent)
+{
+	PreferencesDialog dialog(QStringLiteral("en"), 60, ScriptPreferencesUi{},
+	                         QStringLiteral("preferences.json"));
+	std::vector<std::pair<QString, QMap<QString, QString>>> changes;
+	QObject::connect(&dialog, &PreferencesDialog::styleColorsChangeRequested,
+		[&changes](const QString& scheme, const QMap<QString, QString>& colors) {
+			changes.emplace_back(scheme, colors);
+		});
+	dialog.SyncStyleColors(QStringLiteral("light"), {{QStringLiteral("active"), QStringLiteral("#336699")}});
+	dialog.SyncStyleColors(QStringLiteral("dark"), {{QStringLiteral("active"), QStringLiteral("#ffbb55")}});
+	EXPECT_TRUE(changes.empty());
+	auto* scheme = dialog.findChild<QComboBox*>("stylePaletteScheme");
+	auto* hex = dialog.findChild<QLineEdit*>("styleHex_active");
+	auto* swatch = dialog.findChild<ColorButton*>("styleColor_active");
+	ASSERT_NE(scheme, nullptr);
+	ASSERT_NE(hex, nullptr);
+	ASSERT_NE(swatch, nullptr);
+	EXPECT_EQ(hex->text(), QStringLiteral("#336699"));
+	EXPECT_EQ(swatch->color(), QColor(QStringLiteral("#336699")));
+	scheme->setCurrentIndex(scheme->findData(QStringLiteral("dark")));
+	EXPECT_EQ(hex->text(), QStringLiteral("#FFBB55"));
+	hex->setText(QStringLiteral("#123456"));
+	QMetaObject::invokeMethod(hex, "editingFinished", Qt::DirectConnection);
+	ASSERT_EQ(changes.size(), 1u);
+	EXPECT_EQ(changes.back().first, QStringLiteral("dark"));
+	EXPECT_EQ(changes.back().second.value(QStringLiteral("active")), QStringLiteral("#123456"));
+	dialog.SyncAppearance(QStringLiteral("light"), true);
+	dialog.Retranslate();
+	EXPECT_EQ(scheme->currentData().toString(), QStringLiteral("dark"));
+	EXPECT_EQ(hex->text(), QStringLiteral("#123456"));
+	scheme->setCurrentIndex(scheme->findData(QStringLiteral("light")));
+	EXPECT_EQ(hex->text(), QStringLiteral("#336699"));
+	EXPECT_EQ(changes.size(), 1u);
+	hex->setText(QStringLiteral("#xyzxyz"));
+	QMetaObject::invokeMethod(hex, "editingFinished", Qt::DirectConnection);
+	EXPECT_EQ(changes.size(), 1u);
+}
+
+TEST(PreferencesDialogTest, ResetColorsOnlyClearsTheSelectedSchemeAndDefaultsClearBoth)
+{
+	PreferencesDialog dialog(QStringLiteral("en"), 60, ScriptPreferencesUi{},
+	                         QStringLiteral("preferences.json"));
+	dialog.SyncStyleColors(QStringLiteral("light"), {{QStringLiteral("active"), QStringLiteral("#336699")}});
+	dialog.SyncStyleColors(QStringLiteral("dark"), {{QStringLiteral("active"), QStringLiteral("#ffbb55")}});
+	std::vector<std::pair<QString, QMap<QString, QString>>> changes;
+	QObject::connect(&dialog, &PreferencesDialog::styleColorsChangeRequested,
+		[&changes](const QString& scheme, const QMap<QString, QString>& colors) {
+			changes.emplace_back(scheme, colors);
+		});
+	auto* resetColors = dialog.findChild<QPushButton*>("styleResetColors");
+	auto* resetAll = dialog.findChild<QPushButton*>("preferencesResetDefaults");
+	auto* scheme = dialog.findChild<QComboBox*>("stylePaletteScheme");
+	auto* hex = dialog.findChild<QLineEdit*>("styleHex_active");
+	ASSERT_NE(resetColors, nullptr);
+	ASSERT_NE(resetAll, nullptr);
+	ASSERT_NE(scheme, nullptr);
+	ASSERT_NE(hex, nullptr);
+	resetColors->click();
+	ASSERT_EQ(changes.size(), 1u);
+	EXPECT_EQ(changes.front().first, QStringLiteral("light"));
+	EXPECT_TRUE(changes.front().second.empty());
+	EXPECT_EQ(hex->text(), ColorsFor(ThemePalette(false)).active.name().toUpper());
+	scheme->setCurrentIndex(scheme->findData(QStringLiteral("dark")));
+	EXPECT_EQ(hex->text(), QStringLiteral("#FFBB55"));
+	changes.clear();
+	resetAll->click();
+	ASSERT_EQ(changes.size(), 2u);
+	EXPECT_EQ(changes.at(0).first, QStringLiteral("light"));
+	EXPECT_EQ(changes.at(1).first, QStringLiteral("dark"));
+	EXPECT_TRUE(changes.at(0).second.empty());
+	EXPECT_TRUE(changes.at(1).second.empty());
+	EXPECT_EQ(hex->text(), ColorsFor(ThemePalette(true)).active.name().toUpper());
 }

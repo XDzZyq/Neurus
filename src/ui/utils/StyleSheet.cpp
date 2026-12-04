@@ -15,6 +15,9 @@ QString LoadStyleSheet(const QString& resourcePath, const QPalette& palette)
 		throw std::runtime_error("Cannot load UI stylesheet: " + resourcePath.toStdString());
 	QString sheet = QString::fromUtf8(file.readAll());
 	const auto colors = ColorsFor(palette);
+	const QString glyphTone = colors.text.lightnessF() > 0.5 ? QStringLiteral("light") : QStringLiteral("dark");
+	sheet.replace(QStringLiteral("@upArrow@"), QStringLiteral(":/theme/chevron-up-%1.svg").arg(glyphTone));
+	sheet.replace(QStringLiteral("@downArrow@"), QStringLiteral(":/theme/chevron-down-%1.svg").arg(glyphTone));
 	const auto replace = [&sheet](const char* name, const QColor& color)
 	{
 		const QString value = color.alpha() == 255 ? color.name()
@@ -34,6 +37,7 @@ QString LoadStyleSheet(const QString& resourcePath, const QPalette& palette)
 	NEURUS_THEME_TOKEN(highlightedText);
 	NEURUS_THEME_TOKEN(accentText);
 	NEURUS_THEME_TOKEN(hover);
+	NEURUS_THEME_TOKEN(separator);
 	NEURUS_THEME_TOKEN(error);
 	NEURUS_THEME_TOKEN(warning);
 	NEURUS_THEME_TOKEN(info);

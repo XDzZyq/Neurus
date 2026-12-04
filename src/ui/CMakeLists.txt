@@ -127,7 +127,8 @@ qt_add_resources(neurus_ui "neurus_ui_resources"
 
 # Shared palette-driven theme resources.
 file(GLOB NEURUS_THEME_STYLES CONFIGURE_DEPENDS
-	"${CMAKE_SOURCE_DIR}/res/ui/theme/*.qss")
+	"${CMAKE_SOURCE_DIR}/res/ui/theme/*.qss"
+	"${CMAKE_SOURCE_DIR}/res/ui/theme/*.svg")
 qt_add_resources(neurus_ui "themes"
 	PREFIX "/theme"
 	BASE "${CMAKE_SOURCE_DIR}/res/ui/theme"

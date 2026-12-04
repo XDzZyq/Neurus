@@ -33,6 +33,7 @@
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QMap>
 #include <QObject>
 #include <QString>
 #include <QTimer>
@@ -152,6 +153,28 @@ void Application::WireSignals()
 	                     app_core->Prefs().reducedMotion = reducedMotion;
 	                     app_core->Prefs().Save(neurus::Preferences::DefaultPath());
 	                 });
+	QObject::connect(&uiEvents, &neurus::UIEvents::styleColorsChangeRequested,
+	                 app_mainWindow.get(), [this](const QString& scheme, const QMap<QString, QString>& colors) {
+		if (scheme != QStringLiteral("light") && scheme != QStringLiteral("dark"))
+			return;
+		std::map<std::string, std::string> stored;
+		QMap<QString, QString> validColors;
+		for (auto it = colors.cbegin(); it != colors.cend(); ++it)
+		{
+			const std::string name = it.key().toStdString();
+			const std::string value = it.value().toStdString();
+			if (Preferences::IsStyleColor(name, value))
+			{
+				stored.emplace(name, value);
+				validColors.insert(it.key(), it.value());
+			}
+		}
+		app_mainWindow->SetStyleColors(scheme, validColors);
+		auto& preferences = app_core->Prefs();
+		(scheme == QStringLiteral("dark") ? preferences.styleDarkColors : preferences.styleLightColors)
+			= std::move(stored);
+		preferences.Save(Preferences::DefaultPath());
+	});
 	QObject::connect(
 		&uiEvents, &neurus::UIEvents::scriptPreferencesChangeRequested,
 		[this](const QString& readRoots, const QString& writeRoots,

@@ -115,9 +115,17 @@ void UIManager::SetReducedMotion(bool reduced)
 		win_preferencesDialog->SyncAppearance(win_theme->Mode(), win_theme->ReducedMotion());
 }
 
+void UIManager::SetStyleColors(const QString& scheme, const QMap<QString, QString>& colors)
+{
+	win_theme->SetStyleColors(scheme, colors);
+	if (win_preferencesDialog)
+		win_preferencesDialog->SyncStyleColors(scheme, win_theme->StyleColors(scheme));
+}
+
 void UIManager::RestyleAll()
 {
-	const QString tabStyle = LoadStyleSheet(QStringLiteral(":/theme/dock_tab.qss"), palette());
+	// The window may still be unpolished during the first theme application.
+	const QString tabStyle = LoadStyleSheet(QStringLiteral(":/theme/dock_tab.qss"), QApplication::palette());
 	for (const auto& [type, dock] : win_docks)
 		dock->tabWidget()->setStyleSheet(tabStyle);
 	for (const auto& [type, widget] : win_panels)
@@ -280,6 +288,7 @@ void UIManager::CreateMenus()
 	fileMenu->addSeparator();
 
 	auto* prefsAction = trAction(fileMenu, N_("&Preferences..."));
+	prefsAction->setObjectName(QStringLiteral("preferencesAction"));
 	prefsAction->setShortcut(QKeySequence::Preferences);
 	connect(prefsAction, &QAction::triggered, this, &UIManager::OpenPreferences);
 
@@ -572,13 +581,13 @@ void UIManager::CreateDocks()
 	win_panels[PanelType::NodeEditor] = nodeEditor;
 	win_docks[PanelType::NodeEditor] = nodeDock;
 
-	// --- Left: Shader Editor ---
+	// --- Bottom tools: Shader Editor, Profiling, Log and Script Console ---
 	auto shaderEditor = std::make_unique<ShaderEditorPanel>();
 	auto* shaderDock = MakeDock(shaderEditor.get());
 	shaderDock->setWidget(shaderEditor.get(), ads::CDockWidget::ForceNoScrollArea);
 	shaderDock->resize(280, 300);
 	shaderDock->setMinimumSize(200, 200);
-	win_dockManager->addDockWidget(ads::LeftDockWidgetArea, shaderDock);
+	auto* toolsArea = win_dockManager->addDockWidget(ads::BottomDockWidgetArea, shaderDock);
 	win_panels[PanelType::ShaderEditor] = shaderEditor.release();
 	win_docks[PanelType::ShaderEditor] = shaderDock;
 
@@ -588,7 +597,7 @@ void UIManager::CreateDocks()
 	outlinerDock->setWidget(outliner.get());
 	outlinerDock->resize(280, 300);
 	outlinerDock->setMinimumSize(200, 200);
-	win_dockManager->addDockWidget(ads::LeftDockWidgetArea, outlinerDock);
+	win_dockManager->addDockWidget(ads::LeftDockWidgetArea, outlinerDock, viewportArea);
 	win_panels[PanelType::Outliner] = outliner.release();
 	win_docks[PanelType::Outliner] = outlinerDock;
 
@@ -598,7 +607,7 @@ void UIManager::CreateDocks()
 	propDock->setWidget(propertyPanel.get());
 	propDock->resize(280, 300);
 	propDock->setMinimumSize(200, 200);
-	win_dockManager->addDockWidget(ads::RightDockWidgetArea, propDock, outlinerDock->dockAreaWidget());
+	auto* inspectorArea = win_dockManager->addDockWidget(ads::RightDockWidgetArea, propDock, viewportArea);
 	win_panels[PanelType::PropertyPanel] = propertyPanel.release();
 	win_docks[PanelType::PropertyPanel] = propDock;
 
@@ -608,7 +617,8 @@ void UIManager::CreateDocks()
 	configDock->setWidget(renderConfigPanel.get(), ads::CDockWidget::ForceNoScrollArea);
 	configDock->resize(280, 400);
 	configDock->setMinimumSize(220, 300);
-	win_dockManager->addDockWidget(ads::RightDockWidgetArea, configDock, outlinerDock->dockAreaWidget());
+	win_dockManager->addDockWidgetTabToArea(configDock, inspectorArea);
+	inspectorArea->setCurrentDockWidget(propDock);
 	win_panels[PanelType::RenderConfig] = renderConfigPanel.release();
 	win_docks[PanelType::RenderConfig] = configDock;
 
@@ -618,7 +628,7 @@ void UIManager::CreateDocks()
 	profilingDock->setWidget(profilingPanel.get(), ads::CDockWidget::ForceNoScrollArea);
 	profilingDock->resize(640, 220);
 	profilingDock->setMinimumSize(320, 140);
-	win_dockManager->addDockWidget(ads::BottomDockWidgetArea, profilingDock);
+	win_dockManager->addDockWidgetTabToArea(profilingDock, toolsArea);
 	win_panels[PanelType::Profiling] = profilingPanel.release();
 	win_docks[PanelType::Profiling] = profilingDock;
 
@@ -631,7 +641,7 @@ void UIManager::CreateDocks()
 	logDock->setMinimumSize(320, 140);
 	// ADS otherwise advertises a 60x40 minimum and can clip the content.
 	logDock->setMinimumSizeHintMode(ads::CDockWidget::MinimumSizeHintFromDockWidgetMinimumSize);
-	win_dockManager->addDockWidget(ads::BottomDockWidgetArea, logDock);
+	win_dockManager->addDockWidgetTabToArea(logDock, toolsArea);
 	win_panels[PanelType::Log] = logPanel.release();
 	win_docks[PanelType::Log] = logDock;
 
@@ -643,16 +653,18 @@ void UIManager::CreateDocks()
 	                             .arg(delta).arg(first));
 	                 });
 
-	// --- Bottom: Script Console (below the Log panel) ---
+	// --- Bottom: Script Console ---
 	auto scriptConsole = std::make_unique<neurus::ScriptConsolePanel>();
 	auto* scriptDock = MakeDock(scriptConsole.get());
 	scriptDock->setWidget(scriptConsole.get(), ads::CDockWidget::ForceNoScrollArea);
 	scriptDock->resize(640, 220);
 	scriptDock->setMinimumSize(320, 140);
-	win_dockManager->addDockWidget(ads::BottomDockWidgetArea, scriptDock,
-	                               logDock->dockAreaWidget());
+	win_dockManager->addDockWidgetTabToArea(scriptDock, toolsArea);
 	win_panels[PanelType::ScriptConsole] = scriptConsole.release();
 	win_docks[PanelType::ScriptConsole] = scriptDock;
+	toolsArea->setCurrentDockWidget(logDock);
+	win_dockManager->setSplitterSizes(viewportArea, {220, 900, 480});
+	win_dockManager->setSplitterSizes(toolsArea, {650, 220});
 
 	// Notify the new native window handle for surface recreation.
 	UIEvents::instance().requestUIRecreation(reinterpret_cast<quintptr>(newHwnd));
@@ -719,6 +731,10 @@ void UIManager::OpenPreferences()
 		        this, [](bool reduced) {
 		            UIEvents::instance().requestReducedMotion(reduced);
 		        });
+		connect(win_preferencesDialog, &PreferencesDialog::styleColorsChangeRequested,
+		        this, [](const QString& scheme, const QMap<QString, QString>& colors) {
+		            UIEvents::instance().requestStyleColors(scheme, colors);
+		        });
 		connect(win_preferencesDialog, &PreferencesDialog::scriptPreferencesChanged,
 		        this, [this]() {
 		            win_scriptPreferences = win_preferencesDialog->ScriptPreferences();
@@ -735,6 +751,8 @@ void UIManager::OpenPreferences()
 	// dialog was last shown (e.g. after a Reset to Defaults).
 	win_preferencesDialog->SyncFrom(win_currentLanguage, win_targetFps, win_scriptPreferences);
 	win_preferencesDialog->SyncAppearance(win_theme->Mode(), win_theme->ReducedMotion());
+	win_preferencesDialog->SyncStyleColors(QStringLiteral("light"), win_theme->StyleColors(QStringLiteral("light")));
+	win_preferencesDialog->SyncStyleColors(QStringLiteral("dark"), win_theme->StyleColors(QStringLiteral("dark")));
 
 	win_preferencesDialog->show();
 	win_preferencesDialog->raise();

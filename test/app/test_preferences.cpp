@@ -150,6 +150,8 @@ TEST(PreferencesTest, SaveLoadRoundtrip)
 	prefs.targetFps = 30;
 	prefs.theme = "dark";
 	prefs.reducedMotion = true;
+	prefs.styleLightColors = {{"window", "#eFeFeF"}, {"text", "#123456"}};
+	prefs.styleDarkColors = {{"base", "#101112"}, {"selected", "#8FC7FF"}};
 	prefs.scriptPreload = {"numpy", "json"};
 	prefs.scriptSandboxReadRoots = {"D:/project"};
 	prefs.scriptSandboxWriteRoots = {"D:/project/out"};
@@ -176,6 +178,8 @@ TEST(PreferencesTest, SaveLoadRoundtrip)
 	EXPECT_EQ(loaded.targetFps, 30);
 	EXPECT_EQ(loaded.theme, "dark");
 	EXPECT_TRUE(loaded.reducedMotion);
+	EXPECT_EQ(loaded.styleLightColors, prefs.styleLightColors);
+	EXPECT_EQ(loaded.styleDarkColors, prefs.styleDarkColors);
 	EXPECT_EQ(loaded.scriptPreload, prefs.scriptPreload);
 	EXPECT_EQ(loaded.scriptSandboxReadRoots, prefs.scriptSandboxReadRoots);
 	EXPECT_EQ(loaded.scriptSandboxWriteRoots, prefs.scriptSandboxWriteRoots);
@@ -230,9 +234,13 @@ TEST(PreferencesTest, MissingScriptPreloadKeepsTheDefault)
 	prefs.scriptPreload = {"numpy"};
 	prefs.theme = "dark";
 	prefs.reducedMotion = true;
+	prefs.styleLightColors = {{"text", "#112233"}};
+	prefs.styleDarkColors = {{"text", "#ddeeff"}};
 	EXPECT_EQ(prefs.Load(path), LoadResult::Ok);
 	EXPECT_EQ(prefs.theme, "auto");
 	EXPECT_FALSE(prefs.reducedMotion);
+	EXPECT_TRUE(prefs.styleLightColors.empty());
+	EXPECT_TRUE(prefs.styleDarkColors.empty());
 	EXPECT_TRUE(prefs.scriptPreload.empty());
 	EXPECT_TRUE(prefs.scriptSandboxReadRoots.empty());
 	EXPECT_TRUE(prefs.scriptSandboxWriteRoots.empty());
@@ -269,6 +277,27 @@ TEST(PreferencesTest, AppearanceModesRoundTripAndInvalidModeUsesAutomatic)
 	EXPECT_TRUE(loaded.reducedMotion);
 }
 
+TEST(PreferencesTest, InvalidStyleColorsAreDiscardedIndividually)
+{
+	TempDir dir;
+	const std::string path = dir.filePath("preferences.json");
+	Preferences prefs;
+	prefs.theme = "dark";
+	prefs.styleLightColors = {
+		{"window", "#abcdef"}, {"base", "red"}, {"text", "#12345"},
+		{"mutedText", "#12345678"}, {"border", "123456"}, {"unknown", "#123456"}};
+	prefs.styleDarkColors = {
+		{"selected", "#ABCDEF"}, {"active", "#12zz34"}, {"alternateBase", ""}};
+	ASSERT_TRUE(prefs.Save(path));
+	Preferences loaded;
+	ASSERT_EQ(loaded.Load(path), LoadResult::Ok);
+	const std::map<std::string, std::string> light{{"window", "#abcdef"}};
+	const std::map<std::string, std::string> dark{{"selected", "#ABCDEF"}};
+	EXPECT_EQ(loaded.styleLightColors, light);
+	EXPECT_EQ(loaded.styleDarkColors, dark);
+	EXPECT_EQ(loaded.theme, "dark");
+}
+
 // The shutdown save fires only when the live values differ from the loaded
 // snapshot, so equality must track every persisted field: a lossless round-trip
 // compares equal (no rewrite), a changed field does not (a save happens).
@@ -303,6 +332,14 @@ TEST(PreferencesTest, EqualityFollowsEveryPersistedField)
 	loaded.reducedMotion = true;
 	EXPECT_NE(loaded, prefs);
 	loaded.reducedMotion = prefs.reducedMotion;
+	EXPECT_EQ(loaded, prefs);
+	loaded.styleLightColors = {{"active", "#010203"}};
+	EXPECT_NE(loaded, prefs);
+	loaded.styleLightColors = prefs.styleLightColors;
+	EXPECT_EQ(loaded, prefs);
+	loaded.styleDarkColors = {{"base", "#010203"}};
+	EXPECT_NE(loaded, prefs);
+	loaded.styleDarkColors = prefs.styleDarkColors;
 	EXPECT_EQ(loaded, prefs);
 
 	loaded.scriptPreload = {"numpy"};

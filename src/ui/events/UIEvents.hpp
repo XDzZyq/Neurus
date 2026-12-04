@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QObject>
+#include <QMap>
 #include <QString>
 
 #include "editor/events/ProjectEvents.hpp"
@@ -140,6 +141,7 @@ signals:
 
 	/** @brief Emitted when the user changes the reduced-motion preference. */
 	void reducedMotionChangeRequested(bool reducedMotion);
+	void styleColorsChangeRequested(const QString& scheme, const QMap<QString, QString>& colors);
 
 	/**
 	 * @brief Emitted when the Script Sandbox or Script Preload fields change.
@@ -198,6 +200,10 @@ public:
 	void requestTargetFps(int fps) { emit targetFpsChangeRequested(fps); }
 	void requestThemeChange(const QString& theme) { emit themeChangeRequested(theme); }
 	void requestReducedMotion(bool reducedMotion) { emit reducedMotionChangeRequested(reducedMotion); }
+	void requestStyleColors(const QString& scheme, const QMap<QString, QString>& colors)
+	{
+		emit styleColorsChangeRequested(scheme, colors);
+	}
 	void requestScriptPreferences(const QString& readRoots, const QString& writeRoots,
 	                              const QString& blockedModules, const QString& preload,
 	                              bool allowNetwork, bool allowSubprocess, bool allowCtypes,

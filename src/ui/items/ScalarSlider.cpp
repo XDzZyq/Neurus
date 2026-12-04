@@ -36,8 +36,7 @@ ScalarSlider::ScalarSlider(double min, double max, int sliderSteps,
 	m_slider = new QSlider(Qt::Horizontal, this);
 	m_slider->setRange(0, sliderSteps);
 	m_slider->setValue(static_cast<int>((std::clamp(initial, min, max) - min) / (max - min) * sliderSteps));
-	m_slider->setTickPosition(QSlider::TicksBelow);
-	m_slider->setTickInterval(std::max(1, sliderSteps / 10));
+	m_slider->setTickPosition(QSlider::NoTicks);
 
 	// --- Spinbox ---
 	const double step = (max - min) / sliderSteps;

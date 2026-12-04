@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QColor>
+#include <QMap>
 #include <QObject>
 #include <QPalette>
 #include <QString>
@@ -12,7 +13,7 @@ namespace neurus
 struct ThemeColors
 {
 	QColor window, base, alternateBase, text, mutedText, border;
-	QColor active, selected, highlightedText, accentText, hover;
+	QColor active, selected, highlightedText, accentText, hover, separator;
 	QColor error, warning, info, success, axisX, axisY, axisZ;
 	QColor syntaxKeyword, syntaxType, syntaxPreprocessor, syntaxComment;
 	QColor syntaxString, syntaxNumber, syntaxBuiltin, syntaxFunction;
@@ -26,7 +27,7 @@ struct ThemeColors
 ThemeColors ColorsFor(const QPalette& palette);
 
 /** @brief Builds the complete application palette for one explicit scheme. */
-QPalette ThemePalette(bool dark);
+QPalette ThemePalette(bool dark, const QMap<QString, QString>& overrides = {});
 
 namespace UiMetrics
 {
@@ -54,6 +55,10 @@ public:
 	void SetMode(const QString& mode);
 	QString Mode() const { return m_mode; }
 
+	/** @brief Replaces one scheme's color overrides; an empty map restores defaults. */
+	void SetStyleColors(const QString& scheme, const QMap<QString, QString>& colors);
+	const QMap<QString, QString>& StyleColors(const QString& scheme) const;
+
 	/** @brief Disables motion globally; true by default for standalone widget tests. */
 	void SetReducedMotion(bool reduced);
 	bool ReducedMotion() const { return m_reducedMotion; }
@@ -66,6 +71,7 @@ private:
 	void Apply();
 
 	QString m_mode;
+	QMap<QString, QString> m_lightColors, m_darkColors;
 	bool m_reducedMotion = true;
 	bool m_changingMode = false;
 	bool m_applied = false;

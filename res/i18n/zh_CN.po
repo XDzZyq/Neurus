@@ -73,6 +73,9 @@ msgstr "视图(&V)"
 msgid "(read-only)"
 msgstr "（只读）"
 
+msgid "Accent"
+msgstr "强调色"
+
 msgid "Active Camera"
 msgstr "激活相机"
 
@@ -99,6 +102,9 @@ msgstr "环境光遮蔽"
 
 msgid "Anti-Aliasing"
 msgstr "抗锯齿"
+
+msgid "Appearance"
+msgstr "外观"
 
 msgid "Area Light"
 msgstr "面光源"
@@ -133,6 +139,9 @@ msgstr "摄像机"
 msgid "Cast Shadow"
 msgstr "投射阴影"
 
+msgid "Changes are applied immediately."
+msgstr "更改会立即应用。"
+
 msgid "Circle"
 msgstr "圆形"
 
@@ -148,8 +157,17 @@ msgstr "代码"
 msgid "Color"
 msgstr "颜色"
 
+msgid "Colors apply when this palette is active."
+msgstr "启用此调色板时应用这些颜色。"
+
+msgid "Common"
+msgstr "通用"
+
 msgid "Compile"
 msgstr "编译"
+
+msgid "Control border"
+msgstr "控件边框"
 
 msgid "Create Render Graph"
 msgstr "创建渲染图"
@@ -180,6 +198,9 @@ msgstr "绘制"
 
 msgid "E&xit"
 msgstr "退出(&X)"
+
+msgid "Edit palette"
+msgstr "编辑调色板"
 
 msgid "Empty Pass"
 msgstr "空通道"
@@ -253,6 +274,9 @@ msgstr "信息"
 msgid "Inner Cone"
 msgstr "内锥角"
 
+msgid "Input background"
+msgstr "输入背景"
+
 msgid "Inputs"
 msgstr "输入"
 
@@ -325,6 +349,9 @@ msgstr "输出"
 msgid "PCF Filter"
 msgstr "PCF 过滤"
 
+msgid "Palette colors"
+msgstr "调色板颜色"
+
 msgid "Pass"
 msgstr "通道"
 
@@ -367,6 +394,9 @@ msgstr "推送常量"
 msgid "Radius"
 msgstr "半径"
 
+msgid "Raised surface"
+msgstr "控件表面"
+
 msgid "Ray Marching"
 msgstr "光线步进"
 
@@ -390,6 +420,9 @@ msgstr "重置名称"
 
 msgid "Reset Transform"
 msgstr "重置变换"
+
+msgid "Reset colors"
+msgstr "重置颜色"
 
 msgid "Reset to Defaults"
 msgstr "恢复默认设置"
@@ -469,6 +502,15 @@ msgstr "脚本沙盒"
 msgid "Script output appears here"
 msgstr "脚本输出将显示在此处"
 
+msgid "Scripting"
+msgstr "脚本"
+
+msgid "Secondary text"
+msgstr "次要文本"
+
+msgid "Selection"
+msgstr "选中"
+
 msgid "Shadow Mapping"
 msgstr "阴影映射"
 
@@ -514,6 +556,9 @@ msgstr "结构体定义"
 msgid "Structure"
 msgstr "结构"
 
+msgid "Style"
+msgstr "样式"
+
 msgid "Sun Light"
 msgstr "太阳光"
 
@@ -525,6 +570,9 @@ msgstr "截取屏幕(&S)"
 
 msgid "Target FPS"
 msgstr "目标帧率"
+
+msgid "Text"
+msgstr "文本"
 
 msgid "The scene is empty"
 msgstr "场景为空"
@@ -556,11 +604,17 @@ msgstr "不限"
 msgid "Use Material"
 msgstr "使用材质"
 
+msgid "Use a six-digit hex color: #RRGGBB."
+msgstr "请输入六位十六进制颜色：#RRGGBB。"
+
 msgid "VSSM"
 msgstr "VSSM"
 
 msgid "Width"
 msgstr "宽度"
+
+msgid "Window"
+msgstr "窗口"
 
 msgid "World Space"
 msgstr "世界空间"

@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include <map>
 #include <string>
 #include <vector>
 
@@ -37,6 +38,14 @@ struct Preferences
 
 	/** @brief Disables decorative UI transitions without affecting rendering. */
 	bool reducedMotion = false;
+
+	/** @brief Per-token light-theme overrides; empty entries use the built-in palette. */
+	std::map<std::string, std::string> styleLightColors;
+	/** @brief Per-token dark-theme overrides, stored as #RRGGBB strings. */
+	std::map<std::string, std::string> styleDarkColors;
+
+	/** @brief Accepts a supported style token and an exact #RRGGBB color value. */
+	static bool IsStyleColor(const std::string& name, const std::string& value);
 
 	/** @brief Render-loop target FPS (0 = unlimited, run as fast as possible). */
 	int targetFps = 60;

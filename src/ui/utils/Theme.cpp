@@ -3,11 +3,61 @@
 
 #include <QApplication>
 #include <QStyleHints>
+#include <QStyle>
+
+#include <cmath>
 
 namespace neurus
 {
 namespace
 {
+
+QColor blend(const QColor& background, const QColor& foreground, double amount)
+{
+	return QColor::fromRgbF(
+		background.redF() * (1.0 - amount) + foreground.redF() * amount,
+		background.greenF() * (1.0 - amount) + foreground.greenF() * amount,
+		background.blueF() * (1.0 - amount) + foreground.blueF() * amount);
+}
+
+QColor contrastText(const QColor& background)
+{
+	const auto linear = [](double channel) {
+		return channel <= 0.04045 ? channel / 12.92 : std::pow((channel + 0.055) / 1.055, 2.4);
+	};
+	const double luminance = 0.2126 * linear(background.redF())
+		+ 0.7152 * linear(background.greenF()) + 0.0722 * linear(background.blueF());
+	return QColor(luminance > 0.179 ? Qt::black : Qt::white);
+}
+
+void deriveChromeColors(ThemeColors& colors)
+{
+	colors.highlightedText = contrastText(colors.selected);
+	colors.accentText = contrastText(colors.active);
+	colors.hover = blend(colors.alternateBase, colors.selected, 0.12);
+	colors.separator = blend(colors.window, colors.text, 0.16);
+	colors.nodeCanvas = colors.window;
+	colors.nodeBackground = colors.base;
+	colors.nodeHeader = colors.alternateBase;
+	colors.nodeInk = colors.text;
+	colors.nodeAccent = colors.active;
+	colors.nodeGrid = blend(colors.window, colors.text, 0.13);
+	colors.nodeMuted = colors.mutedText;
+	colors.portLogical = colors.mutedText;
+}
+
+struct ColorRole
+{
+	const char* key;
+	QColor ThemeColors::*member;
+};
+
+constexpr ColorRole COLOR_ROLES[] = {
+	{"window", &ThemeColors::window}, {"base", &ThemeColors::base},
+	{"alternateBase", &ThemeColors::alternateBase}, {"text", &ThemeColors::text},
+	{"mutedText", &ThemeColors::mutedText}, {"border", &ThemeColors::border},
+	{"active", &ThemeColors::active}, {"selected", &ThemeColors::selected}
+};
 
 ThemeColors colorsForScheme(bool dark)
 {
@@ -18,11 +68,8 @@ ThemeColors colorsForScheme(bool dark)
 	colors.text = QColor(dark ? "#edf1f7" : "#20252b");
 	colors.mutedText = QColor(dark ? "#b1bdcc" : "#56616d");
 	colors.border = QColor(dark ? "#8493a5" : "#76818e");
-	colors.active = QColor(dark ? "#ffbd78" : "#a34a00");
+	colors.active = QColor(dark ? "#9bc9ff" : "#245f9e");
 	colors.selected = QColor(dark ? "#8fc7ff" : "#245f9e");
-	colors.highlightedText = QColor(dark ? "#161b22" : "#ffffff");
-	colors.accentText = colors.highlightedText;
-	colors.hover = QColor(dark ? "#35414f" : "#dce5ef");
 	colors.error = QColor(dark ? "#ff9b9b" : "#a5222b");
 	colors.warning = QColor(dark ? "#f3ca76" : "#805400");
 	colors.info = QColor(dark ? "#9bc9ff" : "#245f9e");
@@ -38,24 +85,17 @@ ThemeColors colorsForScheme(bool dark)
 	colors.syntaxNumber = QColor(dark ? "#e6aff4" : "#853a87");
 	colors.syntaxBuiltin = QColor(dark ? "#c5a6ff" : "#6836a0");
 	colors.syntaxFunction = QColor(dark ? "#93cbed" : "#245b80");
-	colors.nodeCanvas = colors.window;
-	colors.nodeBackground = colors.base;
-	colors.nodeHeader = colors.alternateBase;
-	colors.nodeInk = colors.text;
-	colors.nodeAccent = colors.active;
-	colors.nodeGrid = QColor(dark ? "#414c59" : "#d0d7df");
-	colors.nodeMuted = colors.mutedText;
 	colors.nodeShadow = QColor(0, 0, 0, dark ? 80 : 30);
 	colors.portImage = QColor(dark ? "#6bd4c6" : "#08776a");
 	colors.portArray = colors.info;
 	colors.portCube = colors.syntaxBuiltin;
 	colors.portVector2 = colors.warning;
-	colors.portVector3 = colors.active;
+	colors.portVector3 = QColor(dark ? "#ffbd78" : "#a34a00");
 	colors.portVector4 = colors.error;
 	colors.portScalar = colors.success;
 	colors.portInteger = QColor(dark ? "#ef9dc5" : "#a23670");
 	colors.portDepth = QColor(dark ? "#aabce8" : "#485f94");
-	colors.portLogical = colors.mutedText;
+	deriveChromeColors(colors);
 	return colors;
 }
 
@@ -63,12 +103,30 @@ ThemeColors colorsForScheme(bool dark)
 
 ThemeColors ColorsFor(const QPalette& palette)
 {
-	return colorsForScheme(palette.color(QPalette::Window).lightnessF() < 0.5);
+	auto colors = colorsForScheme(palette.color(QPalette::Base).lightnessF() < 0.5);
+	colors.window = palette.color(QPalette::Window);
+	colors.base = palette.color(QPalette::Base);
+	colors.alternateBase = palette.color(QPalette::AlternateBase);
+	colors.text = palette.color(QPalette::Text);
+	colors.mutedText = palette.color(QPalette::PlaceholderText);
+	colors.border = palette.color(QPalette::Mid);
+	colors.active = palette.color(QPalette::Accent);
+	colors.selected = palette.color(QPalette::Highlight);
+	deriveChromeColors(colors);
+	return colors;
 }
 
-QPalette ThemePalette(bool dark)
+QPalette ThemePalette(bool dark, const QMap<QString, QString>& overrides)
 {
-	const auto colors = colorsForScheme(dark);
+	auto colors = colorsForScheme(dark);
+	for (const auto& role : COLOR_ROLES)
+	{
+		const QString value = overrides.value(QString::fromLatin1(role.key));
+		const QColor color(value);
+		if (value.size() == 7 && value.startsWith(QLatin1Char('#')) && color.isValid())
+			colors.*(role.member) = color;
+	}
+	deriveChromeColors(colors);
 	QPalette palette;
 	for (const auto group : {QPalette::Active, QPalette::Inactive, QPalette::Disabled})
 	{
@@ -80,7 +138,7 @@ QPalette ThemePalette(bool dark)
 		palette.setColor(group, QPalette::Text, foreground);
 		palette.setColor(group, QPalette::Button, colors.window);
 		palette.setColor(group, QPalette::ButtonText, foreground);
-		palette.setColor(group, QPalette::BrightText, colors.highlightedText);
+		palette.setColor(group, QPalette::BrightText, colors.accentText);
 		palette.setColor(group, QPalette::Highlight, colors.selected);
 		palette.setColor(group, QPalette::HighlightedText, colors.highlightedText);
 		palette.setColor(group, QPalette::ToolTipBase, colors.base);
@@ -91,8 +149,8 @@ QPalette ThemePalette(bool dark)
 		palette.setColor(group, QPalette::Light, colors.base);
 		palette.setColor(group, QPalette::Midlight, colors.alternateBase);
 		palette.setColor(group, QPalette::Mid, colors.border);
-		palette.setColor(group, QPalette::Dark, colors.border);
-		palette.setColor(group, QPalette::Shadow, colors.border);
+		palette.setColor(group, QPalette::Dark, colors.separator);
+		palette.setColor(group, QPalette::Shadow, colors.separator);
 		palette.setColor(group, QPalette::Accent, colors.active);
 	}
 	return palette;
@@ -101,6 +159,9 @@ QPalette ThemePalette(bool dark)
 Theme::Theme(QObject* parent)
 	: QObject(parent)
 {
+	// Fusion gives palette-driven controls the same geometry and glyphs on each OS.
+	if (qApp->style()->objectName() != QStringLiteral("fusion"))
+		QApplication::setStyle(QStringLiteral("Fusion"));
 	connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, this,
 		[this](Qt::ColorScheme)
 		{
@@ -139,6 +200,35 @@ void Theme::SetReducedMotion(bool reduced)
 	emit reducedMotionChanged(reduced);
 }
 
+const QMap<QString, QString>& Theme::StyleColors(const QString& scheme) const
+{
+	return scheme == QStringLiteral("dark") ? m_darkColors : m_lightColors;
+}
+
+void Theme::SetStyleColors(const QString& scheme, const QMap<QString, QString>& colors)
+{
+	if (scheme != QStringLiteral("light") && scheme != QStringLiteral("dark"))
+		return;
+	QMap<QString, QString> valid;
+	for (const auto& role : COLOR_ROLES)
+	{
+		const QString key = QString::fromLatin1(role.key);
+		const QString value = colors.value(key);
+		const QColor color(value);
+		if (value.size() == 7 && value.startsWith(QLatin1Char('#')) && color.isValid())
+			valid.insert(key, color.name());
+	}
+	auto& target = scheme == QStringLiteral("dark") ? m_darkColors : m_lightColors;
+	if (target == valid)
+		return;
+	target = valid;
+	if ((scheme == QStringLiteral("dark")) == m_dark)
+	{
+		m_applied = false;
+		Apply();
+	}
+}
+
 void Theme::Apply()
 {
 	// Unknown OS schemes use light. Explicit modes do not depend on OS support.
@@ -147,7 +237,7 @@ void Theme::Apply()
 			&& QGuiApplication::styleHints()->colorScheme() == Qt::ColorScheme::Dark);
 	if (m_applied && m_dark == dark)
 		return;
-	const QPalette palette = ThemePalette(dark);
+	const QPalette palette = ThemePalette(dark, dark ? m_darkColors : m_lightColors);
 	const QString sheet = LoadStyleSheet(QStringLiteral(":/theme/common.qss"), palette);
 	QApplication::setPalette(palette);
 	qApp->setStyleSheet(sheet);

@@ -196,3 +196,125 @@ TEST(ThemeTest, EmbeddedStyleSheetsResolveTheirSemanticTokens)
 		}
 	}
 }
+
+TEST(ThemeTest, ActiveStyleEditsReachExistingWidgetsIconsAndSemanticChrome)
+{
+	const ApplicationAppearanceGuard restore;
+	Theme theme;
+	theme.SetMode(QStringLiteral("light"));
+	QWidget existing;
+	existing.ensurePolished();
+	const QIcon icon = Icons::GetIcon("scene:mesh");
+	const QMap<QString, QString> overrides{
+		{QStringLiteral("window"), QStringLiteral("#e3edf2")},
+		{QStringLiteral("base"), QStringLiteral("#f7fafc")},
+		{QStringLiteral("alternateBase"), QStringLiteral("#d5e1e8")},
+		{QStringLiteral("text"), QStringLiteral("#273749")},
+		{QStringLiteral("mutedText"), QStringLiteral("#445b70")},
+		{QStringLiteral("border"), QStringLiteral("#687c91")},
+		{QStringLiteral("active"), QStringLiteral("#134f8c")},
+		{QStringLiteral("selected"), QStringLiteral("#693a8e")}
+	};
+	QSignalSpy changes(&theme, &Theme::themeChanged);
+	theme.SetStyleColors(QStringLiteral("light"), overrides);
+	QApplication::processEvents();
+	EXPECT_EQ(changes.count(), 1);
+	EXPECT_EQ(existing.palette().color(QPalette::Window), QColor("#e3edf2"));
+	const auto colors = ColorsFor(QApplication::palette());
+	EXPECT_EQ(colors.window, QColor("#e3edf2"));
+	EXPECT_EQ(colors.base, QColor("#f7fafc"));
+	EXPECT_EQ(colors.alternateBase, QColor("#d5e1e8"));
+	EXPECT_EQ(colors.text, QColor("#273749"));
+	EXPECT_EQ(colors.mutedText, QColor("#445b70"));
+	EXPECT_EQ(colors.border, QColor("#687c91"));
+	EXPECT_EQ(colors.active, QColor("#134f8c"));
+	EXPECT_EQ(colors.selected, QColor("#693a8e"));
+	EXPECT_EQ(colors.nodeCanvas, colors.window);
+	EXPECT_EQ(colors.nodeBackground, colors.base);
+	EXPECT_EQ(colors.nodeHeader, colors.alternateBase);
+	EXPECT_EQ(colors.nodeInk, colors.text);
+	EXPECT_EQ(colors.nodeAccent, colors.active);
+	EXPECT_EQ(colors.nodeMuted, colors.mutedText);
+	EXPECT_EQ(colors.syntaxKeyword, ColorsFor(ThemePalette(false)).syntaxKeyword);
+	expectVisibleIcon(icon.pixmap(QSize(24, 24)).toImage(), colors.text);
+
+	theme.SetStyleColors(QStringLiteral("light"), {});
+	QApplication::processEvents();
+	EXPECT_EQ(changes.count(), 2);
+	EXPECT_TRUE(theme.StyleColors(QStringLiteral("light")).isEmpty());
+	EXPECT_EQ(existing.palette().color(QPalette::Window), ThemePalette(false).color(QPalette::Window));
+	expectVisibleIcon(icon.pixmap(QSize(24, 24)).toImage(), ThemePalette(false).color(QPalette::Text));
+}
+
+TEST(ThemeTest, EditingInactivePalettePreservesTheActiveAppearance)
+{
+	const ApplicationAppearanceGuard restore;
+	Theme theme;
+	theme.SetMode(QStringLiteral("light"));
+	const QPalette original = QApplication::palette();
+	const QMap<QString, QString> darkOverrides{
+		{QStringLiteral("window"), QStringLiteral("#212637")},
+		{QStringLiteral("text"), QStringLiteral("#dbe9f5")}
+	};
+	QSignalSpy changes(&theme, &Theme::themeChanged);
+	theme.SetStyleColors(QStringLiteral("dark"), darkOverrides);
+	QApplication::processEvents();
+	EXPECT_EQ(changes.count(), 0);
+	EXPECT_EQ(QApplication::palette(), original);
+	EXPECT_EQ(theme.StyleColors(QStringLiteral("dark")), darkOverrides);
+
+	theme.SetMode(QStringLiteral("dark"));
+	QApplication::processEvents();
+	EXPECT_EQ(QApplication::palette().color(QPalette::Window), QColor("#212637"));
+	EXPECT_EQ(QApplication::palette().color(QPalette::Text), QColor("#dbe9f5"));
+	theme.SetMode(QStringLiteral("light"));
+	QApplication::processEvents();
+	EXPECT_EQ(QApplication::palette(), original);
+	theme.SetStyleColors(QStringLiteral("light"), {});
+	EXPECT_EQ(theme.StyleColors(QStringLiteral("dark")), darkOverrides);
+}
+
+TEST(ThemeTest, InvalidAndUnknownStyleOverridesAreIgnored)
+{
+	const ApplicationAppearanceGuard restore;
+	const QMap<QString, QString> mixed{
+		{QStringLiteral("text"), QStringLiteral("#1234AB")},
+		{QStringLiteral("window"), QStringLiteral("#fff")},
+		{QStringLiteral("base"), QStringLiteral("red")},
+		{QStringLiteral("border"), QStringLiteral("#GGGGGG")},
+		{QStringLiteral("active"), QStringLiteral("#aabbccdd")},
+		{QStringLiteral("unknown"), QStringLiteral("#123456")}
+	};
+	const QPalette defaults = ThemePalette(false);
+	const QPalette custom = ThemePalette(false, mixed);
+	EXPECT_EQ(custom.color(QPalette::Text), QColor("#1234AB"));
+	for (const auto role : {QPalette::Window, QPalette::Base, QPalette::Mid, QPalette::Accent})
+		EXPECT_EQ(custom.color(role), defaults.color(role));
+
+	Theme theme;
+	theme.SetMode(QStringLiteral("light"));
+	theme.SetStyleColors(QStringLiteral("light"), mixed);
+	const auto& stored = theme.StyleColors(QStringLiteral("light"));
+	ASSERT_EQ(stored.size(), 1);
+	EXPECT_EQ(QColor(stored.value(QStringLiteral("text"))), QColor("#1234AB"));
+}
+
+TEST(ThemeTest, CustomAccentAndSelectionForegroundsKeepReadableContrast)
+{
+	for (const bool dark : {false, true})
+	{
+		for (const auto* bright : {"#ffffff", "#e0b000"})
+		{
+			for (const bool reverse : {false, true})
+			{
+				const QMap<QString, QString> overrides{
+					{QStringLiteral("active"), QString::fromLatin1(reverse ? "#1b2249" : bright)},
+					{QStringLiteral("selected"), QString::fromLatin1(reverse ? bright : "#1b2249")}
+				};
+				const auto colors = ColorsFor(ThemePalette(dark, overrides));
+				EXPECT_GE(contrast(colors.accentText, colors.active), 4.5);
+				EXPECT_GE(contrast(colors.highlightedText, colors.selected), 4.5);
+			}
+		}
+	}
+}

@@ -4,6 +4,7 @@ QGraphicsView#renderGraphCanvas {
 	qproperty-nodeHeader: @nodeHeader@;
 	qproperty-inkColor: @nodeInk@;
 	qproperty-accentColor: @nodeAccent@;
+	qproperty-accentText: @accentText@;
 	qproperty-gridColor: @nodeGrid@;
 	qproperty-mutedText: @nodeMuted@;
 	qproperty-shadowColor: @nodeShadow@;
@@ -53,7 +54,7 @@ QTreeView::item:selected {
 
 QTreeView::item:selected:active {
 	background: @active@;
-	color: palette(highlighted-text);
+	color: @accentText@;
 	border-color: @active@;
 }
 
@@ -74,6 +75,6 @@ QPushButton#sectionAddBtn:hover {
 
 QPushButton#sectionAddBtn:pressed {
 	background: @active@;
-	color: palette(highlighted-text);
+	color: @accentText@;
 	border-color: @active@;
 }

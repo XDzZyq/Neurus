@@ -10,6 +10,7 @@ For Qt model/view helpers see [Models](models.md); for type-specific property ed
 
 - **`Icons::Initialize()`** - compatibility no-op; factories need no initialization.
 - **`Icons::GetIcon(name)`** - returns a `QIcon` that owns a palette-aware rendering engine. Existing icons pick up the current palette at paint time.
+- Editing a style palette's text color retints existing icons as well; the SVG assets do not need theme-specific copies.
 - **`Icons::GetIconPair(on, off)`** - pre-bakes an On/Off state pair into a single `QIcon`, so a toggle button does not string-build icon names and reload on every toggle.
 - **`Icons::ObjectIcon(goType)`** - returns the type icon for a scene object `GOType` (1=MESH, 3=LIGHT, 4=CAMERA, others fall back to MESH).
 - **Naming convention**: `"folder:name"` (e.g. `"scene:mesh"` -> scene/mesh.svg), including `scene:`, `editor:` and `render_graph:` namespaces.
@@ -58,6 +59,7 @@ the SVG, regenerate both icons with `python scripts/make_icon.py`.
 `ColorButton` (`src/ui/items/ColorButton.hpp`) is a flat `QPushButton` painted with the current color; clicking it opens the color dialog and, on accept, emits `colorChanged()` once. It is the only color-editing primitive in the UI layer. The swatch is a stylesheet background, so it follows the widget's own enabled/disabled rendering, and an optional alpha channel serves debug tints (vec4) versus light colors (vec3).
 
 - `setColor()` updates the shown color without emitting, so a programmatic `Refresh()` push never looks like a user edit.
+- Preferences reuses the same swatch in **Style**, paired with a validated `#RRGGBB` field. The Light/Dark editing selector changes the palette being edited without changing the active appearance.
 - **The dialog is opened asynchronously - do not use `QColorDialog::getColor()`.** `getColor()` shows the dialog through `QDialog::exec()`, a *nested modal event loop*. Inside it this app's render timer keeps re-entering `Application::newFrame()` (edit -> draw -> `Refresh()`), and on Windows (where `QColorDialog` is Qt's own widget dialog, not the native one) the loop also returns keyboard focus to the viewport when it closes - so the swatch looked like it never opened the picker. `ColorButton` keeps one reusable `QColorDialog` and shows it with `open()` (window-modal, asynchronous), applying the result through its selected handler - no nested loop, no focus theft. The same reasoning applies to any future modal dialog in the UI layer.
 
 ## CodeEditor
@@ -67,6 +69,7 @@ the SVG, regenerate both icons with `python scripts/make_icon.py`.
 - `setLanguage(Language)` wires up a `CodeHighlighter` for syntax coloring.
 - `setCode()` / `getCode()` exchange the buffer as a `std::string`.
 - `setLineNumbersVisible()` toggles the gutter.
+- Palette changes restyle the editor and gutter without modifying the code or selected language. User base/text overrides follow the active palette; syntax tokens retain their light/dark defaults.
 - `codeChanged(const std::string&)` fires on edits; `editingStarted()` / `editingFinished()` bracket the focus gesture so a code edit maps to one undo entry.
 
 See `src/ui/utils/CodeHighlighter.hpp` for the GLSL highlighter.
@@ -78,7 +81,7 @@ See `src/ui/utils/CodeHighlighter.hpp` for the GLSL highlighter.
 - The constructor creates the layout and child widgets once; `setObject(icon, name, objectUid)` binds data, resets toggles to checked (signals blocked) and sets their icons. The stored UID is dirty-checked, so a row already bound to the same object is left untouched.
 - `setVisibilities(viewportVisible, renderVisible)` applies toggle states without emitting.
 - `setSelectionMode(SelectionMode)` maps the selection mode to a `selectionState` dynamic property on the name button (Active -> `"active"`, Selected -> `"selected"`, neither -> `"normal"`), which QSS colors.
-- `setRowIndex(int)` applies alternating background (odd rows translucent white, even transparent), dirty-checked.
+- `setRowIndex(int)` uses the inherited `AlternateBase` background role for odd rows, dirty-checked. Rows inherit palette changes instead of retaining a copied background color, so theme switches and live style edits also update cached rows.
 - Signal lambdas read `m_objectUid` at emission time, so recycling a row to a new object is transparent - no manual rewire needed. Emits `objectClicked(const editor::intent::ObjectClicked&)` and `visibilityChanged(const editor::intent::SetVisibility&)`.
 - `retranslate(viewportTip, renderTip)` re-applies the two toggle tooltips; the tooltips are set once per row and never rewritten by `Refresh()`, so a language switch has to reach every pooled row.
 

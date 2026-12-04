@@ -228,17 +228,8 @@ void OutlinerRow::setRowIndex(int rowIndex)
 	if (m_idx == rowIndex)
 		return;
 
-	if (rowIndex % 2 == 1)
-	{
-		QPalette pal = palette();
-		pal.setColor(QPalette::Window, pal.color(QPalette::AlternateBase));
-		setPalette(pal);
-		setAutoFillBackground(true);
-	}
-	else
-	{
-		setAutoFillBackground(false);
-	}
+	setBackgroundRole(QPalette::AlternateBase);
+	setAutoFillBackground(rowIndex % 2 == 1);
 	m_idx = rowIndex;
 }
 
@@ -271,9 +262,6 @@ void OutlinerRow::SetReducedMotion(bool reduced)
 
 void OutlinerRow::Restyle()
 {
-	// Rows can have an alternate Window role from the previous theme.
-	if (parentWidget())
-		setPalette(parentWidget()->palette());
 	setStyleSheet(LoadStyleSheet(":/qml/outliner.qss", palette()));
 	m_typeLabel->setPixmap(m_typeIcon.pixmap(22, 22));
 	const bool reduced = m_reducedMotion;
@@ -281,9 +269,6 @@ void OutlinerRow::Restyle()
 	setEyeBtnColor();
 	setRenderBtnColor();
 	m_reducedMotion = reduced;
-	const int index = m_idx;
-	m_idx = -1;
-	setRowIndex(index);
 }
 
 } // namespace neurus

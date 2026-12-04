@@ -58,6 +58,8 @@ public:
 		const auto accent = themeColor(m_theme, "accentColor");
 		const auto background = themeColor(m_theme, "nodeBackground");
 		const auto muted = themeColor(m_theme, "mutedText");
+		const auto headingInk = item.isSelected() ? themeColor(m_theme, "accentText") : ink;
+		const auto headingMuted = item.isSelected() ? headingInk : muted;
 		const qreal radius = m_theme.property("nodeRadius").toDouble();
 
 		painter->save();
@@ -85,7 +87,7 @@ public:
 				auto pixmap = icon.pixmap(QSize(20, 20), std::max(1.0, scale));
 				QPainter tint(&pixmap);
 				tint.setCompositionMode(QPainter::CompositionMode_SourceIn);
-				tint.fillRect(pixmap.rect(), ink);
+				tint.fillRect(pixmap.rect(), headingInk);
 				tint.end();
 				painter->drawPixmap(iconRect, pixmap, QRectF(pixmap.rect()));
 				row.setRight(iconRect.left() - spacing / 2);
@@ -93,12 +95,12 @@ public:
 			if (hasTitle && hasLabel)
 				row.setHeight(headerHeight / 2);
 			if (hasTitle)
-				drawHeading(*painter, row, model.nodeData(id, NodeRole::Caption).toString(), true, ink);
+				drawHeading(*painter, row, model.nodeData(id, NodeRole::Caption).toString(), true, headingInk);
 			if (hasLabel)
 			{
 				if (hasTitle)
 					row.translate(0, row.height());
-				drawHeading(*painter, row, model.nodeData(id, NodeRole::Label).toString(), false, muted);
+				drawHeading(*painter, row, model.nodeData(id, NodeRole::Label).toString(), false, headingMuted);
 			}
 		}
 		painter->strokePath(outline, QPen(ink, item.isSelected() ? 2.0 : 1.25));

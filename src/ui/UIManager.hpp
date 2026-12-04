@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QMainWindow>
+#include <QMap>
 #include <QStringList>
 #include "platform/NativeWindow.hpp"
 #include <map>
@@ -67,6 +68,7 @@ public:
 
 	/** @brief Applies auto, light or dark appearance to every dock immediately. */
 	void SetTheme(const QString& mode);
+	void SetStyleColors(const QString& scheme, const QMap<QString, QString>& colors);
 
 	/** @brief Disables decorative motion without changing feedback content. */
 	void SetReducedMotion(bool reduced);

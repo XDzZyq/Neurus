@@ -165,7 +165,7 @@ void CodeEditor::lineNumberAreaPaintEvent(QPaintEvent* event)
 			QFont numFont("Consolas", 7);
 			numFont.setStyleHint(QFont::Monospace);
 			painter.setFont(numFont);
-			painter.setPen(ColorsFor(palette()).mutedText);
+			painter.setPen(palette().color(QPalette::PlaceholderText));
 			QString number = QString::number(blockNumber + 1);
 			painter.drawText(0, top, m_lineNumberArea->width() - 3, fontMetrics().height(),
 			                 Qt::AlignRight, number);

@@ -1,15 +1,15 @@
-/* ADS uses relief roles for inactive text and gradients. Keep dock text and
-   focus on semantic palette roles, independently of the selected scheme. */
+/* A slim accent line identifies the active dock without a solid color block. */
 ads--CDockWidgetTab, ads--CDockWidgetTab[activeTab="true"] {
 	background: palette(window);
-	border-right: 1px solid @border@;
+	border: none;
+	border-bottom: 2px solid transparent;
+	padding: 4px 6px;
 }
-ads--CDockWidgetTab QLabel, ads--CDockWidgetTab[activeTab="true"] QLabel {
-	color: palette(window-text);
-}
+ads--CDockWidgetTab QLabel { color: @mutedText@; }
+ads--CDockWidgetTab[activeTab="true"] QLabel { color: palette(window-text); }
 ads--CDockWidgetTab[focused="true"] {
-	background: palette(highlight);
+	background: palette(window);
+	border-bottom-color: @active@;
 }
-ads--CDockWidgetTab[focused="true"] QLabel {
-	color: palette(highlighted-text);
-}
+ads--CDockWidgetTab[focused="true"] QLabel { color: @active@; }
+ads--CDockWidgetTab:hover { background: @hover@; }
