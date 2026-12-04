@@ -5,9 +5,9 @@
 
 #include "Outliner.hpp"
 
-#include "Icons.hpp"
 #include "ui/UIContext.hpp"
 #include "ui/utils/I18n.hpp"
+#include "ui/utils/Theme.hpp"
 #include "items/OutlinerRow.hpp"
 
 #include "scene/Scene.hpp"
@@ -44,11 +44,17 @@ Outliner::Outliner(QWidget* parent)
 
 	m_container = new QWidget();
 	m_listLayout = new QVBoxLayout(m_container);
-	m_listLayout->setContentsMargins(4, 4, 4, 4);
-	m_listLayout->setSpacing(2);
+	m_listLayout->setContentsMargins(UiMetrics::PANEL_MARGIN, UiMetrics::PANEL_MARGIN,
+		UiMetrics::PANEL_MARGIN, UiMetrics::PANEL_MARGIN);
+	m_listLayout->setSpacing(UiMetrics::SPACING);
 	m_listLayout->setAlignment(Qt::AlignTop);
 
 	m_scrollArea->setWidget(m_container);
+	m_emptyLabel = new QLabel(m_container);
+	m_emptyLabel->setProperty("muted", true);
+	m_emptyLabel->setAlignment(Qt::AlignCenter);
+	m_emptyLabel->setWordWrap(true);
+	m_listLayout->addWidget(m_emptyLabel);
 
 	m_sceneGroup = AddCategoryGroup(QString::fromUtf8("Scene"));
 	m_groupLayout = qobject_cast<QVBoxLayout*>(m_sceneGroup->layout());
@@ -63,9 +69,23 @@ Outliner::Outliner(QWidget* parent)
 
 void Outliner::Retranslate()
 {
+	m_emptyLabel->setText(I18n::instance().translate("The scene is empty"));
 	m_sceneGroup->setTitle(I18n::instance().translate("Scene"));
 	for (OutlinerRow* row : m_rowPool)
 		RetranslateRow(row);
+}
+
+void Outliner::Restyle()
+{
+	for (auto* row : m_rowPool)
+		row->Restyle();
+}
+
+void Outliner::SetReducedMotion(bool reduced)
+{
+	m_reducedMotion = reduced;
+	for (auto* row : m_rowPool)
+		row->SetReducedMotion(reduced);
 }
 
 // =========================================================================
@@ -120,6 +140,7 @@ void Outliner::EnsureRowPool(std::size_t needed)
 	while (m_rowPool.size() < needed)
 	{
 		auto* row = new OutlinerRow(m_sceneGroup);
+		row->SetReducedMotion(m_reducedMotion);
 
 		// Rows can be created after a language switch, so seed the texts that
 		// Refresh() never rewrites from the active language, not the ctor's
@@ -168,7 +189,7 @@ void Outliner::Refresh(const UIContext& ctx)
 
 		// Bind object identity data (icon, name, UID).
 		m_rowPool[poolIndex]->setObject(
-			Icons::ObjectIcon(static_cast<int>(obj->o_type)),
+			static_cast<int>(obj->o_type),
 			QString::fromStdString(obj->o_name),
 			id);
 
@@ -185,6 +206,7 @@ void Outliner::Refresh(const UIContext& ctx)
 
 	// Hide the category group when the scene is empty.
 	m_sceneGroup->setVisible(!ids.empty());
+	m_emptyLabel->setVisible(ids.empty());
 }
 
 } // namespace neurus

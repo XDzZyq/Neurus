@@ -12,6 +12,9 @@
 #pragma once
 
 #include <QDialog>
+#include <QMap>
+
+#include <vector>
 
 #include "ui/panels/ScriptPreferences.hpp"
 
@@ -22,8 +25,12 @@ class QLabel;
 class QLineEdit;
 class QPushButton;
 class QSpinBox;
+class QTabWidget;
+class QColor;
 
 namespace neurus {
+
+class ColorButton;
 
 class PreferencesDialog : public QDialog
 {
@@ -55,6 +62,12 @@ public:
 	void SyncFrom(const QString& language, int targetFps,
 	              const ScriptPreferencesUi& script);
 
+	/** @brief Re-seeds appearance controls without emitting preference changes. */
+	void SyncAppearance(const QString& theme, bool reducedMotion);
+
+	/** @brief Re-seeds one scheme's color overrides without emitting changes. */
+	void SyncStyleColors(const QString& scheme, const QMap<QString, QString>& colors);
+
 	/// @return The script values currently shown in the dialog.
 	ScriptPreferencesUi ScriptPreferences() const;
 
@@ -65,10 +78,24 @@ signals:
 	/** @brief Emitted when the user picks a target FPS (0 = unlimited). */
 	void targetFpsChangeRequested(int fps);
 
+	/** @brief Emitted when the user selects auto, light or dark appearance. */
+	void themeChangeRequested(const QString& theme);
+
+	/** @brief Emitted when the user changes the reduced-motion preference. */
+	void reducedMotionChangeRequested(bool reducedMotion);
+
+	/** @brief Applies color overrides to light or dark without changing the active theme. */
+	void styleColorsChangeRequested(const QString& scheme, const QMap<QString, QString>& colors);
+
 	/** @brief Emitted when any Script Sandbox or Script Preload field changes. */
 	void scriptPreferencesChanged();
 
 private:
+	QWidget* BuildCommonTab();
+	QWidget* BuildScriptingTab();
+	QWidget* BuildStyleTab();
+	void RefreshStyleColors();
+	void ApplyStyleColor(const QString& key, const QColor& color);
 	void OnLanguageChanged(int index);
 	void OnTargetFpsChanged(int index);
 	void OnResetDefaults();
@@ -78,10 +105,31 @@ private:
 	int     m_targetFps = 60;   ///< Last seeded target FPS.
 	QString m_preferencesPath;  ///< ~/.neurus/preferences.json (display only).
 	bool    m_syncing = false;  ///< True while SyncFrom suppresses change signals.
+	QTabWidget* m_tabs = nullptr;
+	QGroupBox* m_appearanceGroup = nullptr;
+	QGroupBox* m_colorsGroup = nullptr;
+	QLabel* m_paletteLabel = nullptr;
+	QLabel* m_colorHint = nullptr;
+	QLabel* m_applyHint = nullptr;
+	QComboBox* m_paletteCombo = nullptr;
+	QPushButton* m_resetColorsBtn = nullptr;
+	QMap<QString, QMap<QString, QString>> m_styleColors;
+	struct StyleColorRow
+	{
+		QString key;
+		const char* labelKey;
+		QLabel* label;
+		ColorButton* swatch;
+		QLineEdit* hex;
+	};
+	std::vector<StyleColorRow> m_colorRows;
 
 	QGroupBox*   m_generalGroup      = nullptr;
 	QComboBox*   m_languageCombo     = nullptr;
 	QComboBox*   m_fpsCombo          = nullptr;
+	QComboBox*   m_themeCombo        = nullptr;
+	QCheckBox*   m_reducedMotionCheck = nullptr;
+	QLabel*      m_themeLabel        = nullptr;
 	QLabel*      m_languageLabel     = nullptr;
 	QLabel*      m_fpsLabel          = nullptr;
 	QLabel*      m_pathLabel         = nullptr;

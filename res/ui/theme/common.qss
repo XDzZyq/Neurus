@@ -1,0 +1,164 @@
+/* Shared control geometry and semantic colors for both schemes. */
+QLabel[muted="true"], QLabel[themeRole="muted"] { color: @mutedText@; }
+QLabel[axis="x"] { color: @axisX@; font-weight: bold; }
+QLabel[axis="y"] { color: @axisY@; font-weight: bold; }
+QLabel[axis="z"] { color: @axisZ@; font-weight: bold; }
+
+QMenuBar {
+	background: palette(window);
+	color: palette(window-text);
+	padding: 3px 6px;
+	border-bottom: 1px solid @separator@;
+}
+QMenuBar::item { padding: 5px 10px; background: transparent; border-radius: 4px; }
+QMenuBar::item:selected { background: @hover@; }
+QMenu {
+	background: palette(base);
+	color: palette(text);
+	border: 1px solid @separator@;
+	padding: 5px;
+}
+QMenu::item { padding: 6px 24px; border-radius: 3px; }
+QMenu::item:selected { background: palette(highlight); color: palette(highlighted-text); }
+QMenu::item:disabled { color: @mutedText@; }
+QMenu::separator { height: 1px; background: @separator@; margin: 5px 6px; }
+
+QLineEdit, QPlainTextEdit, QTextEdit, QAbstractSpinBox, QComboBox {
+	color: palette(text);
+	background-color: palette(base);
+	selection-color: palette(highlighted-text);
+	selection-background-color: palette(highlight);
+	border: 1px solid @border@;
+	border-radius: 4px;
+	padding: 4px 6px;
+}
+/* Keep the border width stable while focusing and hovering. */
+QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus,
+QAbstractSpinBox:focus, QComboBox:focus { border-color: @active@; }
+QLineEdit:disabled, QAbstractSpinBox:disabled, QComboBox:disabled {
+	color: @mutedText@;
+	background: palette(window);
+	border-color: @separator@;
+}
+QAbstractSpinBox { padding: 4px 20px 4px 6px; }
+QAbstractSpinBox QLineEdit { border: none; padding: 0; background: transparent; }
+QAbstractSpinBox::up-button, QAbstractSpinBox::down-button {
+	subcontrol-origin: border;
+	width: 18px;
+	border: none;
+	background: transparent;
+}
+QAbstractSpinBox::up-button { subcontrol-position: top right; }
+QAbstractSpinBox::down-button { subcontrol-position: bottom right; }
+QAbstractSpinBox::up-button:hover, QAbstractSpinBox::down-button:hover { background: @hover@; }
+QAbstractSpinBox::up-arrow { image: url(@upArrow@); width: 9px; height: 5px; }
+QAbstractSpinBox::down-arrow { image: url(@downArrow@); width: 9px; height: 5px; }
+QComboBox { padding-right: 24px; }
+QComboBox QAbstractItemView {
+	background: palette(base);
+	color: palette(text);
+	border: 1px solid @border@;
+	selection-background-color: palette(highlight);
+	selection-color: palette(highlighted-text);
+	outline: none;
+}
+
+QPushButton, QToolButton {
+	background: palette(alternate-base);
+	color: palette(button-text);
+	border: 1px solid @separator@;
+	border-radius: 4px;
+	padding: 4px 10px;
+}
+QToolButton { padding: 4px 7px; }
+ads--CTitleBarButton, QToolButton#tabsMenuButton,
+QToolButton#detachGroupButton, QToolButton#dockAreaCloseButton {
+	border: none;
+	background: transparent;
+	padding: 0;
+}
+QPushButton:hover, QToolButton:hover { background: @hover@; border-color: @border@; }
+QPushButton:pressed, QToolButton:pressed { background: palette(base); border-color: @active@; }
+QPushButton:focus, QToolButton:focus { border-color: @active@; }
+QPushButton:checked, QToolButton:checked, QPushButton[primary="true"] {
+	background: @active@; color: @accentText@; border-color: @active@;
+}
+QPushButton:disabled, QToolButton:disabled {
+	background: palette(window); color: @mutedText@; border-color: @separator@;
+}
+QCheckBox { spacing: 7px; }
+
+/* A quiet divider and a strong caption replace boxed-in form sections. */
+QGroupBox {
+	border: none;
+	border-top: 1px solid @separator@;
+	margin-top: 14px;
+	padding-top: 6px;
+	font-weight: bold;
+}
+QGroupBox::title {
+	subcontrol-origin: margin;
+	subcontrol-position: top left;
+	left: 0;
+	padding: 0 8px 0 0;
+	color: palette(window-text);
+}
+QGroupBox:disabled { color: @mutedText@; }
+
+QTabWidget::pane { border: none; border-top: 1px solid @separator@; top: -1px; }
+QTabBar::tab {
+	background: transparent;
+	color: @mutedText@;
+	padding: 9px 20px;
+	border-bottom: 2px solid transparent;
+}
+QTabBar::tab:selected { color: @active@; border-bottom-color: @active@; font-weight: bold; }
+QTabBar::tab:hover:!selected { background: @hover@; color: palette(text); }
+QTabBar::tab:focus { border-bottom-color: @active@; }
+QScrollArea { border: none; }
+
+QHeaderView::section {
+	background: palette(window);
+	color: @mutedText@;
+	border: none;
+	border-bottom: 1px solid @separator@;
+	padding: 6px 8px;
+	font-weight: bold;
+}
+QTableView, QTreeView, QListView {
+	border: none;
+	background: palette(base);
+	color: palette(text);
+	alternate-background-color: palette(alternate-base);
+	selection-background-color: palette(highlight);
+	selection-color: palette(highlighted-text);
+}
+QTableView::item, QTreeView::item { padding: 3px; }
+
+QScrollBar:vertical { background: transparent; width: 10px; margin: 2px; }
+QScrollBar:horizontal { background: transparent; height: 10px; margin: 2px; }
+QScrollBar::handle { background: @separator@; border-radius: 3px; }
+QScrollBar::handle:vertical { min-height: 24px; }
+QScrollBar::handle:horizontal { min-width: 24px; }
+QScrollBar::handle:hover { background: @border@; }
+QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; border: none; }
+QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
+
+QSlider::groove:horizontal { height: 3px; background: @separator@; border-radius: 1px; }
+QSlider::sub-page:horizontal { background: @active@; border-radius: 1px; }
+QSlider::handle:horizontal {
+	background: @active@;
+	border: 2px solid palette(window);
+	width: 10px;
+	margin: -5px 0;
+	border-radius: 6px;
+}
+QSlider::handle:horizontal:focus { border-color: @border@; }
+QStatusBar { background: palette(window); border-top: 1px solid @separator@; }
+QStatusBar::item { border: none; }
+QToolTip {
+	color: palette(tool-tip-text);
+	background: palette(tool-tip-base);
+	border: 1px solid @border@;
+	padding: 6px 8px;
+}

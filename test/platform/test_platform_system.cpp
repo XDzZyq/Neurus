@@ -12,6 +12,8 @@
 
 #include <cstdio>
 #include <ctime>
+#include <memory>
+#include <string>
 
 #include "platform/PlatformSystem.hpp"
 
@@ -36,6 +38,20 @@ TEST(PlatformSystemTest, TemporaryFileIsNotATerminal)
 	ASSERT_NE(file, nullptr);
 	EXPECT_FALSE(neurus::platform::IsTerminal(file));
 	std::fclose(file);
+}
+
+TEST(PlatformSystemTest, Utf8OutputPreservesRedirectedBytes)
+{
+	const std::unique_ptr<std::FILE, decltype(&std::fclose)> file(std::tmpfile(), &std::fclose);
+	ASSERT_NE(file, nullptr);
+	const std::string text = "\u2591\u2592\u2593\u2588 Neurus \u4e2d\u6587";
+	ASSERT_TRUE(neurus::platform::WriteUtf8(file.get(), text));
+	ASSERT_TRUE(neurus::platform::WriteUtf8(file.get(), {}));
+	std::rewind(file.get());
+	std::string result(text.size(), '\0');
+	EXPECT_EQ(std::fread(result.data(), 1, result.size(), file.get()), text.size());
+	EXPECT_EQ(result, text);
+	EXPECT_FALSE(neurus::platform::WriteUtf8(nullptr, text));
 }
 
 } // namespace

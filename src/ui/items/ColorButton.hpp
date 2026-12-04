@@ -51,6 +51,10 @@ signals:
 	/** @brief Emitted once per accepted dialog, with the chosen color. */
 	void colorChanged(const QColor& c);
 
+protected:
+	void changeEvent(QEvent* event) override;
+	void paintEvent(QPaintEvent* event) override;
+
 private:
 	/** @brief Repaints the swatch from m_color. */
 	void UpdateSwatch();
@@ -61,7 +65,7 @@ private:
 	/** @brief Applies a color chosen in the dialog; emits colorChanged(). */
 	void OnColorSelected(const QColor& c);
 
-	QColor m_color{ 255, 255, 255, 255 };
+	QColor m_color;
 	bool   m_withAlpha = false;
 
 	/// Lazily created and owned by this button. A QColorDialog shown with

@@ -6,6 +6,7 @@
 #include "platform/PlatformPaths.hpp"
 
 #include <cereal/archives/json.hpp>
+#include <cereal/types/map.hpp>
 #include <cereal/types/string.hpp>
 #include <cereal/types/vector.hpp>
 
@@ -91,6 +92,15 @@ std::string Preferences::DefaultPath()
 	return (HomeDirectory() / ".neurus" / "preferences.json").generic_string();
 }
 
+bool Preferences::IsStyleColor(const std::string& name, const std::string& value)
+{
+	const bool supported = name == "window" || name == "base" || name == "alternateBase"
+		|| name == "text" || name == "mutedText" || name == "border"
+		|| name == "active" || name == "selected";
+	return supported && value.size() == 7 && value.front() == '#'
+		&& value.find_first_not_of("0123456789abcdefABCDEF", 1) == std::string::npos;
+}
+
 Preferences::LoadResult Preferences::Load(const std::string& path)
 {
 	std::ifstream in(path, std::ios::binary);
@@ -111,6 +121,10 @@ Preferences::LoadResult Preferences::Load(const std::string& path)
 		// Each key independently: a file missing one of them still yields the
 		// other instead of Corrupt.
 		archive::Optional(ar, cereal::make_nvp("language", fresh.language),
+		                  cereal::make_nvp("theme", fresh.theme),
+		                  cereal::make_nvp("reduced_motion", fresh.reducedMotion),
+		                  cereal::make_nvp("style_light_colors", fresh.styleLightColors),
+		                  cereal::make_nvp("style_dark_colors", fresh.styleDarkColors),
 		                  cereal::make_nvp("target_fps", fresh.targetFps));
 
 		fresh.scriptPreload = std::move(script.preload);
@@ -129,7 +143,17 @@ Preferences::LoadResult Preferences::Load(const std::string& path)
 		return LoadResult::Corrupt;  // Fields untouched: nothing is destroyed.
 	}
 
+	if (fresh.theme != "auto" && fresh.theme != "light" && fresh.theme != "dark")
+		fresh.theme = "auto";
+	const auto invalidColor = [](const auto& entry) { return !IsStyleColor(entry.first, entry.second); };
+	std::erase_if(fresh.styleLightColors, invalidColor);
+	std::erase_if(fresh.styleDarkColors, invalidColor);
+
 	language  = fresh.language;
+	theme = fresh.theme;
+	reducedMotion = fresh.reducedMotion;
+	styleLightColors = std::move(fresh.styleLightColors);
+	styleDarkColors = std::move(fresh.styleDarkColors);
 	targetFps = fresh.targetFps;
 	scriptPreload = std::move(fresh.scriptPreload);
 	scriptSandboxReadRoots = std::move(fresh.scriptSandboxReadRoots);
@@ -249,6 +273,10 @@ bool Preferences::Save(const std::string& path) const
 
 		cereal::JSONOutputArchive ar(out);
 		ar(cereal::make_nvp("language", language),
+		   cereal::make_nvp("theme", theme),
+		   cereal::make_nvp("reduced_motion", reducedMotion),
+		   cereal::make_nvp("style_light_colors", styleLightColors),
+		   cereal::make_nvp("style_dark_colors", styleDarkColors),
 		   cereal::make_nvp("target_fps", targetFps),
 		   cereal::make_nvp("script", script));
 	}

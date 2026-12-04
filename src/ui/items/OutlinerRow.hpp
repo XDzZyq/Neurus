@@ -10,6 +10,7 @@
 #pragma once
 
 #include <QIcon>
+#include <QColor>
 #include <QWidget>
 
 #include "editor/events/InputEvents.hpp"
@@ -22,6 +23,7 @@
 
 class QLabel;
 class QPushButton;
+class QPropertyAnimation;
 
 namespace neurus
 {
@@ -38,6 +40,8 @@ enum class SelectionMode : uint32_t;
 class OutlinerRow : public QWidget
 {
 	Q_OBJECT
+	Q_PROPERTY(QColor eyeColor READ EyeColor WRITE SetEyeColor)
+	Q_PROPERTY(QColor renderColor READ RenderColor WRITE SetRenderColor)
 
 public:
 	/**
@@ -60,11 +64,11 @@ public:
 	 * Resets the visibility toggles and their icons; the stored UID is
 	 * dirty-checked, so a row already bound to the same object is untouched.
 	 *
-	 * @param icon      Type icon for this object.
+	 * @param goType    Scene object type; its icon is loaded only when the binding changes.
 	 * @param name      Display name shown in the row.
 	 * @param objectUid Scene object UID (0 = none).
 	 */
-	void setObject(const QIcon& icon, const QString& name, int objectUid);
+	void setObject(int goType, const QString& name, int objectUid);
 
 	/**
 	 * @brief Sets visibility toggle states without emitting signals.
@@ -88,11 +92,16 @@ public:
 	/**
 	 * @brief Sets row index for alternating background.
 	 *
-	 * Odd rows get a translucent white background, even rows are transparent.
+	 * Odd rows use the inherited alternate background, even rows are transparent.
 	 *
 	 * @param rowIndex 0-based row position.
 	 */
 	void setRowIndex(int rowIndex);
+
+	/** @brief Re-applies the current palette to cached icons and row chrome. */
+	void Restyle();
+	/** @brief Stops in-flight transitions when reduced motion is enabled. */
+	void SetReducedMotion(bool reduced);
 
 	/**
 	 * @brief Re-applies the two visibility-toggle tooltips.
@@ -116,17 +125,29 @@ signals:
 	void visibilityChanged(const editor::intent::SetVisibility& e);
 
 private:
-	/** @brief Sets the eye button colorize effect from current checked state. */
+	/** @brief Sets the eye icon tint from current checked state. */
 	void setEyeBtnColor();
 
-	/** @brief Sets the render button colorize effect from current checked state. */
+	/** @brief Sets the render icon tint from current checked state. */
 	void setRenderBtnColor();
+	void TransitionColor(QPropertyAnimation* animation, const QColor& target);
+	QColor EyeColor() const { return m_eyeColor; }
+	QColor RenderColor() const { return m_renderColor; }
+	void SetEyeColor(const QColor& color);
+	void SetRenderColor(const QColor& color);
 
 	QLabel*      m_typeLabel     = nullptr;
 	QPushButton* m_nameBtn       = nullptr;
 	QPushButton* m_eyeBtn        = nullptr;
 	QPushButton* m_renderBtn     = nullptr;
+	QPropertyAnimation* m_eyeAnimation = nullptr;
+	QPropertyAnimation* m_renderAnimation = nullptr;
+	QColor m_eyeColor;
+	QColor m_renderColor;
+	QIcon        m_typeIcon;
+	bool         m_reducedMotion = true;
 	int          m_objectUid     = 0;
+	int          m_objectType    = -1;
 	int 		 m_mode          = -1;
 	int 		 m_idx           = -1;
 	bool         m_eyeVisible    = true;

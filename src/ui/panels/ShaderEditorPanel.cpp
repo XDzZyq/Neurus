@@ -1,23 +1,23 @@
 #include "ShaderEditorPanel.hpp"
+#include "ui/utils/StyleSheet.hpp"
 
 #include "items/CodeEditor.hpp"
 #include "delegates/ShaderFieldDelegate.hpp"
 #include "models/ShaderStructModel.hpp"
 #include "ui/UIContext.hpp"
 #include "ui/utils/I18n.hpp"
+#include "ui/utils/Theme.hpp"
 #include "asset/data/shader/ShaderUnit.hpp"
 #include "asset/data/shader/ShaderStruct.hpp"
 
 #include <QAbstractItemView>
 #include <QComboBox>
-#include <QFile>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
 #include <QSizePolicy>
 #include <QSignalBlocker>
 #include <QStackedWidget>
-#include <QTextStream>
 #include <QTreeView>
 #include <QVBoxLayout>
 
@@ -81,8 +81,9 @@ ShaderEditorPanel::ShaderEditorPanel(QWidget* parent)
 	: UIPanel(kType, "Shader Editor", parent)
 {
 	auto* rootLayout = new QVBoxLayout(this);
-	rootLayout->setContentsMargins(4, 4, 4, 4);
-	rootLayout->setSpacing(4);
+	rootLayout->setContentsMargins(UiMetrics::PANEL_MARGIN, UiMetrics::PANEL_MARGIN,
+		UiMetrics::PANEL_MARGIN, UiMetrics::PANEL_MARGIN);
+	rootLayout->setSpacing(UiMetrics::SPACING);
 
 	// --- Top toolbar (two rows) ---
 	auto* toolbarContainer = new QVBoxLayout();
@@ -134,7 +135,7 @@ ShaderEditorPanel::ShaderEditorPanel(QWidget* parent)
 	// Text is filled in by Retranslate() once the widget tree is built.
 	m_emptyLabel = new QLabel(this);
 	m_emptyLabel->setAlignment(Qt::AlignCenter);
-	m_emptyLabel->setStyleSheet("color: gray;");
+	m_emptyLabel->setProperty("muted", true);
 	m_emptyLabel->setVisible(false);
 	m_emptyLabel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
 	rootLayout->addWidget(m_emptyLabel);
@@ -190,12 +191,7 @@ ShaderEditorPanel::ShaderEditorPanel(QWidget* parent)
 	m_treeView->setSelectionMode(QAbstractItemView::SingleSelection);
 	m_treeView->setIndentation(12);  // tighter indentation so struct members have more space
 
-	// Load tree stylesheet from Qt resource (qml/shader_editor.qss)
-	{
-		QFile file(":/qml/shader_editor.qss");
-		if (file.open(QIODevice::ReadOnly | QIODevice::Text))
-			m_treeView->setStyleSheet(QTextStream(&file).readAll());
-	}
+	Restyle();
 	structPageLayout->addWidget(m_treeView, 1);
 
 	m_contentStack->addWidget(structPage);
@@ -290,6 +286,11 @@ ShaderEditorPanel::~ShaderEditorPanel()
 // =========================================================================
 // Retranslate - re-apply toolbar / button texts in the active language
 // =========================================================================
+
+void ShaderEditorPanel::Restyle()
+{
+	m_treeView->setStyleSheet(LoadStyleSheet(":/qml/shader_editor.qss", palette()));
+}
 
 void ShaderEditorPanel::Retranslate()
 {

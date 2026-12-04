@@ -1,0 +1,15 @@
+/* A slim accent line identifies the active dock without a solid color block. */
+ads--CDockWidgetTab, ads--CDockWidgetTab[activeTab="true"] {
+	background: palette(window);
+	border: none;
+	border-bottom: 2px solid transparent;
+	padding: 4px 6px;
+}
+ads--CDockWidgetTab QLabel { color: @mutedText@; }
+ads--CDockWidgetTab[activeTab="true"] QLabel { color: palette(window-text); }
+ads--CDockWidgetTab[focused="true"] {
+	background: palette(window);
+	border-bottom-color: @active@;
+}
+ads--CDockWidgetTab[focused="true"] QLabel { color: @active@; }
+ads--CDockWidgetTab:hover { background: @hover@; }

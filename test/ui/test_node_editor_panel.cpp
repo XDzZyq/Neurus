@@ -771,8 +771,10 @@ TEST(NodeEditorPanelTest, AddPopupBeforeGraphCreationCarriesTheDisplayedTarget)
 	panel.resize(600, 400);
 	panel.show();
 	panel.activateWindow();
+	ASSERT_TRUE(QTest::qWaitForWindowActive(&panel));
 	panel.setFocus();
 	QCoreApplication::processEvents();
+	ASSERT_TRUE(panel.hasFocus());
 	QTest::keyClick(&panel, Qt::Key_A, Qt::ShiftModifier);
 	QCoreApplication::processEvents();
 	auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());

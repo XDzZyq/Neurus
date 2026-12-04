@@ -6,13 +6,14 @@
 
 #include "items/OutlinerRow.hpp"
 
-#include <QFile>
-#include <QGraphicsColorizeEffect>
+#include "ui/utils/StyleSheet.hpp"
+#include "ui/utils/Theme.hpp"
+
+#include <QPropertyAnimation>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPalette>
 #include <QPushButton>
-#include <QTextStream>
 #include <QStyle>
 
 #include <QGuiApplication>
@@ -26,33 +27,12 @@ namespace neurus
 {
 
 // =========================================================================
-// Outliner stylesheet (loaded once from outliner.qss Qt resource)
-// =========================================================================
-
-static QString s_outlinerStyle;
-
-static void LoadOutlinerStyle()
-{
-	static bool loaded = false;
-	if (loaded) return;
-	loaded = true;
-
-	QFile file(":/qml/outliner.qss");
-	if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) return;
-	s_outlinerStyle = QTextStream(&file).readAll();
-	file.close();
-}
-
-// =========================================================================
 // Constructor — create layout + child widgets once
 // =========================================================================
 
 OutlinerRow::OutlinerRow(QWidget* parent)
 	: QWidget(parent)
 {
-	LoadOutlinerStyle();
-	setStyleSheet(s_outlinerStyle);
-
 	setFixedHeight(28);
 
 	auto* rowLayout = new QHBoxLayout(this);
@@ -92,13 +72,9 @@ OutlinerRow::OutlinerRow(QWidget* parent)
 	m_eyeBtn->setFlat(true);
 	m_eyeBtn->setFixedSize(kToggleBtnSize);
 	m_eyeBtn->setIconSize(kToggleIconSize);
-	m_eyeBtn->setIcon(Icons::GetIconPair("editor:preview_visible", "editor:preview_invisible"));
 	m_eyeBtn->setToolTip(QString::fromUtf8("Viewport visibility"));
 	m_eyeBtn->setCursor(Qt::PointingHandCursor);
-	auto* eyeFx = new QGraphicsColorizeEffect(m_eyeBtn);
-	eyeFx->setColor(QColor("#444444"));  // checked = visible = dark
-	eyeFx->setEnabled(true);
-	m_eyeBtn->setGraphicsEffect(eyeFx);
+	m_eyeAnimation = new QPropertyAnimation(this, "eyeColor", this);
 
 	// Render button
 	m_renderBtn->setObjectName("outlinerToggleBtn");
@@ -107,16 +83,12 @@ OutlinerRow::OutlinerRow(QWidget* parent)
 	m_renderBtn->setFlat(true);
 	m_renderBtn->setFixedSize(kToggleBtnSize);
 	m_renderBtn->setIconSize(kToggleIconSize);
-	m_renderBtn->setIcon(Icons::GetIconPair("editor:render_visible", "editor:render_invisible"));
 	m_renderBtn->setToolTip(QString::fromUtf8("Render visibility"));
 	m_renderBtn->setCursor(Qt::PointingHandCursor);
-	auto* renderFx = new QGraphicsColorizeEffect(m_renderBtn);
-	renderFx->setColor(QColor("#444444"));  // checked = visible = dark
-	renderFx->setEnabled(true);
-	m_renderBtn->setGraphicsEffect(renderFx);
+	m_renderAnimation = new QPropertyAnimation(this, "renderColor", this);
 
 	// Lambdas read m_objectUid at emission time; each toggle records its state
-	// and applies the colorize tint.
+	// and updates the icon tint.
 	QObject::connect(m_eyeBtn, &QPushButton::toggled, this,
 		[this](bool) {
 			m_eyeVisible = m_eyeBtn->isChecked();
@@ -132,26 +104,43 @@ OutlinerRow::OutlinerRow(QWidget* parent)
 
 	rowLayout->addWidget(m_eyeBtn);
 	rowLayout->addWidget(m_renderBtn);
+	Restyle();
 }
 
 // =========================================================================
-// SetEyeBtnColor — update eye button colorize effect from checked state
+// SetEyeBtnColor — update eye icon tint from checked state
 // =========================================================================
 
 void OutlinerRow::setEyeBtnColor()
 {
-	auto* fx = qobject_cast<QGraphicsColorizeEffect*>(m_eyeBtn->graphicsEffect());
-	if (fx) fx->setColor(m_eyeBtn->isChecked() ? QColor("#444444") : QColor("#d0d0d0"));
+	TransitionColor(m_eyeAnimation,
+		m_eyeBtn->isChecked() ? ColorsFor(palette()).text : ColorsFor(palette()).mutedText);
 }
 
 // =========================================================================
-// SetRenderBtnColor — update render button colorize effect from checked state
+// SetRenderBtnColor — update render icon tint from checked state
 // =========================================================================
 
 void OutlinerRow::setRenderBtnColor()
 {
-	auto* fx = qobject_cast<QGraphicsColorizeEffect*>(m_renderBtn->graphicsEffect());
-	if (fx) fx->setColor(m_renderBtn->isChecked() ? QColor("#444444") : QColor("#d0d0d0"));
+	TransitionColor(m_renderAnimation,
+		m_renderBtn->isChecked() ? ColorsFor(palette()).text : ColorsFor(palette()).mutedText);
+}
+
+void OutlinerRow::SetEyeColor(const QColor& color)
+{
+	if (m_eyeColor == color)
+		return;
+	m_eyeColor = color;
+	m_eyeBtn->setIcon(Icons::GetIconPair("editor:preview_visible", "editor:preview_invisible", color));
+}
+
+void OutlinerRow::SetRenderColor(const QColor& color)
+{
+	if (m_renderColor == color)
+		return;
+	m_renderColor = color;
+	m_renderBtn->setIcon(Icons::GetIconPair("editor:render_visible", "editor:render_invisible", color));
 }
 
 // =========================================================================
@@ -168,16 +157,18 @@ void OutlinerRow::retranslate(const QString& viewportTip, const QString& renderT
 // setObject — bind object identity data, reset toggles
 // =========================================================================
 
-void OutlinerRow::setObject(const QIcon& icon,
+void OutlinerRow::setObject(int goType,
                             const QString& name, int objectUid)
 {
 	m_nameBtn->setText(name);
-	if (m_objectUid == objectUid)
+	if (m_objectUid == objectUid && m_objectType == goType)
 		return;
 
 	m_objectUid = objectUid;
+	m_objectType = goType;
 
-	m_typeLabel->setPixmap(icon.pixmap(22, 22));
+	m_typeIcon = Icons::ObjectIcon(goType);
+	m_typeLabel->setPixmap(m_typeIcon.pixmap(22, 22));
 	m_typeLabel->setStyleSheet(QString());  // clear old colored-background CSS
 }
 
@@ -240,18 +231,46 @@ void OutlinerRow::setRowIndex(int rowIndex)
 	if (m_idx == rowIndex)
 		return;
 
-	if (rowIndex % 2 == 1)
-	{
-		QPalette pal = palette();
-		pal.setColor(QPalette::Window, QColor(255, 255, 255, 100));
-		setPalette(pal);
-		setAutoFillBackground(true);
-	}
-	else
-	{
-		setAutoFillBackground(false);
-	}
+	setBackgroundRole(QPalette::AlternateBase);
+	setAutoFillBackground(rowIndex % 2 == 1);
 	m_idx = rowIndex;
+}
+
+
+void OutlinerRow::TransitionColor(QPropertyAnimation* animation, const QColor& target)
+{
+	animation->stop();
+	if (m_reducedMotion || !isVisible())
+	{
+		setProperty(animation->propertyName().constData(), target);
+		return;
+	}
+	animation->setDuration(UiMetrics::ANIMATION_MS);
+	animation->setEasingCurve(QEasingCurve::OutCubic);
+	animation->setStartValue(property(animation->propertyName().constData()));
+	animation->setEndValue(target);
+	animation->start();
+}
+
+void OutlinerRow::SetReducedMotion(bool reduced)
+{
+	m_reducedMotion = reduced;
+	if (reduced)
+	{
+		setEyeBtnColor();
+		setRenderBtnColor();
+	}
+}
+
+void OutlinerRow::Restyle()
+{
+	setStyleSheet(LoadStyleSheet(":/qml/outliner.qss", palette()));
+	m_typeLabel->setPixmap(m_typeIcon.pixmap(22, 22));
+	const bool reduced = m_reducedMotion;
+	m_reducedMotion = true;
+	setEyeBtnColor();
+	setRenderBtnColor();
+	m_reducedMotion = reduced;
 }
 
 } // namespace neurus

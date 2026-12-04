@@ -19,6 +19,7 @@
 
 class QGroupBox;
 class QKeyEvent;
+class QLabel;
 class QScrollArea;
 class QVBoxLayout;
 
@@ -52,6 +53,9 @@ public:
 
 	/** @brief Re-applies the category-group title in the active language. */
 	void Retranslate() override;
+	void Restyle() override;
+	/** @brief Enables or disables short visibility-toggle transitions. */
+	void SetReducedMotion(bool reduced);
 
 signals:
 	/** @brief Emitted when a user clicks on a scene object row in the outliner. */
@@ -100,6 +104,8 @@ private:
 	QScrollArea* m_scrollArea = nullptr;
 	QWidget*     m_container  = nullptr;
 	QVBoxLayout* m_listLayout = nullptr;
+	QLabel*      m_emptyLabel = nullptr;
+	bool         m_reducedMotion = true;
 
 	/// Persistent "Scene" category group (created once).
 	QGroupBox*     m_sceneGroup = nullptr;

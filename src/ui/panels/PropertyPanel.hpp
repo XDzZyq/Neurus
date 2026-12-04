@@ -3,6 +3,7 @@
 #include "UIPanel.hpp"
 #include "editor/events/SceneEvents.hpp"
 #include <QGroupBox>
+#include <QIcon>
 #include <QLabel>
 #include <QPushButton>
 #include <QVBoxLayout>
@@ -42,6 +43,7 @@ public:
 
 	/** @brief Re-applies transform labels / empty-state text in the active language. */
 	void Retranslate() override;
+	void Restyle() override;
 
 signals:
 	// --- Transform ---
@@ -96,6 +98,7 @@ private:
 
 	// --- State ---
 	int m_activeObjectId = 0;  ///< Active object UID (0 = none); compared for lazy updates.
+	QIcon m_headerIcon;
 
 	// --- Header ---
 	QWidget* m_headerWidget = nullptr;

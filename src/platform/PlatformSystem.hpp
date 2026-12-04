@@ -2,6 +2,7 @@
 
 #include <cstdio>
 #include <ctime>
+#include <string_view>
 
 namespace neurus::platform
 {
@@ -22,6 +23,14 @@ std::tm LocalTime(std::time_t time);
  * @return True when ANSI colour is safe because the stream is a TTY.
  */
 bool IsTerminal(std::FILE* stream);
+
+/**
+ * @brief Writes and flushes UTF-8 text, independent of the Windows console code page.
+ * @param stream Output stream; redirected streams retain UTF-8 bytes.
+ * @param text UTF-8 text to write.
+ * @return True on success, false on conversion or output failure.
+ */
+bool WriteUtf8(std::FILE* stream, std::string_view text);
 
 /**
  * @brief Returns whether the OS draws the app icon from the installed bundle.

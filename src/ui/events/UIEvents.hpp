@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QObject>
+#include <QMap>
 #include <QString>
 
 #include "editor/events/ProjectEvents.hpp"
@@ -135,6 +136,13 @@ signals:
 	 *  @param fps Frames per second (0 = unlimited). */
 	void targetFpsChangeRequested(int fps);
 
+	/** @brief Emitted when the user picks auto, light or dark appearance. */
+	void themeChangeRequested(const QString& theme);
+
+	/** @brief Emitted when the user changes the reduced-motion preference. */
+	void reducedMotionChangeRequested(bool reducedMotion);
+	void styleColorsChangeRequested(const QString& scheme, const QMap<QString, QString>& colors);
+
 	/**
 	 * @brief Emitted when the Script Sandbox or Script Preload fields change.
 	 * @param readRoots Semicolon-separated sandbox read roots.
@@ -190,6 +198,12 @@ public:
 
 	void requestLanguageChange(const QString& language) { emit languageChangeRequested(language); }
 	void requestTargetFps(int fps) { emit targetFpsChangeRequested(fps); }
+	void requestThemeChange(const QString& theme) { emit themeChangeRequested(theme); }
+	void requestReducedMotion(bool reducedMotion) { emit reducedMotionChangeRequested(reducedMotion); }
+	void requestStyleColors(const QString& scheme, const QMap<QString, QString>& colors)
+	{
+		emit styleColorsChangeRequested(scheme, colors);
+	}
 	void requestScriptPreferences(const QString& readRoots, const QString& writeRoots,
 	                              const QString& blockedModules, const QString& preload,
 	                              bool allowNetwork, bool allowSubprocess, bool allowCtypes,

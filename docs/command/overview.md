@@ -9,6 +9,14 @@ The command layer is deliberately thin: it validates requests, resolves targets
 on the application thread, and then uses the existing typed events, controllers
 and operations. It is not a second mutation or undo system.
 
+Run `neurus` without arguments for a welcome screen with the Neurus logo,
+command overview and help hints. The logo uses inverted Unicode block shading.
+Windows consoles receive native Unicode output without changing their code
+page; redirected output and macOS/Linux terminals receive UTF-8. The terminal
+font must support block characters. Run `neurus --version` to print only the
+version number, or `neurus --help` for all global options. These commands exit
+successfully without requiring a running session.
+
 ## Session model
 
 - A session exists only when Neurus is launched through `neurus open`. A normal

@@ -1,44 +1,53 @@
 #include "utils/CodeHighlighter.hpp"
+#include "ui/utils/Theme.hpp"
+
+#include <QApplication>
 
 namespace neurus {
 
 CodeHighlighter::CodeHighlighter(QTextDocument* parent)
     : QSyntaxHighlighter(parent)
 {
-    // Keyword format
-    m_keywordFmt.setForeground(QColor(0xD0, 0x60, 0x00)); // orange
+    ApplyPalette(QApplication::palette());
+}
+
+void CodeHighlighter::ApplyPalette(const QPalette& palette)
+{
+    const auto colors = ColorsFor(palette);
+    m_keywordFmt.setForeground(colors.syntaxKeyword);
     m_keywordFmt.setFontWeight(QFont::Bold);
 
     // Type format
-    m_typeFmt.setForeground(QColor(0x00, 0x80, 0x80)); // teal
+    m_typeFmt.setForeground(colors.syntaxType);
     m_typeFmt.setFontWeight(QFont::Bold);
 
     // Preprocessor format
-    m_preprocessorFmt.setForeground(QColor(0x80, 0x50, 0x00)); // brown
+    m_preprocessorFmt.setForeground(colors.syntaxPreprocessor);
     m_preprocessorFmt.setFontWeight(QFont::Bold);
 
     // Comment format
-    m_commentFmt.setForeground(QColor(0x00, 0x80, 0x00)); // green
+    m_commentFmt.setForeground(colors.syntaxComment);
     m_commentFmt.setFontItalic(true);
 
     // String format
-    m_stringFmt.setForeground(QColor(0x00, 0x60, 0xA0)); // blue
+    m_stringFmt.setForeground(colors.syntaxString);
 
     // Number format
-    m_numberFmt.setForeground(QColor(0x80, 0x00, 0x80)); // purple
+    m_numberFmt.setForeground(colors.syntaxNumber);
 
     // Built-in format
-    m_builtinFmt.setForeground(QColor(0x60, 0x00, 0xA0)); // violet
+    m_builtinFmt.setForeground(colors.syntaxBuiltin);
     m_builtinFmt.setFontItalic(true);
 
     // Function format
-    m_functionFmt.setForeground(QColor(0x00, 0x40, 0x80)); // dark blue
+    m_functionFmt.setForeground(colors.syntaxFunction);
 
-    setLanguage(Language::GLSL);
+    setLanguage(m_language);
 }
 
 void CodeHighlighter::setLanguage(Language lang)
 {
+    m_language = lang;
     m_rules.clear();
     switch (lang) {
         case Language::GLSL: applyGlsl(); break;

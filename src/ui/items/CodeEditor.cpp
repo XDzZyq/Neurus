@@ -1,9 +1,12 @@
 #include "items/CodeEditor.hpp"
 #include "utils/CodeHighlighter.hpp"
+#include "ui/utils/Theme.hpp"
 
 #include <QFocusEvent>
+#include <QEvent>
 #include <QPainter>
 #include <QResizeEvent>
+#include <QSignalBlocker>
 #include <QTextBlock>
 
 namespace neurus {
@@ -39,6 +42,18 @@ CodeEditor::CodeEditor(QWidget* parent)
 void CodeEditor::setLanguage(Language lang)
 {
     m_highlighter->setLanguage(lang);
+}
+
+void CodeEditor::changeEvent(QEvent* event)
+{
+    QPlainTextEdit::changeEvent(event);
+    if (event->type() == QEvent::PaletteChange && m_highlighter)
+    {
+        const QSignalBlocker blocker(this);
+        m_highlighter->ApplyPalette(palette());
+        m_lineNumberArea->update();
+        viewport()->update();
+    }
 }
 
 void CodeEditor::setReadOnly(bool readOnly)
@@ -100,7 +115,7 @@ void CodeEditor::paintEvent(QPaintEvent* event)
 			if (block.blockNumber() % 2 != 0)
 			{
 				painter.fillRect(QRect(0, top, viewport()->width(), bottom - top),
-				                 QColor(245, 245, 245));
+				                 palette().alternateBase());
 			}
 		}
 		block = block.next();
@@ -142,15 +157,15 @@ void CodeEditor::lineNumberAreaPaintEvent(QPaintEvent* event)
 			// Alternating stripe background (white / light grey)
 			QRect r(0, top, m_lineNumberArea->width(), bottom - top);
 			if (blockNumber % 2 == 0)
-				painter.fillRect(r, QColor(245, 245, 245));  // white
+				painter.fillRect(r, palette().window());
 			else
-				painter.fillRect(r, QColor(235, 235, 235));  // light grey
+				painter.fillRect(r, palette().alternateBase());
 
 			// Line number text — light grey, smaller font
 			QFont numFont("Consolas", 7);
 			numFont.setStyleHint(QFont::Monospace);
 			painter.setFont(numFont);
-			painter.setPen(QColor(180, 180, 180));
+			painter.setPen(palette().color(QPalette::PlaceholderText));
 			QString number = QString::number(blockNumber + 1);
 			painter.drawText(0, top, m_lineNumberArea->width() - 3, fontMetrics().height(),
 			                 Qt::AlignRight, number);

@@ -3,6 +3,7 @@
 #include "Icons.hpp"
 #include "ui/UIContext.hpp"
 #include "ui/utils/I18n.hpp"
+#include "ui/utils/Theme.hpp"
 #include "presets/CameraProperties.hpp"
 #include "presets/DebugProperties.hpp"
 #include "presets/EnvironmentProperties.hpp"
@@ -35,7 +36,8 @@ PropertyPanel::PropertyPanel(QWidget* parent)
 	: UIPanel(PanelType::PropertyPanel, nullptr, parent)
 {
 	auto* mainLayout = new QVBoxLayout(this);
-	mainLayout->setContentsMargins(8, 8, 8, 8);
+	mainLayout->setContentsMargins(UiMetrics::PANEL_MARGIN, UiMetrics::PANEL_MARGIN,
+		UiMetrics::PANEL_MARGIN, UiMetrics::PANEL_MARGIN);
 
 	BuildHeader();
 	mainLayout->addWidget(m_headerWidget);
@@ -56,7 +58,7 @@ PropertyPanel::PropertyPanel(QWidget* parent)
 	QFont emptyFont = m_emptyLabel->font();
 	emptyFont.setPointSize(emptyFont.pointSize() + 1);
 	m_emptyLabel->setFont(emptyFont);
-	m_emptyLabel->setStyleSheet("QLabel { color: #888; }");
+	m_emptyLabel->setProperty("muted", true);
 	mainLayout->addWidget(m_emptyLabel);
 
 	mainLayout->addStretch();
@@ -72,6 +74,11 @@ PropertyPanel::PropertyPanel(QWidget* parent)
 // =========================================================================
 // Retranslate - re-apply transform labels / empty-state text
 // =========================================================================
+
+void PropertyPanel::Restyle()
+{
+	m_iconLabel->setPixmap(m_headerIcon.pixmap(20, 20));
+}
 
 void PropertyPanel::Retranslate()
 {
@@ -103,7 +110,7 @@ void PropertyPanel::BuildHeader()
 	m_headerWidget = new QWidget();
 	auto* row = new QHBoxLayout(m_headerWidget);
 	row->setContentsMargins(0, 0, 0, 4);
-	row->setSpacing(6);
+	row->setSpacing(UiMetrics::SPACING);
 
 	m_iconLabel = new QLabel();
 	m_iconLabel->setFixedSize(20, 20);
@@ -145,7 +152,8 @@ void PropertyPanel::Refresh(const UIContext& ctx)
 
 	// --- Header: icon + name (lazy: only when the active UID changed) ---
 	if (m_activeObjectId != objectId){
-		m_iconLabel->setPixmap(Icons::ObjectIcon(static_cast<int>(activeObj->o_type)).pixmap(20, 20));
+		m_headerIcon = Icons::ObjectIcon(static_cast<int>(activeObj->o_type));
+		m_iconLabel->setPixmap(m_headerIcon.pixmap(20, 20));
 		m_nameLabel->setText(QString::fromStdString(activeObj->o_name));
 		m_activeObjectId = objectId;
 	}
@@ -315,18 +323,18 @@ void PropertyPanel::BuildTransformEditor()
 	grid->setHorizontalSpacing(6);
 	grid->setVerticalSpacing(6);
 
-	auto makeAxisLabel = [](const QString& text, const QString& color) {
+	auto makeAxisLabel = [](const QString& text) {
 		auto* lbl = new QLabel(text);
 		lbl->setAlignment(Qt::AlignCenter);
-		lbl->setStyleSheet(QString("QLabel { color: %1; font-weight: bold; }").arg(color));
+		lbl->setProperty("axis", text.toLower());
 		return lbl;
 	};
 
 	// Row 0: axis column headers (X=red, Y=green, Z=blue)
 	grid->addWidget(new QLabel(""), 0, 0);
-	grid->addWidget(makeAxisLabel("X", "#e74c3c"), 0, 1);
-	grid->addWidget(makeAxisLabel("Y", "#2ecc71"), 0, 2);
-	grid->addWidget(makeAxisLabel("Z", "#3498db"), 0, 3);
+	grid->addWidget(makeAxisLabel("X"), 0, 1);
+	grid->addWidget(makeAxisLabel("Y"), 0, 2);
+	grid->addWidget(makeAxisLabel("Z"), 0, 3);
 
 	m_posLabel = new QLabel("Position");
 	grid->addWidget(m_posLabel, 1, 0);

@@ -1,6 +1,7 @@
 #include "ui/items/NodeEditor.hpp"
 #include "ui/items/NodeEditorStyle.hpp"
 #include "ui/utils/I18n.hpp"
+#include "ui/utils/Theme.hpp"
 
 #include <QtNodes/BasicGraphicsScene>
 #include <QtNodes/NodeData>
@@ -34,12 +35,51 @@ NodeEditor::NodeEditor(std::unique_ptr<AbstractGraphModel> model, QWidget* paren
 	setDragMode(QGraphicsView::NoDrag);
 	viewport()->setCursor(Qt::ArrowCursor);
 	setTransformationAnchor(QGraphicsView::NoAnchor);
+	ApplyPalette();
 	node_editor_style::InstallPainters(*m_scene, *this);
 	connect(m_scene.get(), &QGraphicsScene::selectionChanged, this, [this] { viewport()->update(); });
 	connect(m_model.get(), &AbstractGraphModel::modelReset, this, &NodeEditor::EndGesture);
 }
 
 NodeEditor::~NodeEditor() = default;
+
+void NodeEditor::ApplyPalette()
+{
+	const auto colors = ColorsFor(palette());
+	m_canvasBackground = colors.nodeCanvas;
+	m_nodeBackground = colors.nodeBackground;
+	m_nodeHeader = colors.nodeHeader;
+	m_inkColor = colors.nodeInk;
+	m_accentColor = colors.nodeAccent;
+	m_accentText = colors.accentText;
+	m_gridColor = colors.nodeGrid;
+	m_mutedText = colors.nodeMuted;
+	m_shadowColor = colors.nodeShadow;
+	m_imageColor = colors.portImage;
+	m_arrayColor = colors.portArray;
+	m_cubeColor = colors.portCube;
+	m_vector2Color = colors.portVector2;
+	m_vector3Color = colors.portVector3;
+	m_vector4Color = colors.portVector4;
+	m_scalarColor = colors.portScalar;
+	m_integerColor = colors.portInteger;
+	m_depthColor = colors.portDepth;
+	m_logicalColor = colors.portLogical;
+}
+
+void NodeEditor::changeEvent(QEvent* event)
+{
+	GraphicsView::changeEvent(event);
+	if (event->type() == QEvent::PaletteChange)
+		ApplyPalette();
+	if (event->type() == QEvent::PaletteChange || event->type() == QEvent::StyleChange)
+	{
+		resetCachedContent();
+		if (m_scene)
+			m_scene->update();
+		viewport()->update();
+	}
+}
 
 void NodeEditor::FitDocument()
 {

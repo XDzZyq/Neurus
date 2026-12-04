@@ -5,11 +5,12 @@
 #include "ui/items/NodeEditor.hpp"
 #include "ui/panels/RenderGraphCanvasModel.hpp"
 #include "ui/utils/I18n.hpp"
+#include "ui/utils/StyleSheet.hpp"
+#include "ui/utils/Theme.hpp"
 
 #include <QtNodes/BasicGraphicsScene>
 #include <QtNodes/internal/NodeGraphicsObject.hpp>
 
-#include <QFile>
 #include <QApplication>
 #include <QCursor>
 #include <QLabel>
@@ -41,8 +42,9 @@ ShaderGraphEditor::ShaderGraphEditor(QWidget* parent)
 	m_diagnostics->setWordWrap(true);
 
 	auto* layout = new QVBoxLayout(this);
-	layout->setContentsMargins(4, 4, 4, 4);
-	layout->setSpacing(4);
+	layout->setContentsMargins(UiMetrics::PANEL_MARGIN, UiMetrics::PANEL_MARGIN,
+		UiMetrics::PANEL_MARGIN, UiMetrics::PANEL_MARGIN);
+	layout->setSpacing(UiMetrics::SPACING);
 	layout->addWidget(m_create);
 	layout->addWidget(m_diagnostics);
 	layout->addWidget(m_canvas, 1);
@@ -50,9 +52,7 @@ ShaderGraphEditor::ShaderGraphEditor(QWidget* parent)
 	m_create->setEnabled(false);
 	m_canvas->hide();
 	m_diagnostics->hide();
-	QFile style(":/qml/shader_editor.qss");
-	if (style.open(QIODevice::ReadOnly | QIODevice::Text))
-		setStyleSheet(QString::fromUtf8(style.readAll()));
+	Restyle();
 	connect(m_create, &QPushButton::clicked, this, [this] {
 		if (m_projectEpoch && !m_graphUid)
 			emit createRequested(editor::intent::CreateGraphDocument{*m_projectEpoch});
@@ -190,6 +190,14 @@ void ShaderGraphEditor::Refresh(const UIContext& context)
 	m_diagnostics->setVisible(!lines.isEmpty());
 	if (!sameDocument)
 		m_canvas->FitDocument();
+}
+
+void ShaderGraphEditor::Restyle()
+{
+	setStyleSheet(LoadStyleSheet(":/qml/shader_editor.qss", palette()));
+	m_canvas->resetCachedContent();
+	m_canvas->scene()->update();
+	m_canvas->viewport()->update();
 }
 
 void ShaderGraphEditor::Retranslate()

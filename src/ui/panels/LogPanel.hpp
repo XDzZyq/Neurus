@@ -47,6 +47,7 @@ public:
 
 	/** @brief Re-applies toolbar texts / filter items in the active language. */
 	void Retranslate() override;
+	void Restyle() override;
 
 	bool eventFilter(QObject* watched, QEvent* event) override;
 
@@ -71,6 +72,7 @@ private:
 
 	QWidget*     m_searchWrap = nullptr;
 	QLabel*      m_stats = nullptr;
+	QLabel*      m_emptyLabel = nullptr;
 	QComboBox*   m_filter = nullptr;
 	QLineEdit*   m_search = nullptr;
 	QToolButton* m_autoScrollBtn = nullptr;

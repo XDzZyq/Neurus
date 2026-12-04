@@ -1,26 +1,25 @@
 QPushButton#outlinerNameBtn {
 	text-align: left;
 	border: 1px solid transparent;
-	border-radius: 10px;
+	border-radius: 4px;
 	background: transparent;
 	padding: 1px 4px;
-	font-size: 11px;
 }
 QPushButton#outlinerNameBtn:hover {
-	border-color: #313131;
+	border-color: @border@;
 }
 QPushButton#outlinerNameBtn:pressed {
-	color: #676767;
-	background: rgba(0, 0, 0, 0.1);
+	color: @mutedText@;
+	background: @hover@;
 }
 QPushButton#outlinerNameBtn[selectionState="active"] {
-	color: #ff6f00;
+	color: @active@;
 }
 QPushButton#outlinerNameBtn[selectionState="selected"] {
-	color: #4A90D9;
+	color: @selected@;
 }
 QPushButton#outlinerNameBtn[selectionState="normal"] {
-	color: #000000;
+	color: palette(text);
 }
 
 QPushButton#outlinerToggleBtn {
@@ -30,6 +29,11 @@ QPushButton#outlinerToggleBtn {
 	padding: 2px;
 }
 QPushButton#outlinerToggleBtn:hover {
-	background: rgba(255, 255, 255, 0.10);
-	border-color: rgba(255, 255, 255, 0.15);
+	background: @hover@;
+	border-color: @border@;
+}
+
+QPushButton#outlinerNameBtn:focus,
+QPushButton#outlinerToggleBtn:focus {
+	border-color: @selected@;
 }

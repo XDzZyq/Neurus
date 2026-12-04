@@ -26,6 +26,7 @@
 #include <QApplication>
 #include <QCoreApplication>
 #include <QIcon>
+#include <QMap>
 #include <QObject>
 #include <QString>
 #include <QTimer>
@@ -119,6 +120,15 @@ neurus::ScriptPreferencesUi MakeScriptPreferencesUi(const neurus::Preferences& p
 	script.timeLimitSeconds = preferences.scriptSandboxTimeLimitSeconds;
 	script.memoryLimitMb = preferences.scriptSandboxMemoryLimitMb;
 	return script;
+}
+
+/// @brief Converts persisted style colors at the Application/UI boundary.
+QMap<QString, QString> styleColorsForUi(const std::map<std::string, std::string>& colors)
+{
+	QMap<QString, QString> result;
+	for (const auto& [name, value] : colors)
+		result.insert(QString::fromStdString(name), QString::fromStdString(value));
+	return result;
 }
 
 } // anonymous namespace
@@ -369,6 +379,12 @@ bool Application::InitVulkan()
 			app_core->Prefs().targetFps,
 			MakeScriptPreferencesUi(app_core->Prefs()),
 			QString::fromStdString(neurus::Preferences::DefaultPath()));
+		app_mainWindow->SetStyleColors(QStringLiteral("light"),
+			styleColorsForUi(app_core->Prefs().styleLightColors));
+		app_mainWindow->SetStyleColors(QStringLiteral("dark"),
+			styleColorsForUi(app_core->Prefs().styleDarkColors));
+		app_mainWindow->SetTheme(QString::fromStdString(app_core->Prefs().theme));
+		app_mainWindow->SetReducedMotion(app_core->Prefs().reducedMotion);
 		app_mainWindow->show();  // Must show before surface creation on macOS
 
 		NativeWindowHandle hwnd = app_mainWindow->getViewportHwnd();

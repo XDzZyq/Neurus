@@ -2,6 +2,7 @@
 #include "items/Vec3Spin.hpp"
 #include "items/ScalarSlider.hpp"
 #include "ui/utils/I18n.hpp"
+#include "ui/utils/Theme.hpp"
 
 #include <QCheckBox>
 #include <QGroupBox>
@@ -16,12 +17,12 @@ CameraProperties::CameraProperties(QWidget* parent)
 {
 	auto* layout = new QVBoxLayout(this);
 	layout->setContentsMargins(0, 0, 0, 0);
-	layout->setSpacing(8);
+	layout->setSpacing(UiMetrics::SPACING);
 
 	// --- Camera group box ---
 	m_group = new QGroupBox(QStringLiteral("Camera"), this);
 	auto* camLayout = new QVBoxLayout(m_group);
-	camLayout->setSpacing(8);
+	camLayout->setSpacing(UiMetrics::SPACING);
 	layout->addWidget(m_group);
 
 	// --- Look-At Target row ---

@@ -4,15 +4,44 @@
  */
 
 #include "items/ColorButton.hpp"
+#include "ui/utils/Theme.hpp"
 
 #include <QColorDialog>
 #include <QDialog>
+#include <QEvent>
+#include <QPainter>
+#include <QStyle>
+#include <QStyleOptionFocusRect>
+
+#include <algorithm>
+#include <cmath>
 
 namespace neurus
 {
+namespace
+{
+
+double luminance(const QColor& color)
+{
+	const auto linear = [](double value) {
+		return value <= 0.04045 ? value / 12.92 : std::pow((value + 0.055) / 1.055, 2.4);
+	};
+	return 0.2126 * linear(color.redF()) + 0.7152 * linear(color.greenF())
+		+ 0.0722 * linear(color.blueF());
+}
+
+double contrast(const QColor& first, const QColor& second)
+{
+	const double a = luminance(first);
+	const double b = luminance(second);
+	return (std::max(a, b) + 0.05) / (std::min(a, b) + 0.05);
+}
+
+} // namespace
 
 ColorButton::ColorButton(bool withAlpha, QWidget* parent)
 	: QPushButton(parent)
+	, m_color(ColorsFor(ThemePalette(false)).base)
 	, m_withAlpha(withAlpha)
 {
 	setFlat(true);
@@ -35,14 +64,39 @@ void ColorButton::setColor(const QColor& c)
 
 void ColorButton::UpdateSwatch()
 {
-	// The alpha is shown as a solid blend against the panel rather than a
-	// checkerboard: the swatch is a hint at the hue, not a preview.
 	const QColor opaque(m_color.red(), m_color.green(), m_color.blue());
-	const QString border = opaque.lightnessF() > 0.5 ? "#404040" : "#a0a0a0";
-	setStyleSheet(QString("QPushButton { background-color: %1; border: 1px solid %2; "
-	                      "border-radius: 2px; }")
-	                  .arg(opaque.name(), border));
 	setToolTip(m_withAlpha ? m_color.name(QColor::HexArgb) : opaque.name());
+	update();
+}
+
+void ColorButton::changeEvent(QEvent* event)
+{
+	QPushButton::changeEvent(event);
+	if (event->type() == QEvent::PaletteChange)
+		update();
+}
+
+void ColorButton::paintEvent(QPaintEvent*)
+{
+	QPainter painter(this);
+	const auto colors = ColorsFor(palette());
+	const QColor opaque(m_color.red(), m_color.green(), m_color.blue());
+	// The outer border contrasts with the panel; the inner edge contrasts with
+	// the swatch even when its color nearly matches the current theme.
+	painter.fillRect(rect(), colors.border);
+	const auto darkEdge = ColorsFor(ThemePalette(false)).text;
+	const auto lightEdge = ColorsFor(ThemePalette(true)).text;
+	painter.fillRect(rect().adjusted(1, 1, -1, -1),
+		contrast(opaque, darkEdge) > contrast(opaque, lightEdge) ? darkEdge : lightEdge);
+	painter.fillRect(rect().adjusted(2, 2, -2, -2), opaque);
+	if (hasFocus())
+	{
+		QStyleOptionFocusRect option;
+		option.initFrom(this);
+		option.rect = rect().adjusted(3, 3, -3, -3);
+		option.backgroundColor = opaque;
+		style()->drawPrimitive(QStyle::PE_FrameFocusRect, &option, &painter, this);
+	}
 }
 
 void ColorButton::PickColor()

@@ -23,6 +23,7 @@ public:
 	explicit ShaderGraphEditor(QWidget* parent = nullptr);
 	void Refresh(const UIContext& context) override;
 	void Retranslate() override;
+	void Restyle() override;
 
 signals:
 	void createRequested(const neurus::editor::intent::CreateGraphDocument& request);

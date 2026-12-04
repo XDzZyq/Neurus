@@ -45,16 +45,21 @@ The Application seeds it with plain values (`UIManager(language, targetFps, scri
 Panels are created in `CreateDocks()` and placed in dock areas:
 
 ```
-Left:   Viewport (tabbed with Render Graph Editor) | Shader Editor | Outliner
-Right:  Property Panel | Render Config
-Bottom: Profiling | Texture Viewer | Log
+Left:   Outliner
+Center: Viewport | Render Graph Editor (tabs)
+Right:  Property Panel | Render Config (tabs)
+Bottom: Shader Editor | Profiling | Log | Script Console (tabs)
 ```
 
 - The Viewport is created **first** (an ADS requirement) and added to the left area, with closable disabled.
-- The Texture Viewer is a non-`UIPanel` placeholder dock (a centered `QLabel`); the Log panel is tabbed onto its area.
+- The unused Texture Viewer placeholder has been removed. Every remaining dock hosts a registered `UIPanel`.
 - Panels use `ads::CDockWidget::ForceNoScrollArea` where a scroll area would fight the hosted content.
 
-Docks that host a `UIPanel` are created through `UIManager::MakeDock()`, which titles them with the translated `PanelName()` and then overwrites `objectName` with the stable `PanelId()`. Non-`UIPanel` docks (the Texture Viewer) set their own `dock.*` objectName explicitly.
+The default arrangement reserves most space for the viewport and groups utility
+panels into tabs. Existing projects retain their saved arrangement; **View >
+Restore Default Layout** adopts the new default.
+
+Docks are created through `UIManager::MakeDock()`, which titles them with the translated `PanelName()` and then overwrites `objectName` with the stable `PanelId()`.
 
 ### Render Graph Editor
 
@@ -64,7 +69,16 @@ The authored graph opens in the panel's `NodeEditor` widget. Each pass shows its
 
 Selecting a pass shows its shader in the Shader Editor and clears scene-object selection. Selecting an object clears graph-node selection. Graph selection is saved with the document and supports undo/redo; switching between the two domains restores both selections in one history step. Selection refreshes do not rebuild the graph or interrupt a node drag.
 
-The canvas uses white cards on a light dotted background, dark outlines, and yellow highlights for the selected node and its connections. Socket fills and wires are colored by data type: teal for 2D images/samplers, blue for image arrays, violet for cubemaps, amber for two-channel floating-point vectors, orange for three-channel vectors, brick red for four-channel vectors, green for floating-point scalars, rose for integers, slate for depth, and taupe for logical resources. Both `vecN` and `dvecN` use the color for their channel count. Unknown types use the ink color. Each wire follows its source socket's type; the Scene Outputs sockets inherit their producer's type. A connected socket has a white center, and selection adds a yellow halo without hiding the type color. Each card shows the node name above its pass kind. The theme, including the type palette, is configured by the `qproperty-*` declarations for `renderGraphCanvas` in `shader_editor.qss`. The canvas painters read those properties when drawing QtNodes items.
+The canvas follows the application's light or dark palette, with a dotted
+background and an accent highlight for selected nodes and connections. Socket
+fills and wires retain distinct semantic colors for images, arrays, cubemaps,
+vectors, scalars, integers, depth and logical resources. Both `vecN` and `dvecN`
+use the color for their channel count. Unknown types use the ink color. Each wire
+follows its source socket's type; Scene Outputs sockets inherit their producer's
+type. Selection adds an accent halo without hiding the type color. Cards show
+the node name above the pass kind. `shader_editor.qss` expands central theme
+tokens into the canvas's `qproperty-*` declarations. A live theme change refreshes
+these values and invalidates the cached background.
 
 Right-click a pass card, socket or socket label and choose **Rename…** to set its display alias. **Reset Name**, or an empty name, restores the original label. Aliases are saved per node, with separate input and output maps keyed by the original socket names. They support undo/redo and follow socket roles when a custom shader changes its port names. Connections, property editing and diagnostics continue to use the original identifiers. Display aliases do not change the graph topology hash or trigger GPU compilation. The synthetic Scene Outputs card keeps its fixed names.
 
@@ -120,7 +134,7 @@ Dock layout is **project state**, not app state: `UIManager::ExportLayout()` / `
 
 - `UIPanel::PanelIdFor(PanelType)` returns a stable ASCII id (`"dock.viewport"`, `"dock.outliner"`, ...). It is independent of the display string as well as of the language - reusing the English msgid would break every saved layout on a UI-string rename.
 - Every panel dock MUST be created through `UIManager::MakeDock()`, which titles it with `PanelName()` (translated) and then overwrites `objectName` with `PanelId()`. Centralising this is the point: an omitted `setObjectName` at one of eight call sites is invisible until someone switches language and relaunches.
-- Non-`UIPanel` docks (the Texture Viewer placeholder) set their own `dock.*` objectName explicitly at the creation site.
+- Every dock hosts a registered `UIPanel`; removed placeholder docks in older layouts are ignored by ADS.
 - `RetranslateAll()` needs no special handling: `setWindowTitle()` does not touch `objectName`, which is exactly the desired split.
 
 **Degradation.** ADS silently skips objectNames it does not recognise and returns `true`, so `restoreState()`'s result cannot detect a foreign or stale blob - only unclaimed docks can. `ApplyLayout()` therefore logs the bool (real XML parse failures) and always follows with `RepairOrphanedDocks()`, which re-docks any dock whose `dockAreaWidget()` is null into a default area. It re-docks the **existing** widgets rather than calling `RestoreDefaultLayout()`: that would re-run `CreateDocks()` and hand out a new Viewport window handle, and `ApplyLayout()` runs before the Application wires its signals, so nothing would rebuild the surface already created from the old handle.
@@ -182,14 +196,80 @@ Widgets must dirty-check before applying a value, so a per-frame push never figh
 
 ## Preferences
 
-App-level settings (distinct from the per-project `.neurus.json` files) live in `~/.neurus/preferences.json`, persisted with cereal JSON by the `Preferences` struct in `src/app/Preferences.hpp/cpp` - an **Application Layer** concept (future settings: CUDA enablement, theme, shortcut schemes).
+App-level settings (distinct from the per-project `.neurus.json` files) live in `~/.neurus/preferences.json`, persisted with cereal JSON by the `Preferences` struct in `src/app/Preferences.hpp/cpp` - an **Application Layer** concept.
 
-- Fields: `language` (`"en"` / `"zh_CN"`, or `"auto"` = follow the system UI language), `target_fps` (0 = unlimited) and the nested `script` object (the startup preload list plus the host sandbox policy external script commands run under; see [Scripting](../script/overview.md#startup-preload) and [Scripting](../script/overview.md#execution-policy-and-the-sandbox)). The Preferences dialog edits both script groups.
+Appearance settings are `theme` (`"auto"`, `"light"`, or `"dark"`) and
+`reduced_motion` (default `false`), with separate light and dark color overrides.
+Older files without these keys keep the defaults; an unknown theme code falls
+back to `"auto"`. Changes apply immediately and persist across restarts.
+
+Preferences has three tabs:
+
+- **Common**: UI language and target frame rate.
+- **Scripting**: sandbox permissions, limits and startup imports.
+- **Style**: appearance mode, reduced motion, and the light/dark palette editor.
+
+The palette editor selects which scheme to edit independently of the active
+appearance. Editing Dark while Light is active preserves the current Light
+appearance; the saved colors take effect when Dark becomes active, including an
+automatic OS switch. Each row offers a color picker and a `#RRGGBB` field for
+window, base, alternate base, text, muted text, border, accent and selection.
+Resetting the edited palette clears only that scheme's overrides. **Reset to
+Defaults** restores all preferences, including both palettes.
+
+### Appearance and motion
+
+`UIManager` explicitly owns the `Theme` object in `src/ui/utils/Theme.hpp`.
+Controls use Qt's Fusion style as a consistent, palette-aware base across platforms.
+Automatic mode follows Qt's OS color-scheme notification. An explicit mode sets
+Qt's color-scheme preference and the application palette. ADS is pinned to
+`FollowApplicationPalette`, so floating docks, menus and dock chrome follow the
+same palette as their contents.
+
+Built-in UI colors live in `Theme.cpp`. `ThemePalette(dark, overrides)` applies
+validated user colors to the palette, and `ColorsFor(palette)` reads those actual
+roles for custom painting. Node surfaces, editor gutters, text, borders and icons
+therefore follow palette edits as well as theme switches. GLSL/Python syntax,
+severity, axes and node-socket semantic colors retain their scheme defaults.
+Active and selection defaults use the scene outline's orange, darkened in Light
+mode for readable text; both colors remain editable in Style preferences.
+Accent and selection foregrounds are derived independently to remain readable
+against the chosen fills. The built-in palettes pass the contrast tests; arbitrary
+user text/background combinations can still reduce contrast and can be reset.
+The shared `LoadStyleSheet` helper loads embedded styles and expands token
+references; native widgets use palette roles. Each icon caches its last tinted
+pixmap and checks the current color, state, size and device pixel ratio on reuse.
+No process-wide mutable cache is needed. `UiMetrics` defines shared panel spacing and margins.
+
+`Theme::themeChanged` calls `UIManager::RestyleAll`, then each
+`UIPanel::Restyle`. There is no per-frame theme work. Theme switches are immediate.
+The Viewport's native Vulkan surface never receives an opacity effect or animation.
+
+Outliner visibility feedback and status-message fades use interruptible 120 ms
+`OutCubic` transitions. **Reduce motion** makes transitions immediate. Standalone
+widgets and windows default to reduced motion for deterministic widget tests;
+Application applies the saved preference at startup. Status messages use one
+single-shot expiry timer, not a repaint loop.
+
+### Persistence
+
+- Fields: `language` (`"en"` / `"zh_CN"`, or `"auto"` = follow the system UI language),
+  `theme`, `reduced_motion`, `style_light_colors`, `style_dark_colors`,
+  `target_fps` (0 = unlimited) and the nested `script`
+  object (the startup preload list plus the host sandbox policy external commands
+  run under; see [Scripting](../script/overview.md#startup-preload) and
+  [execution policy](../script/overview.md#execution-policy-and-the-sandbox)).
+- The two style maps hold optional overrides for `window`, `base`,
+  `alternateBase`, `text`, `mutedText`, `border`, `active` and `selected`.
+  Values must be exact `#RRGGBB` strings. Unknown keys and invalid values are
+  ignored; missing entries use the corresponding built-in color.
 - The script part is tree-like rather than a flat set of top-level keys:
 
   ```json
   {
     "language": "en",
+    "theme": "auto",
+    "reduced_motion": false,
     "target_fps": 60,
     "script": {
       "preload": ["numpy"],
@@ -219,25 +299,22 @@ App-level settings (distinct from the per-project `.neurus.json` files) live in 
 
 ### Loading QSS stylesheets from Qt resources
 
-Stylesheets are stored as `.qss` files in `src/ui/qml/` and embedded via `qt_add_resources`, same as QML. Use `setObjectName()` plus QSS ID selectors instead of per-widget `setStyleSheet()` calls:
+Panel stylesheets live in `src/ui/qml/`; shared theme styles live in
+`res/ui/theme/`. Both are embedded via `qt_add_resources`. Use object names and
+semantic properties instead of inline color literals:
 
 ```cpp
 // 1. Embed in CMakeLists.txt
 qt_add_resources(neurus_ui "resources" PREFIX "/" FILES qml/outliner.qss)
 
-// 2. Load once (static, one-shot)
-QFile file(":/qml/outliner.qss");
-file.open(QIODevice::ReadOnly | QIODevice::Text);
-QString stylesheet = QTextStream(&file).readAll();
-
-// 3. Apply to parent widget - ID selectors cascade to children
-parentWidget->setStyleSheet(stylesheet);
+// 2. Load through the shared helper, at construction and in Restyle().
+parentWidget->setStyleSheet(LoadStyleSheet(":/qml/outliner.qss", parentWidget->palette()));
 
 // 4. In C++, set object names matching QSS ID selectors
 childBtn->setObjectName("myButton");  // matches QPushButton#myButton
 
-// 5. Per-instance overrides via setStyleSheet() on the specific child
-childBtn->setStyleSheet("QPushButton { color: #ff6f00; }");
+// 5. Use palette(...) roles or @token@ references in the stylesheet.
+// QColor consumers use ColorsFor(widget.palette()).
 ```
 
 `src/ui/qml/outliner.qss` is the canonical example, using `QPushButton#outlinerNameBtn` and `QPushButton#outlinerToggleBtn` selectors.
@@ -270,7 +347,7 @@ Setting `setStyleSheet()` on individual widgets forces Qt to re-parse the CSS te
 
 ```cpp
 // DO: QSS with dynamic property (fast, declarative)
-//  .qss: QPushButton#outlinerNameBtn[selectionState="active"] { color: #ff6f00; }
+//  .qss: QPushButton#outlinerNameBtn[selectionState="active"] { color: @active@; }
 m_nameBtn->setProperty("selectionState", "active");
 m_nameBtn->style()->unpolish(m_nameBtn);
 m_nameBtn->style()->polish(m_nameBtn);

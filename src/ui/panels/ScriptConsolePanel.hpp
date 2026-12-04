@@ -65,7 +65,6 @@ private:
 
 	uint64_t m_lastSeq = 0;       ///< seq of the newest console line already rendered.
 	uint64_t m_clearSeq = 0;      ///< Lines at or below this seq are hidden (Clear).
-	bool     m_hasCursor = false; ///< Whether a first render has happened.
 };
 
 }  // namespace neurus
