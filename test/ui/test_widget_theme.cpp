@@ -11,7 +11,6 @@
 
 #include <gtest/gtest.h>
 #include <QApplication>
-#include <QGraphicsColorizeEffect>
 #include <QPropertyAnimation>
 #include <QPushButton>
 #include <QImage>
@@ -83,6 +82,8 @@ TEST(WidgetThemeTest, VisibilityMotionIsOptInRetargetableAndStopsImmediately)
 	QApplication::processEvents();
 	const auto animations = row.findChildren<QPropertyAnimation*>();
 	ASSERT_EQ(animations.size(), 2);
+	for (auto* button : row.findChildren<QPushButton*>())
+		EXPECT_EQ(button->graphicsEffect(), nullptr);
 	row.setVisibilities(false, false);
 	for (const auto* animation : animations)
 		EXPECT_EQ(animation->state(), QAbstractAnimation::Stopped);
@@ -103,9 +104,8 @@ TEST(WidgetThemeTest, VisibilityMotionIsOptInRetargetableAndStopsImmediately)
 	for (auto* animation : animations)
 	{
 		EXPECT_EQ(animation->state(), QAbstractAnimation::Stopped);
-		const auto* effect = qobject_cast<QGraphicsColorizeEffect*>(animation->targetObject());
-		ASSERT_NE(effect, nullptr);
-		EXPECT_EQ(effect->color(), ColorsFor(row.palette()).mutedText);
+		EXPECT_EQ(animation->targetObject()->property(animation->propertyName().constData()).value<QColor>(),
+			ColorsFor(row.palette()).mutedText);
 	}
 }
 
@@ -141,6 +141,8 @@ TEST(WidgetThemeTest, OutlinerRowsFollowThemeChangesWithoutFreezingInheritedColo
 			auto* row = items[index];
 			EXPECT_EQ(row->palette().color(QPalette::Text), expected.color(QPalette::Text));
 			EXPECT_EQ(row->palette().color(QPalette::AlternateBase), expected.color(QPalette::AlternateBase));
+			EXPECT_EQ(row->property("eyeColor").value<QColor>(), expected.color(QPalette::Text));
+			EXPECT_EQ(row->property("renderColor").value<QColor>(), expected.color(QPalette::Text));
 			auto* name = row->findChild<QPushButton*>("outlinerNameBtn");
 			ASSERT_NE(name, nullptr);
 			EXPECT_EQ(name->palette().color(QPalette::ButtonText), expected.color(QPalette::Text));

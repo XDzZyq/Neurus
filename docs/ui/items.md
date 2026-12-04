@@ -11,10 +11,10 @@ For Qt model/view helpers see [Models](models.md); for type-specific property ed
 - **`Icons::Initialize()`** - compatibility no-op; factories need no initialization.
 - **`Icons::GetIcon(name)`** - returns a `QIcon` that owns a palette-aware rendering engine. Existing icons pick up the current palette at paint time.
 - Editing a style palette's text color retints existing icons as well; the SVG assets do not need theme-specific copies.
-- **`Icons::GetIconPair(on, off)`** - pre-bakes an On/Off state pair into a single `QIcon`, so a toggle button does not string-build icon names and reload on every toggle.
+- **`Icons::GetIconPair(on, off, color)`** - puts On/Off SVGs in one `QIcon`. The optional tint supports visibility feedback and color transitions; without it the icon follows the application palette.
 - **`Icons::ObjectIcon(goType)`** - returns the type icon for a scene object `GOType` (1=MESH, 3=LIGHT, 4=CAMERA, others fall back to MESH).
 - **Naming convention**: `"folder:name"` (e.g. `"scene:mesh"` -> scene/mesh.svg), including `scene:`, `editor:` and `render_graph:` namespaces.
-- **Ownership**: each icon owns its source SVG icons; no process-wide mutable registry or cache.
+- **Ownership**: each icon owns its source SVGs and one cached tinted pixmap. Repeated paints reuse the pixels; size, device pixel ratio, state or tint changes replace the cache. There is no process-wide mutable registry or cache.
 - **No instantiation needed** - all members are static, so any code in `src/ui/` can call `Icons::GetIcon(name)` directly.
 
 Icons are embedded in the binary via `qt_add_resources(neurus_ui "icons" PREFIX "/icons" ...)` in `src/ui/CMakeLists.txt`; SVGs live under `res/ui/icons/`.
@@ -80,6 +80,7 @@ See `src/ui/utils/CodeHighlighter.hpp` for the GLSL highlighter.
 
 - The constructor creates the layout and child widgets once; `setObject(icon, name, objectUid)` binds data, resets toggles to checked (signals blocked) and sets their icons. The stored UID is dirty-checked, so a row already bound to the same object is left untouched.
 - `setVisibilities(viewportVisible, renderVisible)` applies toggle states without emitting.
+- Visibility feedback animates icon tint properties. The buttons have no graphics effects, so repainting or resizing a row does not render entire buttons into offscreen effect buffers. Reduced motion and theme changes snap the tint immediately.
 - `setSelectionMode(SelectionMode)` maps the selection mode to a `selectionState` dynamic property on the name button (Active -> `"active"`, Selected -> `"selected"`, neither -> `"normal"`), which QSS colors.
 - `setRowIndex(int)` uses the inherited `AlternateBase` background role for odd rows, dirty-checked. Rows inherit palette changes instead of retaining a copied background color, so theme switches and live style edits also update cached rows.
 - Signal lambdas read `m_objectUid` at emission time, so recycling a row to a new object is transparent - no manual rewire needed. Emits `objectClicked(const editor::intent::ObjectClicked&)` and `visibilityChanged(const editor::intent::SetVisibility&)`.

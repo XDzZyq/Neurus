@@ -10,6 +10,7 @@
 #pragma once
 
 #include <QIcon>
+#include <QColor>
 #include <QWidget>
 
 #include "editor/events/InputEvents.hpp"
@@ -22,7 +23,6 @@
 
 class QLabel;
 class QPushButton;
-class QGraphicsColorizeEffect;
 class QPropertyAnimation;
 
 namespace neurus
@@ -40,6 +40,8 @@ enum class SelectionMode : uint32_t;
 class OutlinerRow : public QWidget
 {
 	Q_OBJECT
+	Q_PROPERTY(QColor eyeColor READ EyeColor WRITE SetEyeColor)
+	Q_PROPERTY(QColor renderColor READ RenderColor WRITE SetRenderColor)
 
 public:
 	/**
@@ -90,7 +92,7 @@ public:
 	/**
 	 * @brief Sets row index for alternating background.
 	 *
-	 * Odd rows get a translucent white background, even rows are transparent.
+	 * Odd rows use the inherited alternate background, even rows are transparent.
 	 *
 	 * @param rowIndex 0-based row position.
 	 */
@@ -123,13 +125,16 @@ signals:
 	void visibilityChanged(const editor::intent::SetVisibility& e);
 
 private:
-	/** @brief Sets the eye button colorize effect from current checked state. */
+	/** @brief Sets the eye icon tint from current checked state. */
 	void setEyeBtnColor();
 
-	/** @brief Sets the render button colorize effect from current checked state. */
+	/** @brief Sets the render icon tint from current checked state. */
 	void setRenderBtnColor();
-	void TransitionColor(QGraphicsColorizeEffect* effect, QPropertyAnimation* animation,
-	                     const QColor& target);
+	void TransitionColor(QPropertyAnimation* animation, const QColor& target);
+	QColor EyeColor() const { return m_eyeColor; }
+	QColor RenderColor() const { return m_renderColor; }
+	void SetEyeColor(const QColor& color);
+	void SetRenderColor(const QColor& color);
 
 	QLabel*      m_typeLabel     = nullptr;
 	QPushButton* m_nameBtn       = nullptr;
@@ -137,6 +142,8 @@ private:
 	QPushButton* m_renderBtn     = nullptr;
 	QPropertyAnimation* m_eyeAnimation = nullptr;
 	QPropertyAnimation* m_renderAnimation = nullptr;
+	QColor m_eyeColor;
+	QColor m_renderColor;
 	QIcon        m_typeIcon;
 	bool         m_reducedMotion = true;
 	int          m_objectUid     = 0;

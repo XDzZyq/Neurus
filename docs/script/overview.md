@@ -465,6 +465,12 @@ Two surfaces drive the engine:
 Output (`print`, tracebacks) appears in the console. Errors also reach the Log
 panel as `NEURUS_ERR`, and never crash the host.
 
+The console refreshes its text only when the output buffer changes, including
+when it becomes empty, preserving selection and scroll position while idle.
+**Clear** hides the currently displayed history without deleting the engine's
+buffer; later output remains visible. Observing an engine buffer reset also resets
+the panel's hidden-history cutoff.
+
 `stdout` is normal output; `stderr` is diagnostic output and does not by itself
 fail a run. A Python exception is different: the engine records it as an error
 and the CLI reports `SCRIPT_ERROR`. The engine's checked run API lets the CLI

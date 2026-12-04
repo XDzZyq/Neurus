@@ -174,13 +174,37 @@ TEST(ThemeTest, ExistingIconsFollowThePaletteWithoutRecreation)
 	{
 		const QPalette palette = ThemePalette(dark);
 		QApplication::setPalette(palette);
-		expectVisibleIcon(icon.pixmap(QSize(24, 24)).toImage(), palette.color(QPalette::Text));
+		const QPixmap normal = icon.pixmap(QSize(24, 24));
+		expectVisibleIcon(normal.toImage(), palette.color(QPalette::Text));
+		EXPECT_EQ(icon.pixmap(QSize(24, 24)).cacheKey(), normal.cacheKey());
 		expectVisibleIcon(icon.pixmap(QSize(24, 24), QIcon::Disabled).toImage(),
 			palette.color(QPalette::Disabled, QPalette::Text));
 		const QPixmap highDpi = icon.pixmap(QSize(24, 24), 2.0);
 		EXPECT_EQ(highDpi.size(), QSize(48, 48));
 		EXPECT_DOUBLE_EQ(highDpi.devicePixelRatio(), 2.0);
 	}
+}
+
+TEST(ThemeTest, ExplicitIconTintKeepsToggleStatesAndDpiWithoutRepaintingCachedPixels)
+{
+	const ApplicationAppearanceGuard restore;
+	QApplication::setPalette(ThemePalette(true));
+	const QColor tint("#8199b7");
+	const QIcon icon = Icons::GetIconPair("editor:preview_visible", "editor:preview_invisible", tint);
+	QImage previous;
+	for (const auto state : {QIcon::On, QIcon::Off})
+	{
+		const QPixmap pixels = icon.pixmap(QSize(20, 20), 1.5, QIcon::Normal, state);
+		EXPECT_EQ(pixels.size(), QSize(30, 30));
+		EXPECT_DOUBLE_EQ(pixels.devicePixelRatio(), 1.5);
+		expectVisibleIcon(pixels.toImage(), tint);
+		EXPECT_EQ(icon.pixmap(QSize(20, 20), 1.5, QIcon::Normal, state).cacheKey(), pixels.cacheKey());
+		if (!previous.isNull())
+			EXPECT_NE(pixels.toImage(), previous);
+		previous = pixels.toImage();
+	}
+	expectVisibleIcon(icon.pixmap(QSize(20, 20), QIcon::Disabled).toImage(),
+		QApplication::palette().color(QPalette::Disabled, QPalette::Text));
 }
 
 TEST(ThemeTest, EmbeddedStyleSheetsResolveTheirSemanticTokens)

@@ -10,7 +10,6 @@
 #include "ui/utils/Theme.hpp"
 
 #include <QPropertyAnimation>
-#include <QGraphicsColorizeEffect>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPalette>
@@ -73,14 +72,9 @@ OutlinerRow::OutlinerRow(QWidget* parent)
 	m_eyeBtn->setFlat(true);
 	m_eyeBtn->setFixedSize(kToggleBtnSize);
 	m_eyeBtn->setIconSize(kToggleIconSize);
-	m_eyeBtn->setIcon(Icons::GetIconPair("editor:preview_visible", "editor:preview_invisible"));
 	m_eyeBtn->setToolTip(QString::fromUtf8("Viewport visibility"));
 	m_eyeBtn->setCursor(Qt::PointingHandCursor);
-	auto* eyeFx = new QGraphicsColorizeEffect(m_eyeBtn);
-	eyeFx->setColor(ColorsFor(palette()).text);
-	eyeFx->setEnabled(true);
-	m_eyeBtn->setGraphicsEffect(eyeFx);
-	m_eyeAnimation = new QPropertyAnimation(eyeFx, "color", this);
+	m_eyeAnimation = new QPropertyAnimation(this, "eyeColor", this);
 
 	// Render button
 	m_renderBtn->setObjectName("outlinerToggleBtn");
@@ -89,17 +83,12 @@ OutlinerRow::OutlinerRow(QWidget* parent)
 	m_renderBtn->setFlat(true);
 	m_renderBtn->setFixedSize(kToggleBtnSize);
 	m_renderBtn->setIconSize(kToggleIconSize);
-	m_renderBtn->setIcon(Icons::GetIconPair("editor:render_visible", "editor:render_invisible"));
 	m_renderBtn->setToolTip(QString::fromUtf8("Render visibility"));
 	m_renderBtn->setCursor(Qt::PointingHandCursor);
-	auto* renderFx = new QGraphicsColorizeEffect(m_renderBtn);
-	renderFx->setColor(ColorsFor(palette()).text);
-	renderFx->setEnabled(true);
-	m_renderBtn->setGraphicsEffect(renderFx);
-	m_renderAnimation = new QPropertyAnimation(renderFx, "color", this);
+	m_renderAnimation = new QPropertyAnimation(this, "renderColor", this);
 
 	// Lambdas read m_objectUid at emission time; each toggle records its state
-	// and applies the colorize tint.
+	// and updates the icon tint.
 	QObject::connect(m_eyeBtn, &QPushButton::toggled, this,
 		[this](bool) {
 			m_eyeVisible = m_eyeBtn->isChecked();
@@ -119,25 +108,39 @@ OutlinerRow::OutlinerRow(QWidget* parent)
 }
 
 // =========================================================================
-// SetEyeBtnColor — update eye button colorize effect from checked state
+// SetEyeBtnColor — update eye icon tint from checked state
 // =========================================================================
 
 void OutlinerRow::setEyeBtnColor()
 {
-	auto* fx = qobject_cast<QGraphicsColorizeEffect*>(m_eyeBtn->graphicsEffect());
-	if (fx) TransitionColor(fx, m_eyeAnimation,
+	TransitionColor(m_eyeAnimation,
 		m_eyeBtn->isChecked() ? ColorsFor(palette()).text : ColorsFor(palette()).mutedText);
 }
 
 // =========================================================================
-// SetRenderBtnColor — update render button colorize effect from checked state
+// SetRenderBtnColor — update render icon tint from checked state
 // =========================================================================
 
 void OutlinerRow::setRenderBtnColor()
 {
-	auto* fx = qobject_cast<QGraphicsColorizeEffect*>(m_renderBtn->graphicsEffect());
-	if (fx) TransitionColor(fx, m_renderAnimation,
+	TransitionColor(m_renderAnimation,
 		m_renderBtn->isChecked() ? ColorsFor(palette()).text : ColorsFor(palette()).mutedText);
+}
+
+void OutlinerRow::SetEyeColor(const QColor& color)
+{
+	if (m_eyeColor == color)
+		return;
+	m_eyeColor = color;
+	m_eyeBtn->setIcon(Icons::GetIconPair("editor:preview_visible", "editor:preview_invisible", color));
+}
+
+void OutlinerRow::SetRenderColor(const QColor& color)
+{
+	if (m_renderColor == color)
+		return;
+	m_renderColor = color;
+	m_renderBtn->setIcon(Icons::GetIconPair("editor:render_visible", "editor:render_invisible", color));
 }
 
 // =========================================================================
@@ -234,18 +237,17 @@ void OutlinerRow::setRowIndex(int rowIndex)
 }
 
 
-void OutlinerRow::TransitionColor(QGraphicsColorizeEffect* effect,
-                                  QPropertyAnimation* animation, const QColor& target)
+void OutlinerRow::TransitionColor(QPropertyAnimation* animation, const QColor& target)
 {
 	animation->stop();
 	if (m_reducedMotion || !isVisible())
 	{
-		effect->setColor(target);
+		setProperty(animation->propertyName().constData(), target);
 		return;
 	}
 	animation->setDuration(UiMetrics::ANIMATION_MS);
 	animation->setEasingCurve(QEasingCurve::OutCubic);
-	animation->setStartValue(effect->color());
+	animation->setStartValue(property(animation->propertyName().constData()));
 	animation->setEndValue(target);
 	animation->start();
 }

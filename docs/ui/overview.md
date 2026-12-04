@@ -235,8 +235,9 @@ Accent and selection foregrounds are derived independently to remain readable
 against the chosen fills. The built-in palettes pass the contrast tests; arbitrary
 user text/background combinations can still reduce contrast and can be reset.
 The shared `LoadStyleSheet` helper loads embedded styles and expands token
-references; native widgets use palette roles. Icons tint when painted, without
-a process-wide mutable cache. `UiMetrics` defines shared panel spacing and margins.
+references; native widgets use palette roles. Each icon caches its last tinted
+pixmap and checks the current color, state, size and device pixel ratio on reuse.
+No process-wide mutable cache is needed. `UiMetrics` defines shared panel spacing and margins.
 
 `Theme::themeChanged` calls `UIManager::RestyleAll`, then each
 `UIPanel::Restyle`. There is no per-frame theme work. Theme switches are immediate.
