@@ -34,8 +34,8 @@ under [`docs/`](../../docs/README.md).
   files, use Branches and Git Worktree for parallelism and isolation - and see
   [roles.instructions.md](roles.instructions.md) for lane patterns. Do not
   forget to remove the branch and worktree once the task is complete.
-- Use the worktree tooling to create a worktree. Keep the worktree directory
-  outside the main workspace (see [tips.instructions.md](tips.instructions.md)).
+- Use the worktree tooling to create a worktree under the primary repository's
+  `.agents/worktrees/` directory (see [tips.instructions.md](tips.instructions.md)).
 
 ## Lessons Learned
 
@@ -43,7 +43,11 @@ under [`docs/`](../../docs/README.md).
 - The main workspace stays on `master` and must remain clean.
 - All file edits, commits, and builds for feature work happen inside the worktree directory.
 - Do NOT switch branches in the main workspace - use the worktree for isolation.
-- Do NOT create worktree in `~/.config/opencode/*`, create the worktree inside `.omo/worktrees/*` or `.slim/worktrees/*`. So that user can view the changes in the main directory and the worktree directory at the same time.
+- Store all worktrees under the primary repository's `.agents/worktrees/` directory.
+  Do not use external worktree roots, `.omo/worktrees/` or `.slim/worktrees/`.
+- Use the same task filename in `.agents/findings/` (findings), `.agents/specs/`
+  (task plan/specification), and `.agents/plans/` (progress). Do not create
+  `.planning/` or `planning/` directories.
 - ALWAYS use `make update` to update the git submodules and pre-compiled libs.
 
 **Merge conflicts are expected.**

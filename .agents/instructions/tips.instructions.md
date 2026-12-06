@@ -89,9 +89,12 @@ split that TU rather than adding the flag.
 
 ## Worktrees
 
-- Prefer a git worktree for isolated feature work; keep it **outside** the main
-  workspace, or under `.omo/worktrees/*` / `.slim/worktrees/*` so the main tree
-  and the worktree stay visible side by side.
+- Use a git worktree for isolated feature work under the primary repository's
+  `.agents/worktrees/` directory. Keep build output with its owning worktree.
+- Map planning-with-files artifacts to a matching task filename in
+  `.agents/findings/` (`findings.md`), `.agents/specs/` (`task_plan.md`) and
+  `.agents/plans/` (`progress.md`). Do not create a `planning/` or `.planning/`
+  directory anywhere.
 - Use the worktree tooling to create it, and work exclusively inside it. Do not
   switch branches in the main workspace.
 - Clean up when done: `git worktree remove <path>` (add `--force` if a process

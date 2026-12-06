@@ -57,6 +57,19 @@ swapchain. The Linux product binary is `neurus_headless` (no Qt, driven by the
 
 ---
 
+## Agent Workspace Layout
+
+- Keep every worktree under the primary repository's `.agents/worktrees/` directory.
+- Use one matching task filename across `.agents/findings/`, `.agents/specs/`
+  and `.agents/plans/`: move `findings.md` to `findings/<task>.md`,
+  `task_plan.md` to `specs/<task>.md`, and `progress.md` to `plans/<task>.md`.
+- Store supporting research artifacts under `.agents/findings/<task>/`.
+  Do not create `.planning/` or `planning/` folders, including inside `.agents`.
+- Relocate a worktree together with its build and temporary directories, repair
+  Git/submodule paths, and reconfigure build caches that contain the old path.
+
+---
+
 ## Development Workflow
 
 1. **Think and plan.** Trace the closest existing feature; map every layer the

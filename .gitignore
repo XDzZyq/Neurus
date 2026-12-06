@@ -96,6 +96,8 @@ screenshots/
 .superpowers/
 plans/
 specs/
+findings/
+worktrees/
 # Graphify knowledge graph
 # Entirely generated from src/ by `make doc`. The only hand-maintained piece is
 # scripts/post_rebuild_cleanup.py, which holds the noise filters and the
@@ -122,3 +124,6 @@ __pycache__/
 /docs/Neurus/
 /docs/graphify.html
 /.mkdoxy/
+
+# Isolated feature checkouts
+/.agents/worktrees/
