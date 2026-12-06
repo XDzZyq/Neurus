@@ -16,6 +16,8 @@ sitting on a deferred PBR pipeline. The layers are kept deliberately isolated -
 the renderer never mutates application state, the UI never sees Vulkan - so
 passes and panels can be replaced without disturbing anything else.
 
+![Neurus demonstration showing the rendered viewport, scene controls, and render graph editor](docs/assets/cover.png)
+
 ## Documentation
 
 **<https://xdzzyq.github.io/Neurus/>**

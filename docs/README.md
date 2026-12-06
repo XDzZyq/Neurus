@@ -7,6 +7,8 @@
 Neurus is a C++20 Vulkan-HPP 1.4 real-time renderer built around strict layer
 isolation; this page indexes every document in the set.
 
+![Neurus demonstration showing the rendered viewport, scene controls, and render graph editor](assets/cover.png)
+
 ## Architecture
 
 - [Overview](architecture/overview.md) - design philosophy, layer diagram, current scope
