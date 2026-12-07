@@ -48,6 +48,36 @@ TEST(ShaderGraphDataTest, RoundTripPreservesIdentityLayoutAndIncompleteInputs)
 	EXPECT_NE(restoredMath->inputs[0]->incoming.from, result);
 }
 
+TEST(ShaderGraphDataTest, NodeValueRestoresIndependentNodeAndIncidentLinks)
+{
+	ShaderGraphData graph;
+	auto* source = graph.AddNode("source", ShaderComputationNode{});
+	source->data.id = "source";
+	source->AddOutput("value")->data = {"out", "float", {}, {}, false};
+	auto* sink = graph.AddNode("sink", ShaderComputationNode{});
+	sink->data.id = "sink";
+	sink->AddInput("value")->data = {"in", "float", {}, {}, false};
+	ASSERT_TRUE(graph.Connect(source->outputs[0].get(), sink->inputs[0].get()));
+
+	const auto saved = graph.NodeValue("source");
+	ASSERT_TRUE(saved && saved->node);
+	EXPECT_EQ(saved->index, 0u);
+	EXPECT_EQ(saved->node->name, "source");
+	EXPECT_EQ(saved->node->outputs[0]->data.id, "out");
+	EXPECT_EQ(saved->node->outputs[0]->FanOut(), 0u);
+	source->name = "changed";
+	source->outputs[0]->data.type = "vec4";
+	EXPECT_EQ(saved->node->name, "source");
+	EXPECT_EQ(saved->node->outputs[0]->data.type, "float");
+
+	graph.SetNodeValue("source", std::nullopt);
+	EXPECT_FALSE(sink->inputs[0]->IsConnected());
+	graph.SetNodeValue("source", saved);
+	ASSERT_EQ(graph.nodes.size(), 2u);
+	EXPECT_EQ(graph.nodes.front()->name, "source");
+	EXPECT_EQ(sink->inputs[0]->incoming.from, graph.nodes.front()->outputs[0].get());
+}
+
 TEST(ShaderGraphDataTest, RejectsAmbiguousNodeIdentityAndDanglingConnections)
 {
 	ShaderGraphData graph;

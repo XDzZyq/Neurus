@@ -31,9 +31,22 @@ template<class Archive> void serialize(Archive& ar, ShaderGraphLinkValue& value)
 {
 	ar(value.sourceNode, value.output, value.targetNode, value.input);
 }
-template<class Archive> void serialize(Archive& ar, ShaderGraphNodeValue& value)
+template<class Archive> void save(Archive& ar, const ShaderGraphNodeValue& value)
 {
-	ar(value.name, value.data, value.inputs, value.outputs, value.links, value.index);
+	if (!value.node) throw std::invalid_argument("Shader graph node value is missing");
+	std::vector<ShaderGraphSocketValue> inputs, outputs;
+	for (const auto& input : value.node->inputs) inputs.push_back({input->name, input->data});
+	for (const auto& output : value.node->outputs) outputs.push_back({output->name, output->data});
+	ar(value.node->name, value.node->data, inputs, outputs, value.links, value.index);
+}
+template<class Archive> void load(Archive& ar, ShaderGraphNodeValue& value)
+{
+	auto node = std::make_shared<Node<ShaderValueSocket, ShaderComputationNode>>();
+	std::vector<ShaderGraphSocketValue> inputs, outputs;
+	ar(node->name, node->data, inputs, outputs, value.links, value.index);
+	for (auto& input : inputs) node->AddInput(std::move(input.name))->data = std::move(input.data);
+	for (auto& output : outputs) node->AddOutput(std::move(output.name))->data = std::move(output.data);
+	value.node = std::move(node);
 }
 template<class Archive> void serialize(Archive& ar, ShaderGraphConnectionValue& value)
 {

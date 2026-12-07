@@ -99,6 +99,11 @@ It describes typed values and producer/consumer dependencies. A node has stable
 identity, operation parameters, function/region ownership and saved layout;
 sockets have stable identities and GLSL value types. Neither `ShaderAST` nor
 `ShaderGraphData` owns a morphism or compiler service.
+The generic `Node<SData, NData>::Clone()` copies one node's payload and sockets
+without links; `CloneGraph()` copies the full topology using those node clones.
+`ShaderGraphData::NodeValue()` retains a disconnected node clone and stable link
+identities for fine-grained undo. Generic node and socket name lookups live in
+`Graph<>` and `Node<>`; shader node IDs remain a shader-specific lookup rule.
 
 `ShaderGraphTranslator`, beside `ShaderParser` and `ShaderGenerator`, groups both
 directional `GraphMorphism` policies. Import resolves lexical symbols and reaching

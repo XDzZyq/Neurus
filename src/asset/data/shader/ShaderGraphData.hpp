@@ -70,6 +70,7 @@ struct ShaderGraphDeclaration
 	bool operator==(const ShaderGraphDeclaration&) const = default;
 };
 
+/// Serialized socket field used by operation history; live snapshots own a cloned node.
 struct ShaderGraphSocketValue
 {
 	std::string name;
@@ -86,9 +87,7 @@ struct ShaderGraphLinkValue
 
 struct ShaderGraphNodeValue
 {
-	std::string name;
-	ShaderComputationNode data;
-	std::vector<ShaderGraphSocketValue> inputs, outputs;
+	std::shared_ptr<const Node<ShaderValueSocket, ShaderComputationNode>> node;
 	std::vector<ShaderGraphLinkValue> links;
 	std::size_t index = 0;
 };
