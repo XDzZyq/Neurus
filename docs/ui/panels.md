@@ -119,7 +119,7 @@ See [Items](items.md) for `ProfilingRow` / `ProfilingHead`.
 
 ## ShaderEditorPanel
 
-`ShaderEditorPanel` (`src/ui/panels/ShaderEditorPanel.hpp`) edits the GLSL shader of the active mesh or render-graph pass. Its top toolbar groups three icon buttons for Code, Structure and Shader Graph on the left, Compile and Save in the middle, and the available shader-stage buttons on the right. Create Shader spans a row directly below the toolbar when a shader has not yet been created. The empty editor keeps these controls at the top.
+`ShaderEditorPanel` (`src/ui/panels/ShaderEditorPanel.hpp`) edits the GLSL shader of the active mesh or render-graph pass. Its top toolbar groups three icon buttons for Code, Structure and Shader Graph on the left, Compile and Save at the fixed center, and the available shader-stage buttons on the right. Shader Graph opens by default. The mode buttons dim when no editable shader is present. Create Shader spans a row directly below the toolbar when a shader has not yet been created. The empty editor keeps these controls at the top.
 
 - **Code mode**: raw GLSL in a `CodeEditor` widget (line numbers, GLSL syntax highlighting). Text changes emit `codeEdited`.
 - **Structure mode**: a `QTreeView` (`ShaderStructModel` + `ShaderFieldDelegate`) showing the parsed `ShaderStruct` IR as a 3-level tree (sections -> fields/structs -> members). Type/name cells are edited inline via `QComboBox` / `QLineEdit` editors and emit `structEdited`.

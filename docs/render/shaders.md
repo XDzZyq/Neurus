@@ -124,14 +124,17 @@ empty. Creating a project shader materializes its editable structure, AST and
 computation graph from the source while retaining the compiled artifact.
 
 Each editable function has one **Input** node and one **Output** node. Input
-sockets carry full names such as `pc.model`, `pc.tint` and vertex attributes;
-the Input node groups sockets by source declaration. Push Constants and uniform
-buffers have distinct shaded blocks and retain their storage and declaration
-identity in the saved graph. Literals written directly in expressions are
+sockets retain full semantic paths such as `pc.model`, `pc.tint` and vertex
+attributes. The Input node shows stage inputs together and labels push-constant
+and uniform-buffer groups by instance name, such as `pc` and `camera`. Member
+sockets show only the member name, while the whole-block socket is muted.
+Socket colors carry types; the full paths, storage and declaration identities
+remain in the saved graph. Literals written directly in expressions are
 shown on the consuming input as draggable numeric sliders; a literal assigned
 to a named variable remains a separate Constant node. Socket sliders submit
-one default-value edit on release and share the graph's undo history. Exact
-values, including vector and matrix defaults, remain editable in the inspector.
+one default-value edit on release after a live drag preview and share the graph's
+undo history. Exact values, including vector and matrix defaults, remain editable
+in the inspector.
 Output sockets receive the values assigned to stage outputs or the function
 return. Ordered operations such as image stores remain separate computation
 nodes. A vector swizzle such as `.rgb` becomes **Pick Dimension**; a writable

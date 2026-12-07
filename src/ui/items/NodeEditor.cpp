@@ -277,7 +277,7 @@ void NodeEditor::mouseMoveEvent(QMouseEvent* event)
 		m_sliderPreview = InlineSliderValue(event->pos());
 		dynamic_cast<ShaderComputationModel*>(m_model.get())->PreviewInlineSlider(
 			m_slider->node, m_slider->index, m_sliderPreview.toStdString());
-		viewport()->update();
+		if (auto* item = m_scene->nodeGraphicsObject(m_slider->node)) item->update();
 	}
 	else if (m_panning)
 	{
@@ -313,6 +313,7 @@ void NodeEditor::mouseReleaseEvent(QMouseEvent* event)
 		const auto value = InlineSliderValue(event->pos());
 		dynamic_cast<ShaderComputationModel*>(m_model.get())->PreviewInlineSlider(
 			slider.node, slider.index, original);
+		if (auto* item = m_scene->nodeGraphicsObject(slider.node)) item->update();
 		EndGesture();
 		if (value.toStdString() != original) emit inlineDefaultRequested(slider.node, slider.index, value);
 	}
@@ -363,8 +364,11 @@ void NodeEditor::CancelGesture()
 	if (m_moving)
 		m_moving->setPos(m_moveOrigin);
 	if (m_slider)
+	{
 		dynamic_cast<ShaderComputationModel*>(m_model.get())->PreviewInlineSlider(
 			m_slider->node, m_slider->index, m_sliderOriginal);
+		if (auto* item = m_scene->nodeGraphicsObject(m_slider->node)) item->update();
+	}
 	EndGesture();
 }
 
@@ -403,7 +407,7 @@ bool NodeEditor::viewportEvent(QEvent* event)
 {
 	// Crossing the canvas boundary retains capture. A real grab loss (such as
 	// another window taking the pointer) ends a gesture that can no longer finish.
-	if (event->type() == QEvent::UngrabMouse && (m_moving || m_wire || m_panning))
+	if (event->type() == QEvent::UngrabMouse && (m_moving || m_wire || m_slider || m_panning))
 		CancelGesture();
 	return GraphicsView::viewportEvent(event);
 }

@@ -37,17 +37,14 @@ std::string numericShape(const std::string& type)
 	return {};
 }
 
-QString sourceGroupCaption(const std::string& storage)
+bool isInputStorage(const std::string& storage)
 {
-	auto& i18n = I18n::instance();
-	if (storage == "Uniform Buffer") return i18n.translate("Uniform Buffers");
-	if (storage == "Push Constants") return i18n.translate("Push Constants");
-	if (storage == "Storage Buffer") return i18n.translate("Storage Buffers");
-	if (storage == "Uniform") return i18n.translate("Uniforms");
-	if (storage == "Function Input") return i18n.translate("Function Input");
-	if (storage == "Built-in") return i18n.translate("Built-in");
-	if (storage == "Input") return i18n.translate("Input");
-	return QString::fromStdString(storage);
+	return storage == "Input" || storage == "Function Input";
+}
+
+bool isBlockStorage(const std::string& storage)
+{
+	return storage == "Push Constants" || storage == "Uniform Buffer";
 }
 }
 
@@ -165,6 +162,8 @@ void ShaderComputationModel::Rebuild(const ShaderGraphData* graph, const std::st
 	for (NodeId id = 0; id < m_nodes.size(); ++id)
 	{
 		geometry.recomputeSize(id);
+		if (m_nodes[id].value.kind == ShaderNodeKind::Input)
+			m_nodes[id].size.setWidth(std::max(m_nodes[id].size.width(), 180));
 		widths[ranks[id]] = std::max(widths[ranks[id]], qreal(m_nodes[id].size.width()));
 	}
 	qreal x = 0;
@@ -191,6 +190,37 @@ const ShaderValueSocket* ShaderComputationModel::Socket(NodeId id, PortType side
 	return port < ports.size() ? &ports[port].value : nullptr;
 }
 
+std::string ShaderComputationModel::SourceGroupKey(NodeId id, PortIndex port) const
+{
+	const auto* socket = Socket(id, PortType::Out, port);
+	if (!socket || socket->sourceStorage.empty()) return {};
+	if (isInputStorage(socket->sourceStorage)) return "Input";
+	return socket->sourceStorage + ':' + socket->sourceDeclaration;
+}
+
+QString ShaderComputationModel::SourceGroupCaption(NodeId id, PortIndex port) const
+{
+	const auto* socket = Socket(id, PortType::Out, port);
+	if (!socket) return {};
+	if (isInputStorage(socket->sourceStorage)) return I18n::instance().translate("Input");
+	if (isBlockStorage(socket->sourceStorage))
+	{
+		const auto& name = m_nodes[id].outputs[port].name;
+		return QString::fromStdString(name.substr(0, name.find('.')));
+	}
+	if (socket->sourceStorage == "Uniform") return I18n::instance().translate("Uniforms");
+	if (socket->sourceStorage == "Storage Buffer") return I18n::instance().translate("Storage Buffers");
+	if (socket->sourceStorage == "Built-in") return I18n::instance().translate("Built-in");
+	return QString::fromStdString(socket->sourceStorage);
+}
+
+bool ShaderComputationModel::IsBlockRootSocket(NodeId id, PortIndex port) const
+{
+	const auto* socket = Socket(id, PortType::Out, port);
+	if (!socket || !isBlockStorage(socket->sourceStorage)) return false;
+	return m_nodes[id].outputs[port].name.find('.') == std::string::npos;
+}
+
 bool ShaderComputationModel::HasInlineSlider(NodeId id, PortIndex port) const
 {
 	if (!nodeExists(id) || port >= m_nodes[id].inputs.size()) return false;
@@ -205,7 +235,7 @@ QRectF ShaderComputationModel::InlineSliderRect(NodeId id, PortIndex port,
 {
 	if (!HasInlineSlider(id, port)) return {};
 	const auto& input = m_nodes[id].inputs[port];
-	const auto prefix = QString::fromStdString(input.name + " : " + input.value.type);
+	const auto prefix = QString::fromStdString(input.name);
 	const auto text = geometry.portTextPosition(id, PortType::In, port);
 	return {text.x() + font.horizontalAdvance(prefix) + 5, geometry.portPosition(id, PortType::In, port).y() - 4,
 		font.horizontalAdvance(QString(16, ' ')) - 10, 8};
@@ -324,13 +354,14 @@ QVariant ShaderComputationModel::portData(NodeId id, PortType side, PortIndex in
 	case PortRole::CaptionVisible: return true;
 	case PortRole::Caption:
 	{
-		QString caption = QString::fromStdString(port.name) + " : " + type;
-		if (side == PortType::Out && m_nodes[id].value.kind == ShaderNodeKind::Input
-			&& !value->sourceStorage.empty())
+		QString caption = QString::fromStdString(port.name);
+		if (side == PortType::Out && m_nodes[id].value.kind == ShaderNodeKind::Input)
 		{
-			const bool first = index == 0 || m_nodes[id].outputs[index - 1].value.sourceStorage != value->sourceStorage
-				|| m_nodes[id].outputs[index - 1].value.sourceDeclaration != value->sourceDeclaration;
-			if (first) caption.prepend(sourceGroupCaption(value->sourceStorage) + " | ");
+			if (isBlockStorage(value->sourceStorage))
+			{
+				if (IsBlockRootSocket(id, index)) caption.clear();
+				else caption = caption.sliced(caption.indexOf('.') + 1);
+			}
 		}
 		if (side == PortType::In && HasInlineSlider(id, index))
 			caption += QString(16, ' ') + QString::fromStdString(value->defaultValue);

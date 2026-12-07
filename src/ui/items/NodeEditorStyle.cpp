@@ -114,9 +114,7 @@ public:
 				PortIndex last = first;
 				while (last + 1 < count)
 				{
-					const auto* next = shader->Socket(id, PortType::Out, last + 1);
-					if (next->sourceStorage != socket->sourceStorage
-						|| next->sourceDeclaration != socket->sourceDeclaration) break;
+					if (shader->SourceGroupKey(id, last + 1) != shader->SourceGroupKey(id, first)) break;
 					++last;
 				}
 				if (!socket->sourceStorage.empty())
@@ -130,6 +128,8 @@ public:
 					painter->setPen(Qt::NoPen);
 					painter->setBrush(color);
 					painter->drawRoundedRect(band, 4, 4);
+					const QRectF caption(12, top, body.width() * 0.38, spacing);
+					drawHeading(*painter, caption, shader->SourceGroupCaption(id, first), false, muted);
 				}
 				first = last + 1;
 			}
@@ -144,14 +144,15 @@ public:
 			{
 				const QPointF center = geometry.portPosition(id, side, i);
 				const auto type = model.portData(id, side, i, PortRole::DataType).value<NodeDataType>();
-				if (item.isSelected())
+				const bool mutedRoot = shader && side == PortType::Out && shader->IsBlockRootSocket(id, i);
+				if (item.isSelected() && !mutedRoot)
 				{
 					painter->setPen(Qt::NoPen);
 					painter->setBrush(accent);
 					painter->drawEllipse(center, 7, 7);
 				}
-				painter->setPen(QPen(ink, 1.4));
-				painter->setBrush(DataTypeColor(m_theme, type.id));
+				painter->setPen(QPen(mutedRoot ? muted : ink, 1.4));
+				painter->setBrush(mutedRoot ? muted : DataTypeColor(m_theme, type.id));
 				painter->drawEllipse(center, 4.5, 4.5);
 				const bool connected = !model.connections(id, side, i).empty();
 				if (connected)

@@ -34,6 +34,9 @@ public:
 	             QtNodes::AbstractNodeGeometry& geometry, bool resetLayout);
 	const ShaderComputationNode* GraphNode(NodeId id) const;
 	const ShaderValueSocket* Socket(NodeId id, PortType side, PortIndex port) const;
+	std::string SourceGroupKey(NodeId id, PortIndex port) const;
+	QString SourceGroupCaption(NodeId id, PortIndex port) const;
+	bool IsBlockRootSocket(NodeId id, PortIndex port) const;
 	bool HasInlineSlider(NodeId id, PortIndex port) const;
 	QRectF InlineSliderRect(NodeId id, PortIndex port, const QtNodes::AbstractNodeGeometry& geometry,
 		const QFontMetricsF& font) const;

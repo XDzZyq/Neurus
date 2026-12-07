@@ -232,7 +232,7 @@ void ShaderGraphData::GroupTerminals()
 			std::stable_sort(source->outputs.begin(), source->outputs.end(), [](const auto& a, const auto& b) {
 				const auto group = [](const auto& socket) {
 					const auto& storage = socket->data.sourceStorage;
-					const int order = storage == "Input" ? 0 : storage == "Function Input" ? 1
+					const int order = storage == "Input" || storage == "Function Input" ? 0
 						: storage == "Built-in" ? 2 : storage == "Push Constants" ? 3
 						: storage == "Uniform Buffer" ? 4 : storage == "Uniform" ? 5
 						: storage == "Storage Buffer" ? 6 : 7;

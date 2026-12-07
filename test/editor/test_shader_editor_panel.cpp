@@ -249,14 +249,34 @@ TEST_F(ShaderEditorPanelTest, HeaderButtonsSwitchModesAndStages)
 	ASSERT_NE(stages, nullptr);
 	ASSERT_NE(compile, nullptr);
 	ASSERT_NE(save, nullptr);
-	EXPECT_EQ(modes->checkedId(), 1);
+	EXPECT_EQ(modes->checkedId(), 2);
 	EXPECT_EQ(stages->checkedId(), static_cast<int>(ShaderType::VERTEX));
 	EXPECT_FALSE(modes->button(0)->icon().isNull());
 	EXPECT_FALSE(stages->button(0)->icon().isNull());
-	EXPECT_NEAR(modes->button(0)->geometry().center().y(), compile->geometry().center().y(), 1);
-	EXPECT_NEAR(compile->geometry().center().y(), stages->button(0)->geometry().center().y(), 1);
-	EXPECT_LT(modes->button(2)->x(), compile->x());
-	EXPECT_LT(save->x(), stages->button(0)->x());
+	const auto center = [this](const QWidget* widget) {
+		return widget->mapTo(&m_panel, widget->rect().center());
+	};
+	EXPECT_NEAR(center(modes->button(0)).y(), center(compile).y(), 1);
+	EXPECT_NEAR(center(compile).y(), center(stages->button(0)).y(), 1);
+	EXPECT_LT(center(modes->button(2)).x(), center(compile).x());
+	EXPECT_LT(center(save).x(), center(stages->button(0)).x());
+	const auto actionCenter = [&] {
+		const auto left = compile->mapTo(&m_panel, QPoint{}).x();
+		const auto right = save->mapTo(&m_panel, save->rect().topRight()).x();
+		return (left + right) / 2.0;
+	};
+	EXPECT_NEAR(actionCenter(), m_panel.width() / 2.0, 1);
+	m_uiContext.activeShader.target = {};
+	m_uiContext.activeShader.stages.clear();
+	RefreshPanel();
+	QApplication::processEvents();
+	EXPECT_FALSE(modes->button(0)->isEnabled());
+	EXPECT_FALSE(stages->button(0)->isVisible());
+	EXPECT_NEAR(actionCenter(), m_panel.width() / 2.0, 1);
+	m_uiContext.activeShader.target = {1, m_mesh->GetObjectID(), 0, {}, m_mesh->o_shader->GetObjectID()};
+	m_uiContext.activeShader.stages = {{ShaderType::VERTEX, &VertexUnit()}, {ShaderType::FRAGMENT, &fragment}};
+	RefreshPanel();
+	QApplication::processEvents();
 	modes->button(0)->click();
 	EXPECT_EQ(m_panel.findChild<QStackedWidget*>()->currentIndex(), 0);
 	stages->button(static_cast<int>(ShaderType::FRAGMENT))->click();
@@ -479,10 +499,12 @@ TEST(ShaderEditorPanelViewTest, FusedParameterPortsAndSwizzlesDisplayActualCompu
 {
 	ShaderUnit unit;
 	unit.code = R"glsl(#version 450
+layout(location = 0) in vec3 normal;
+layout(location = 1) in vec2 uv;
 layout(location = 0) out vec3 color;
 layout(set = 2, binding = 3) uniform Camera { mat4 view; } camera;
 layout(push_constant) uniform Parameters { vec4 tint; float power; } pc;
-void main() { color = pc.tint.rgb * pc.power; }
+void main() { color = pc.tint.rgb * pc.power + normal * uv.x; }
 )glsl";
 	unit.parsed = ShaderParser::ParseShaderCode(unit.code, ShaderType::FRAGMENT);
 	ASSERT_TRUE(unit.parsed.ast.error.empty()) << unit.parsed.ast.error;
@@ -496,7 +518,7 @@ void main() { color = pc.tint.rgb * pc.power; }
 	{
 		if (node->data.kind == ShaderNodeKind::Input && std::ranges::any_of(node->outputs,
 			[](const auto& socket) { return socket->data.semantic.starts_with("pc."); })) parameter = node.get();
-		if (node->data.kind == ShaderNodeKind::PickDimension) pick = node.get();
+		if (node->data.kind == ShaderNodeKind::PickDimension && node->data.member == "rgb") pick = node.get();
 		if (node->data.kind == ShaderNodeKind::Output) output = node.get();
 	}
 	ASSERT_NE(parameter, nullptr);
@@ -527,13 +549,34 @@ void main() { color = pc.tint.rgb * pc.power; }
 		return socket->data.semantic == "camera.view" && socket->data.sourceStorage == "Uniform Buffer";
 	}));
 	bool pushCaption = false, bufferCaption = false;
+	std::size_t inputCount = 0;
 	for (QtNodes::PortIndex port = 0; port < parameter->outputs.size(); ++port)
 	{
+		const auto* socket = model.Socket(inputId, QtNodes::PortType::Out, port);
 		const auto caption = model.portData(inputId, QtNodes::PortType::Out, port,
 			QtNodes::PortRole::Caption).toString();
-		pushCaption |= caption.contains("Push Constants");
-		bufferCaption |= caption.contains("Uniform Buffers");
+		EXPECT_FALSE(caption.contains(" : "));
+		if (socket->sourceStorage == "Input")
+		{
+			++inputCount;
+			EXPECT_EQ(model.SourceGroupKey(inputId, port), "Input");
+		}
+		if (socket->semantic == "pc")
+		{
+			EXPECT_TRUE(model.IsBlockRootSocket(inputId, port));
+			EXPECT_TRUE(caption.isEmpty());
+			pushCaption = model.SourceGroupCaption(inputId, port) == "pc";
+		}
+		if (socket->semantic == "camera")
+		{
+			EXPECT_TRUE(model.IsBlockRootSocket(inputId, port));
+			EXPECT_TRUE(caption.isEmpty());
+			bufferCaption = model.SourceGroupCaption(inputId, port) == "camera";
+		}
+		if (socket->semantic == "pc.power") EXPECT_EQ(caption, "power");
+		if (socket->semantic == "camera.view") EXPECT_EQ(caption, "view");
 	}
+	EXPECT_EQ(inputCount, 2u);
 	EXPECT_TRUE(pushCaption);
 	EXPECT_TRUE(bufferCaption);
 	EXPECT_EQ(model.nodeData(outputId, QtNodes::NodeRole::OutPortCount).toUInt(), 0u);
@@ -614,6 +657,7 @@ void main(){y=x+0.25;}
 	QObject::connect(canvas, &NodeEditor::connectionRequested, [&](auto) { ++connections; });
 	QTest::mousePress(canvas->viewport(), Qt::LeftButton, {}, from);
 	QTest::mouseMove(canvas->viewport(), to);
+	EXPECT_NE(model.Socket(id, QtNodes::PortType::In, port)->defaultValue, "0.25");
 	QTest::mouseRelease(canvas->viewport(), Qt::LeftButton, {}, to);
 	EXPECT_EQ(edits, 1);
 	EXPECT_EQ(moves, 0);

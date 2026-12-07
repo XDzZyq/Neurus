@@ -301,9 +301,6 @@ msgstr "帧"
 msgid "Function Call"
 msgstr "函数调用"
 
-msgid "Function Input"
-msgstr "函数输入"
-
 msgid "Function:"
 msgstr "函数："
 
@@ -949,3 +946,6 @@ msgstr "视口可见性"
 
 #~ msgid "Stage:"
 #~ msgstr "阶段："
+
+#~ msgid "Function Input"
+#~ msgstr "函数输入"
