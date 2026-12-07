@@ -69,18 +69,46 @@ public:
 
 	std::shared_ptr<ShaderGraphData> Run()
 	{
+		std::map<std::string, std::size_t> definitions;
 		for (std::size_t i = 0; i < m_tree.size(); ++i)
 		{
 			const auto& item = content(m_tree[i]);
 			if (item.contains("Declaration")) globalDeclaration(item.at("Declaration"), "/" + std::to_string(i));
 			if (item.contains("FunctionDefinition"))
-				++m_functionCounts[identifier(content(content(item.at("FunctionDefinition")).at("prototype")).at("name"))];
+			{
+				const auto name = identifier(content(content(item.at("FunctionDefinition")).at("prototype")).at("name"));
+				++m_functionCounts[name];
+				definitions[name] = i;
+			}
 		}
+		std::vector<int> visited(m_tree.size());
+		const auto process = [&](auto&& self, std::size_t index) -> void {
+			if (visited[index]) return;
+			visited[index] = 1;
+			const auto& definition = content(content(m_tree[index]).at("FunctionDefinition"));
+			std::set<std::string> calls;
+			const auto collect = [&](auto&& scan, const Json& value) -> void {
+				if (value.is_object() && value.contains("FunCall"))
+				{
+					try { calls.insert(callee(value.at("FunCall").at(0))); }
+					catch (const std::exception&) { /* The regular importer reports unsupported calls. */ }
+				}
+				if (value.is_structured()) for (const auto& child : value) scan(scan, child);
+			};
+			collect(collect, definition.at("statement"));
+			for (const auto& name : calls)
+				if (const auto found = definitions.find(name); found != definitions.end() && m_functionCounts[name] == 1)
+					self(self, found->second);
+			function(content(m_tree[index]).at("FunctionDefinition"), index);
+		};
 		for (std::size_t i = 0; i < m_tree.size(); ++i)
 		{
 			const auto& item = content(m_tree[i]);
-			if (item.contains("FunctionDefinition")) function(item.at("FunctionDefinition"), i);
+			if (item.contains("FunctionDefinition")) process(process, i);
 		}
+		std::stable_sort(m_graph->functions.begin(), m_graph->functions.end(), [](const auto& a, const auto& b) {
+			return std::stoull(a.sourcePath.substr(1)) < std::stoull(b.sourcePath.substr(1));
+		});
 		m_graph->GroupTerminals();
 		std::vector<Node*> inlineLiterals;
 		for (const auto& entry : m_graph->nodes)
@@ -437,7 +465,7 @@ private:
 		else if (name == type) kind = ShaderNodeKind::Combine;
 		else if (name.starts_with("texture") || name == "texelFetch")
 		{
-			if (m_effect) throw std::invalid_argument("Resource read after a write requires ordered memory analysis");
+			if (m_wroteResource) throw std::invalid_argument("Resource read after a write requires ordered memory analysis");
 			kind = ShaderNodeKind::TextureSample;
 		}
 		else if (m_pureFunctions.contains(name)) kind = ShaderNodeKind::FunctionCall;
@@ -447,7 +475,16 @@ private:
 		auto* owner = node(kind, name, type, path);
 		owner->data.properties["call"] = "true";
 		for (std::size_t i = 0; i < arguments.size(); ++i) input(owner, arguments[i], "Argument " + std::to_string(i + 1));
-		return result(owner, type);
+		if (name != "imageLoad") return result(owner, type);
+		if (m_region != "root") throw std::invalid_argument("Conditional resource reads require Code mode");
+		if (m_effect)
+		{
+			input(owner, m_effect, "After"); owner->inputs.back()->data.effect = true;
+		}
+		auto* value = result(owner, type);
+		m_effect = result(owner, "effect", "Then");
+		m_effect->data.id = "effect"; m_effect->data.effect = true;
+		return value;
 	}
 	Value* assignment(const Json& item, const std::string& path)
 	{
@@ -586,6 +623,7 @@ private:
 					input(owner, m_effect, "After"); owner->inputs.back()->data.effect = true;
 				}
 				m_effect = result(owner, "effect", "Then"); m_effect->data.effect = true;
+				m_wroteResource = true;
 				return;
 			}
 			this->expression(expressionNode, path); return;
@@ -653,7 +691,8 @@ private:
 		m_function += ")";
 		ShaderGraphFunction info{m_function, name, typeName(prototype.at("ty")), path};
 		const auto start = m_graph->nodes.size(), regionStart = m_graph->regions.size();
-		m_symbols = m_globals; m_sources.clear(); m_region = "root"; m_returned = false; m_effect = nullptr; m_effectOrder = 0;
+		m_symbols = m_globals; m_sources.clear(); m_region = "root"; m_returned = false;
+		m_effect = nullptr; m_effectOrder = 0; m_wroteResource = false;
 		if (m_graph->stage == ShaderType::VERTEX)
 		{
 			m_symbols["gl_Position"] = {"gl_Position", "vec4", "Output", "gl_Position", {}, nullptr, true, true};
@@ -722,6 +761,7 @@ private:
 	bool m_returned = false;
 	Value* m_effect = nullptr;
 	int m_effectOrder = 0;
+	bool m_wroteResource = false;
 };
 } // namespace
 

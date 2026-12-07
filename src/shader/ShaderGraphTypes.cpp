@@ -455,6 +455,7 @@ std::string callType(const std::string& name, const std::vector<std::string>& ar
 	if (name == "dot" || name == "distance" || name == "length")
 	{
 		same(name == "length" ? 1 : 2);
+		require(vectorSize(first) > 1, name + " requires vectors");
 		return scalarType(first);
 	}
 	if (name == "cross")
@@ -463,11 +464,16 @@ std::string callType(const std::string& name, const std::vector<std::string>& ar
 		require(vectorSize(first) == 3, "cross requires three-dimensional vectors");
 		return first;
 	}
-	if (name == "reflect" || name == "faceforward") { same(name == "reflect" ? 2 : 3); return first; }
+	if (name == "reflect" || name == "faceforward")
+	{
+		same(name == "reflect" ? 2 : 3);
+		require(vectorSize(first) > 1, name + " requires vectors");
+		return first;
+	}
 	if (name == "refract")
 	{
 		arity(3);
-		require(floating(first) && !isMatrix(first) && first == arguments[1]
+		require(floating(first) && vectorSize(first) > 1 && first == arguments[1]
 			&& scalarType(first) == arguments[2], "refract requires matching floating vectors and scalar eta");
 		return first;
 	}
@@ -508,13 +514,41 @@ std::string callType(const std::string& name, const std::vector<std::string>& ar
 	{
 		const bool image = name == "imageLoad";
 		require(first.find(image ? "image" : "sampler") != std::string::npos, name + " requires a resource");
-		if (name == "texture") require(arguments.size() == 2 || arguments.size() == 3, "texture expects coordinates and optional bias");
+		const bool shadow = first.find("Shadow") != std::string::npos;
+		const bool cubeArrayShadow = first.find("CubeArrayShadow") != std::string::npos;
+		const bool array = first.find("Array") != std::string::npos;
+		const int spatial = first.find("Cube") != std::string::npos || first.find("3D") != std::string::npos ? 3
+			: first.find("1D") != std::string::npos || first.find("Buffer") != std::string::npos ? 1 : 2;
+		const int dimensions = spatial + (array ? 1 : 0);
+		if (name == "texture")
+		{
+			require(first.find("MS") == std::string::npos && first.find("Buffer") == std::string::npos,
+				"texture requires a sampleable resource");
+			require(arguments.size() == (cubeArrayShadow ? 3u : 2u)
+				|| arguments.size() == (cubeArrayShadow ? 4u : 3u), "texture expects coordinates and optional bias");
+		}
 		else if (name == "textureGrad") arity(4);
 		else if (name == "imageLoad") arity(first.find("MS") != std::string::npos ? 3 : 2);
 		else if (name == "texelFetch") arity(first.find("Buffer") != std::string::npos || first.find("Rect") != std::string::npos ? 2 : 3);
 		else arity(3);
+		const auto coordinateType = vectorType(image || name == "texelFetch" ? "int" : "float",
+			dimensions + (shadow && !cubeArrayShadow ? 1 : 0));
+		require(arguments[1] == coordinateType, name + ": wrong coordinate type");
+		if (cubeArrayShadow && name == "texture") require(arguments[2] == "float", "Shadow comparison must be float");
+		if (name == "texture" && arguments.size() == (cubeArrayShadow ? 4u : 3u))
+			require(arguments.back() == "float", "Texture bias must be float");
+		if (name == "textureLod") require(arguments[2] == "float", "Texture LOD must be float");
+		if (name == "texelFetch" && arguments.size() == 3) require(arguments[2] == "int", "Fetch level must be int");
+		if (image && arguments.size() == 3) require(arguments[2] == "int", "Image sample must be int");
+		if (name == "textureGrad")
+		{
+			const auto gradientType = vectorType("float", spatial);
+			require(arguments[2] == gradientType && arguments[3] == gradientType,
+				"Texture gradients have the wrong shape");
+		}
 		if (first.find("Shadow") != std::string::npos) return "float";
-		return first.starts_with('i') ? "ivec4" : first.starts_with('u') ? "uvec4" : "vec4";
+		return first.starts_with("iimage") || first.starts_with("isampler") ? "ivec4"
+			: first.starts_with('u') ? "uvec4" : "vec4";
 	}
 	const std::map<std::string, std::pair<std::string, std::string>> packing{
 		{"unpackUnorm4x8", {"uint", "vec4"}}, {"unpackSnorm4x8", {"uint", "vec4"}},
@@ -573,7 +607,12 @@ std::string callType(const std::string& name, const std::vector<std::string>& ar
 	static const std::set<std::string> unary{"normalize", "floor", "ceil", "round", "roundEven", "trunc", "fract",
 		"exp", "exp2", "log", "log2", "sqrt", "inversesqrt", "sin", "cos", "tan", "asin", "acos",
 		"sinh", "cosh", "tanh", "asinh", "acosh", "atanh", "radians", "degrees", "dFdx", "dFdy", "fwidth"};
-	if (unary.contains(name)) { same(1); return first; }
+	if (unary.contains(name))
+	{
+		same(1);
+		if (name == "normalize") require(vectorSize(first) > 1, "normalize requires a vector");
+		return first;
+	}
 	throw std::invalid_argument("Function has no verified graph signature: " + name);
 }
 

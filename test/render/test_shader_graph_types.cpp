@@ -76,11 +76,18 @@ TEST(ShaderGraphTypesTest, BuiltinSignaturesDeriveResultsAndRejectInvalidArity)
 	EXPECT_EQ(callType("smoothstep", {"float", "float", "vec4"}), "vec4");
 	EXPECT_EQ(callType("dot", {"dvec3", "dvec3"}), "double");
 	EXPECT_EQ(callType("texture", {"sampler2DShadow", "vec3"}), "float");
+	EXPECT_EQ(callType("imageLoad", {"image2D", "ivec2"}), "vec4");
 	EXPECT_EQ(callType("textureSize", {"sampler3D", "int"}), "ivec3");
 	EXPECT_EQ(callType("imageSize", {"image1D"}), "int");
 	EXPECT_EQ(callType("imageSize", {"imageCubeArray"}), "ivec3");
 	EXPECT_EQ(callType("packDouble2x32", {"uvec2"}), "double");
 	EXPECT_THROW(callType("normalize", {"vec3", "vec3"}), std::invalid_argument);
+	EXPECT_THROW(callType("normalize", {"float"}), std::invalid_argument);
+	EXPECT_THROW(callType("dot", {"float", "float"}), std::invalid_argument);
+	EXPECT_THROW(callType("texture", {"sampler2D", "ivec2"}), std::invalid_argument);
+	EXPECT_THROW(callType("texture", {"samplerCube", "vec2"}), std::invalid_argument);
+	EXPECT_THROW(callType("texelFetch", {"sampler2D", "vec2", "int"}), std::invalid_argument);
+	EXPECT_THROW(callType("imageLoad", {"image2D", "vec2"}), std::invalid_argument);
 	EXPECT_THROW(callType("cross", {"vec2", "vec2"}), std::invalid_argument);
 	EXPECT_THROW(callType("mix", {"vec3", "vec4", "float"}), std::invalid_argument);
 	EXPECT_THROW(callType("vec3", {"float", "float"}), std::invalid_argument);

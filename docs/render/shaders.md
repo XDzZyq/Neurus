@@ -138,9 +138,10 @@ undo history. The canvas shows three decimals for scalar sliders; exact stored
 values remain available in the inspector until edited. Vector and matrix defaults
 also remain editable there.
 Output sockets receive the values assigned to stage outputs or the function
-return. Ordered operations such as image stores remain separate computation
-nodes. A vector swizzle such as `.rgb` becomes **Pick Dimension**; a writable
-swizzle becomes **Replace Dimensions**. Local assignment updates the reaching
+return. Storage-image loads and stores retain their source order through effect
+connections; the loads are evaluated before later stores even when their values
+are consumed afterward. A vector swizzle such as `.rgb` becomes **Pick Dimension**;
+a writable swizzle becomes **Replace Dimensions**. Local assignment updates the reaching
 value instead of introducing a disconnected variable source. Shared computations
 fan out and lower to temporary values rather than copied expression subtrees.
 

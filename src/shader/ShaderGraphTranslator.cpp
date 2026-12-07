@@ -115,6 +115,7 @@ Signature signature(const ShaderGraphData& graph, ShaderNodeKind kind, const std
 		for (const auto& node : graph.nodes)
 			if (node->data.function == found->id &&
 				(node->data.kind == ShaderNodeKind::Effect ||
+				std::ranges::any_of(node->outputs, [](const auto& output) { return output->data.effect; }) ||
 				(node->data.kind == ShaderNodeKind::Output && std::ranges::any_of(node->inputs,
 						[](const auto& input) { return input->data.semantic != "return"; }))))
 				throw std::invalid_argument("Function has effects and cannot be used as a value node");

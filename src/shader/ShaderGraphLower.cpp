@@ -46,7 +46,9 @@ public:
 			for (const auto* node : order)
 			{
 				if (node->data.function != m_function) continue;
-				if (node->data.kind == ShaderNodeKind::Effect && node->data.operation == "imageStore")
+				if (node->data.operation == "imageLoad" && !node->outputs.empty())
+					value(*node->outputs.front());
+				else if (node->data.kind == ShaderNodeKind::Effect && node->data.operation == "imageStore")
 				{
 					Json arguments = Json::array();
 					for (std::size_t i = 0; i < node->inputs.size(); ++i)

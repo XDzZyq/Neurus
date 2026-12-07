@@ -305,6 +305,65 @@ void main(){ivec2 p=ivec2(gl_GlobalInvocationID.xy);imageStore(target,p,vec4(1.0
 	EXPECT_NE(generated.ast.source.find("imageStore(", first + 1), std::string::npos);
 }
 
+TEST(ShaderGraphTranslatorTest, ImageLoadKeepsItsPositionBeforeLaterStores)
+{
+	const auto ast = ShaderAstBackend::Parse(R"(#version 450
+layout(local_size_x=1) in;
+layout(rgba32f,set=0,binding=0) uniform image2D sourceImage;
+layout(rgba32f,set=0,binding=1) uniform writeonly image2D targetImage;
+void main(){
+    ivec2 p=ivec2(gl_GlobalInvocationID.xy);
+    vec4 oldValue=imageLoad(sourceImage,p);
+    imageStore(sourceImage,p,vec4(1.0));
+    imageStore(targetImage,p,oldValue);
+})");
+	ASSERT_TRUE(ast.error.empty()) << ast.error;
+	const auto imported = ShaderGraphTranslator::ToGraph(ast, ShaderType::COMPUTE);
+	ASSERT_TRUE(imported.graph);
+	ASSERT_TRUE(imported.graph->functions.front().editable) << imported.graph->functions.front().diagnostic;
+	const ShaderGraphData::NodeType* load = nullptr;
+	const ShaderGraphData::NodeType* firstStore = nullptr;
+	for (const auto& node : imported.graph->nodes)
+	{
+		if (node->data.operation == "imageLoad") load = node.get();
+		if (node->data.operation == "imageStore" && !firstStore) firstStore = node.get();
+	}
+	ASSERT_NE(load, nullptr);
+	ASSERT_NE(firstStore, nullptr);
+	ASSERT_NE(firstStore->inputs.back()->incoming.from, nullptr);
+	EXPECT_EQ(firstStore->inputs.back()->incoming.from->owner, load);
+	const auto restored = imported.graph->Clone();
+	ASSERT_NE(restored, nullptr);
+	const auto generated = ShaderGraphTranslator::ToAST(*restored);
+	ASSERT_TRUE(generated.Ok()) << (generated.diagnostics.empty() ? generated.ast.error : generated.diagnostics.front());
+	EXPECT_LT(generated.ast.source.find("imageLoad("), generated.ast.source.find("imageStore("));
+}
+
+TEST(ShaderGraphTranslatorTest, TextureCoordinateConnectionRejectsIntegerVectors)
+{
+	const auto ast = ShaderAstBackend::Parse(R"(#version 450
+layout(location=0) in ivec2 wrongCoordinate;
+layout(location=0) out vec4 color;
+layout(set=0,binding=0) uniform sampler2D textureSource;
+void main(){color=texture(textureSource,vec2(0.0));})");
+	ASSERT_TRUE(ast.error.empty()) << ast.error;
+	const auto imported = ShaderGraphTranslator::ToGraph(ast, ShaderType::FRAGMENT);
+	ASSERT_TRUE(imported.graph);
+	const auto* source = kind(*imported.graph, ShaderNodeKind::Input);
+	const auto* sample = kind(*imported.graph, ShaderNodeKind::TextureSample);
+	ASSERT_NE(source, nullptr);
+	ASSERT_NE(sample, nullptr);
+	const auto coordinate = std::find_if(source->outputs.begin(), source->outputs.end(), [](const auto& socket) {
+		return socket->data.semantic == "wrongCoordinate";
+	});
+	ASSERT_NE(coordinate, source->outputs.end());
+	const auto sourceIndex = std::distance(source->outputs.begin(), coordinate);
+	std::string error;
+	EXPECT_FALSE(ShaderGraphTranslator::CanConnect(*imported.graph, source->data.id, sourceIndex,
+		sample->data.id, 1, &error));
+	EXPECT_FALSE(error.empty());
+}
+
 TEST(ShaderGraphTranslatorTest, HistoricalPerSymbolDocumentMigratesWithItsConnection)
 {
 	const auto ast = ShaderAstBackend::Parse(R"(#version 450
@@ -451,6 +510,25 @@ void main(){Return=helper(1.0);})");
 	ASSERT_TRUE(generated.Ok()) << (generated.diagnostics.empty() ? generated.ast.error : generated.diagnostics.front());
 	EXPECT_NE(generated.ast.source.find("Return ="), std::string::npos);
 	EXPECT_NE(generated.ast.source.find("return "), std::string::npos);
+}
+
+TEST(ShaderGraphTranslatorTest, ForwardDefinedPureHelpersRemainEditable)
+{
+	const auto ast = ShaderAstBackend::Parse(R"(#version 450
+layout(location=0) out float result;
+float first(float x);
+float second(float x);
+void main(){result=first(1.0);}
+float first(float x){return second(x);}
+float second(float x){return x*2.0;})");
+	ASSERT_TRUE(ast.error.empty()) << ast.error;
+	const auto imported = ShaderGraphTranslator::ToGraph(ast, ShaderType::FRAGMENT);
+	ASSERT_TRUE(imported.graph);
+	ASSERT_EQ(imported.graph->functions.size(), 3u);
+	EXPECT_EQ(imported.graph->functions.front().name, "main");
+	for (const auto& function : imported.graph->functions) EXPECT_TRUE(function.editable) << function.diagnostic;
+	const auto generated = ShaderGraphTranslator::ToAST(*imported.graph);
+	ASSERT_TRUE(generated.Ok()) << (generated.diagnostics.empty() ? generated.ast.error : generated.diagnostics.front());
 }
 
 TEST(ShaderGraphTranslatorTest, OneSinkCanContainReturnRoleAndOutputNamedReturn)
