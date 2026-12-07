@@ -6,6 +6,8 @@
 #include "shader/ComputeShader.hpp"
 #include "shader/ShaderGenerator.hpp"
 #include "shader/ShaderParser.hpp"
+#include "shader/ShaderAstBackend.hpp"
+#include "shader/ShaderGraphTranslator.hpp"
 
 #include "core/Log.hpp"
 
@@ -152,7 +154,38 @@ std::optional<ShaderUnit> ShaderLibrary::LoadStageUnit(const std::string& path, 
 		return std::nullopt;
 	}
 	unit.code = ShaderGenerator::Generate(unit.parsed);
+	RefreshGraph(unit, type);
 	return unit;
+}
+
+void ShaderLibrary::RefreshGraph(ShaderUnit& unit, ShaderType stage)
+{
+	if (unit.graphAuthored)
+		return;
+	unit.graphError.clear();
+	if (unit.parsed.ast.tree.empty() || !unit.parsed.ast.error.empty())
+	{
+		unit.graph.reset();
+		return;
+	}
+	if (unit.graph && unit.graph->sourceTree == unit.parsed.ast.tree)
+		return;
+	auto result = ShaderGraphTranslator::ToGraph(unit.parsed.ast, stage);
+	if (result.graph && unit.graph)
+	{
+		for (auto& node : result.graph->nodes)
+		{
+			const auto* old = unit.graph->Find(node->data.id);
+			if (!old || old->data.function != node->data.function || old->data.kind != node->data.kind
+				|| old->data.sourcePath != node->data.sourcePath || old->data.operation != node->data.operation
+				|| old->data.type != node->data.type || old->data.value != node->data.value
+				|| old->data.properties != node->data.properties) continue;
+			node->data.x = old->data.x; node->data.y = old->data.y; node->data.positioned = old->data.positioned;
+		}
+	}
+	if (!result.graph && !result.diagnostics.empty())
+		unit.graphError = result.diagnostics.front();
+	unit.graph = std::move(result.graph);
 }
 
 std::vector<uint32_t> ShaderLibrary::Compile(
@@ -183,7 +216,16 @@ std::vector<uint32_t> ShaderLibrary::Compile(
 void ShaderLibrary::CompileEditedUnit(ShaderUnit& candidate, ShaderType stage, const std::string& name, bool fromStruct)
 {
 	auto compiled = candidate;
-	if (fromStruct)
+	if (compiled.graphAuthored)
+	{
+		if (!compiled.graph)
+			throw std::invalid_argument("Shader graph draft is missing");
+		auto result = ShaderGraphTranslator::ToAST(*compiled.graph);
+		if (!result.Ok())
+			throw std::invalid_argument(result.diagnostics.empty() ? result.ast.error : result.diagnostics.front());
+		compiled.code = ShaderAstBackend::Generate(result.ast);
+	}
+	else if (fromStruct)
 		compiled.code = ShaderGenerator::Generate(compiled.parsed);
 
 	// Publication needs bytecode and current CPU interface metadata from the same source.
@@ -198,6 +240,9 @@ void ShaderLibrary::CompileEditedUnit(ShaderUnit& candidate, ShaderType stage, c
 		    + ": cannot rebuild shader interface: " + parsed.ast.error);
 	compiled.parsed = std::move(parsed);
 	compiled.compileError.clear();
+	compiled.graphError.clear();
+	if (!compiled.graphAuthored)
+		RefreshGraph(compiled, stage);
 	candidate = std::move(compiled);
 }
 

@@ -5,7 +5,7 @@
 #include "shader/ShaderLibrary.hpp"
 #include "shader/ShaderParser.hpp"
 #include "asset/data/shader/ShaderStage.hpp"
-#include "asset/data/shader/ShaderGraph.hpp"
+#include "asset/data/shader/ShaderAST.hpp"
 #include "asset/data/shader/ShaderUnit.hpp"
 
 #include <gtest/gtest.h>
@@ -29,7 +29,7 @@ std::string compact(std::string source)
 	return source;
 }
 
-const ShaderAstNode* expression(const ShaderAstDocument& document, const std::string& source)
+const ShaderAstNode* expression(const ShaderAST& document, const std::string& source)
 {
 	// Locate the requested syntax independently of emitter spelling (e.g. 1.0 -> 1.).
 	const auto expected = ShaderAstBackend::Parse("#version 450\nvoid main() { " + source + "; }");

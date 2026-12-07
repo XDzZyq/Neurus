@@ -15,7 +15,7 @@ neurus_test_labels(Asset Medium ImageDataTest MeshDataTest CPUPorts ShaderDataSo
 	UIComponentRoundtrip)
 neurus_test_labels(Asset High CPUGraphValidation DefaultProject GraphComponent
 	RenderGraphData RenderGraphDocument SerializeOptional ShaderDataPersistence
-	ShaderInterface)
+	ShaderInterface ShaderGraphDataTest)
 neurus_test_labels(Asset Critical ProjectRoundtrip)
 neurus_test_labels(CLI Medium CliParse ProcessLaunchTest TerminalBinding)
 neurus_test_labels(Command Medium CommandDispatcher CommandJson CommandTypes)
@@ -61,7 +61,7 @@ neurus_test_labels(Script High ScriptEditorWrites ScriptEngine ScriptGraphTest
 	ScriptHotReload ScriptShader ScriptWrites)
 neurus_test_labels(Script Critical ScriptFileRoundTripTest ScriptIsolation ScriptSandbox)
 neurus_test_labels(Shader Medium ShaderParserTest ShaderPorts ShaderUnitImport)
-neurus_test_labels(Shader High BuiltInRenderDataTest ShaderAstBackendTest)
+neurus_test_labels(Shader High BuiltInRenderDataTest ShaderAstBackendTest ShaderGraphTranslatorTest ShaderGraphTypesTest)
 neurus_test_labels(UI Low CodeHighlighterPython I18nTest LogFilterProxyTest LogModelTest
 	POCatalogTest ScalarSliderModel)
 neurus_test_labels(UI Medium AppearanceTest ThemeTest WidgetThemeTest DebugPropertiesTest DockIdentityTest FloatingWindowTest GraphGestureTest NodeEditorPanelTest

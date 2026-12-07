@@ -39,24 +39,34 @@ enum class ShaderSection : int
 	StructDefs    = 5,  ///< struct_def_list  (S_StructDef)   - bare struct definitions
 	Functions     = 6,  ///< func_list        (S_Func)        - user-defined functions
 	PushConstants = 7,  ///< push_constants   (S_PushConstant)- push-constant members
+	UniformBuffers = 8,
+	StorageBuffers = 9,
+	SpecializationConstants = 10,
+	StageSettings = 11,
 };
 
-/// AST edits operate on one revision; node addresses are never reused after a source change.
-enum class ShaderAstEditKind { Replace, Connect, Remove, Append };
+/// Semantic graph changes address stable nodes and sockets within one function.
+enum class ShaderGraphEditKind { Add, Remove, Connect, Disconnect, SetParameter, SetDefault, Move };
+
+struct ShaderGraphEdit
+{
+	ShaderGraphEditKind kind = ShaderGraphEditKind::SetParameter;
+	std::string function, node, sourceNode;
+	std::string input, output, parameter, value, nodeKind;
+	float x = 0.0f, y = 0.0f;
+};
 
 namespace editor::intent {
 
 // User intentions: Editor resolves and validates the captured UI context.
 struct CreateEditorShader { ShaderEditorTarget target; };
 struct SetEditorShaderCode { ShaderEditorTarget target; ShaderType stage; std::string code; };
-struct EditEditorShaderAst
+struct EditEditorShaderGraph
 {
 	ShaderEditorTarget target;
 	ShaderType stage;
 	int revision = 0;
-	ShaderAstEditKind kind = ShaderAstEditKind::Replace;
-	std::string node, source, sourceNode;
-	std::size_t input = 0;
+	ShaderGraphEdit edit;
 };
 struct SetEditorShaderField
 {
@@ -72,6 +82,13 @@ struct AddEditorShaderField
 	ShaderType stage;
 	ShaderSection section;
 	int subFieldIndex = -1;
+};
+struct RemoveEditorShaderField
+{
+	ShaderEditorTarget target;
+	ShaderType stage;
+	ShaderSection section;
+	int fieldIndex = 0, subFieldIndex = -1;
 };
 struct BeginEditorShaderEdit { ShaderEditorTarget target; ShaderType stage; };
 struct EndEditorShaderEdit { ShaderEditorTarget target; ShaderType stage; };
@@ -89,14 +106,12 @@ struct ShaderEditingFinishRequested {};
 /// Forget interaction state when the project is replaced.
 struct ShaderEditingCancelRequested {};
 struct ShaderCompileRequested { int shaderUid; ShaderType stage; bool fromStructure = false; };
-struct ShaderAstEditRequested
+struct ShaderGraphEditRequested
 {
 	int shaderUid;
 	ShaderType stage;
 	int revision;
-	ShaderAstEditKind kind;
-	std::string node, source, sourceNode;
-	std::size_t input;
+	ShaderGraphEdit edit;
 };
 struct ShaderFieldAddRequested
 {
@@ -109,13 +124,22 @@ struct ShaderFieldAddRequested
 } // namespace editor::event
 
 /// Exact editable property value, including the enum and spelling of a type.
-using ShaderFieldValue = std::variant<std::string, ParaType, std::pair<ParaType, std::string>>;
-using ShaderElement = std::variant<S_IO, S_Uniform, S_Func, S_PushConstant, S_StructDef>;
+using ShaderFieldValue = std::variant<std::string, ParaType, std::pair<ParaType, std::string>, int, uint32_t, float>;
+using ShaderElement = std::variant<S_IO, S_Uniform, S_Func, S_PushConstant, S_StructDef, S_SpecConstant>;
 
 namespace editor::event {
 
 /// Concrete CPU changes, shared by forward editing and history; these never upload or compile.
 struct ShaderCodeSetRequested { int shaderUid; ShaderType stage; std::string code; };
+/// A reversible JSON delta of authored source and semantic graph data, never GPU state.
+struct ShaderDraftPatchRequested { int shaderUid; ShaderType stage; std::string patch; };
+struct ShaderFieldRemoveRequested
+{
+	int shaderUid;
+	ShaderType stage;
+	ShaderSection section;
+	int fieldIndex, subFieldIndex;
+};
 struct ShaderFieldSetRequested
 {
 	int shaderUid;

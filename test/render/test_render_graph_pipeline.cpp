@@ -578,6 +578,41 @@ TEST_F(RenderGraphPipelineTest, CustomShaderCompilationFailureUndoAndResizeKeepC
 	extent = vk::Extent2D{101, 67};
 	m_renderer->HandleResize(extent.width, extent.height);
 	ASSERT_NO_FATAL_FAILURE(expectColor(0, 0x3c00));
+
+	// A computation-graph edit must travel through the same explicit publication path.
+	auto graphSource = source("graphTint(), 0.0, 0.0");
+	graphSource.insert(graphSource.find("void main"), "float graphTint() { float t=0.25; if(t>0.3) { t*=2.0; } else { t+=0.125; } return t; }\n");
+	editAndCompile(graphSource);
+	ASSERT_TRUE(editor.GetActiveShaderView().error.empty()) << editor.GetActiveShaderView().error;
+	ASSERT_NO_FATAL_FAILURE(expectColor(0x3600, 0));
+	const auto graphView = editor.GetActiveShaderView();
+	const auto& unit = *graphView.stages.front().unit;
+	ASSERT_TRUE(unit.graph);
+	const auto constant = std::ranges::find_if(unit.graph->nodes, [](const auto& node) {
+		return node->data.kind == neurus::ShaderNodeKind::Constant && node->data.value == "0.25";
+	});
+	ASSERT_NE(constant, unit.graph->nodes.end());
+	neurus::editor::intent::EditEditorShaderGraph graphEdit;
+	graphEdit.target = target;
+	graphEdit.stage = stage;
+	graphEdit.revision = unit.GetVersion();
+	graphEdit.edit.kind = neurus::ShaderGraphEditKind::SetParameter;
+	graphEdit.edit.node = (*constant)->data.id;
+	graphEdit.edit.function = (*constant)->data.function;
+	graphEdit.edit.parameter = "value";
+	graphEdit.edit.value = "0.5";
+	editor.OnUIEvent(graphEdit);
+	editor.Edit();
+	ASSERT_TRUE(editor.GetActiveShaderView().stages.front().unit->graphError.empty());
+	ASSERT_NO_FATAL_FAILURE(expectColor(0x3600, 0));
+	editor.OnUIEvent(neurus::editor::intent::CompileEditorShader{target, stage, false});
+	editor.Edit();
+	ASSERT_TRUE(editor.GetActiveShaderView().error.empty()) << editor.GetActiveShaderView().error;
+	ASSERT_NO_FATAL_FAILURE(expectColor(0x3c00, 0));
+	editor.GetOperations().Undo();
+	ASSERT_NO_FATAL_FAILURE(expectColor(0x3600, 0));
+	editor.GetOperations().Redo();
+	ASSERT_NO_FATAL_FAILURE(expectColor(0x3c00, 0));
 }
 
 

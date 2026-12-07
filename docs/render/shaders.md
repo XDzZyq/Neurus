@@ -14,8 +14,8 @@ src/asset/data/
     shader/
         ShaderStage.hpp         ShaderType + ShaderTypeFromPath + default paths
         ShaderStruct.hpp/.cpp   parsed GLSL interface and compatibility fields
-        ShaderAst.hpp          owned AST document and inspectable syntax nodes
-        ShaderGraph.hpp        core Graph<> with shader node/socket payloads
+        ShaderAST.hpp          owned syntax tree and inspectable syntax nodes
+        ShaderGraphData.hpp    typed computation graph, declarations and saved layout
         ShaderStructSerialize.hpp  cereal overloads for the IR
         ShaderUnit.hpp          path, code, parsed IR, SPIR-V, version
 
@@ -23,7 +23,8 @@ src/shader/
     RenderShader.hpp/.cpp       ShaderData + vertex/fragment parse/generate
     ComputeShader.hpp/.cpp      ShaderData + compute parse/generate
     ShaderParser, ShaderGenerator, ShaderCompiler, ShaderLibrary
-    ShaderAstBackend.hpp/.cpp   glsl-lang bridge and checked AST editing
+    ShaderAstBackend.hpp/.cpp   glsl-lang bridge and AST emission
+    ShaderGraphTranslator.hpp/.cpp  semantic graph import and AST lowering
     BuiltInRenderData.hpp/.cpp  compiled defaults, port catalog and fallback graph
     registrations/
         ShaderRegistration.hpp/.cpp  pooled shader cereal registration
@@ -89,64 +90,72 @@ Neurus-Lib submodule at `lib/src/glsl-lang`. Neurus-Lib builds the C ABI bridge
 from `lib/scripts/glsl_lang_bridge` and publishes it in its prebuilt archives.
 The Rust library owns parsing and AST serialization; no Rust
 pointers or compiler lifetimes escape into Asset, Editor or UI. The resulting
-`ShaderAstDocument` contains an owned tree, inspectable nodes, source text and
+`ShaderAST` contains an owned tree, inspectable syntax nodes, source text and
 diagnostics. `ShaderStruct` retains the interface projection used by existing
 render-graph validation, resource upload metadata and scripting contracts.
 
-`ShaderGraph` specializes the shared `Graph<ShaderGraphSocket, ShaderGraphNode>`
-model. Its nodes carry AST identity, source, kind and owning function; sockets
-identify operand roles. Connections use the graph's owned input/output sockets,
-and the graph supports the same dependency traversal and topological sort as
-other core graphs. The UI receives an immutable snapshot and submits edits to
-Editor rather than mutating that snapshot.
+`ShaderGraphData` specializes `Graph<ShaderValueSocket, ShaderComputationNode>`.
+It describes typed values and producer/consumer dependencies. A node has stable
+identity, operation parameters, function/region ownership and saved layout;
+sockets have stable identities and GLSL value types. Neither `ShaderAST` nor
+`ShaderGraphData` owns a morphism or compiler service.
+
+`ShaderGraphTranslator`, beside `ShaderParser` and `ShaderGenerator`, groups both
+directional `GraphMorphism` policies. Import resolves lexical symbols and reaching
+values, normalizes field access and builds a transient typed flow graph before
+mapping to the authoring graph. Lowering maps the authoring graph back, builds
+structured AST statements and lets glsl-lang emit GLSL. The existing generic
+morphism still checks socket/edge incidence; shader-specific analysis checks types
+and scope. The renderer receives only the existing owned compiled artifacts.
 
 The Shader Editor has three views of one stage:
 
-- **Code** edits the authored GLSL text, including incomplete drafts.
-- **Structure** displays the AST hierarchy and edits declarations, functions,
-  statements and expressions through their GLSL representation.
-- **Shader Graph** displays expressions and operand connections inside a selected
-  function. Selecting a node exposes its source for editing. Straight-line
-  expressions and `if/else` are represented explicitly; unsupported control flow,
-  such as loops, remains an opaque code node with its full AST preserved.
+- **Code** edits GLSL text, including incomplete drafts.
+- **Structure** displays stage inputs/outputs, bindings, uniform/storage blocks,
+  push constants, structs, function signatures, specialization constants and
+  stage settings. It edits semantic fields rather than raw syntax nodes.
+- **Shader Graph** edits computation nodes through typed sockets and parameters.
+  Input and parameter sources appear before their consumers; output nodes are
+  sinks. Functions can be opened separately.
 
-An operand connection substitutes a copy of the source expression into the target
-operand. It does not introduce a shared temporary or change evaluation order by
-deduplicating expressions. Connections reject cycles, cross-function operands,
-assignment-target replacement and expressions whose duplication could introduce
-side effects. User-defined function calls are conservatively excluded from
-operand copying; their source remains editable. This is an editable syntax graph,
-not a whole-program data-flow optimizer.
+A push-constant or uniform-block instance exposes named field outputs on one
+node. A vector swizzle such as `.rgb` becomes **Pick Dimension**; a writable
+swizzle becomes **Replace Dimensions**. Local assignment updates the reaching
+value instead of introducing a disconnected variable source. Shared computations
+fan out and lower to temporary values rather than copied expression subtrees.
 
-The glsl-lang AST supplies syntax, not full semantic type checking. **Compile**
-still invokes shaderc to validate GLSL and produce SPIR-V. Parsing or editing the
-graph never publishes GPU code by itself. The application retains the last
-working GPU artifact until explicit compilation and CPU interface parsing both
-succeed.
+Straight-line expressions and structured if/else value regions are editable.
+Conditional evaluation remains inside its region. Functions whose control flow,
+parameter effects or memory operations cannot be safely represented are marked
+Code-only with a diagnostic and preserved unchanged during generation. This
+includes loops, out/inout helper parameters, and unsupported early-return/effect patterns. Shaderc remains the
+final language validator and SPIR-V compiler; the graph is not a whole-program
+optimizer.
 
-AST emission preserves program structure rather than original formatting or
-comments. Preprocessor macros are expanded for AST construction; generating code
-after a structure or graph edit can therefore replace macro uses with expanded
-expressions. The existing file-loading parse/generate pipeline also normalizes
-source on import. Constructs that are not exposed as visual operations remain in
-the tree and are emitted along with the edited nodes.
+Node addition, removal, connection, defaults, parameters and layout pass through
+revision-checked Editor intents. The UI receives immutable graph snapshots.
+Stable graph identities and layout are saved with the stage, including incomplete
+drafts. Code and graph authoring share undo/redo; code edits rebuild the semantic
+graph, while graph edits preserve its authored identities. A failed graph lowering
+retains the last generated source as a stale preview and blocks compilation.
+Layout edits do not generate or publish shader code. Scalar defaults accept typed
+literals; vector/matrix defaults accept one scalar or comma-separated components
+(matrix components are column-major; a single matrix scalar initializes its diagonal).
+Interface and control-flow anchors are edited through Structure or Code, while
+ordinary computation nodes can be added and removed directly.
 
-glsl-lang 0.8.1 has a finite built-in extension registry. A valid compiler extension
-that is absent from that registry, such as `GL_EXT_debug_printf`, produces a parse
-diagnostic and leaves the source editable in Code mode; structure and graph edits
-are unavailable for that source. Publishing a new GPU artifact also requires
-current CPU interface metadata, so a parser rejection leaves the preceding
-metadata and working artifact intact even if shaderc accepts the source. Unknown
-directives are never stripped to force parsing to succeed. The low-level shaderc
-compiler remains available independently of the AST editor.
+**Compile** publishes only after graph lowering (when graph-authored), GLSL
+compilation and current interface extraction succeed. Failure retains the working
+GPU artifact. Structure changes continue to drive CPU render-graph ports before
+GPU publication. Undo/redo restores authored graph state as well as code; compile
+history restores the corresponding compiled artifact.
 
-Graph node addresses belong to one shader revision. Every structure/graph edit
-captures the project, owner, pooled shader, stage and revision. Editor rejects
-stale requests, and an invalid source draft disables AST edits until parsing
-succeeds again. The source draft and its diagnostics remain editable; parse
-failure does not discard the preceding interface metadata. Structure/graph
-edits use the same source-edit history as code mode, so undo and redo restore
-the source and rebuild the corresponding AST and graph together.
+AST emission normalizes formatting/comments and expands preprocessor macros.
+Unmodified Code-only functions and declarations remain in the baseline AST.
+glsl-lang 0.8.1 also has a finite extension registry: an unsupported extension
+such as `GL_EXT_debug_printf` leaves the source editable in Code mode, reports a
+parse diagnostic and prevents publication with stale interface metadata. Unknown
+directives are never stripped to force a successful parse.
 
 ## Edit flow
 
@@ -219,7 +228,9 @@ The existing concrete shader serialization reload/recompile behavior is retained
 `RenderShader::CompileToSpv` also checks the compiled SPIR-V stage interface:
 fragment input locations/components must have matching vertex output scalar
 types. Compilation or interface failure clears both runtime stage binaries.
-Resource loading drops failed shaders and clears consumer references; rendering
+Resource loading retains graph-authored drafts and consumer references even when
+lowering fails, so the unfinished graph can be reopened. Other failed shaders
+are dropped and their consumer references cleared; rendering
 uses cached built-ins without registering replacements in the project pool.
 The renderer applies the same interface requirements to uploaded stage data
 before creating dependent GPU pipelines.

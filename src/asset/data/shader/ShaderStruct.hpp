@@ -20,7 +20,7 @@
 #pragma once
 
 #include "core/Parameters.hpp"
-#include "asset/data/shader/ShaderAst.hpp"
+#include "asset/data/shader/ShaderAST.hpp"
 
 #include <cstdint>
 #include <string>
@@ -167,7 +167,7 @@ struct S_SpecConstant
 class ShaderStruct
 {
 public:
-	ShaderAstDocument ast;
+	ShaderAST ast;
 	// clang-format off
 
 	// ----------------------------------

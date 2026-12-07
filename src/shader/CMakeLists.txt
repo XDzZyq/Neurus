@@ -3,6 +3,13 @@ include(${CMAKE_SOURCE_DIR}/cmake/NeurusGlslLang.cmake)
 add_library(neurus_shader STATIC
 	ShaderAstBackend.hpp
 	ShaderAstBackend.cpp
+	ShaderGraphTranslator.hpp
+	ShaderGraphTranslator.cpp
+	ShaderGraphTranslationInternal.hpp
+	ShaderGraphImport.cpp
+	ShaderGraphLower.cpp
+	ShaderGraphTypes.cpp
+	ShaderGraphInterface.cpp
 	BuiltInRenderData.hpp
 	BuiltInRenderData.cpp
 	RenderShader.hpp

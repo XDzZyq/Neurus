@@ -8,6 +8,32 @@
 
 namespace neurus {
 
+/// Stores only changed authoring fields; graph topology/layout survive history replay.
+class PatchShaderDraftOp : public Operation
+{
+public:
+	PatchShaderDraftOp() = default;
+	PatchShaderDraftOp(int uid, ShaderType stage, std::string forward, std::string backward)
+		: m_uid(uid), m_stage(stage), m_forward(std::move(forward)), m_backward(std::move(backward)) {}
+	void Apply(OperationContext& ctx) override
+	{
+		ctx.events.Emit(editor::event::ShaderDraftPatchRequested{m_uid, m_stage, m_forward});
+	}
+	std::unique_ptr<Operation> Inverse() const override
+	{
+		return std::make_unique<PatchShaderDraftOp>(m_uid, m_stage, m_backward, m_forward);
+	}
+	std::string Label() const override { return "Edit Shader"; }
+	template<class Archive> void serialize(Archive& ar)
+	{
+		ar(CEREAL_NVP(m_uid), CEREAL_NVP(m_stage), CEREAL_NVP(m_forward), CEREAL_NVP(m_backward));
+	}
+private:
+	int m_uid = 0;
+	ShaderType m_stage{};
+	std::string m_forward, m_backward;
+};
+
 /// Replaces only source text; one typing gesture records one operation.
 class SetShaderCodeOp : public Operation
 {

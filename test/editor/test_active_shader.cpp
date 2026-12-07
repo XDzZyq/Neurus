@@ -614,7 +614,7 @@ TEST_F(ActiveShaderTest, SelectionFinishesTypingBeforeRecordingItsOwnHistory)
 	EXPECT_EQ(editor.GetActiveShaderView().stages.front().unit->code, source);
 }
 
-TEST_F(ActiveShaderTest, AstExpressionEditsShareHistoryAndRejectStaleRevisions)
+TEST_F(ActiveShaderTest, ComputationEditsShareHistoryAndRejectStaleRevisions)
 {
 	const auto target = Create().target;
 	const auto stage = neurus::ShaderType::COMPUTE;
@@ -628,17 +628,20 @@ TEST_F(ActiveShaderTest, AstExpressionEditsShareHistoryAndRejectStaleRevisions)
 	Code(target, stage, source);
 	const auto& unit = shader->GetStage(stage);
 	ASSERT_TRUE(unit.parsed.ast.error.empty()) << unit.parsed.ast.error;
-	const auto value = std::ranges::find_if(unit.parsed.ast.nodes, [](const auto& node) {
-		return node.expression && node.source == "0.375";
+	ASSERT_TRUE(unit.graph);
+	const auto value = std::ranges::find_if(unit.graph->nodes, [](const auto& node) {
+		return node->data.kind == neurus::ShaderNodeKind::Constant && node->data.value == "0.375";
 	});
-	ASSERT_NE(value, unit.parsed.ast.nodes.end());
-	neurus::editor::intent::EditEditorShaderAst edit;
+	ASSERT_NE(value, unit.graph->nodes.end());
+	neurus::editor::intent::EditEditorShaderGraph edit;
 	edit.target = target;
 	edit.stage = stage;
 	edit.revision = unit.GetVersion();
-	edit.kind = neurus::ShaderAstEditKind::Replace;
-	edit.node = value->id;
-	edit.source = "0.625";
+	edit.edit.kind = neurus::ShaderGraphEditKind::SetParameter;
+	edit.edit.node = (*value)->data.id;
+	edit.edit.function = (*value)->data.function;
+	edit.edit.parameter = "value";
+	edit.edit.value = "0.625";
 	const auto history = editor.GetHistory().undo.size();
 	sink.requests.clear();
 	editor.OnUIEvent(edit);
@@ -648,8 +651,8 @@ TEST_F(ActiveShaderTest, AstExpressionEditsShareHistoryAndRejectStaleRevisions)
 	EXPECT_EQ(editor.GetHistory().undo.size(), history + 1);
 	EXPECT_EQ(shader->GetStage(stage).spv, bytecode);
 	EXPECT_TRUE(sink.requests.empty());
-	// The same path may still exist, but the old revision must never address the new tree.
-	edit.source = "0.875";
+	// A stable node identity does not authorize an edit against an outdated document revision.
+	edit.edit.value = "0.875";
 	editor.OnUIEvent(edit);
 	editor.Edit();
 	EXPECT_EQ(shader->GetStage(stage).code, changed);

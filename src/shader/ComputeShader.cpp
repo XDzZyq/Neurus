@@ -44,6 +44,8 @@ bool ComputeShader::ParseAndGenerate()
 		return false;
 	}
 	unit.code = ShaderGenerator::Generate(unit.parsed);
+	unit.graphAuthored = false;
+	ShaderLibrary::RefreshGraph(unit, ShaderType::COMPUTE);
 
 	NEURUS_LOG("[ComputeShader] '" << sh_name << "' parsed and generated");
 	return true;
@@ -60,9 +62,28 @@ void ComputeShader::ReloadContent()
 bool ComputeShader::CompileToSpv()
 {
 	auto& unit = sh_stages[ShaderType::COMPUTE];
+	if (unit.graphAuthored && unit.spv.empty())
+	{
+		try
+		{
+			auto compiled = unit;
+			ShaderLibrary::CompileEditedUnit(compiled, ShaderType::COMPUTE, sh_name, false);
+			unit = std::move(compiled);
+			unit.BumpVersion();
+			BumpVersion();
+			return true;
+		}
+		catch (const std::exception& failure)
+		{
+			unit.compileError = failure.what();
+			unit.graphError = failure.what();
+			return false;
+		}
+	}
 	// Rebuild the derived AST without replacing saved compatibility edits.
 	if (unit.parsed.ast.tree.empty() && !unit.code.empty())
 		unit.parsed.ast = ShaderParser::ParseShaderCode(unit.code, ShaderType::COMPUTE).ast;
+	if (!unit.graph) ShaderLibrary::RefreshGraph(unit, ShaderType::COMPUTE);
 	if (!unit.spv.empty()) return true;
 	if (unit.code.empty())
 	{
@@ -111,6 +132,8 @@ bool ComputeShader::Recompile()
 		return false;
 	}
 	unit.code = ShaderGenerator::Generate(unit.parsed);
+	unit.graphAuthored = false;
+	ShaderLibrary::RefreshGraph(unit, ShaderType::COMPUTE);
 	return true;
 }
 

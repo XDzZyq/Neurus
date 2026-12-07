@@ -130,6 +130,8 @@ CEREAL_REGISTER_DYNAMIC_INIT(neurus_operations)
 
 CEREAL_REGISTER_TYPE(neurus::SetShaderCodeOp)
 CEREAL_REGISTER_POLYMORPHIC_RELATION(neurus::Operation, neurus::SetShaderCodeOp)
+CEREAL_REGISTER_TYPE(neurus::PatchShaderDraftOp)
+CEREAL_REGISTER_POLYMORPHIC_RELATION(neurus::Operation, neurus::PatchShaderDraftOp)
 CEREAL_REGISTER_TYPE(neurus::SetShaderFieldOp)
 CEREAL_REGISTER_POLYMORPHIC_RELATION(neurus::Operation, neurus::SetShaderFieldOp)
 CEREAL_REGISTER_TYPE(neurus::InsertShaderElementOp)

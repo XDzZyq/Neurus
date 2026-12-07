@@ -8,6 +8,7 @@
 #include "core/Log.hpp"
 
 #include <filesystem>
+#include <algorithm>
 #include <fstream>
 #include <iterator>
 
@@ -37,6 +38,13 @@ bool ShaderData::IsValid() const
 	if (GetType() == ShaderType::VERTEX)
 		return ready(ShaderType::VERTEX) && ready(ShaderType::FRAGMENT);
 	return false;
+}
+
+bool ShaderData::HasGraphDraft() const
+{
+	return std::ranges::any_of(sh_stages, [](const auto& stage) {
+		return stage.second.graphAuthored && stage.second.graph;
+	});
 }
 
 bool ShaderData::HasStage(ShaderType type) const

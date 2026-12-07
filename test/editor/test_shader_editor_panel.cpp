@@ -1,13 +1,13 @@
 /**
  * @file test_shader_editor_panel.cpp
- * @brief Shader Editor widgets submit AST edits through Editor history and refresh all modes.
+ * @brief Shader Editor widgets submit semantic edits through Editor history and refresh all modes.
  */
 #include <gtest/gtest.h>
 
 #include <QApplication>
 #include <QTest>
-#include <QTreeWidget>
-#include <QTreeWidgetItemIterator>
+#include <QTreeView>
+#include <QListWidget>
 #include <QComboBox>
 #include <QPushButton>
 #include <QStackedWidget>
@@ -23,7 +23,8 @@
 #include "asset/data/RenderGraphData.hpp"
 #include "ui/items/CodeEditor.hpp"
 #include "ui/items/NodeEditor.hpp"
-#include "ui/models/ShaderExpressionModel.hpp"
+#include "ui/models/ShaderComputationModel.hpp"
+#include "ui/models/ShaderStructModel.hpp"
 #include "editor/controllers/ShaderController.hpp"
 #include "editor/events/EventBus.hpp"
 #include "editor/events/ShaderEvents.hpp"
@@ -32,6 +33,7 @@
 #include "core/RenderConfig.hpp"
 #include "shader/RenderShader.hpp"
 #include "shader/ShaderParser.hpp"
+#include "shader/ShaderGraphTranslator.hpp"
 #include "asset/data/ShaderData.hpp"
 #include "asset/data/shader/ShaderUnit.hpp"
 #include "scene/Mesh.hpp"
@@ -74,6 +76,8 @@ protected:
         vertex.code = kPanelSource;
         vertex.parsed = ShaderParser::ParseShaderCode(vertex.code, ShaderType::VERTEX);
         ASSERT_TRUE(vertex.parsed.ast.error.empty()) << vertex.parsed.ast.error;
+        vertex.graph = ShaderGraphTranslator::ToGraph(vertex.parsed.ast, ShaderType::VERTEX).graph;
+        ASSERT_TRUE(vertex.graph);
         m_mesh->o_shader = shader;
         m_scene.UseMesh(m_mesh);
         m_scene.selections.Select(m_mesh.get(), false);
@@ -84,9 +88,12 @@ protected:
         m_uiContext.activeShader.readOnly = false;
         m_uiContext.activeShader.stages = {{ShaderType::VERTEX, &vertex}};
         // The real Editor owner-validation path is exercised by the view tests below.
-        QObject::connect(&m_panel, &ShaderEditorPanel::astEdited, [this](const auto& e) {
-            m_bus.Enqueue(editor::event::ShaderAstEditRequested{e.target.shaderUid, e.stage, e.revision,
-                e.kind, e.node, e.source, e.sourceNode, e.input});
+        QObject::connect(&m_panel, &ShaderEditorPanel::graphEdited, [this](const auto& e) {
+            m_bus.Enqueue(editor::event::ShaderGraphEditRequested{e.target.shaderUid, e.stage, e.revision, e.edit});
+        });
+        QObject::connect(&m_panel, &ShaderEditorPanel::structEdited, [this](const auto& e) {
+            m_bus.Enqueue(editor::event::ShaderFieldSetRequested{e.target.shaderUid, e.stage, e.section,
+                e.fieldIndex, e.subFieldIndex, e.field, e.value});
         });
         QObject::connect(&m_panel, &ShaderEditorPanel::codeEdited, [this](const auto& e) {
             m_bus.Enqueue(editor::event::ShaderCodeSetRequested{e.target.shaderUid, e.stage, e.code});
@@ -101,26 +108,19 @@ protected:
     void Frame() { m_bus.Process(); RefreshPanel(); }
     ShaderUnit& VertexUnit() { return m_mesh->o_shader->GetStage(ShaderType::VERTEX); }
 
-    const ShaderAstNode* Find(const std::string& kind, const std::string& source)
+    const ShaderGraphData::NodeType* Find(ShaderNodeKind kind, const std::string& value)
     {
-        const auto& nodes = VertexUnit().parsed.ast.nodes;
-        const auto found = std::ranges::find_if(nodes, [&](const auto& node) {
-            return node.kind == kind && Compact(node.source) == Compact(source);
-        });
-        return found == nodes.end() ? nullptr : &*found;
+        if (!VertexUnit().graph) return nullptr;
+        for (const auto& node : VertexUnit().graph->nodes)
+            if (node->data.kind == kind && (node->data.value == value || node->data.operation == value)) return node.get();
+        return nullptr;
     }
 
-    bool SelectStructure(const std::string& id)
+    void SelectGraphNode(const std::string& id)
     {
-        auto* tree = m_panel.findChild<QTreeWidget*>("shaderAstStructureTree");
-        if (!tree) return false;
-        for (QTreeWidgetItemIterator it(tree); *it; ++it)
-            if ((*it)->data(0, Qt::UserRole).toString().toStdString() == id)
-            {
-                tree->setCurrentItem(*it);
-                return true;
-            }
-        return false;
+        auto* canvas = m_panel.findChild<NodeEditor*>("shaderComputationCanvas");
+        auto& model = dynamic_cast<ShaderComputationModel&>(canvas->Scene().graphModel());
+        canvas->nodeSelected(model.FindNode(id));
     }
 
     EventQueue m_bus;
@@ -136,130 +136,122 @@ protected:
     ShaderEditorPanel m_panel;
 };
 
-TEST_F(ShaderEditorPanelTest, StructureApplyAndGraphApplyShareUndoAndRefresh)
+TEST_F(ShaderEditorPanelTest, StructureAndGraphEditsShareUndoAndRefresh)
 {
-    const auto* declaration = Find("declaration", "layout(location = 0) in vec3 aPosition;");
-    ASSERT_NE(declaration, nullptr);
-    ASSERT_TRUE(SelectStructure(declaration->id));
-    auto* source = m_panel.findChild<CodeEditor*>("shaderStructureNodeSource");
-    auto* apply = m_panel.findChild<QPushButton*>("shaderStructureApplyButton");
-    ASSERT_NE(source, nullptr);
-    ASSERT_NE(apply, nullptr);
-    source->setPlainText("layout(location = 0) in vec3 renamed;");
-    ASSERT_TRUE(apply->isEnabled());
-    apply->click();
-    RefreshPanel(); // A frame before dispatch must not discard the local draft.
-    EXPECT_NE(source->getCode().find("renamed"), std::string::npos);
+    auto* tree = m_panel.findChild<QTreeView*>("shaderStructureTree");
+    ASSERT_NE(tree, nullptr);
+    auto* structure = dynamic_cast<ShaderStructModel*>(tree->model());
+    ASSERT_NE(structure, nullptr);
+    const auto attributes = structure->index(static_cast<int>(ShaderSection::Attributes), 0);
+    ASSERT_EQ(structure->rowCount(attributes), 1);
+    EXPECT_EQ(structure->data(structure->index(0, 2, attributes), Qt::DisplayRole).toInt(), 0);
+    ASSERT_TRUE(structure->setData(structure->index(0, 1, attributes), "renamed", Qt::EditRole));
     Frame();
-    ASSERT_EQ(VertexUnit().parsed.AB_list.size(), 1u);
     EXPECT_EQ(VertexUnit().parsed.AB_list.front().name, "renamed");
     const auto afterStructure = VertexUnit().code;
 
     auto* modes = m_panel.findChild<QComboBox*>("shaderModeCombo");
     ASSERT_NE(modes, nullptr);
-    EXPECT_EQ(modes->count(), 3);
+    ASSERT_EQ(modes->count(), 3);
     modes->setCurrentIndex(2);
-    auto* functions = m_panel.findChild<QComboBox*>("shaderGraphFunctionCombo");
-    auto* canvas = m_panel.findChild<NodeEditor*>("shaderExpressionCanvas");
-    ASSERT_NE(functions, nullptr);
-    ASSERT_NE(canvas, nullptr);
-    ASSERT_EQ(functions->count(), 2);
-    const auto* value = Find("expression", "0.375");
+    const auto* value = Find(ShaderNodeKind::Constant, "0.375");
     ASSERT_NE(value, nullptr);
-    functions->setCurrentIndex(functions->findData(QString::fromStdString(value->function)));
-    auto& model = dynamic_cast<ShaderExpressionModel&>(canvas->Scene().graphModel());
-    const auto id = model.FindNode(value->id);
-    ASSERT_NE(id, QtNodes::InvalidNodeId);
-    canvas->nodeSelected(id);
-    auto* graphSource = m_panel.findChild<CodeEditor*>("shaderGraphNodeSource");
-    auto* graphApply = m_panel.findChild<QPushButton*>("shaderGraphApplyButton");
-    ASSERT_NE(graphSource, nullptr);
-    ASSERT_NE(graphApply, nullptr);
-    EXPECT_EQ(Compact(graphSource->getCode()), "0.375");
-    graphSource->setPlainText("0.25");
-    graphApply->click();
+    const auto id = value->data.id;
+    SelectGraphNode(id);
+    auto* parameter = m_panel.findChild<QComboBox*>("shaderGraphParameter");
+    auto* field = m_panel.findChild<QComboBox*>("shaderGraphParameterValue");
+    auto* apply = m_panel.findChild<QPushButton*>("shaderGraphApplyButton");
+    ASSERT_NE(parameter, nullptr);
+    ASSERT_NE(field, nullptr);
+    ASSERT_NE(apply, nullptr);
+    parameter->setCurrentIndex(parameter->findData("value"));
+    EXPECT_EQ(field->currentText(), "0.375");
+    field->setCurrentText("0.25");
+    ASSERT_TRUE(apply->isEnabled());
+    apply->click();
     Frame();
-    EXPECT_NE(Find("expression", "0.25"), nullptr);
-    EXPECT_TRUE(VertexUnit().spv.empty()); // Editing does not compile.
+    ASSERT_NE(Find(ShaderNodeKind::Constant, "0.25"), nullptr);
+    EXPECT_EQ(VertexUnit().graph->Find(id)->data.value, "0.25");
+    EXPECT_TRUE(VertexUnit().spv.empty());
     m_operations.Undo();
     RefreshPanel();
     EXPECT_EQ(VertexUnit().code, afterStructure);
-    EXPECT_EQ(Compact(graphSource->getCode()), "0.375");
+    EXPECT_EQ(field->currentText(), "0.375");
     m_operations.Undo();
     RefreshPanel();
-    EXPECT_EQ(VertexUnit().code, kPanelSource);
+    EXPECT_EQ(VertexUnit().parsed.AB_list.front().name, "aPosition");
     EXPECT_FALSE(m_operations.CanUndo());
     m_operations.Redo();
     RefreshPanel();
     EXPECT_EQ(VertexUnit().parsed.AB_list.front().name, "renamed");
 }
 
-TEST_F(ShaderEditorPanelTest, GraphConnectionReplacesOperandAndHistoryRestoresIt)
+TEST_F(ShaderEditorPanelTest, GraphConnectionChangesValueFlowAndHistoryRestoresIt)
 {
-    const auto* value = Find("expression", "0.625");
-    const auto* sum = Find("expression", "a + b");
+    const auto* value = Find(ShaderNodeKind::Constant, "0.625");
+    const auto* sum = Find(ShaderNodeKind::Math, "Add");
+    if (!sum) sum = Find(ShaderNodeKind::Math, "+");
     ASSERT_NE(value, nullptr);
     ASSERT_NE(sum, nullptr);
-    auto* functions = m_panel.findChild<QComboBox*>("shaderGraphFunctionCombo");
-    auto* canvas = m_panel.findChild<NodeEditor*>("shaderExpressionCanvas");
-    ASSERT_NE(functions, nullptr);
+    const auto sourceId = value->data.id;
+    const auto targetId = sum->data.id;
+    auto* canvas = m_panel.findChild<NodeEditor*>("shaderComputationCanvas");
     ASSERT_NE(canvas, nullptr);
-    functions->setCurrentIndex(functions->findData(QString::fromStdString(value->function)));
-    auto& model = dynamic_cast<ShaderExpressionModel&>(canvas->Scene().graphModel());
-    const QtNodes::ConnectionId link{model.FindNode(value->id), 0, model.FindNode(sum->id), 0};
+    auto& model = dynamic_cast<ShaderComputationModel&>(canvas->Scene().graphModel());
+    const QtNodes::ConnectionId link{model.FindNode(sourceId), 0, model.FindNode(targetId), 0};
     ASSERT_TRUE(model.connectionPossible(link));
     canvas->connectionRequested(link);
     Frame();
-    EXPECT_NE(Find("expression", "0.625 + b"), nullptr);
+    const auto* changed = VertexUnit().graph->Find(targetId);
+    ASSERT_NE(changed, nullptr);
+    ASSERT_TRUE(changed->inputs.front()->incoming.from);
+    EXPECT_EQ(changed->inputs.front()->incoming.from->owner->data.id, sourceId);
     m_operations.Undo();
     RefreshPanel();
     EXPECT_EQ(VertexUnit().code, kPanelSource);
-    EXPECT_NE(Find("expression", "a + b"), nullptr);
+    EXPECT_NE(VertexUnit().graph->Find(targetId)->inputs.front()->incoming.from->owner->data.id, sourceId);
 }
 
-TEST_F(ShaderEditorPanelTest, AppendAndRemoveStatementAreSeparateUndoSteps)
+TEST_F(ShaderEditorPanelTest, AddAndRemoveTypedNodesAreSeparateUndoSteps)
 {
-    const auto* value = Find("expression", "0.375");
-    ASSERT_NE(value, nullptr);
-    ASSERT_TRUE(SelectStructure(value->id));
-    auto* add = m_panel.findChild<QPushButton*>("shaderStructureAddButton");
+    auto* add = m_panel.findChild<QPushButton*>("shaderGraphAddButton");
     ASSERT_NE(add, nullptr);
     ASSERT_TRUE(add->isEnabled());
+    const auto originalCount = VertexUnit().graph->nodes.size();
     QTimer::singleShot(0, &m_panel, [] {
         auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
         EXPECT_NE(dialog, nullptr);
         if (!dialog) return;
-        auto* source = dialog->findChild<CodeEditor*>();
-        EXPECT_NE(source, nullptr);
-        if (!source) { dialog->reject(); return; }
-        source->setPlainText("float extra = 0.125;");
+        auto* palette = dialog->findChild<QListWidget*>("shaderNodePalette");
+        EXPECT_NE(palette, nullptr);
+        if (!palette) { dialog->reject(); return; }
+        palette->setCurrentRow(0);
         dialog->accept();
     });
     add->click();
     Frame();
-    const auto* statement = Find("statement", "float extra = 0.125;");
-    ASSERT_NE(statement, nullptr);
-    const auto appended = VertexUnit().code;
-    ASSERT_TRUE(SelectStructure(statement->id));
-    auto* remove = m_panel.findChild<QPushButton*>("shaderStructureRemoveButton");
+    ASSERT_EQ(VertexUnit().graph->nodes.size(), originalCount + 1);
+    const auto id = VertexUnit().graph->nodes.back()->data.id;
+    SelectGraphNode(id);
+    auto* remove = m_panel.findChild<QPushButton*>("shaderGraphRemoveButton");
     ASSERT_NE(remove, nullptr);
     ASSERT_TRUE(remove->isEnabled());
     remove->click();
     Frame();
-    EXPECT_EQ(Find("statement", "float extra = 0.125;"), nullptr);
+    EXPECT_EQ(VertexUnit().graph->Find(id), nullptr);
     m_operations.Undo();
     RefreshPanel();
-    EXPECT_EQ(VertexUnit().code, appended);
+    EXPECT_NE(VertexUnit().graph->Find(id), nullptr);
     m_operations.Undo();
     RefreshPanel();
-    EXPECT_EQ(VertexUnit().code, kPanelSource);
+    EXPECT_EQ(VertexUnit().graph->nodes.size(), originalCount);
 }
 
-TEST_F(ShaderEditorPanelTest, InvalidSourceDisablesAstEditingAndUndoRestoresGraph)
+TEST_F(ShaderEditorPanelTest, InvalidSourceDisablesGraphEditingAndUndoRestoresIt)
 {
     auto* code = m_panel.findChild<CodeEditor*>();
     auto* functions = m_panel.findChild<QComboBox*>("shaderGraphFunctionCombo");
-    auto* add = m_panel.findChild<QPushButton*>("shaderStructureAddButton");
+    auto* add = m_panel.findChild<QPushButton*>("shaderGraphAddButton");
     auto* diagnostics = m_panel.findChild<QLabel*>("shaderDiagnostics");
     ASSERT_NE(code, nullptr);
     ASSERT_NE(functions, nullptr);
@@ -315,6 +307,64 @@ TEST(ShaderEditorPanelViewTest, ComputeDefaultPreviewUsesSuppliedTargetAndCreate
 	ASSERT_TRUE(create->isVisible());
 	QTest::mouseClick(create, Qt::LeftButton);
 	EXPECT_EQ(creates, 1);
+}
+
+TEST(ShaderEditorPanelViewTest, FusedParameterPortsAndSwizzlesDisplayActualComputationFlow)
+{
+	ShaderUnit unit;
+	unit.code = R"glsl(#version 450
+layout(location = 0) out vec3 color;
+layout(set = 2, binding = 3) uniform Camera { mat4 view; } camera;
+layout(push_constant) uniform Parameters { vec4 tint; float power; } pc;
+void main() { color = pc.tint.rgb * pc.power; }
+)glsl";
+	unit.parsed = ShaderParser::ParseShaderCode(unit.code, ShaderType::FRAGMENT);
+	ASSERT_TRUE(unit.parsed.ast.error.empty()) << unit.parsed.ast.error;
+	unit.graph = ShaderGraphTranslator::ToGraph(unit.parsed.ast, ShaderType::FRAGMENT).graph;
+	ASSERT_TRUE(unit.graph);
+	const ShaderGraphData::NodeType* parameter = nullptr;
+	const ShaderGraphData::NodeType* pick = nullptr;
+	const ShaderGraphData::NodeType* output = nullptr;
+	for (const auto& node : unit.graph->nodes)
+	{
+		if (node->data.kind == ShaderNodeKind::Input && node->data.properties.contains("symbol")
+			&& node->data.properties.at("symbol") == "pc") parameter = node.get();
+		if (node->data.kind == ShaderNodeKind::PickDimension) pick = node.get();
+		if (node->data.kind == ShaderNodeKind::Output) output = node.get();
+	}
+	ASSERT_NE(parameter, nullptr);
+	ASSERT_NE(pick, nullptr);
+	ASSERT_NE(output, nullptr);
+	EXPECT_EQ(pick->data.member, "rgb");
+	EXPECT_EQ(pick->data.type, "vec3");
+	ShaderEditorPanel panel;
+	UIContext context;
+	context.activeShader.target = {1, 2, 0, {}, 3};
+	context.activeShader.readOnly = false;
+	context.activeShader.stages = {{ShaderType::FRAGMENT, &unit}};
+	panel.Refresh(context);
+	auto* canvas = panel.findChild<NodeEditor*>("shaderComputationCanvas");
+	ASSERT_NE(canvas, nullptr);
+	auto& model = dynamic_cast<ShaderComputationModel&>(canvas->Scene().graphModel());
+	const auto inputId = model.FindNode(parameter->data.id);
+	const auto outputId = model.FindNode(output->data.id);
+	ASSERT_NE(inputId, QtNodes::InvalidNodeId);
+	ASSERT_NE(outputId, QtNodes::InvalidNodeId);
+	EXPECT_EQ(model.nodeData(inputId, QtNodes::NodeRole::OutPortCount).toUInt(), parameter->outputs.size());
+	EXPECT_TRUE(std::ranges::any_of(parameter->outputs, [](const auto& socket) { return socket->name == "tint"; }));
+	EXPECT_TRUE(std::ranges::any_of(parameter->outputs, [](const auto& socket) { return socket->name == "power"; }));
+	EXPECT_EQ(model.nodeData(outputId, QtNodes::NodeRole::OutPortCount).toUInt(), 0u);
+	EXPECT_LT(model.nodeData(inputId, QtNodes::NodeRole::Position).toPointF().x(),
+		model.nodeData(outputId, QtNodes::NodeRole::Position).toPointF().x());
+	EXPECT_EQ(panel.findChildren<CodeEditor*>().size(), 1); // Only Code mode edits source text.
+	auto* tree = panel.findChild<QTreeView*>("shaderStructureTree");
+	ASSERT_NE(tree, nullptr);
+	auto* structure = dynamic_cast<ShaderStructModel*>(tree->model());
+	const auto buffers = structure->index(static_cast<int>(ShaderSection::UniformBuffers), 0);
+	ASSERT_EQ(structure->rowCount(buffers), 1);
+	EXPECT_EQ(structure->index(0, 2, buffers).data().toInt(), 3);
+	EXPECT_TRUE(structure->index(0, 3, buffers).data().toString().contains("set=2"));
+	EXPECT_EQ(structure->rowCount(structure->index(0, 0, buffers)), 1);
 }
 
 TEST(ShaderEditorPanelViewTest, SwitchingTargetEndsGestureForOriginalShaderAndDoesNotEmitRefreshEdits)

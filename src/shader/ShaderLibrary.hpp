@@ -68,6 +68,9 @@ public:
 	static std::optional<ShaderUnit> LoadStageUnit(const std::string& path, ShaderType type,
 	                                               std::string* outError = nullptr);
 
+	/// Imports the semantic view of code-authored stages; authored graph drafts stay intact.
+	static void RefreshGraph(ShaderUnit& unit, ShaderType stage);
+
 	// --- Compile (GLSL -> SPIR-V) ---
 	static std::vector<uint32_t> Compile(
 		const ShaderUnit& stage,

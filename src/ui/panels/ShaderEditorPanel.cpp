@@ -1,7 +1,8 @@
 #include "ShaderEditorPanel.hpp"
 
 #include "ui/items/CodeEditor.hpp"
-#include "ui/items/ShaderAstEditor.hpp"
+#include "ui/items/ShaderStructureEditor.hpp"
+#include "ui/items/ShaderComputationEditor.hpp"
 #include "ui/UIContext.hpp"
 #include "ui/utils/I18n.hpp"
 #include "ui/utils/Theme.hpp"
@@ -66,9 +67,9 @@ ShaderEditorPanel::ShaderEditorPanel(QWidget* parent)
 	m_codeEditor = new CodeEditor(this);
 	m_codeEditor->setLanguage(CodeEditor::Language::GLSL);
 	m_contentStack->addWidget(m_codeEditor);
-	m_structureEditor = new ShaderAstEditor(ShaderAstEditor::View::Structure, this);
+	m_structureEditor = new ShaderStructureEditor(this);
 	m_contentStack->addWidget(m_structureEditor);
-	m_graphEditor = new ShaderAstEditor(ShaderAstEditor::View::Graph, this);
+	m_graphEditor = new ShaderComputationEditor(this);
 	m_contentStack->addWidget(m_graphEditor);
 	m_contentStack->setCurrentIndex(1);
 	root->addWidget(m_contentStack, 1);
@@ -80,8 +81,7 @@ ShaderEditorPanel::ShaderEditorPanel(QWidget* parent)
 	connect(m_compileBtn, &QPushButton::clicked, this, [this]() {
 		if (m_readOnly || !m_target.shaderUid || m_refreshStage) return;
 		FinishCodeGesture();
-		// AST changes already regenerate the shared code. Compile that exact source in every mode.
-		emit compileRequested({m_target, static_cast<ShaderType>(m_cachedStageType), false});
+		emit compileRequested({m_target, static_cast<ShaderType>(m_cachedStageType), m_modeCombo->currentIndex() == 1});
 	});
 	connect(m_codeEditor, &CodeEditor::codeChanged, this, [this](const std::string& code) {
 		if (m_readOnly || !m_target.shaderUid || m_refreshStage) return;
@@ -90,13 +90,33 @@ ShaderEditorPanel::ShaderEditorPanel(QWidget* parent)
 	});
 	connect(m_codeEditor, &CodeEditor::editingStarted, this, &ShaderEditorPanel::BeginCodeGesture);
 	connect(m_codeEditor, &CodeEditor::editingFinished, this, &ShaderEditorPanel::FinishCodeGesture);
-	for (auto* editor : {m_structureEditor, m_graphEditor})
-		connect(editor, &ShaderAstEditor::editRequested, this, [this](const auto& edit) {
+	connect(m_graphEditor, &ShaderComputationEditor::editRequested, this, [this](const auto& edit) {
 			if (m_readOnly || m_refreshStage || edit.target != m_target
 			    || static_cast<int>(edit.stage) != m_cachedStageType) return;
 			FinishCodeGesture();
-			emit astEdited(edit);
+			emit graphEdited(edit);
 		});
+	connect(m_structureEditor, &ShaderStructureEditor::fieldEdited, this, [this](const auto& edit) {
+		if (m_readOnly || m_refreshStage || edit.target != m_target) return;
+		FinishCodeGesture();
+		emit structEdited(edit);
+	});
+	connect(m_structureEditor, &ShaderStructureEditor::fieldAdded, this, [this](const auto& edit) {
+		if (m_readOnly || m_refreshStage || edit.target != m_target) return;
+		FinishCodeGesture();
+		emit fieldAdded(edit);
+	});
+	connect(m_structureEditor, &ShaderStructureEditor::fieldRemoved, this, [this](const auto& edit) {
+		if (m_readOnly || m_refreshStage || edit.target != m_target) return;
+		FinishCodeGesture();
+		emit fieldRemoved(edit);
+	});
+	connect(m_structureEditor, &ShaderStructureEditor::functionRequested, this, [this](const auto& name) {
+		m_modeCombo->setCurrentIndex(2);
+		m_graphEditor->SelectFunction(name);
+	});
+	connect(m_structureEditor, &ShaderStructureEditor::declarationSelected,
+		m_graphEditor, &ShaderComputationEditor::SelectDeclaration);
 	connect(m_createBtn, &QPushButton::clicked, this, [this]() {
 		if (m_target.objectUid || m_target.graphUid) emit shaderCreateRequested({m_target});
 	});
@@ -192,6 +212,13 @@ void ShaderEditorPanel::Refresh(const UIContext& ctx)
 		if (!error.empty()) error += '\n';
 		error += unit->parsed.ast.error;
 	}
+	if (unit && !unit->graphError.empty())
+	{
+		if (!error.empty()) error += '\n';
+		error += unit->graphError;
+		if (unit->graphAuthored)
+			error += '\n' + I18n::instance().translate("The graph draft is incomplete. Code shows the last generated source.").toStdString();
+	}
 	m_diagnostics->setText(QString::fromStdString(error));
 	m_diagnostics->setVisible(!error.empty());
 	setShowEmptyState(!unit && !view.canCreate);
@@ -221,9 +248,9 @@ void ShaderEditorPanel::populateSections(const ShaderUnit* unit, bool objectChan
 		QSignalBlocker block(m_codeEditor);
 		m_codeEditor->setCode(unit->code);
 	}
-	for (auto* editor : {m_structureEditor, m_graphEditor})
-		editor->SetDocument(unit->parsed.ast, m_target, static_cast<ShaderType>(m_cachedStageType),
-		                    unit->GetVersion(), m_readOnly, objectChanged);
+	m_structureEditor->SetDocument(*unit, m_target, static_cast<ShaderType>(m_cachedStageType), m_readOnly, objectChanged);
+	m_graphEditor->SetDocument(*unit, m_target, static_cast<ShaderType>(m_cachedStageType),
+		unit->GetVersion(), m_readOnly, objectChanged);
 }
 
 void ShaderEditorPanel::setShowEmptyState(bool show)

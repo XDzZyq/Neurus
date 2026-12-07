@@ -84,13 +84,17 @@ Explicit compilation replaces SPIR-V and publishes only on success. The current 
 structure drives graph ports, validation and metadata even when compilation fails; do not
 cache a separate compiled structure. Structure edits refresh the graph view immediately,
 reconciling compatible socket names and showing unsupported interfaces as diagnostics.
-Code, AST Structure and Shader Graph edits share the same pooled source and history.
-The Shader module rebuilds derived AST and immutable `Graph<>` snapshots; UI renders
-custom shader nodes and submits revision-checked edits through Editor. Syntax parsing
-never publishes GPU work. Reject compilation publication if the edited source cannot
-produce current CPU interface metadata; never pair new bytecode with stale metadata.
-Source and structure edits save with the shader. Compile history owns the exact bytecode
-and edited stage values needed to undo publication without recompiling edited source.
+Code, semantic Structure and Shader Graph edits share one pooled shader and history.
+ShaderAST and ShaderGraphData are passive Asset models; neither owns GraphMorphism.
+ShaderGraphTranslator in the Shader module groups both directional morphisms and
+semantic analysis/lowering. UI renders immutable typed computation snapshots and
+submits revision-checked semantic edits through Editor; raw AST edits are internal.
+Persist graph topology, stable socket/node IDs, layout and incomplete drafts. Track
+whether code or graph is authoritative so stale generated code never replaces an
+unfinished graph. Syntax parsing and layout edits never publish GPU work. Reject
+compilation publication unless the authoritative draft produces current CPU
+interface metadata; never pair new bytecode with stale metadata. Compile history
+owns exact bytecode and authored stage values needed to undo publication.
 Custom compute nodes use the same graph document, publication and runtime mapping.
 Their CPU shader contracts derive supported image ports and resource tags; the
 renderer uses uploaded metadata and authored sockets without reading pooled shader

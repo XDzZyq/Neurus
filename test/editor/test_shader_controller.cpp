@@ -6,6 +6,8 @@
 
 #include <memory>
 #include <sstream>
+#include <algorithm>
+#include <stdexcept>
 
 #include <cereal/archives/json.hpp>
 #include <cereal/types/memory.hpp>
@@ -26,6 +28,7 @@
 #include "asset/data/ShaderData.hpp"
 #include "shader/ShaderLibrary.hpp"
 #include "shader/ShaderParser.hpp"
+#include "shader/ShaderGraphTranslator.hpp"
 #include "asset/data/render_graph/CPUGraphValidation.hpp"
 #include "shader/BuiltInRenderData.hpp"
 #include "asset/data/render_graph/PassKinds.hpp"
@@ -885,6 +888,204 @@ TEST_F(ShaderControllerTest, ScriptCodeEditsRefreshAstWithoutReplacingBytecode)
 	EXPECT_TRUE(VertexUnit().parsed.ast.tree.empty());
 	EXPECT_EQ(VertexUnit().parsed.AB_list.front().name, "normal");
 	EXPECT_EQ(VertexUnit().spv, bytecode);
+}
+
+TEST_F(ShaderControllerTest, SemanticGraphDraftPersistsAndCodeUndoRestoresIdentity)
+{
+	const std::string source = "#version 450\nlayout(location=0) in float x; "
+		"layout(location=0) out float y; void main(){ y=x*2.0; gl_Position=vec4(0.0); }";
+	m_eventBus.Emit(editor::event::ShaderCodeSetRequested{ShaderUid(), kStage, source});
+	m_operations.Clear();
+	ASSERT_TRUE(VertexUnit().graph);
+	const auto constant = std::ranges::find_if(VertexUnit().graph->nodes, [](const auto& node) {
+		return node->data.kind == ShaderNodeKind::Constant && node->data.value.starts_with("2");
+	});
+	ASSERT_NE(constant, VertexUnit().graph->nodes.end());
+	const auto nodeId = (*constant)->data.id;
+	const auto function = (*constant)->data.function;
+	ShaderGraphEdit move;
+	move.kind = ShaderGraphEditKind::Move; move.function = function; move.node = nodeId;
+	move.x = 321.0f; move.y = 123.0f;
+	m_eventBus.Emit(editor::event::ShaderGraphEditRequested{ShaderUid(), kStage, VertexUnit().GetVersion(), move});
+	EXPECT_EQ(VertexUnit().code, source);
+	ASSERT_EQ(VertexUnit().graph->Find(nodeId)->data.x, 321.0f);
+
+	ShaderGraphEdit change;
+	change.kind = ShaderGraphEditKind::SetParameter; change.function = function; change.node = nodeId;
+	change.parameter = "value"; change.value = "4.0";
+	const auto oldVersion = VertexUnit().GetVersion();
+	m_eventBus.Emit(editor::event::ShaderGraphEditRequested{ShaderUid(), kStage, oldVersion, change});
+	ASSERT_TRUE(VertexUnit().graphAuthored);
+	ASSERT_TRUE(VertexUnit().graphError.empty()) << VertexUnit().graphError;
+	const auto authored = VertexUnit().graph->Serialize();
+	const auto generated = VertexUnit().code;
+	change.value = "9.0";
+	m_eventBus.Emit(editor::event::ShaderGraphEditRequested{ShaderUid(), kStage, oldVersion, change});
+	EXPECT_EQ(VertexUnit().graph->Serialize(), authored);
+	m_eventBus.Emit(editor::event::ShaderCodeSetRequested{ShaderUid(), kStage, "unfinished code"});
+	EXPECT_FALSE(VertexUnit().graphAuthored);
+	EXPECT_FALSE(VertexUnit().graph);
+	m_operations.Undo();
+	ASSERT_TRUE(VertexUnit().graph);
+	EXPECT_TRUE(VertexUnit().graphAuthored);
+	EXPECT_EQ(VertexUnit().graph->Serialize(), authored);
+	EXPECT_EQ(VertexUnit().code, generated);
+
+	const auto math = std::ranges::find_if(VertexUnit().graph->nodes, [](const auto& node) {
+		return node->data.kind == ShaderNodeKind::Math;
+	});
+	ASSERT_NE(math, VertexUnit().graph->nodes.end());
+	ShaderGraphEdit disconnect;
+	disconnect.kind = ShaderGraphEditKind::Disconnect; disconnect.function = function;
+	disconnect.node = (*math)->data.id; disconnect.input = (*math)->inputs.front()->data.id;
+	m_eventBus.Emit(editor::event::ShaderGraphEditRequested{ShaderUid(), kStage, VertexUnit().GetVersion(), disconnect});
+	ASSERT_FALSE(VertexUnit().graphError.empty());
+	EXPECT_EQ(VertexUnit().code, generated);
+	std::stringstream stream;
+	{ cereal::JSONOutputArchive output(stream); output(VertexUnit()); }
+	ShaderUnit restored;
+	{ cereal::JSONInputArchive input(stream); input(restored); }
+	ASSERT_TRUE(restored.graph);
+	EXPECT_TRUE(restored.graphAuthored);
+	EXPECT_EQ(restored.graph->Serialize(), VertexUnit().graph->Serialize());
+	EXPECT_EQ(restored.graphError, VertexUnit().graphError);
+	EXPECT_THROW(ShaderLibrary::CompileEditedUnit(restored, kStage, "incomplete", false), std::invalid_argument);
+	m_operations.Undo();
+	EXPECT_TRUE(VertexUnit().graphError.empty());
+	EXPECT_EQ(VertexUnit().graph->Serialize(), authored);
+}
+
+TEST_F(ShaderControllerTest, SemanticGraphNodeAddRemoveAndSerializedHistoryApplyOnce)
+{
+	const std::string source = "#version 450\nvoid main(){gl_Position=vec4(0.0);}";
+	m_eventBus.Emit(editor::event::ShaderCodeSetRequested{ShaderUid(), kStage, source});
+	m_operations.Clear();
+	ASSERT_TRUE(VertexUnit().graph);
+	const auto initial = VertexUnit().graph->nodes.size();
+	ShaderGraphEdit add;
+	add.kind = ShaderGraphEditKind::Add; add.function = VertexUnit().graph->functions.front().id;
+	add.nodeKind = ShaderNodeKindName(ShaderNodeKind::Constant); add.value = "float";
+	m_eventBus.Emit(editor::event::ShaderGraphEditRequested{ShaderUid(), kStage, VertexUnit().GetVersion(), add});
+	ASSERT_EQ(VertexUnit().graph->nodes.size(), initial + 1);
+	const auto added = VertexUnit().graph->nodes.back()->data.id;
+	ASSERT_EQ(m_operations.GetUndoStack().size(), 1u);
+	auto restored = RoundTrip(m_operations.GetUndoStack().back());
+	m_operations.Undo();
+	EXPECT_EQ(VertexUnit().graph->nodes.size(), initial);
+	m_operations.Redo();
+	EXPECT_EQ(VertexUnit().graph->nodes.size(), initial + 1);
+	ShaderGraphEdit remove;
+	remove.kind = ShaderGraphEditKind::Remove; remove.function = add.function; remove.node = added;
+	m_eventBus.Emit(editor::event::ShaderGraphEditRequested{ShaderUid(), kStage, VertexUnit().GetVersion(), remove});
+	EXPECT_EQ(VertexUnit().graph->nodes.size(), initial);
+	m_operations.Undo();
+	EXPECT_EQ(VertexUnit().graph->nodes.size(), initial + 1);
+	ASSERT_TRUE(restored);
+	auto context = OperationTestAccess::Context(m_eventBus);
+	restored->Inverse()->Apply(context);
+	EXPECT_EQ(VertexUnit().graph->nodes.size(), initial);
+	restored->Apply(context);
+	EXPECT_EQ(VertexUnit().graph->nodes.size(), initial + 1);
+}
+
+TEST_F(ShaderControllerTest, StructureEditsPreserveAuthoredGraphSourcesAcrossDeclarationRemovalAndRename)
+{
+	const std::string source = "#version 450\nlayout(binding=0) uniform Unused {float value;} unusedBlock; "
+		"layout(push_constant) uniform Params {float scale;} pc; "
+		"void main(){gl_Position=vec4(pc.scale*2.0);}";
+	m_eventBus.Emit(editor::event::ShaderCodeSetRequested{ShaderUid(), kStage, source});
+	m_operations.Clear();
+	ASSERT_TRUE(VertexUnit().graph);
+	const auto constant = std::ranges::find_if(VertexUnit().graph->nodes, [](const auto& node) {
+		return node->data.kind == ShaderNodeKind::Constant;
+	});
+	ASSERT_NE(constant, VertexUnit().graph->nodes.end());
+	ShaderGraphEdit change;
+	change.kind = ShaderGraphEditKind::SetParameter; change.function = (*constant)->data.function;
+	change.node = (*constant)->data.id; change.parameter = "value"; change.value = "3.0";
+	m_eventBus.Emit(editor::event::ShaderGraphEditRequested{ShaderUid(), kStage, VertexUnit().GetVersion(), change});
+	ASSERT_TRUE(VertexUnit().graphAuthored);
+	const auto parameter = std::ranges::find_if(VertexUnit().graph->nodes, [](const auto& node) {
+		const auto symbol = node->data.properties.find("symbol");
+		return symbol != node->data.properties.end() && symbol->second == "pc";
+	});
+	ASSERT_NE(parameter, VertexUnit().graph->nodes.end());
+	const auto sourceId = (*parameter)->data.id;
+	const auto field = std::ranges::find_if((*parameter)->outputs, [](const auto& socket) {
+		return socket->data.semantic == "scale";
+	});
+	ASSERT_NE(field, (*parameter)->outputs.end());
+	const auto fieldId = (*field)->data.id;
+	m_eventBus.Emit(editor::event::ShaderFieldRemoveRequested{
+		ShaderUid(), kStage, ShaderSection::UniformBuffers, 0, -1});
+	ASSERT_TRUE(VertexUnit().graphError.empty()) << VertexUnit().graphError;
+	ASSERT_TRUE(VertexUnit().graph->Find(sourceId));
+	EXPECT_EQ(VertexUnit().graph->Find(sourceId)->data.properties.at("symbol"), "pc");
+	m_eventBus.Emit(editor::event::ShaderFieldSetRequested{
+		ShaderUid(), kStage, ShaderSection::PushConstants, 0, -1, "name", std::string("strength")});
+	ASSERT_TRUE(VertexUnit().graphError.empty()) << VertexUnit().graphError;
+	const auto* renamed = VertexUnit().graph->Find(sourceId);
+	ASSERT_TRUE(renamed);
+	const auto socket = std::ranges::find_if(renamed->outputs, [&](const auto& output) { return output->data.id == fieldId; });
+	ASSERT_NE(socket, renamed->outputs.end());
+	EXPECT_EQ((*socket)->data.semantic, "strength");
+	EXPECT_NE(VertexUnit().code.find("pc.strength"), std::string::npos);
+	m_operations.Undo();
+	ASSERT_TRUE(VertexUnit().graphError.empty()) << VertexUnit().graphError;
+	EXPECT_NE(VertexUnit().code.find("pc.scale"), std::string::npos);
+}
+
+TEST_F(ShaderControllerTest, StructureAddedBindingBecomesAnAuthoredGraphSource)
+{
+	m_eventBus.Emit(editor::event::ShaderCodeSetRequested{ShaderUid(), kStage,
+		"#version 450\nvoid main(){gl_Position=vec4(2.0*3.0);}"});
+	ASSERT_TRUE(VertexUnit().graph);
+	const auto constant = std::ranges::find_if(VertexUnit().graph->nodes, [](const auto& node) {
+		return node->data.kind == ShaderNodeKind::Constant;
+	});
+	ASSERT_NE(constant, VertexUnit().graph->nodes.end());
+	ShaderGraphEdit change;
+	change.kind = ShaderGraphEditKind::SetParameter; change.function = (*constant)->data.function;
+	change.node = (*constant)->data.id; change.parameter = "value"; change.value = "4.0";
+	m_eventBus.Emit(editor::event::ShaderGraphEditRequested{ShaderUid(), kStage, VertexUnit().GetVersion(), change});
+	ASSERT_TRUE(VertexUnit().graphAuthored);
+	const S_StructDef block{0, "ExtraParameters", {{0, "gain", ParaType::FLOAT, ""}}, "extra"};
+	m_eventBus.Emit(editor::event::ShaderElementSetRequested{
+		ShaderUid(), kStage, ShaderSection::UniformBuffers, -1, 0, block, true});
+	ASSERT_TRUE(VertexUnit().graphError.empty()) << VertexUnit().graphError;
+	const auto addedGraph = VertexUnit().graph->Serialize();
+	m_operations.Undo();
+	EXPECT_TRUE(VertexUnit().parsed.ubuffer_list.empty());
+	m_operations.Redo();
+	EXPECT_EQ(VertexUnit().graph->Serialize(), addedGraph);
+	m_eventBus.Emit(editor::event::ShaderFieldRemoveRequested{
+		ShaderUid(), kStage, ShaderSection::UniformBuffers, 0, -1});
+	ASSERT_TRUE(VertexUnit().graphError.empty()) << VertexUnit().graphError;
+	m_operations.Undo();
+	EXPECT_EQ(VertexUnit().graph->Serialize(), addedGraph);
+	const auto source = std::ranges::find_if(VertexUnit().graph->nodes, [](const auto& node) {
+		const auto symbol = node->data.properties.find("symbol");
+		return node->data.kind == ShaderNodeKind::Input && symbol != node->data.properties.end()
+			&& symbol->second == "extra";
+	});
+	ASSERT_NE(source, VertexUnit().graph->nodes.end());
+	const auto field = std::ranges::find_if((*source)->outputs, [](const auto& socket) {
+		return socket->data.semantic == "gain";
+	});
+	ASSERT_NE(field, (*source)->outputs.end());
+	EXPECT_EQ((*field)->data.type, "float");
+	const auto math = std::ranges::find_if(VertexUnit().graph->nodes, [](const auto& node) {
+		return node->data.kind == ShaderNodeKind::Math;
+	});
+	ASSERT_NE(math, VertexUnit().graph->nodes.end());
+	ShaderGraphEdit connect;
+	connect.kind = ShaderGraphEditKind::Connect; connect.function = (*math)->data.function;
+	connect.node = (*math)->data.id; connect.input = (*math)->inputs.front()->data.id;
+	connect.sourceNode = (*source)->data.id; connect.output = (*field)->data.id;
+	m_eventBus.Emit(editor::event::ShaderGraphEditRequested{ShaderUid(), kStage, VertexUnit().GetVersion(), connect});
+	ASSERT_TRUE(VertexUnit().graphError.empty()) << VertexUnit().graphError;
+	EXPECT_NE(VertexUnit().code.find("extra.gain"), std::string::npos);
+	EXPECT_TRUE(VertexUnit().graphAuthored);
 }
 
 TEST_F(ShaderControllerTest, LegacyFieldUndoRetainsLosslessAstAfterRejectedGeneration)

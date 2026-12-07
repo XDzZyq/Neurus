@@ -1,5 +1,5 @@
 #include "shader/ShaderAstBackend.hpp"
-#include "asset/data/shader/ShaderGraph.hpp"
+#include "asset/data/shader/ShaderAST.hpp"
 
 #include <nlohmann/json.hpp>
 #include <neurus_glsl_lang.h>
@@ -23,16 +23,16 @@ Json Request(const Json& request)
 	return result.at("data");
 }
 
-Json EditRequest(const ShaderAstDocument& document, const char* operation)
+Json EditRequest(const ShaderAST& document, const char* operation)
 {
 	if (document.tree.empty()) throw std::invalid_argument(document.error.empty() ? "Shader has no parsed AST" : document.error);
 	return {{"op", operation}, {"tree", document.tree}};
 }
 
-std::shared_ptr<const ShaderGraph> MakeGraph(const std::vector<ShaderAstNode>& nodes)
+std::shared_ptr<const ShaderAST::Tree> MakeGraph(const std::vector<ShaderAstNode>& nodes)
 {
-	auto graph = std::make_shared<ShaderGraph>();
-	std::unordered_map<std::string, ShaderGraph::NodeType*> index;
+	auto graph = std::make_shared<ShaderAST::Tree>();
+	std::unordered_map<std::string, ShaderAST::Tree::NodeType*> index;
 	for (const auto& item : nodes)
 	{
 		auto* node = graph->AddNode(item.id, {item.id, item.parent, item.kind, item.label, item.source, item.function, item.expression});
@@ -57,9 +57,9 @@ std::shared_ptr<const ShaderGraph> MakeGraph(const std::vector<ShaderAstNode>& n
 }
 } // namespace
 
-ShaderAstDocument ShaderAstBackend::Parse(const std::string& source)
+ShaderAST ShaderAstBackend::Parse(const std::string& source)
 {
-	ShaderAstDocument document;
+	ShaderAST document;
 	try
 	{
 		auto result = Request({{"op", "parse"}, {"source", source}});
@@ -85,29 +85,29 @@ ShaderAstDocument ShaderAstBackend::Parse(const std::string& source)
 	return document;
 }
 
-std::string ShaderAstBackend::Generate(const ShaderAstDocument& document)
+std::string ShaderAstBackend::Generate(const ShaderAST& document)
 {
 	return Request(EditRequest(document, "generate")).at("source");
 }
 
-std::string ShaderAstBackend::Reflect(const ShaderAstDocument& document)
+std::string ShaderAstBackend::Reflect(const ShaderAST& document)
 {
 	return Request(EditRequest(document, "reflect")).dump();
 }
 
-std::string ShaderAstBackend::Replace(const ShaderAstDocument& document, const std::string& nodeId, const std::string& source)
+std::string ShaderAstBackend::Replace(const ShaderAST& document, const std::string& nodeId, const std::string& source)
 {
 	auto request = EditRequest(document, "replace");
 	request["node"] = nodeId; request["source"] = source;
 	return Request(request).at("source");
 }
 
-std::string ShaderAstBackend::Connect(const ShaderAstDocument& document, const std::string& sourceNode, const std::string& targetNode, std::size_t input)
+std::string ShaderAstBackend::Connect(const ShaderAST& document, const std::string& sourceNode, const std::string& targetNode, std::size_t input)
 {
 	if (!document.graph) throw std::invalid_argument("Shader has no graph");
 	auto graph = CloneGraph(*document.graph);
-	ShaderGraph::NodeType* source = nullptr;
-	ShaderGraph::NodeType* target = nullptr;
+	ShaderAST::Tree::NodeType* source = nullptr;
+	ShaderAST::Tree::NodeType* target = nullptr;
 	for (const auto& node : graph.nodes)
 	{
 		if (node->name == sourceNode) source = node.get();
@@ -122,19 +122,19 @@ std::string ShaderAstBackend::Connect(const ShaderAstDocument& document, const s
 	return Request(request).at("source");
 }
 
-std::string ShaderAstBackend::Remove(const ShaderAstDocument& document, const std::string& nodeId)
+std::string ShaderAstBackend::Remove(const ShaderAST& document, const std::string& nodeId)
 {
 	auto request = EditRequest(document, "remove"); request["node"] = nodeId;
 	return Request(request).at("source");
 }
 
-std::string ShaderAstBackend::Append(const ShaderAstDocument& document, const std::string& parent, const std::string& source)
+std::string ShaderAstBackend::Append(const ShaderAST& document, const std::string& parent, const std::string& source)
 {
 	auto request = EditRequest(document, "append"); request["parent"] = parent; request["source"] = source;
 	return Request(request).at("source");
 }
 
-std::string ShaderAstBackend::MergeLegacy(const ShaderAstDocument& document, const std::string& before, const std::string& after)
+std::string ShaderAstBackend::MergeLegacy(const ShaderAST& document, const std::string& before, const std::string& after)
 {
 	auto request = EditRequest(document, "merge"); request["before"] = before; request["after"] = after;
 	return Request(request).at("source");

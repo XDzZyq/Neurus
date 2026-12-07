@@ -39,8 +39,10 @@ add_library(neurus_ui STATIC
 	items/ShaderFieldRow.cpp
 	items/CodeEditor.hpp
 	items/CodeEditor.cpp
-	items/ShaderAstEditor.hpp
-	items/ShaderAstEditor.cpp
+	items/ShaderComputationEditor.hpp
+	items/ShaderComputationEditor.cpp
+	items/ShaderStructureEditor.hpp
+	items/ShaderStructureEditor.cpp
 	items/ColorButton.hpp
 	items/ColorButton.cpp
 	models/LogModel.hpp
@@ -49,8 +51,8 @@ add_library(neurus_ui STATIC
 	models/LogFilterProxy.cpp
 	models/ShaderStructModel.hpp
 	models/ShaderStructModel.cpp
-	models/ShaderExpressionModel.hpp
-	models/ShaderExpressionModel.cpp
+	models/ShaderComputationModel.hpp
+	models/ShaderComputationModel.cpp
 	delegates/LogDelegate.hpp
 	delegates/LogDelegate.cpp
 	delegates/ShaderFieldDelegate.hpp

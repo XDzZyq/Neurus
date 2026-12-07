@@ -28,7 +28,7 @@ void Mesh::SetObjShader(std::shared_ptr<ShaderData> shader)
 
 bool Mesh::AcceptShader(const ShaderData& shader)
 {
-	return shader.GetType() == ShaderType::VERTEX && shader.IsValid();
+	return shader.GetType() == ShaderType::VERTEX && (shader.IsValid() || shader.HasGraphDraft());
 }
 
 const ShaderUnit* Mesh::GetShaderUnit(int shaderType) const

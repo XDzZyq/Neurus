@@ -1,6 +1,6 @@
 /**
  * @file ShaderEditorPanel.hpp
- * @brief Code, AST structure and expression graph views of one shader stage.
+ * @brief Code, semantic declarations and computation graph views of one shader stage.
  */
 #pragma once
 
@@ -16,7 +16,7 @@ class QPushButton;
 class QStackedWidget;
 class QWidget;
 
-namespace neurus { class CodeEditor; class ShaderAstEditor; struct ShaderUnit; }
+namespace neurus { class CodeEditor; class ShaderStructureEditor; class ShaderComputationEditor; struct ShaderUnit; }
 
 namespace neurus
 {
@@ -44,9 +44,10 @@ signals:
 	void shaderCreateRequested(const editor::intent::CreateEditorShader& e);
 	void compileRequested(const editor::intent::CompileEditorShader& e);
 	void codeEdited(const editor::intent::SetEditorShaderCode& e);
-	void astEdited(const editor::intent::EditEditorShaderAst& e);
+	void graphEdited(const editor::intent::EditEditorShaderGraph& e);
 	void structEdited(const editor::intent::SetEditorShaderField& e);
 	void fieldAdded(const editor::intent::AddEditorShaderField& e);
+	void fieldRemoved(const editor::intent::RemoveEditorShaderField& e);
 	void editBegin(const editor::intent::BeginEditorShaderEdit& e);
 	void editEnd(const editor::intent::EndEditorShaderEdit& e);
 
@@ -77,10 +78,10 @@ private:
 	CodeEditor* m_codeEditor = nullptr;
 
 	// --- Struct Editor (Page 1) ---
-	ShaderAstEditor* m_structureEditor = nullptr;
+	ShaderStructureEditor* m_structureEditor = nullptr;
 
 	// --- Expression Graph (Page 2) ---
-	ShaderAstEditor* m_graphEditor = nullptr;
+	ShaderComputationEditor* m_graphEditor = nullptr;
 
 	// --- Empty state / create button ---
 	QLabel*      m_emptyLabel = nullptr;

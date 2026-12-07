@@ -1,0 +1,95 @@
+#pragma once
+
+#include "core/Graph.hpp"
+#include "asset/data/shader/ShaderStage.hpp"
+
+#include <cstdint>
+#include <map>
+#include <string>
+#include <vector>
+
+namespace neurus {
+
+enum class ShaderNodeKind
+{
+	Input, Output, Constant, Math, VectorMath, MatrixMath, PickDimension,
+	Combine, ReplaceDimensions, MakeStruct, BreakStruct, ArrayElement,
+	TextureSample, FunctionCall, IfElse, Select, Code
+};
+
+/// A typed computation socket. Its identity is independent of its display name.
+struct ShaderValueSocket
+{
+	std::string id;
+	std::string type;
+	std::string semantic;
+	std::string defaultValue;
+	bool effect = false;
+	bool operator==(const ShaderValueSocket&) const = default;
+};
+
+/// Passive operation parameters and source provenance, never a compiler service.
+struct ShaderComputationNode
+{
+	std::string id, function, region, label;
+	ShaderNodeKind kind = ShaderNodeKind::Constant;
+	std::string operation, type, value, member;
+	std::string sourcePath;
+	std::string syntax; ///< Owned AST payload for preserved declarations and source access.
+	std::map<std::string, std::string> properties;
+	float x = 0.0f, y = 0.0f;
+	bool positioned = false;
+	bool editable = true;
+	bool operator==(const ShaderComputationNode&) const = default;
+};
+
+struct ShaderGraphFunction
+{
+	std::string id, name, returnType, sourcePath;
+	bool editable = true;
+	std::string diagnostic;
+	bool operator==(const ShaderGraphFunction&) const = default;
+};
+
+/// A structured branch region. Child regions retain their conditional evaluation.
+struct ShaderGraphRegion
+{
+	std::string id, parent, function, conditionNode;
+	bool whenTrue = true;
+	bool operator==(const ShaderGraphRegion&) const = default;
+};
+
+struct ShaderGraphDeclaration
+{
+	std::string id, name, type, storage, instance;
+	int set = -1, binding = -1, location = -1;
+	std::vector<std::pair<std::string, std::string>> fields;
+	bool operator==(const ShaderGraphDeclaration&) const = default;
+};
+
+/// Authoring data for all entry/function regions in one shader stage.
+class ShaderGraphData : public Graph<ShaderValueSocket, ShaderComputationNode>
+{
+public:
+	using Base = Graph<ShaderValueSocket, ShaderComputationNode>;
+	ShaderType stage = ShaderType::VERTEX;
+	std::uint64_t nextId = 1;
+	std::string sourceTree; ///< Import baseline for untouched declarations and Code-only functions.
+	std::vector<ShaderGraphFunction> functions;
+	std::vector<ShaderGraphRegion> regions;
+	std::vector<ShaderGraphDeclaration> declarations;
+	std::vector<std::string> diagnostics;
+
+	/// Round-trip passive graph data, including unconnected draft nodes and layout.
+	std::string Serialize() const;
+	static std::shared_ptr<ShaderGraphData> Deserialize(const std::string& data);
+	std::shared_ptr<ShaderGraphData> Clone() const;
+	NodeType* Find(const std::string& id);
+	const NodeType* Find(const std::string& id) const;
+	bool operator==(const ShaderGraphData& other) const;
+};
+
+/// Stable, language-independent operation names for menus and inspectors.
+std::string ShaderNodeKindName(ShaderNodeKind kind);
+
+} // namespace neurus
