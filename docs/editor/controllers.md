@@ -353,6 +353,7 @@ or reach a replacement project. The pooled shader holds current source, structur
 | --- | --- |
 | Panel code edit | Begin/end captures one typing gesture and records `SetShaderCodeOp` with only before/after source text, keyed by shader UID and stage. |
 | Panel structure edit | `SetShaderFieldOp` records one addressed property; `InsertShaderElementOp` records one element and its index. |
+| Panel graph edit | Node, input connection and position operations record only the addressed graph element. The controller regenerates code and diagnostics on replay. |
 | Panel Compile | Submits `SetPassShaderStageOp` through transactional compilation. Only success updates the compiled resource and publishes to consumers. |
 | Synchronous pooled edit | Existing `editor::intent::SetShaderUnitCode` / `editor::intent::SetShaderUnitStruct` contracts retain their scripting behavior: graph shaders compile at the next graph read or group commit; other pooled shaders compile on request. |
 

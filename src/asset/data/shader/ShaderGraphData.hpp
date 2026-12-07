@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -69,6 +70,34 @@ struct ShaderGraphDeclaration
 	bool operator==(const ShaderGraphDeclaration&) const = default;
 };
 
+struct ShaderGraphSocketValue
+{
+	std::string name;
+	ShaderValueSocket data;
+	bool operator==(const ShaderGraphSocketValue&) const = default;
+};
+
+/// Stable endpoint identities; never stores pointers into a particular graph instance.
+struct ShaderGraphLinkValue
+{
+	std::string sourceNode, output, targetNode, input;
+	bool operator==(const ShaderGraphLinkValue&) const = default;
+};
+
+struct ShaderGraphNodeValue
+{
+	std::string name;
+	ShaderComputationNode data;
+	std::vector<ShaderGraphSocketValue> inputs, outputs;
+	std::vector<ShaderGraphLinkValue> links;
+	std::size_t index = 0;
+};
+
+struct ShaderGraphConnectionValue
+{
+	std::string sourceNode, output, inputType, nodeType, outputType;
+};
+
 /// Authoring data for all entry/function regions in one shader stage.
 class ShaderGraphData : public Graph<ShaderValueSocket, ShaderComputationNode>
 {
@@ -90,6 +119,11 @@ public:
 	void GroupTerminals();
 	NodeType* Find(const std::string& id);
 	const NodeType* Find(const std::string& id) const;
+	std::optional<ShaderGraphNodeValue> NodeValue(const std::string& id) const;
+	void SetNodeValue(const std::string& id, const std::optional<ShaderGraphNodeValue>& value);
+	ShaderGraphConnectionValue ConnectionValue(const std::string& node, const std::string& input) const;
+	void SetConnectionValue(const std::string& node, const std::string& input,
+	                        const ShaderGraphConnectionValue& value);
 	bool operator==(const ShaderGraphData& other) const;
 };
 

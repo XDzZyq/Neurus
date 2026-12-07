@@ -36,11 +36,8 @@
 #include <string>
 #include <variant>
 #include <type_traits>
-#include <nlohmann/json.hpp>
 #include <charconv>
 #include <cmath>
-#include <sstream>
-#include <cereal/archives/json.hpp>
 
 namespace {
 // The same container addressing is used for initial edits and history replay.
@@ -348,23 +345,20 @@ namespace neurus {
 
 namespace {
 
-using Json = nlohmann::json;
-
-Json shaderDraft(const ShaderUnit& unit)
+void recordCode(const ControllerContext& ctx, int uid, ShaderType stage,
+	            std::string before, const ShaderUnit& after)
 {
-	std::ostringstream stream;
-	{ cereal::JSONOutputArchive archive(stream); archive(cereal::make_nvp("parsed", unit.parsed)); }
-	return {{"code", unit.code}, {"graph", unit.graph ? Json::parse(unit.graph->Serialize()) : Json(nullptr)},
-		{"graphAuthored", unit.graphAuthored}, {"graphError", unit.graphError},
-		{"parsed", Json::parse(stream.str()).at("parsed")}};
+	if (before == after.code) return;
+	ctx.ops.Submit(std::make_unique<SetShaderCodeOp>(uid, stage, std::move(before), after.code));
 }
 
-void recordDraft(const ControllerContext& ctx, int uid, ShaderType stage, const Json& before, const ShaderUnit& after)
+void refreshGraphDiagnostics(ShaderUnit& unit, bool authored)
 {
-	const auto next = shaderDraft(after);
-	if (before == next) return;
-	ctx.ops.Submit(std::make_unique<PatchShaderDraftOp>(uid, stage,
-		Json::diff(before, next).dump(), Json::diff(next, before).dump()));
+	unit.graphAuthored = authored;
+	const auto lowered = ShaderGraphTranslator::ToAST(*unit.graph);
+	unit.graphError = lowered.Ok() ? std::string{} : lowered.diagnostics.empty()
+		? lowered.ast.error : lowered.diagnostics.front();
+	unit.compileError.clear();
 }
 
 void compileEditorShader(const ControllerContext& ctx, int shaderUid, ShaderType stage, bool fromStructure)
@@ -658,7 +652,7 @@ void ShaderController::FinishEditing(const ControllerContext& ctx)
 	m_gesture.reset();
 	const auto* unit = FindUnit(ctx, gesture.shaderUid, static_cast<int>(gesture.stage));
 	if (unit)
-		recordDraft(ctx, gesture.shaderUid, gesture.stage, Json::parse(gesture.before), *unit);
+		recordCode(ctx, gesture.shaderUid, gesture.stage, std::move(gesture.before), *unit);
 }
 
 // ---------------------------------------------------------------------------
@@ -674,7 +668,7 @@ void ShaderController::Init(ControllerContext& ctx)
 		{
 			if (IsEditing(e.shaderUid, e.stage)) return;
 			FinishEditing(ctx);
-			m_gesture = Gesture{e.shaderUid, e.stage, shaderDraft(*unit).dump()};
+			m_gesture = Gesture{e.shaderUid, e.stage, unit->code};
 		}
 	});
 	ctx.events.Subscribe<editor::event::ShaderEditEndRequested>([this, ctx](const auto& e) {
@@ -687,39 +681,60 @@ void ShaderController::Init(ControllerContext& ctx)
 				FinishEditing(ctx);
 			if (unit->code == e.code)
 				return;
-			auto before = shaderDraft(*unit);
+			auto before = unit->code;
 			unit->code = e.code;
 			parseEditedSource(*unit, e.stage);
 			unit->BumpVersion();
 			refreshShaderStructure(ctx, e.shaderUid);
 			ctx.events.Emit(editor::event::SceneModified{});
 			if (!IsEditing(e.shaderUid, e.stage))
-				recordDraft(ctx, e.shaderUid, e.stage, before, *unit);
+				recordCode(ctx, e.shaderUid, e.stage, std::move(before), *unit);
 		}
 	});
-	ctx.events.Subscribe<editor::event::ShaderDraftPatchRequested>([ctx](const auto& e) {
+	ctx.events.Subscribe<editor::event::ShaderGraphCodeSetRequested>([ctx](const auto& e) {
 		auto* unit = FindUnit(ctx, e.shaderUid, static_cast<int>(e.stage));
 		if (!unit) return;
-		const auto previous = shaderDraft(*unit);
-		const auto restored = previous.patch(Json::parse(e.patch));
-		const auto code = restored.at("code").template get<std::string>();
-		if (unit->code != code || previous.at("parsed") != restored.at("parsed") || unit->parsed.ast.tree.empty())
-		{
-			unit->code = code;
-			parseEditedSource(*unit, e.stage);
-		}
-		unit->graph = restored.at("graph").is_null() ? nullptr
-			: ShaderGraphData::Deserialize(restored.at("graph").dump());
-		ShaderStruct parsed;
-		std::istringstream stream(Json{{"parsed", restored.at("parsed")}}.dump());
-		{ cereal::JSONInputArchive archive(stream); archive(cereal::make_nvp("parsed", parsed)); }
-		parsed.ast = std::move(unit->parsed.ast);
-		unit->parsed = std::move(parsed);
-		unit->graphAuthored = restored.at("graphAuthored");
-		unit->graphError = restored.at("graphError");
+		unit->code = e.code;
+		auto parsed = ShaderParser::ParseShaderCode(unit->code, e.stage);
+		if (parsed.ast.error.empty()) unit->parsed = std::move(parsed);
+		else unit->parsed.ast = std::move(parsed.ast);
 		unit->compileError.clear();
 		unit->BumpVersion();
 		refreshShaderStructure(ctx, e.shaderUid);
+		ctx.events.Emit(editor::event::SceneModified{});
+	});
+	ctx.events.Subscribe<editor::event::ShaderGraphNodeSetRequested>([ctx](const auto& e) {
+		auto* unit = FindUnit(ctx, e.shaderUid, static_cast<int>(e.stage));
+		if (!unit || !unit->graph) return;
+		auto graph = unit->graph->Clone();
+		graph->SetNodeValue(e.node, e.value);
+		graph->nextId = e.nextId;
+		unit->graph = std::move(graph);
+		refreshGraphDiagnostics(*unit, e.authored);
+		unit->BumpVersion();
+		refreshShaderStructure(ctx, e.shaderUid);
+		ctx.events.Emit(editor::event::SceneModified{});
+	});
+	ctx.events.Subscribe<editor::event::ShaderGraphConnectionSetRequested>([ctx](const auto& e) {
+		auto* unit = FindUnit(ctx, e.shaderUid, static_cast<int>(e.stage));
+		if (!unit || !unit->graph) return;
+		auto graph = unit->graph->Clone();
+		graph->SetConnectionValue(e.node, e.input, e.value);
+		unit->graph = std::move(graph);
+		refreshGraphDiagnostics(*unit, e.authored);
+		unit->BumpVersion();
+		refreshShaderStructure(ctx, e.shaderUid);
+		ctx.events.Emit(editor::event::SceneModified{});
+	});
+	ctx.events.Subscribe<editor::event::ShaderGraphNodePositionSetRequested>([ctx](const auto& e) {
+		auto* unit = FindUnit(ctx, e.shaderUid, static_cast<int>(e.stage));
+		if (!unit || !unit->graph) return;
+		auto graph = unit->graph->Clone();
+		auto* node = graph->Find(e.node);
+		if (!node) return;
+		node->data.x = e.x; node->data.y = e.y; node->data.positioned = e.positioned;
+		unit->graph = std::move(graph);
+		unit->BumpVersion();
 		ctx.events.Emit(editor::event::SceneModified{});
 	});
 	ctx.events.Subscribe<editor::event::ShaderGraphEditRequested>([this, ctx](const auto& e) {
@@ -729,9 +744,12 @@ void ShaderController::Init(ControllerContext& ctx)
 		FinishEditing(ctx);
 		try
 		{
-			const auto before = shaderDraft(*unit);
+			const auto beforeGraph = unit->graph;
+			const bool beforeAuthored = unit->graphAuthored;
+			const auto beforeCode = unit->code;
 			auto graph = unit->graph->Clone();
 			const auto& edit = e.edit;
+			std::string affected = edit.node;
 			const auto function = std::ranges::find(graph->functions, edit.function, &ShaderGraphFunction::id);
 			if (function == graph->functions.end() || !function->editable)
 				throw std::invalid_argument("This shader function is not graph-editable");
@@ -758,6 +776,7 @@ void ShaderController::Init(ControllerContext& ctx)
 					node = graph->Find(id);
 					if (!node) throw std::invalid_argument("Shader graph node could not be created");
 					node->data.x = edit.x; node->data.y = edit.y; node->data.positioned = true;
+					affected = node->data.id;
 					found = true;
 					break;
 				}
@@ -805,6 +824,7 @@ void ShaderController::Init(ControllerContext& ctx)
 				node->data.x = edit.x; node->data.y = edit.y; node->data.positioned = true;
 				break;
 			}
+			if (*graph == *unit->graph) return;
 			auto draft = *unit;
 			if (edit.kind != ShaderGraphEditKind::Move)
 			{
@@ -827,7 +847,33 @@ void ShaderController::Init(ControllerContext& ctx)
 			*unit = std::move(draft);
 			refreshShaderStructure(ctx, e.shaderUid);
 			ctx.events.Emit(editor::event::SceneModified{});
-			recordDraft(ctx, e.shaderUid, e.stage, before, *unit);
+			std::unique_ptr<Operation> operation;
+			if (edit.kind == ShaderGraphEditKind::Move)
+			{
+				const auto* old = beforeGraph->Find(affected);
+				operation = std::make_unique<SetShaderGraphNodePositionOp>(e.shaderUid, e.stage,
+					affected, old->data.x, old->data.y, old->data.positioned,
+					node->data.x, node->data.y, node->data.positioned);
+			}
+			else if (edit.kind == ShaderGraphEditKind::Connect || edit.kind == ShaderGraphEditKind::Disconnect)
+				operation = std::make_unique<ShaderGraphConnectionOp>(e.shaderUid, e.stage,
+					affected, edit.input, beforeGraph->ConnectionValue(affected, edit.input),
+					unit->graph->ConnectionValue(affected, edit.input),
+					beforeAuthored, unit->graphAuthored);
+			else
+				operation = std::make_unique<ShaderGraphNodeOp>(e.shaderUid, e.stage, affected,
+					beforeGraph->NodeValue(affected), unit->graph->NodeValue(affected),
+					beforeGraph->nextId, unit->graph->nextId,
+					beforeAuthored, unit->graphAuthored);
+			if (beforeCode != unit->code)
+			{
+				std::vector<std::unique_ptr<Operation>> edits;
+				edits.push_back(std::move(operation));
+				edits.push_back(std::make_unique<SetShaderGeneratedCodeOp>(
+					e.shaderUid, e.stage, beforeCode, unit->code));
+				ctx.ops.Submit(std::make_unique<NamedCompositeOp>(std::move(edits), "Edit Shader Graph"));
+			}
+			else ctx.ops.Submit(std::move(operation));
 		}
 		catch (const std::exception& failure)
 		{
@@ -838,7 +884,6 @@ void ShaderController::Init(ControllerContext& ctx)
 		if (auto* unit = FindUnit(ctx, e.shaderUid, static_cast<int>(e.stage)))
 		{
 			FinishEditing(ctx);
-			const auto graphDraft = unit->graphAuthored ? shaderDraft(*unit) : Json(nullptr);
 			ShaderFieldValue before, after;
 			const bool changed = visitShaderProperty(
 				unit->parsed, e.section, e.fieldIndex, e.subFieldIndex, e.field, [&](auto& value) {
@@ -895,8 +940,7 @@ void ShaderController::Init(ControllerContext& ctx)
 				unit->BumpVersion();
 				refreshShaderStructure(ctx, e.shaderUid);
 				ctx.events.Emit(editor::event::SceneModified{});
-				if (!graphDraft.is_null()) recordDraft(ctx, e.shaderUid, e.stage, graphDraft, *unit);
-				else ctx.ops.Submit(std::make_unique<SetShaderFieldOp>(e.shaderUid, e.stage,
+				ctx.ops.Submit(std::make_unique<SetShaderFieldOp>(e.shaderUid, e.stage,
 					e.section, e.fieldIndex, e.subFieldIndex, e.field, std::move(before), std::move(after)));
 			}
 		}
@@ -937,7 +981,6 @@ void ShaderController::Init(ControllerContext& ctx)
 		if (auto* unit = FindUnit(ctx, e.shaderUid, static_cast<int>(e.stage)))
 		{
 			FinishEditing(ctx);
-			const auto graphDraft = unit->graphAuthored ? shaderDraft(*unit) : Json(nullptr);
 			visitShaderList(unit->parsed, e.section, e.parentIndex, [&](auto& list) {
 				using T = typename std::decay_t<decltype(list)>::value_type;
 				const auto* element = std::get_if<T>(&e.element);
@@ -959,8 +1002,7 @@ void ShaderController::Init(ControllerContext& ctx)
 				unit->BumpVersion();
 				refreshShaderStructure(ctx, e.shaderUid);
 				ctx.events.Emit(editor::event::SceneModified{});
-				if (!graphDraft.is_null()) recordDraft(ctx, e.shaderUid, e.stage, graphDraft, *unit);
-				else ctx.ops.Submit(std::make_unique<InsertShaderElementOp>(e.shaderUid, e.stage,
+				ctx.ops.Submit(std::make_unique<InsertShaderElementOp>(e.shaderUid, e.stage,
 					e.section, e.parentIndex, e.index, std::move(changedElement), e.insert));
 				return true;
 			});
@@ -982,7 +1024,7 @@ void ShaderController::Init(ControllerContext& ctx)
 		[ctx](const editor::event::ShaderUnitStructSetRequested& e) {
 			auto* unit = FindUnit(ctx, e.shaderUid, e.stage);
 			if (!unit) return;
-			const auto before = shaderDraft(*unit);
+			const auto before = unit->parsed;
 			applyUnitEdit(ctx, e.shaderUid, e.stage, PassShaderEditSource::Structure, [&](auto& live) {
 				if (live.parsed.Main != e.parsed.Main || live.parsed.func_list != e.parsed.func_list)
 				{
@@ -995,7 +1037,8 @@ void ShaderController::Init(ControllerContext& ctx)
 				if (live.parsed.ast.tree.empty())
 					live.parsed.ast = std::move(previousAst);
 			});
-			recordDraft(ctx, e.shaderUid, static_cast<ShaderType>(e.stage), before, *unit);
+			ctx.ops.Submit(std::make_unique<SetShaderUnitStructOp>(
+				e.shaderUid, e.stage, before, unit->parsed));
 		});
 
 	ctx.events.Subscribe<editor::event::PassShaderDraftCompileRequested>(

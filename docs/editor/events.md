@@ -517,9 +517,13 @@ A bounded code gesture records one `SetShaderCodeOp`. Property changes record
 `SetShaderFieldOp`, preserving only the addressed value (including paired type metadata).
 Additions record `InsertShaderElementOp`, preserving the exact element and insertion index;
 `parentIndex` is -1 for a top-level list or the struct index for a member list. Forward editing
-and history use the same concrete mutation handlers without compiling. Structure edits
-refresh CPU graph feedback immediately: compatible socket renames retain connections, while
-unsupported interfaces appear as diagnostics. Ports and metadata read the current CPU
+and history use the same concrete mutation handlers without compiling. Shader Graph edits
+use addressed node, connection and position operations. Their replay events carry only
+the targeted graph value; the controller derives diagnostics and replays exact generated
+source text when it changes. Code edits record only source text and reparse the graph as
+a passive projection. Structure edits refresh CPU graph feedback immediately:
+compatible socket renames retain connections, while unsupported interfaces appear as
+diagnostics. Ports and metadata read the current CPU
 structure even after a failed compile. Only the operation system distinguishes replay to
 suppress duplicate history. Explicit Compile uses the
 existing transactional stage operation, publishing only on success and preserving the last

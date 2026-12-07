@@ -85,6 +85,10 @@ structure drives graph ports, validation and metadata even when compilation fail
 cache a separate compiled structure. Structure edits refresh the graph view immediately,
 reconciling compatible socket names and showing unsupported interfaces as diagnostics.
 Code, semantic Structure and Shader Graph edits share one pooled shader and history.
+Code history records source text; the controller reparses its passive AST and graph
+projection on replay. Graph history records addressed nodes, sockets, links and
+positions; replay derives diagnostics from the edited graph and restores only the
+generated source text field when it changed.
 Built-in shader loading compiles GLSL directly and reflects lightweight runtime
 interfaces from SPIR-V. Do not construct authoring AST/graphs for defaults or
 expose default preview documents in the Shader Editor. Create Shader materializes

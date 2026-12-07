@@ -202,12 +202,19 @@ Only controller handlers submit shader operations through `IOperationSink`.
   including an empty spelling, without capturing the enclosing declaration or structure.
 - `InsertShaderElementOp` stores a container address, insertion index and exact element.
   Its inverse removes that element; redo reinserts the saved value without generating defaults.
+- `ShaderGraphNodeOp` stores one addressed computation node, its sockets and incident
+  links for membership or parameter edits. `ShaderGraphConnectionOp` stores one input
+  edge and its inferred types. `SetShaderGraphNodePositionOp` stores one node position.
+  The controller derives diagnostics from the edited graph during replay. When graph
+  lowering changes source text, `SetShaderGeneratedCodeOp` records that one text field
+  in the same undo step, preserving untouched formatting.
 
 `editor::event::ShaderCodeSetRequested`, `editor::event::ShaderFieldSetRequested` and `editor::event::ShaderElementSetRequested`
 apply both forward edits and history through the same controller handlers without compiling
 or publishing. `OperationManager` suppresses history recording during replay; the controller
 does not distinguish undo/redo from a forward change. Unchanged edits and invalid field
 addresses produce no operation.
+Code replay reparses the derived graph; graph topology is not captured in a code operation.
 Discrete structure edits record immediately and refresh CPU graph feedback, including during
 undo/redo. Compatible socket renames retain connections; invalid interfaces remain visible as
 diagnostics. Source and structure are persisted as part of

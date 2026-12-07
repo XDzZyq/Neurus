@@ -5,34 +5,40 @@
 #include "asset/data/shader/ShaderStructSerialize.hpp"
 
 #include <cereal/types/utility.hpp>
+#include <cereal/types/map.hpp>
+#include <cereal/types/optional.hpp>
 
 namespace neurus {
 
-/// Stores only changed authoring fields; graph topology/layout survive history replay.
-class PatchShaderDraftOp : public Operation
+template<class Archive> void serialize(Archive& ar, ShaderValueSocket& value)
 {
-public:
-	PatchShaderDraftOp() = default;
-	PatchShaderDraftOp(int uid, ShaderType stage, std::string forward, std::string backward)
-		: m_uid(uid), m_stage(stage), m_forward(std::move(forward)), m_backward(std::move(backward)) {}
-	void Apply(OperationContext& ctx) override
-	{
-		ctx.events.Emit(editor::event::ShaderDraftPatchRequested{m_uid, m_stage, m_forward});
-	}
-	std::unique_ptr<Operation> Inverse() const override
-	{
-		return std::make_unique<PatchShaderDraftOp>(m_uid, m_stage, m_backward, m_forward);
-	}
-	std::string Label() const override { return "Edit Shader"; }
-	template<class Archive> void serialize(Archive& ar)
-	{
-		ar(CEREAL_NVP(m_uid), CEREAL_NVP(m_stage), CEREAL_NVP(m_forward), CEREAL_NVP(m_backward));
-	}
-private:
-	int m_uid = 0;
-	ShaderType m_stage{};
-	std::string m_forward, m_backward;
-};
+	ar(value.id, value.type, value.semantic, value.defaultValue, value.effect,
+	   value.sourceStorage, value.sourceDeclaration);
+}
+
+template<class Archive> void serialize(Archive& ar, ShaderComputationNode& value)
+{
+	ar(value.id, value.function, value.region, value.label, value.kind,
+	   value.operation, value.type, value.value, value.member, value.sourcePath,
+	   value.syntax, value.properties, value.x, value.y, value.positioned, value.editable);
+}
+
+template<class Archive> void serialize(Archive& ar, ShaderGraphSocketValue& value)
+{
+	ar(value.name, value.data);
+}
+template<class Archive> void serialize(Archive& ar, ShaderGraphLinkValue& value)
+{
+	ar(value.sourceNode, value.output, value.targetNode, value.input);
+}
+template<class Archive> void serialize(Archive& ar, ShaderGraphNodeValue& value)
+{
+	ar(value.name, value.data, value.inputs, value.outputs, value.links, value.index);
+}
+template<class Archive> void serialize(Archive& ar, ShaderGraphConnectionValue& value)
+{
+	ar(value.sourceNode, value.output, value.inputType, value.nodeType, value.outputType);
+}
 
 /// Replaces only source text; one typing gesture records one operation.
 class SetShaderCodeOp : public Operation
@@ -41,7 +47,10 @@ public:
 	SetShaderCodeOp() = default;
 	SetShaderCodeOp(int uid, ShaderType stage, std::string before, std::string after)
 		: m_uid(uid), m_stage(stage), m_before(std::move(before)), m_after(std::move(after)) {}
-	void Apply(OperationContext& ctx) override { ctx.events.Emit(editor::event::ShaderCodeSetRequested{m_uid, m_stage, m_after}); }
+	void Apply(OperationContext& ctx) override
+	{
+		ctx.events.Emit(editor::event::ShaderCodeSetRequested{m_uid, m_stage, m_after});
+	}
 	std::unique_ptr<Operation> Inverse() const override
 	{
 		return std::make_unique<SetShaderCodeOp>(m_uid, m_stage, m_after, m_before);
@@ -55,6 +64,137 @@ private:
 	int m_uid = 0;
 	ShaderType m_stage{};
 	std::string m_before, m_after;
+};
+
+/// Restores only the exact generated source field of one graph edit.
+class SetShaderGeneratedCodeOp : public Operation
+{
+public:
+	SetShaderGeneratedCodeOp() = default;
+	SetShaderGeneratedCodeOp(int uid, ShaderType stage, std::string before, std::string after)
+		: m_uid(uid), m_stage(stage), m_before(std::move(before)), m_after(std::move(after)) {}
+	void Apply(OperationContext& ctx) override
+	{
+		ctx.events.Emit(editor::event::ShaderGraphCodeSetRequested{m_uid, m_stage, m_after});
+	}
+	std::unique_ptr<Operation> Inverse() const override
+	{
+		return std::make_unique<SetShaderGeneratedCodeOp>(m_uid, m_stage, m_after, m_before);
+	}
+	std::string Label() const override { return "Edit Shader Graph Code"; }
+	template<class Archive> void serialize(Archive& ar)
+	{
+		ar(m_uid, m_stage, m_before, m_after);
+	}
+private:
+	int m_uid = 0;
+	ShaderType m_stage{};
+	std::string m_before, m_after;
+};
+
+/// Adds, removes, or changes one computation node and its incident links.
+class ShaderGraphNodeOp : public Operation
+{
+public:
+	ShaderGraphNodeOp() = default;
+	ShaderGraphNodeOp(int uid, ShaderType stage, std::string node,
+	                  std::optional<ShaderGraphNodeValue> before,
+	                  std::optional<ShaderGraphNodeValue> after,
+	                  std::uint64_t beforeId, std::uint64_t afterId,
+	                  bool beforeAuthored, bool afterAuthored)
+		: m_uid(uid), m_stage(stage), m_node(std::move(node)), m_before(std::move(before)),
+		  m_after(std::move(after)), m_beforeId(beforeId), m_afterId(afterId),
+		  m_beforeAuthored(beforeAuthored), m_afterAuthored(afterAuthored) {}
+	void Apply(OperationContext& ctx) override
+	{
+		ctx.events.Emit(editor::event::ShaderGraphNodeSetRequested{
+			m_uid, m_stage, m_node, m_after, m_afterId, m_afterAuthored});
+	}
+	std::unique_ptr<Operation> Inverse() const override
+	{
+		return std::make_unique<ShaderGraphNodeOp>(m_uid, m_stage, m_node, m_after, m_before,
+			m_afterId, m_beforeId, m_afterAuthored, m_beforeAuthored);
+	}
+	std::string Label() const override { return "Edit Shader Graph Node"; }
+	template<class Archive> void serialize(Archive& ar)
+	{
+		ar(m_uid, m_stage, m_node, m_before, m_after, m_beforeId, m_afterId,
+		   m_beforeAuthored, m_afterAuthored);
+	}
+private:
+	int m_uid = 0;
+	ShaderType m_stage{};
+	std::string m_node;
+	std::optional<ShaderGraphNodeValue> m_before, m_after;
+	std::uint64_t m_beforeId = 1, m_afterId = 1;
+	bool m_beforeAuthored = false, m_afterAuthored = false;
+};
+
+class SetShaderGraphNodePositionOp : public Operation
+{
+public:
+	SetShaderGraphNodePositionOp() = default;
+	SetShaderGraphNodePositionOp(int uid, ShaderType stage, std::string node,
+	                             float oldX, float oldY, bool oldPositioned,
+	                             float x, float y, bool positioned)
+		: m_uid(uid), m_stage(stage), m_node(std::move(node)), m_oldX(oldX), m_oldY(oldY),
+		  m_oldPositioned(oldPositioned), m_x(x), m_y(y), m_positioned(positioned) {}
+	void Apply(OperationContext& ctx) override
+	{
+		ctx.events.Emit(editor::event::ShaderGraphNodePositionSetRequested{
+			m_uid, m_stage, m_node, m_x, m_y, m_positioned});
+	}
+	std::unique_ptr<Operation> Inverse() const override
+	{
+		return std::make_unique<SetShaderGraphNodePositionOp>(m_uid, m_stage, m_node,
+			m_x, m_y, m_positioned, m_oldX, m_oldY, m_oldPositioned);
+	}
+	std::string Label() const override { return "Move Shader Graph Node"; }
+	template<class Archive> void serialize(Archive& ar)
+	{
+		ar(m_uid, m_stage, m_node, m_oldX, m_oldY, m_oldPositioned, m_x, m_y, m_positioned);
+	}
+private:
+	int m_uid = 0;
+	ShaderType m_stage{};
+	std::string m_node;
+	float m_oldX = 0, m_oldY = 0, m_x = 0, m_y = 0;
+	bool m_oldPositioned = false, m_positioned = false;
+};
+
+/// Restores one input edge and its inferred socket types.
+class ShaderGraphConnectionOp : public Operation
+{
+public:
+	ShaderGraphConnectionOp() = default;
+	ShaderGraphConnectionOp(int uid, ShaderType stage, std::string node, std::string input,
+	                        ShaderGraphConnectionValue before,
+	                        ShaderGraphConnectionValue after,
+	                        bool beforeAuthored, bool afterAuthored)
+		: m_uid(uid), m_stage(stage), m_node(std::move(node)), m_input(std::move(input)),
+		  m_before(std::move(before)), m_after(std::move(after)),
+		  m_beforeAuthored(beforeAuthored), m_afterAuthored(afterAuthored) {}
+	void Apply(OperationContext& ctx) override
+	{
+		ctx.events.Emit(editor::event::ShaderGraphConnectionSetRequested{
+			m_uid, m_stage, m_node, m_input, m_after, m_afterAuthored});
+	}
+	std::unique_ptr<Operation> Inverse() const override
+	{
+		return std::make_unique<ShaderGraphConnectionOp>(m_uid, m_stage, m_node, m_input,
+			m_after, m_before, m_afterAuthored, m_beforeAuthored);
+	}
+	std::string Label() const override { return "Connect Shader Graph"; }
+	template<class Archive> void serialize(Archive& ar)
+	{
+		ar(m_uid, m_stage, m_node, m_input, m_before, m_after, m_beforeAuthored, m_afterAuthored);
+	}
+private:
+	int m_uid = 0;
+	ShaderType m_stage{};
+	std::string m_node, m_input;
+	ShaderGraphConnectionValue m_before, m_after;
+	bool m_beforeAuthored = false, m_afterAuthored = false;
 };
 
 /// Restores one addressed property, including coupled type metadata when needed.

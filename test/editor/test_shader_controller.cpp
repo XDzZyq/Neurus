@@ -891,7 +891,7 @@ TEST_F(ShaderControllerTest, ScriptCodeEditsRefreshAstWithoutReplacingBytecode)
 	EXPECT_EQ(VertexUnit().spv, bytecode);
 }
 
-TEST_F(ShaderControllerTest, SemanticGraphDraftPersistsAndCodeUndoRestoresIdentity)
+TEST_F(ShaderControllerTest, SemanticGraphDraftPersistsAndCodeUndoReparsesDerivedGraph)
 {
 	const std::string source = "#version 450\nlayout(location=0) in float x; "
 		"layout(location=0) out float y; void main(){ y=x*2.0; gl_Position=vec4(0.0); }";
@@ -915,6 +915,7 @@ TEST_F(ShaderControllerTest, SemanticGraphDraftPersistsAndCodeUndoRestoresIdenti
 	m_eventBus.Emit(editor::event::ShaderGraphEditRequested{ShaderUid(), kStage, VertexUnit().GetVersion(), move});
 	EXPECT_EQ(VertexUnit().code, source);
 	ASSERT_EQ(VertexUnit().graph->Find(nodeId)->data.x, 321.0f);
+	ASSERT_NE(dynamic_cast<SetShaderGraphNodePositionOp*>(RoundTrip(m_operations.GetUndoStack().back()).get()), nullptr);
 
 	ShaderGraphEdit change;
 	change.kind = ShaderGraphEditKind::SetDefault; change.function = function; change.node = nodeId;
@@ -933,9 +934,9 @@ TEST_F(ShaderControllerTest, SemanticGraphDraftPersistsAndCodeUndoRestoresIdenti
 	EXPECT_FALSE(VertexUnit().graph);
 	m_operations.Undo();
 	ASSERT_TRUE(VertexUnit().graph);
-	EXPECT_TRUE(VertexUnit().graphAuthored);
-	EXPECT_EQ(VertexUnit().graph->Serialize(), authored);
+	EXPECT_FALSE(VertexUnit().graphAuthored);
 	EXPECT_EQ(VertexUnit().code, generated);
+	const auto reparsed = VertexUnit().graph->Serialize();
 
 	const auto math = std::ranges::find_if(VertexUnit().graph->nodes, [](const auto& node) {
 		return node->data.kind == ShaderNodeKind::Math;
@@ -947,6 +948,7 @@ TEST_F(ShaderControllerTest, SemanticGraphDraftPersistsAndCodeUndoRestoresIdenti
 	m_eventBus.Emit(editor::event::ShaderGraphEditRequested{ShaderUid(), kStage, VertexUnit().GetVersion(), disconnect});
 	ASSERT_FALSE(VertexUnit().graphError.empty());
 	EXPECT_EQ(VertexUnit().code, generated);
+	ASSERT_NE(dynamic_cast<ShaderGraphConnectionOp*>(RoundTrip(m_operations.GetUndoStack().back()).get()), nullptr);
 	std::stringstream stream;
 	{ cereal::JSONOutputArchive output(stream); output(VertexUnit()); }
 	ShaderUnit restored;
@@ -958,7 +960,7 @@ TEST_F(ShaderControllerTest, SemanticGraphDraftPersistsAndCodeUndoRestoresIdenti
 	EXPECT_THROW(ShaderLibrary::CompileEditedUnit(restored, kStage, "incomplete", false), std::invalid_argument);
 	m_operations.Undo();
 	EXPECT_TRUE(VertexUnit().graphError.empty());
-	EXPECT_EQ(VertexUnit().graph->Serialize(), authored);
+	EXPECT_EQ(VertexUnit().graph->Serialize(), reparsed);
 }
 
 TEST_F(ShaderControllerTest, SemanticGraphNodeAddRemoveAndSerializedHistoryApplyOnce)

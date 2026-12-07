@@ -243,7 +243,18 @@ void ShaderGraphData::GroupTerminals()
 	}
 }
 
-std::shared_ptr<ShaderGraphData> ShaderGraphData::Clone() const { return Deserialize(Serialize()); }
+std::shared_ptr<ShaderGraphData> ShaderGraphData::Clone() const
+{
+	auto copy = std::make_shared<ShaderGraphData>(CloneGraph(*this));
+	copy->stage = stage;
+	copy->nextId = nextId;
+	copy->sourceTree = sourceTree;
+	copy->functions = functions;
+	copy->regions = regions;
+	copy->declarations = declarations;
+	copy->diagnostics = diagnostics;
+	return copy;
+}
 
 ShaderGraphData::NodeType* ShaderGraphData::Find(const std::string& id)
 {
@@ -255,6 +266,96 @@ const ShaderGraphData::NodeType* ShaderGraphData::Find(const std::string& id) co
 {
 	for (const auto& node : nodes) if (node->data.id == id) return node.get();
 	return nullptr;
+}
+
+std::optional<ShaderGraphNodeValue> ShaderGraphData::NodeValue(const std::string& id) const
+{
+	const auto* node = Find(id);
+	if (!node) return std::nullopt;
+	ShaderGraphNodeValue value;
+	value.name = node->name;
+	value.data = node->data;
+	value.index = static_cast<std::size_t>(std::ranges::find_if(nodes,
+		[node](const auto& entry) { return entry.get() == node; }) - nodes.begin());
+	for (const auto& input : node->inputs)
+	{
+		value.inputs.push_back({input->name, input->data});
+		if (const auto* source = input->incoming.from)
+			value.links.push_back({source->owner->data.id, source->data.id, id, input->data.id});
+	}
+	for (const auto& output : node->outputs)
+	{
+		value.outputs.push_back({output->name, output->data});
+		for (const auto* target : output->targets)
+			value.links.push_back({id, output->data.id, target->owner->data.id, target->data.id});
+	}
+	return value;
+}
+
+void ShaderGraphData::SetNodeValue(const std::string& id,
+	                              const std::optional<ShaderGraphNodeValue>& value)
+{
+	if (auto* old = Find(id)) RemoveNode(old);
+	if (!value) return;
+	auto node = std::make_unique<NodeType>();
+	node->name = value->name;
+	node->data = value->data;
+	for (const auto& input : value->inputs) node->AddInput(input.name)->data = input.data;
+	for (const auto& output : value->outputs) node->AddOutput(output.name)->data = output.data;
+	AddNode(std::move(node));
+	auto inserted = std::move(nodes.back());
+	nodes.pop_back();
+	nodes.insert(nodes.begin() + std::min(value->index, nodes.size()), std::move(inserted));
+	for (const auto& link : value->links)
+	{
+		auto* source = Find(link.sourceNode);
+		auto* target = Find(link.targetNode);
+		if (!source || !target) throw std::invalid_argument("Shader graph node is missing");
+		auto output = std::ranges::find_if(source->outputs,
+			[&](const auto& socket) { return socket->data.id == link.output; });
+		auto input = std::ranges::find_if(target->inputs,
+			[&](const auto& socket) { return socket->data.id == link.input; });
+		if (output == source->outputs.end() || input == target->inputs.end()
+		    || !Connect(output->get(), input->get()))
+			throw std::invalid_argument("Shader graph link is invalid");
+	}
+}
+
+ShaderGraphConnectionValue ShaderGraphData::ConnectionValue(const std::string& nodeId,
+	                                                         const std::string& inputId) const
+{
+	const auto* node = Find(nodeId);
+	if (!node) throw std::invalid_argument("Shader graph node is missing");
+	const auto input = std::ranges::find_if(node->inputs,
+		[&](const auto& socket) { return socket->data.id == inputId; });
+	if (input == node->inputs.end()) throw std::invalid_argument("Shader graph input is missing");
+	const auto* source = (*input)->incoming.from;
+	return {source ? source->owner->data.id : std::string{},
+		source ? source->data.id : std::string{}, (*input)->data.type, node->data.type,
+		node->outputs.empty() ? std::string{} : node->outputs.front()->data.type};
+}
+
+void ShaderGraphData::SetConnectionValue(const std::string& nodeId, const std::string& inputId,
+	                                     const ShaderGraphConnectionValue& value)
+{
+	auto* target = Find(nodeId);
+	if (!target) throw std::invalid_argument("Shader graph node is missing");
+	auto input = std::ranges::find_if(target->inputs,
+		[&](const auto& socket) { return socket->data.id == inputId; });
+	if (input == target->inputs.end()) throw std::invalid_argument("Shader graph input is missing");
+	if (auto* previous = (*input)->incoming.from) Disconnect(previous, input->get());
+	if (!value.sourceNode.empty())
+	{
+		auto* source = Find(value.sourceNode);
+		if (!source) throw std::invalid_argument("Shader graph source is missing");
+		auto output = std::ranges::find_if(source->outputs,
+			[&](const auto& socket) { return socket->data.id == value.output; });
+		if (output == source->outputs.end() || !Connect(output->get(), input->get()))
+			throw std::invalid_argument("Shader graph link is invalid");
+	}
+	(*input)->data.type = value.inputType;
+	target->data.type = value.nodeType;
+	if (!target->outputs.empty()) target->outputs.front()->data.type = value.outputType;
 }
 
 bool ShaderGraphData::operator==(const ShaderGraphData& other) const { return Serialize() == other.Serialize(); }
