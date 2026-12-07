@@ -702,7 +702,7 @@ void ShaderController::Init(ControllerContext& ctx)
 		if (!unit) return;
 		const auto previous = shaderDraft(*unit);
 		const auto restored = previous.patch(Json::parse(e.patch));
-		const auto code = restored.at("code").get<std::string>();
+		const auto code = restored.at("code").template get<std::string>();
 		if (unit->code != code || previous.at("parsed") != restored.at("parsed") || unit->parsed.ast.tree.empty())
 		{
 			unit->code = code;
