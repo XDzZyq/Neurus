@@ -511,6 +511,8 @@ void main() { color = pc.tint.rgb * pc.power + normal * uv.x; }
 	unit.graph = ShaderGraphTranslator::ToGraph(unit.parsed.ast, ShaderType::FRAGMENT).graph;
 	ASSERT_TRUE(unit.graph);
 	ASSERT_TRUE(unit.graph->functions.front().editable) << unit.graph->functions.front().diagnostic;
+	auto authoredGraph = unit.graph->Clone();
+	unit.graph = authoredGraph;
 	const ShaderGraphData::NodeType* parameter = nullptr;
 	const ShaderGraphData::NodeType* pick = nullptr;
 	const ShaderGraphData::NodeType* output = nullptr;
@@ -526,6 +528,11 @@ void main() { color = pc.tint.rgb * pc.power + normal * uv.x; }
 	ASSERT_NE(output, nullptr);
 	EXPECT_EQ(pick->data.member, "rgb");
 	EXPECT_EQ(pick->data.type, "vec3");
+	auto& sourceSockets = authoredGraph->Find(parameter->data.id)->outputs;
+	ASSERT_GE(sourceSockets.size(), 2u);
+	ASSERT_EQ(sourceSockets[0]->data.sourceStorage, "Input");
+	ASSERT_EQ(sourceSockets[1]->data.sourceStorage, "Input");
+	std::rotate(sourceSockets.begin(), sourceSockets.begin() + 2, sourceSockets.end());
 	ShaderEditorPanel panel;
 	UIContext context;
 	context.activeShader.target = {1, 2, 0, {}, 3};
@@ -539,7 +546,15 @@ void main() { color = pc.tint.rgb * pc.power + normal * uv.x; }
 	const auto outputId = model.FindNode(output->data.id);
 	ASSERT_NE(inputId, QtNodes::InvalidNodeId);
 	ASSERT_NE(outputId, QtNodes::InvalidNodeId);
-	EXPECT_EQ(model.nodeData(inputId, QtNodes::NodeRole::OutPortCount).toUInt(), parameter->outputs.size());
+	const auto displayedPorts = model.nodeData(inputId, QtNodes::NodeRole::OutPortCount).toUInt();
+	EXPECT_EQ(displayedPorts, parameter->outputs.size() + 1);
+	ASSERT_TRUE(model.IsGroupHeaderSocket(inputId, 0));
+	EXPECT_EQ(model.SourceGroupCaption(inputId, 0), "Input");
+	EXPECT_TRUE(model.portData(inputId, QtNodes::PortType::Out, 0,
+		QtNodes::PortRole::Caption).toString().isEmpty());
+	const auto pickId = model.FindNode(pick->data.id);
+	ASSERT_NE(pickId, QtNodes::InvalidNodeId);
+	EXPECT_FALSE(model.connectionPossible({inputId, 0, pickId, 0}));
 	EXPECT_TRUE(std::ranges::any_of(parameter->outputs, [](const auto& socket) { return socket->data.semantic == "pc.tint"; }));
 	EXPECT_TRUE(std::ranges::any_of(parameter->outputs, [](const auto& socket) { return socket->data.semantic == "pc.power"; }));
 	EXPECT_TRUE(std::ranges::any_of(parameter->outputs, [](const auto& socket) {
@@ -550,7 +565,7 @@ void main() { color = pc.tint.rgb * pc.power + normal * uv.x; }
 	}));
 	bool pushCaption = false, bufferCaption = false;
 	std::size_t inputCount = 0;
-	for (QtNodes::PortIndex port = 0; port < parameter->outputs.size(); ++port)
+	for (QtNodes::PortIndex port = 1; port < displayedPorts; ++port)
 	{
 		const auto* socket = model.Socket(inputId, QtNodes::PortType::Out, port);
 		const auto caption = model.portData(inputId, QtNodes::PortType::Out, port,

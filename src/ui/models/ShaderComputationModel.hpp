@@ -30,6 +30,7 @@ class ShaderComputationModel final : public QtNodes::AbstractGraphModel
 	using PortRole = QtNodes::PortRole;
 	using NodeRole = QtNodes::NodeRole;
 public:
+	static constexpr int kSourceGroupGap = 4;
 	void Rebuild(const ShaderGraphData* graph, const std::string& function, bool editable,
 	             QtNodes::AbstractNodeGeometry& geometry, bool resetLayout);
 	const ShaderComputationNode* GraphNode(NodeId id) const;
@@ -37,6 +38,7 @@ public:
 	std::string SourceGroupKey(NodeId id, PortIndex port) const;
 	QString SourceGroupCaption(NodeId id, PortIndex port) const;
 	bool IsBlockRootSocket(NodeId id, PortIndex port) const;
+	bool IsGroupHeaderSocket(NodeId id, PortIndex port) const;
 	bool HasInlineSlider(NodeId id, PortIndex port) const;
 	QRectF InlineSliderRect(NodeId id, PortIndex port, const QtNodes::AbstractNodeGeometry& geometry,
 		const QFontMetricsF& font) const;
@@ -69,6 +71,7 @@ private:
 		std::string name;
 		ShaderValueSocket value;
 		std::string sourceNode, sourceSocket;
+		bool groupHeader = false;
 	};
 	struct Node
 	{

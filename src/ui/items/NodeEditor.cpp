@@ -144,14 +144,19 @@ std::optional<NodeEditor::Socket> NodeEditor::SocketAt(QPoint viewportPos) const
 	const auto id = node->nodeId();
 	const auto pos = node->mapFromScene(mapToScene(viewportPos));
 	const auto& geometry = m_scene->nodeGeometry();
+	const auto* shader = dynamic_cast<const ShaderComputationModel*>(m_model.get());
 	for (auto side : {PortType::In, PortType::Out})
 	{
 		const auto count = m_model->nodeData(id, side == PortType::In ? NodeRole::InPortCount : NodeRole::OutPortCount);
 		const auto hit = geometry.checkPortHit(id, side, pos);
 		if (hit != InvalidPortIndex)
+		{
+			if (shader && side == PortType::Out && shader->IsGroupHeaderSocket(id, hit)) return {};
 			return Socket{id, side, hit};
+		}
 		for (PortIndex i = 0; i < count.toUInt(); ++i)
 		{
+			if (shader && side == PortType::Out && shader->IsGroupHeaderSocket(id, i)) continue;
 			const Socket socket{id, side, i};
 			const auto bounds = fontMetrics().boundingRect(SocketCaption(socket))
 			                        .translated(geometry.portTextPosition(id, side, i).toPoint());

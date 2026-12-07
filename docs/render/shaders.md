@@ -125,9 +125,10 @@ computation graph from the source while retaining the compiled artifact.
 
 Each editable function has one **Input** node and one **Output** node. Input
 sockets retain full semantic paths such as `pc.model`, `pc.tint` and vertex
-attributes. The Input node shows stage inputs together and labels push-constant
-and uniform-buffer groups by instance name, such as `pc` and `camera`. Member
-sockets show only the member name, while the whole-block socket is muted.
+attributes. The Input node shows stage inputs together under a muted presentation
+socket and labels push-constant and uniform-buffer groups by instance name,
+such as `pc` and `camera`. Member sockets show only the member name, while the
+whole-block socket is muted.
 Socket colors carry types; the full paths, storage and declaration identities
 remain in the saved graph. Literals written directly in expressions are
 shown on the consuming input as draggable numeric sliders; a literal assigned

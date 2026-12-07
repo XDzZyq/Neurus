@@ -119,16 +119,20 @@ public:
 				}
 				if (!socket->sourceStorage.empty())
 				{
+					const qreal gap = ShaderComputationModel::kSourceGroupGap;
 					auto color = socket->sourceStorage == "Push Constants" ? accent
 						: socket->sourceStorage == "Uniform Buffer" ? themeColor(m_theme, "vector3Color") : muted;
-					const qreal top = geometry.portPosition(id, PortType::Out, first).y() - spacing / 2;
-					const qreal bottom = geometry.portPosition(id, PortType::Out, last).y() + spacing / 2;
-					QRectF band(3, top - 4, body.width() - 6, bottom - top + 8);
+					const qreal firstY = geometry.portPosition(id, PortType::Out, first).y();
+					const qreal top = first == 0 ? header.bottom() + gap : firstY - spacing / 2 - gap;
+					const qreal bottom = last + 1 == count ? body.bottom() - gap
+						: geometry.portPosition(id, PortType::Out, last + 1).y() - spacing / 2 - 2 * gap;
+					QRectF band(gap, top, body.width() - 2 * gap, bottom - top);
 					color.setAlpha(24);
 					painter->setPen(Qt::NoPen);
 					painter->setBrush(color);
 					painter->drawRoundedRect(band, 4, 4);
-					const QRectF caption(8, top, body.width() * 0.38, spacing);
+					const qreal titleHeight = QFontMetricsF(painter->font()).height() + 2;
+					const QRectF caption(gap + 4, firstY - titleHeight / 2, body.width() * 0.38, titleHeight);
 					drawHeading(*painter, caption, shader->SourceGroupCaption(id, first), false, muted);
 				}
 				first = last + 1;
@@ -144,7 +148,8 @@ public:
 			{
 				const QPointF center = geometry.portPosition(id, side, i);
 				const auto type = model.portData(id, side, i, PortRole::DataType).value<NodeDataType>();
-				const bool mutedRoot = shader && side == PortType::Out && shader->IsBlockRootSocket(id, i);
+				const bool mutedRoot = shader && side == PortType::Out
+					&& (shader->IsBlockRootSocket(id, i) || shader->IsGroupHeaderSocket(id, i));
 				if (item.isSelected() && !mutedRoot)
 				{
 					painter->setPen(Qt::NoPen);

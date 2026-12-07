@@ -117,6 +117,20 @@ void ShaderComputationModel::Rebuild(const ShaderGraphData* graph, const std::st
 						source ? source->owner->data.id : std::string{}, source ? source->data.id : std::string{}});
 				}
 				for (const auto& output : node->outputs) display.outputs.push_back({output->name, output->data, {}, {}});
+				if (node->data.kind == ShaderNodeKind::Input)
+				{
+					// Newly declared inputs can be appended after resource sources in an authored graph.
+					const auto inputEnd = std::stable_partition(display.outputs.begin(), display.outputs.end(), [](const Port& port) {
+						return isInputStorage(port.value.sourceStorage);
+					});
+					if (inputEnd != display.outputs.begin())
+					{
+						Port header;
+						header.value.sourceStorage = "Input";
+						header.groupHeader = true;
+						display.outputs.insert(display.outputs.begin(), std::move(header));
+					}
+				}
 			}
 	for (NodeId target = 0; target < m_nodes.size(); ++target)
 		for (PortIndex input = 0; input < m_nodes[target].inputs.size(); ++input)
@@ -163,7 +177,12 @@ void ShaderComputationModel::Rebuild(const ShaderGraphData* graph, const std::st
 	{
 		geometry.recomputeSize(id);
 		if (m_nodes[id].value.kind == ShaderNodeKind::Input)
+		{
 			m_nodes[id].size.setWidth(std::max(m_nodes[id].size.width(), 180));
+			if (!m_nodes[id].outputs.empty())
+				m_nodes[id].size.setHeight(m_nodes[id].size.height()
+					- (geometry.getPortSpacing() - kSourceGroupGap));
+		}
 		widths[ranks[id]] = std::max(widths[ranks[id]], qreal(m_nodes[id].size.width()));
 	}
 	qreal x = 0;
@@ -219,6 +238,11 @@ bool ShaderComputationModel::IsBlockRootSocket(NodeId id, PortIndex port) const
 	const auto* socket = Socket(id, PortType::Out, port);
 	if (!socket || !isBlockStorage(socket->sourceStorage)) return false;
 	return m_nodes[id].outputs[port].name.find('.') == std::string::npos;
+}
+
+bool ShaderComputationModel::IsGroupHeaderSocket(NodeId id, PortIndex port) const
+{
+	return nodeExists(id) && port < m_nodes[id].outputs.size() && m_nodes[id].outputs[port].groupHeader;
 }
 
 bool ShaderComputationModel::HasInlineSlider(NodeId id, PortIndex port) const
@@ -301,7 +325,8 @@ bool ShaderComputationModel::connectionPossible(ConnectionId link) const
 {
 	const auto* output = Socket(link.outNodeId, PortType::Out, link.outPortIndex);
 	const auto* input = Socket(link.inNodeId, PortType::In, link.inPortIndex);
-	if (!m_editable || !output || !input || link.outNodeId == link.inNodeId || connectionExists(link)) return false;
+	if (!m_editable || !output || !input || IsGroupHeaderSocket(link.outNodeId, link.outPortIndex)
+		|| link.outNodeId == link.inNodeId || connectionExists(link)) return false;
 	const auto& source = m_nodes[link.outNodeId].value;
 	const auto& target = m_nodes[link.inNodeId].value;
 	if (!target.editable || source.function != target.function || output->effect != input->effect) return false;
