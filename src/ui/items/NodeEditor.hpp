@@ -41,7 +41,7 @@ public:
 	~NodeEditor() override;
 	QtNodes::BasicGraphicsScene& Scene() { return *m_scene; }
 	void FitDocument();
-	bool HasActiveGesture() const { return m_wire.has_value() || m_moving || m_panning; }
+	bool HasActiveGesture() const { return m_wire.has_value() || m_slider.has_value() || m_moving || m_panning; }
 	void CancelActiveGesture() { CancelGesture(); }
 	void SetLabelEditingEnabled(bool enabled) { m_labelEditing = enabled; }
 
@@ -51,6 +51,7 @@ signals:
 	void connectionRequested(QtNodes::ConnectionId link);
 	void disconnectRequested(QtNodes::ConnectionId link);
 	void renameRequested(QtNodes::NodeId id, QtNodes::PortType side, QtNodes::PortIndex index, bool reset);
+	void inlineDefaultRequested(QtNodes::NodeId id, QtNodes::PortIndex index, QString value);
 
 protected:
 	void showEvent(QShowEvent* event) override;
@@ -76,6 +77,8 @@ private:
 	};
 	QtNodes::NodeGraphicsObject* NodeAt(QPoint pos) const;
 	std::optional<Socket> SocketAt(QPoint pos) const;
+	std::optional<Socket> InlineSliderAt(QPoint pos) const;
+	QString InlineSliderValue(QPoint pos) const;
 	QString SocketCaption(Socket socket) const;
 	QPointF SocketPosition(Socket socket) const;
 	std::optional<QtNodes::ConnectionId> DropConnection(QPoint pos) const;
@@ -95,6 +98,9 @@ private:
 	QPointF m_moveOrigin;
 	QPointF m_nodeGrip;
 	std::optional<Socket> m_wire;
+	std::optional<Socket> m_slider;
+	std::string m_sliderOriginal;
+	QString m_sliderPreview;
 	QPointF m_wireEnd;
 	// QSS supplies the canvas theme through qproperty-* declarations.
 	QColor m_canvasBackground;

@@ -1,13 +1,30 @@
 #include "asset/data/shader/ShaderGraphData.hpp"
 
 #include <nlohmann/json.hpp>
+#include <algorithm>
 #include <set>
 #include <stdexcept>
 
 namespace neurus {
 using Json = nlohmann::json;
 
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(ShaderValueSocket, id, type, semantic, defaultValue, effect)
+void to_json(Json& json, const ShaderValueSocket& socket)
+{
+	json = {{"id", socket.id}, {"type", socket.type}, {"semantic", socket.semantic},
+		{"defaultValue", socket.defaultValue}, {"effect", socket.effect},
+		{"sourceStorage", socket.sourceStorage}, {"sourceDeclaration", socket.sourceDeclaration}};
+}
+
+void from_json(const Json& json, ShaderValueSocket& socket)
+{
+	json.at("id").get_to(socket.id);
+	json.at("type").get_to(socket.type);
+	json.at("semantic").get_to(socket.semantic);
+	json.at("defaultValue").get_to(socket.defaultValue);
+	json.at("effect").get_to(socket.effect);
+	socket.sourceStorage = json.value("sourceStorage", std::string{});
+	socket.sourceDeclaration = json.value("sourceDeclaration", std::string{});
+}
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(ShaderComputationNode, id, function, region, label, kind,
 	operation, type, value, member, sourcePath, syntax, properties, x, y, positioned, editable)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(ShaderGraphFunction, id, name, returnType, sourcePath, editable, diagnostic)
@@ -17,7 +34,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(ShaderGraphDeclaration, id, name, type, stora
 
 std::string ShaderGraphData::Serialize() const
 {
-	Json result{{"schema", 2}, {"stage", stage}, {"nextId", nextId}, {"sourceTree", sourceTree},
+	Json result{{"schema", 3}, {"stage", stage}, {"nextId", nextId}, {"sourceTree", sourceTree},
 		{"functions", functions}, {"regions", regions}, {"declarations", declarations},
 		{"diagnostics", diagnostics}, {"nodes", Json::array()}};
 	for (const auto& node : nodes)
@@ -43,7 +60,7 @@ std::shared_ptr<ShaderGraphData> ShaderGraphData::Deserialize(const std::string&
 	auto graph = std::make_shared<ShaderGraphData>();
 	const auto document = Json::parse(data);
 	const int schema = document.at("schema").get<int>();
-	if (schema != 1 && schema != 2) throw std::invalid_argument("Unsupported shader graph schema");
+	if (schema != 1 && schema != 2 && schema != 3) throw std::invalid_argument("Unsupported shader graph schema");
 	document.at("stage").get_to(graph->stage);
 	if (graph->stage < ShaderType::VERTEX || graph->stage > ShaderType::GEOMETRY)
 		throw std::invalid_argument("Invalid shader graph stage");
@@ -95,6 +112,19 @@ std::shared_ptr<ShaderGraphData> ShaderGraphData::Deserialize(const std::string&
 		}
 	}
 	if (schema == 1) graph->GroupTerminals();
+	if (schema < 3)
+		for (const auto& node : graph->nodes)
+			if (node->data.kind == ShaderNodeKind::Input)
+				for (const auto& output : node->outputs)
+					for (const auto& declaration : graph->declarations)
+						if (output->data.semantic == declaration.name
+							|| output->data.semantic.starts_with(declaration.name + "."))
+						{
+							output->data.sourceStorage = declaration.storage == "Uniform" && !declaration.fields.empty()
+								? "Uniform Buffer" : declaration.storage;
+							output->data.sourceDeclaration = declaration.id;
+							break;
+						}
 	return graph;
 }
 
@@ -186,7 +216,7 @@ void ShaderGraphData::GroupTerminals()
 			data.region = "root"; data.kind = ShaderNodeKind::Input;
 			data.label = data.operation = "Input"; data.type = "void";
 			const auto id = data.id;
-			AddNode(id, std::move(data));
+			source = AddNode(id, std::move(data));
 		}
 		if (!sink)
 		{
@@ -198,6 +228,18 @@ void ShaderGraphData::GroupTerminals()
 			const auto id = data.id;
 			AddNode(id, std::move(data));
 		}
+		if (source)
+			std::stable_sort(source->outputs.begin(), source->outputs.end(), [](const auto& a, const auto& b) {
+				const auto group = [](const auto& socket) {
+					const auto& storage = socket->data.sourceStorage;
+					const int order = storage == "Input" ? 0 : storage == "Function Input" ? 1
+						: storage == "Built-in" ? 2 : storage == "Push Constants" ? 3
+						: storage == "Uniform Buffer" ? 4 : storage == "Uniform" ? 5
+						: storage == "Storage Buffer" ? 6 : 7;
+					return std::pair{order, socket->data.sourceDeclaration};
+				};
+				return group(a) < group(b);
+			});
 	}
 }
 

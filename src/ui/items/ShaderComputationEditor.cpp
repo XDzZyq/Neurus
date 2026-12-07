@@ -140,6 +140,18 @@ ShaderComputationEditor::ShaderComputationEditor(QWidget* parent) : QWidget(pare
 		edit.y = static_cast<float>(position.y());
 		Submit(std::move(edit));
 	});
+	connect(m_canvas, &NodeEditor::inlineDefaultRequested, this,
+		[this](QtNodes::NodeId id, QtNodes::PortIndex port, const QString& value) {
+			const auto* node = m_graph->GraphNode(id);
+			const auto* socket = m_graph->Socket(id, QtNodes::PortType::In, port);
+			if (!node || !socket) return;
+			ShaderGraphEdit edit;
+			edit.kind = ShaderGraphEditKind::SetDefault;
+			edit.node = node->id;
+			edit.input = socket->id;
+			edit.value = value.toStdString();
+			Submit(std::move(edit));
+		});
 	connect(m_canvas, &NodeEditor::connectionRequested, this, [this](QtNodes::ConnectionId link) {
 		if (!m_graph->connectionPossible(link)) return;
 		ShaderGraphEdit edit;

@@ -899,11 +899,16 @@ TEST_F(ShaderControllerTest, SemanticGraphDraftPersistsAndCodeUndoRestoresIdenti
 	m_operations.Clear();
 	ASSERT_TRUE(VertexUnit().graph);
 	const auto constant = std::ranges::find_if(VertexUnit().graph->nodes, [](const auto& node) {
-		return node->data.kind == ShaderNodeKind::Constant && node->data.value.starts_with("2");
+		return node->data.kind == ShaderNodeKind::Math && std::ranges::any_of(node->inputs,
+			[](const auto& input) { return input->data.defaultValue == "2.0"; });
 	});
 	ASSERT_NE(constant, VertexUnit().graph->nodes.end());
 	const auto nodeId = (*constant)->data.id;
 	const auto function = (*constant)->data.function;
+	const auto defaultInput = std::ranges::find_if((*constant)->inputs,
+		[](const auto& input) { return input->data.defaultValue == "2.0"; });
+	ASSERT_NE(defaultInput, (*constant)->inputs.end());
+	const auto inputId = (*defaultInput)->data.id;
 	ShaderGraphEdit move;
 	move.kind = ShaderGraphEditKind::Move; move.function = function; move.node = nodeId;
 	move.x = 321.0f; move.y = 123.0f;
@@ -912,8 +917,8 @@ TEST_F(ShaderControllerTest, SemanticGraphDraftPersistsAndCodeUndoRestoresIdenti
 	ASSERT_EQ(VertexUnit().graph->Find(nodeId)->data.x, 321.0f);
 
 	ShaderGraphEdit change;
-	change.kind = ShaderGraphEditKind::SetParameter; change.function = function; change.node = nodeId;
-	change.parameter = "value"; change.value = "4.0";
+	change.kind = ShaderGraphEditKind::SetDefault; change.function = function; change.node = nodeId;
+	change.input = inputId; change.value = "4.0";
 	const auto oldVersion = VertexUnit().GetVersion();
 	m_eventBus.Emit(editor::event::ShaderGraphEditRequested{ShaderUid(), kStage, oldVersion, change});
 	ASSERT_TRUE(VertexUnit().graphAuthored);
@@ -998,12 +1003,16 @@ TEST_F(ShaderControllerTest, StructureEditsPreserveAuthoredGraphSourcesAcrossDec
 	m_operations.Clear();
 	ASSERT_TRUE(VertexUnit().graph);
 	const auto constant = std::ranges::find_if(VertexUnit().graph->nodes, [](const auto& node) {
-		return node->data.kind == ShaderNodeKind::Constant;
+		return node->data.kind == ShaderNodeKind::Math && std::ranges::any_of(node->inputs,
+			[](const auto& input) { return !input->data.defaultValue.empty(); });
 	});
 	ASSERT_NE(constant, VertexUnit().graph->nodes.end());
+	const auto input = std::ranges::find_if((*constant)->inputs,
+		[](const auto& socket) { return !socket->data.defaultValue.empty(); });
+	ASSERT_NE(input, (*constant)->inputs.end());
 	ShaderGraphEdit change;
-	change.kind = ShaderGraphEditKind::SetParameter; change.function = (*constant)->data.function;
-	change.node = (*constant)->data.id; change.parameter = "value"; change.value = "3.0";
+	change.kind = ShaderGraphEditKind::SetDefault; change.function = (*constant)->data.function;
+	change.node = (*constant)->data.id; change.input = (*input)->data.id; change.value = "3.0";
 	m_eventBus.Emit(editor::event::ShaderGraphEditRequested{ShaderUid(), kStage, VertexUnit().GetVersion(), change});
 	ASSERT_TRUE(VertexUnit().graphAuthored);
 	const auto parameter = std::ranges::find_if(VertexUnit().graph->nodes, [](const auto& node) {
@@ -1046,12 +1055,16 @@ TEST_F(ShaderControllerTest, StructureAddedBindingBecomesAnAuthoredGraphSource)
 		"#version 450\nvoid main(){gl_Position=vec4(2.0*3.0);}"});
 	ASSERT_TRUE(VertexUnit().graph);
 	const auto constant = std::ranges::find_if(VertexUnit().graph->nodes, [](const auto& node) {
-		return node->data.kind == ShaderNodeKind::Constant;
+		return node->data.kind == ShaderNodeKind::Math && std::ranges::any_of(node->inputs,
+			[](const auto& input) { return !input->data.defaultValue.empty(); });
 	});
 	ASSERT_NE(constant, VertexUnit().graph->nodes.end());
+	const auto input = std::ranges::find_if((*constant)->inputs,
+		[](const auto& socket) { return !socket->data.defaultValue.empty(); });
+	ASSERT_NE(input, (*constant)->inputs.end());
 	ShaderGraphEdit change;
-	change.kind = ShaderGraphEditKind::SetParameter; change.function = (*constant)->data.function;
-	change.node = (*constant)->data.id; change.parameter = "value"; change.value = "4.0";
+	change.kind = ShaderGraphEditKind::SetDefault; change.function = (*constant)->data.function;
+	change.node = (*constant)->data.id; change.input = (*input)->data.id; change.value = "4.0";
 	m_eventBus.Emit(editor::event::ShaderGraphEditRequested{ShaderUid(), kStage, VertexUnit().GetVersion(), change});
 	ASSERT_TRUE(VertexUnit().graphAuthored);
 	const S_StructDef block{0, "ExtraParameters", {{0, "gain", ParaType::FLOAT, ""}}, "extra"};

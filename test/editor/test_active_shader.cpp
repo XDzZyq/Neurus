@@ -628,17 +628,18 @@ TEST_F(ActiveShaderTest, ComputationEditsShareHistoryAndRejectStaleRevisions)
 	ASSERT_TRUE(unit.parsed.ast.error.empty()) << unit.parsed.ast.error;
 	ASSERT_TRUE(unit.graph);
 	const auto value = std::ranges::find_if(unit.graph->nodes, [](const auto& node) {
-		return node->data.kind == neurus::ShaderNodeKind::Constant && node->data.value == "0.375";
+		return node->data.kind == neurus::ShaderNodeKind::Output && !node->inputs.empty()
+			&& node->inputs.front()->data.defaultValue == "0.375";
 	});
 	ASSERT_NE(value, unit.graph->nodes.end());
 	neurus::editor::intent::EditEditorShaderGraph edit;
 	edit.target = target;
 	edit.stage = stage;
 	edit.revision = unit.GetVersion();
-	edit.edit.kind = neurus::ShaderGraphEditKind::SetParameter;
+	edit.edit.kind = neurus::ShaderGraphEditKind::SetDefault;
 	edit.edit.node = (*value)->data.id;
 	edit.edit.function = (*value)->data.function;
-	edit.edit.parameter = "value";
+	edit.edit.input = (*value)->inputs.front()->data.id;
 	edit.edit.value = "0.625";
 	const auto history = editor.GetHistory().undo.size();
 	sink.requests.clear();

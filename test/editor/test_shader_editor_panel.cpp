@@ -16,12 +16,14 @@
 #include <QToolButton>
 #include <QLabel>
 #include <QFocusEvent>
+#include <QFontMetricsF>
 #include <QDialog>
 #include <QLineEdit>
 #include <QMenu>
 #include <QPointer>
 #include <QTimer>
 #include <QtNodes/BasicGraphicsScene>
+#include <QtNodes/internal/NodeGraphicsObject.hpp>
 
 #include "editor/Editor.hpp"
 #include "editor/events/GraphEvents.hpp"
@@ -191,6 +193,44 @@ TEST_F(ShaderEditorPanelTest, StructureAndGraphEditsShareUndoAndRefresh)
     m_operations.Redo();
     RefreshPanel();
     EXPECT_EQ(VertexUnit().parsed.AB_list.front().name, "renamed");
+}
+
+TEST_F(ShaderEditorPanelTest, InlineDefaultEditRegeneratesCodeAndUndoes)
+{
+	auto* modes = m_panel.findChild<QButtonGroup*>("shaderModeButtons");
+	ASSERT_NE(modes, nullptr);
+	modes->button(2)->click();
+	auto* functions = m_panel.findChild<QComboBox*>("shaderGraphFunctionCombo");
+	ASSERT_NE(functions, nullptr);
+	const auto helper = std::ranges::find_if(VertexUnit().graph->functions,
+		[](const auto& function) { return function.name == "helper"; });
+	ASSERT_NE(helper, VertexUnit().graph->functions.end());
+	ASSERT_TRUE(helper->editable);
+	const int index = functions->findData(QString::fromStdString(helper->id));
+	ASSERT_GE(index, 0);
+	functions->setCurrentIndex(index);
+	auto* canvas = m_panel.findChild<NodeEditor*>("shaderComputationCanvas");
+	ASSERT_NE(canvas, nullptr);
+	auto& model = dynamic_cast<ShaderComputationModel&>(canvas->Scene().graphModel());
+	const ShaderGraphData::NodeType* output = nullptr;
+	for (const auto& node : VertexUnit().graph->nodes)
+		if (node->data.function == helper->id && node->data.kind == ShaderNodeKind::Output)
+			output = node.get();
+	ASSERT_NE(output, nullptr);
+	ASSERT_EQ(output->inputs.size(), 1u);
+	ASSERT_EQ(output->inputs.front()->data.defaultValue, "0.875");
+	const auto outputId = output->data.id;
+	const auto id = model.FindNode(outputId);
+	ASSERT_NE(id, QtNodes::InvalidNodeId);
+	const auto before = VertexUnit().code;
+	canvas->inlineDefaultRequested(id, 0, "0.5");
+	Frame();
+	EXPECT_NE(VertexUnit().code, before);
+	EXPECT_NE(VertexUnit().code.find("0.5"), std::string::npos);
+	m_operations.Undo();
+	RefreshPanel();
+	EXPECT_EQ(VertexUnit().code, before);
+	EXPECT_EQ(VertexUnit().graph->Find(outputId)->inputs.front()->data.defaultValue, "0.875");
 }
 
 TEST_F(ShaderEditorPanelTest, HeaderButtonsSwitchModesAndStages)
@@ -448,6 +488,7 @@ void main() { color = pc.tint.rgb * pc.power; }
 	ASSERT_TRUE(unit.parsed.ast.error.empty()) << unit.parsed.ast.error;
 	unit.graph = ShaderGraphTranslator::ToGraph(unit.parsed.ast, ShaderType::FRAGMENT).graph;
 	ASSERT_TRUE(unit.graph);
+	ASSERT_TRUE(unit.graph->functions.front().editable) << unit.graph->functions.front().diagnostic;
 	const ShaderGraphData::NodeType* parameter = nullptr;
 	const ShaderGraphData::NodeType* pick = nullptr;
 	const ShaderGraphData::NodeType* output = nullptr;
@@ -479,6 +520,22 @@ void main() { color = pc.tint.rgb * pc.power; }
 	EXPECT_EQ(model.nodeData(inputId, QtNodes::NodeRole::OutPortCount).toUInt(), parameter->outputs.size());
 	EXPECT_TRUE(std::ranges::any_of(parameter->outputs, [](const auto& socket) { return socket->data.semantic == "pc.tint"; }));
 	EXPECT_TRUE(std::ranges::any_of(parameter->outputs, [](const auto& socket) { return socket->data.semantic == "pc.power"; }));
+	EXPECT_TRUE(std::ranges::any_of(parameter->outputs, [](const auto& socket) {
+		return socket->data.semantic == "pc.power" && socket->data.sourceStorage == "Push Constants";
+	}));
+	EXPECT_TRUE(std::ranges::any_of(parameter->outputs, [](const auto& socket) {
+		return socket->data.semantic == "camera.view" && socket->data.sourceStorage == "Uniform Buffer";
+	}));
+	bool pushCaption = false, bufferCaption = false;
+	for (QtNodes::PortIndex port = 0; port < parameter->outputs.size(); ++port)
+	{
+		const auto caption = model.portData(inputId, QtNodes::PortType::Out, port,
+			QtNodes::PortRole::Caption).toString();
+		pushCaption |= caption.contains("Push Constants");
+		bufferCaption |= caption.contains("Uniform Buffers");
+	}
+	EXPECT_TRUE(pushCaption);
+	EXPECT_TRUE(bufferCaption);
 	EXPECT_EQ(model.nodeData(outputId, QtNodes::NodeRole::OutPortCount).toUInt(), 0u);
 	EXPECT_LT(model.nodeData(inputId, QtNodes::NodeRole::Position).toPointF().x(),
 		model.nodeData(outputId, QtNodes::NodeRole::Position).toPointF().x());
@@ -491,6 +548,80 @@ void main() { color = pc.tint.rgb * pc.power; }
 	EXPECT_EQ(structure->index(0, 2, buffers).data().toInt(), 3);
 	EXPECT_TRUE(structure->index(0, 3, buffers).data().toString().contains("set=2"));
 	EXPECT_EQ(structure->rowCount(structure->index(0, 0, buffers)), 1);
+}
+
+TEST(ShaderEditorPanelViewTest, InlineSocketSliderSubmitsOneDefaultEdit)
+{
+	ShaderUnit unit;
+	unit.code = R"glsl(#version 450
+layout(location=0) in float x;
+layout(location=0) out float y;
+void main(){y=x+0.25;}
+)glsl";
+	unit.parsed = ShaderParser::ParseShaderCode(unit.code, ShaderType::FRAGMENT);
+	ASSERT_TRUE(unit.parsed.ast.error.empty()) << unit.parsed.ast.error;
+	unit.graph = ShaderGraphTranslator::ToGraph(unit.parsed.ast, ShaderType::FRAGMENT).graph;
+	ASSERT_TRUE(unit.graph);
+	ASSERT_TRUE(unit.graph->functions.front().editable) << unit.graph->functions.front().diagnostic;
+	std::string nodeId, socketId;
+	for (const auto& node : unit.graph->nodes)
+		for (const auto& input : node->inputs)
+			if (input->data.defaultValue == "0.25")
+			{ nodeId = node->data.id; socketId = input->data.id; }
+	ASSERT_FALSE(nodeId.empty());
+	ShaderEditorPanel panel;
+	UIContext context;
+	context.activeShader.target = {1, 2, 0, {}, 3};
+	context.activeShader.readOnly = false;
+	context.activeShader.stages = {{ShaderType::FRAGMENT, &unit}};
+	panel.resize(900, 600);
+	panel.show();
+	panel.Refresh(context);
+	auto* modes = panel.findChild<QButtonGroup*>("shaderModeButtons");
+	ASSERT_NE(modes, nullptr);
+	modes->button(2)->click();
+	auto* canvas = panel.findChild<NodeEditor*>("shaderComputationCanvas");
+	ASSERT_NE(canvas, nullptr);
+	QApplication::processEvents();
+	canvas->FitDocument();
+	auto& model = dynamic_cast<ShaderComputationModel&>(canvas->Scene().graphModel());
+	const auto id = model.FindNode(nodeId);
+	ASSERT_NE(id, QtNodes::InvalidNodeId);
+	const auto* node = unit.graph->Find(nodeId);
+	ASSERT_NE(node, nullptr);
+	QtNodes::PortIndex port = 0;
+	while (port < node->inputs.size() && node->inputs[port]->data.id != socketId) ++port;
+	ASSERT_LT(port, node->inputs.size());
+	ASSERT_NE(model.Socket(id, QtNodes::PortType::In, port), nullptr);
+	EXPECT_EQ(model.Socket(id, QtNodes::PortType::In, port)->defaultValue, "0.25");
+	EXPECT_EQ(model.Socket(id, QtNodes::PortType::In, port)->type, "float");
+	EXPECT_TRUE(model.connections(id, QtNodes::PortType::In, port).empty());
+	ASSERT_TRUE(model.HasInlineSlider(id, port));
+	const auto track = model.InlineSliderRect(id, port, canvas->Scene().nodeGeometry(),
+		QFontMetricsF(canvas->font()));
+	ASSERT_GT(track.width(), 10);
+	auto* card = canvas->Scene().nodeGraphicsObject(id);
+	ASSERT_NE(card, nullptr);
+	const auto from = canvas->mapFromScene(card->mapToScene(track.center()));
+	const auto to = canvas->mapFromScene(card->mapToScene(QPointF(track.right() - 2, track.center().y())));
+	int edits = 0, moves = 0, connections = 0;
+	ShaderGraphEdit submitted;
+	QObject::connect(&panel, &ShaderEditorPanel::graphEdited, [&](const auto& request) {
+		++edits;
+		submitted = request.edit;
+	});
+	QObject::connect(canvas, &NodeEditor::nodeMoveRequested, [&](auto, auto) { ++moves; });
+	QObject::connect(canvas, &NodeEditor::connectionRequested, [&](auto) { ++connections; });
+	QTest::mousePress(canvas->viewport(), Qt::LeftButton, {}, from);
+	QTest::mouseMove(canvas->viewport(), to);
+	QTest::mouseRelease(canvas->viewport(), Qt::LeftButton, {}, to);
+	EXPECT_EQ(edits, 1);
+	EXPECT_EQ(moves, 0);
+	EXPECT_EQ(connections, 0);
+	EXPECT_EQ(submitted.kind, ShaderGraphEditKind::SetDefault);
+	EXPECT_EQ(submitted.node, nodeId);
+	EXPECT_EQ(submitted.input, socketId);
+	EXPECT_NE(submitted.value, "0.25");
 }
 
 TEST(ShaderEditorPanelViewTest, SwitchingTargetEndsGestureForOriginalShaderAndDoesNotEmitRefreshEdits)

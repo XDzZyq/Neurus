@@ -142,6 +142,9 @@ msgstr "禁止的模块"
 msgid "Break Struct"
 msgstr "拆分结构体"
 
+msgid "Built-in"
+msgstr "内置输入"
+
 msgid "CPU (ms)"
 msgstr "CPU (毫秒)"
 
@@ -297,6 +300,9 @@ msgstr "帧"
 
 msgid "Function Call"
 msgstr "函数调用"
+
+msgid "Function Input"
+msgstr "函数输入"
 
 msgid "Function:"
 msgstr "函数："

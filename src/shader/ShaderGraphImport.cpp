@@ -82,6 +82,23 @@ public:
 			if (item.contains("FunctionDefinition")) function(item.at("FunctionDefinition"), i);
 		}
 		m_graph->GroupTerminals();
+		std::vector<Node*> inlineLiterals;
+		for (const auto& entry : m_graph->nodes)
+		{
+			auto* constant = entry.get();
+			if (constant->data.kind != ShaderNodeKind::Constant || constant->data.properties.contains("named")) continue;
+			for (const auto& output : constant->outputs)
+			{
+				const auto targets = output->targets;
+				for (auto* target : targets)
+				{
+					target->data.defaultValue = constant->data.value;
+					m_graph->Disconnect(output.get(), target);
+				}
+			}
+			inlineLiterals.push_back(constant);
+		}
+		for (auto* constant : inlineLiterals) m_graph->RemoveNode(constant);
 		return m_graph;
 	}
 
@@ -122,6 +139,11 @@ private:
 		input(owner, value, "Value");
 		return result(owner, type);
 	}
+	void markNamed(Value* value, const std::string& name)
+	{
+		if (value->owner->data.kind == ShaderNodeKind::Constant)
+			value->owner->data.properties["named"] = name;
+	}
 	void fields(const Json& list, const std::string& name)
 	{
 		std::vector<std::pair<std::string, std::string>> members;
@@ -151,10 +173,11 @@ private:
 		if (!name.empty()) fields(structure.at("fields"), name);
 	}
 	void addDeclaration(const std::string& name, std::string type, const Json& qualifier,
-	                    const Json& initializer, const std::string& path)
+	                    const Json& initializer, const std::string& path, bool block = false)
 	{
 		if (name.empty()) return;
-		const auto mode = storage(qualifier);
+		const auto rawMode = storage(qualifier);
+		const auto mode = block && rawMode == "Uniform" ? "Uniform Buffer" : rawMode;
 		m_globals[name] = {name, type, mode, path + ":" + name, initializer, nullptr, true, mode == "Output"};
 		ShaderGraphDeclaration declaration;
 		declaration.id = path + ":" + name;
@@ -178,9 +201,9 @@ private:
 			fields(block.at("fields"), name);
 			const auto instance = content(block.value("identifier", Json{}));
 			const auto instanceName = instance.is_object() ? identifier(instance.value("ident", Json{})) : std::string{};
-			if (!instanceName.empty()) addDeclaration(instanceName, name, block.at("qualifier"), {}, path);
+			if (!instanceName.empty()) addDeclaration(instanceName, name, block.at("qualifier"), {}, path, true);
 			else for (const auto& [field, type] : m_structs.at(name))
-				addDeclaration(field, type, block.at("qualifier"), {}, path);
+				addDeclaration(field, type, block.at("qualifier"), {}, path, true);
 			return;
 		}
 		if (!value.contains("InitDeclaratorList")) return;
@@ -222,7 +245,10 @@ private:
 		owner->data.properties["symbol"] = symbol.name;
 		owner->data.properties["storage"] = symbol.storage;
 		owner->data.syntax = variable(symbol.name).dump();
-		result(owner, symbol.type)->data.semantic = "value";
+		auto* value = result(owner, symbol.type);
+		value->data.semantic = "value";
+		value->data.sourceStorage = owner->data.properties.at("storage");
+		value->data.sourceDeclaration = symbol.identity;
 		if (m_structs.contains(symbol.type)) addFields(owner, symbol.type, {});
 		m_sources[key] = owner;
 		return owner;
@@ -234,6 +260,8 @@ private:
 			const auto path = prefix.empty() ? field : prefix + "." + field;
 			auto* output = owner->AddOutput(path);
 			output->data = {"field:" + path, fieldType, path, {}, false};
+			output->data.sourceStorage = owner->data.properties.at("storage");
+			output->data.sourceDeclaration = owner->data.sourcePath;
 			if (m_structs.contains(fieldType)) addFields(owner, fieldType, path);
 		}
 	}
@@ -255,7 +283,9 @@ private:
 		{
 			const auto initializer = symbol.initializer;
 			symbol.initializer = nullptr;
-			symbol.value = convert(expression(content(initializer).at("Simple"), path + "/initializer"), symbol.type, path);
+			auto* value = expression(content(initializer).at("Simple"), path + "/initializer");
+			markNamed(value, name);
+			symbol.value = convert(value, symbol.type, path);
 			return symbol.value;
 		}
 		if (!symbol.global) throw std::invalid_argument("Read before assignment: " + name);
@@ -462,6 +492,7 @@ private:
 			input(owner, old, "Vector"); input(owner, value, "Replacement"); value = result(owner, old->data.type);
 		}
 		if (!assignable(value->data.type, symbol.type)) throw std::invalid_argument("Assignment changes declared type of " + name);
+		if (!symbol.global && mask.empty()) markNamed(value, name);
 		symbol.value = convert(value, symbol.type, path);
 		return symbol.value;
 	}
@@ -499,6 +530,7 @@ private:
 				if (!init.contains("Simple")) throw std::invalid_argument("Aggregate initializer requires Code mode");
 				value = expression(init.at("Simple"), path + "/initializer");
 				if (!assignable(value->data.type, type)) throw std::invalid_argument("Initializer type differs from declaration");
+				markNamed(value, name);
 				value = convert(value, type, path);
 			}
 			m_symbols[name] = {name, type, "Local", path + ":" + name, {}, value, false, false};

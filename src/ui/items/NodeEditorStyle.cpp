@@ -1,4 +1,5 @@
 #include "ui/items/NodeEditorStyle.hpp"
+#include "ui/models/ShaderComputationModel.hpp"
 
 #include <QtNodes/BasicGraphicsScene>
 #include <QtNodes/DefaultNodePainter>
@@ -60,6 +61,7 @@ public:
 		const auto muted = themeColor(m_theme, "mutedText");
 		const auto headingInk = item.isSelected() ? themeColor(m_theme, "accentText") : ink;
 		const auto headingMuted = item.isSelected() ? headingInk : muted;
+		const auto* shader = dynamic_cast<const ShaderComputationModel*>(&model);
 		const qreal radius = m_theme.property("nodeRadius").toDouble();
 
 		painter->save();
@@ -103,6 +105,35 @@ public:
 				drawHeading(*painter, row, model.nodeData(id, NodeRole::Label).toString(), false, headingMuted);
 			}
 		}
+		if (shader && shader->GraphNode(id)->kind == ShaderNodeKind::Input)
+		{
+			const auto count = model.nodeData(id, NodeRole::OutPortCount).toUInt();
+			for (PortIndex first = 0; first < count;)
+			{
+				const auto* socket = shader->Socket(id, PortType::Out, first);
+				PortIndex last = first;
+				while (last + 1 < count)
+				{
+					const auto* next = shader->Socket(id, PortType::Out, last + 1);
+					if (next->sourceStorage != socket->sourceStorage
+						|| next->sourceDeclaration != socket->sourceDeclaration) break;
+					++last;
+				}
+				if (!socket->sourceStorage.empty())
+				{
+					auto color = socket->sourceStorage == "Push Constants" ? accent
+						: socket->sourceStorage == "Uniform Buffer" ? themeColor(m_theme, "vector3Color") : muted;
+					const qreal top = geometry.portPosition(id, PortType::Out, first).y() - spacing / 2;
+					const qreal bottom = geometry.portPosition(id, PortType::Out, last).y() + spacing / 2;
+					QRectF band(7, top, body.width() - 14, bottom - top);
+					color.setAlpha(24);
+					painter->setPen(Qt::NoPen);
+					painter->setBrush(color);
+					painter->drawRoundedRect(band, 4, 4);
+				}
+				first = last + 1;
+			}
+		}
 		painter->strokePath(outline, QPen(ink, item.isSelected() ? 2.0 : 1.25));
 
 		for (auto side : {PortType::In, PortType::Out})
@@ -134,6 +165,19 @@ public:
 					: model.portData(id, side, i, PortRole::DataType).value<NodeDataType>().name;
 				painter->setPen(connected ? ink : muted);
 				painter->drawText(geometry.portTextPosition(id, side, i), caption);
+				if (shader && side == PortType::In && shader->HasInlineSlider(id, i))
+				{
+					const auto track = shader->InlineSliderRect(id, i, geometry, QFontMetricsF(painter->font()));
+					const auto [minimum, maximum] = shader->InlineSliderBounds(id, i);
+					const double value = QString::fromStdString(shader->Socket(id, side, i)->defaultValue).toDouble();
+					const qreal fraction = std::clamp((value - minimum) / (maximum - minimum), 0.0, 1.0);
+					painter->setPen(QPen(muted, 2.0));
+					painter->drawLine(track.center().x() - track.width() / 2, track.center().y(),
+						track.center().x() + track.width() / 2, track.center().y());
+					painter->setPen(Qt::NoPen);
+					painter->setBrush(accent);
+					painter->drawEllipse(QPointF(track.left() + fraction * track.width(), track.center().y()), 4, 4);
+				}
 			}
 		}
 		drawValidationIcon(painter, item);

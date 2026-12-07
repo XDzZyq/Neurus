@@ -4,6 +4,7 @@
 
 #include <QtNodes/AbstractGraphModel>
 #include <QPointF>
+#include <QRectF>
 #include <QSize>
 
 #include <map>
@@ -11,6 +12,7 @@
 #include <unordered_map>
 #include <vector>
 
+class QFontMetricsF;
 namespace QtNodes { class AbstractNodeGeometry; }
 
 namespace neurus {
@@ -32,9 +34,15 @@ public:
 	             QtNodes::AbstractNodeGeometry& geometry, bool resetLayout);
 	const ShaderComputationNode* GraphNode(NodeId id) const;
 	const ShaderValueSocket* Socket(NodeId id, PortType side, PortIndex port) const;
+	bool HasInlineSlider(NodeId id, PortIndex port) const;
+	QRectF InlineSliderRect(NodeId id, PortIndex port, const QtNodes::AbstractNodeGeometry& geometry,
+		const QFontMetricsF& font) const;
+	std::pair<double, double> InlineSliderBounds(NodeId id, PortIndex port) const;
+	void PreviewInlineSlider(NodeId id, PortIndex port, const std::string& value);
 	NodeId FindNode(const std::string& id) const;
 	void MoveNode(NodeId id, QPointF position);
 	void SetEditable(bool editable) { m_editable = editable; }
+	bool Editable() const { return m_editable; }
 	std::unordered_set<NodeId> allNodeIds() const override;
 	std::unordered_set<ConnectionId> allConnectionIds(NodeId id) const override;
 	std::unordered_set<ConnectionId> connections(NodeId id, PortType side, PortIndex index) const override;
@@ -69,6 +77,7 @@ private:
 	};
 	std::vector<Node> m_nodes;
 	std::unordered_map<std::string, NodeId> m_nodeIds;
+	std::map<std::pair<NodeId, PortIndex>, std::pair<double, double>> m_sliderRanges;
 	QVariant m_style;
 	bool m_editable = false;
 };

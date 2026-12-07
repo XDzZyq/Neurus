@@ -118,7 +118,16 @@ private:
 			expression = variable(path.substr(0, split));
 			if (split != std::string::npos) expression = dot(expression, path.substr(split + 1));
 		}
-		else if (node.data.kind == ShaderNodeKind::Constant) expression = literal(node.data.type, node.data.value);
+		else if (node.data.kind == ShaderNodeKind::Constant)
+		{
+			expression = literal(node.data.type, node.data.value);
+			if (node.data.properties.contains("named"))
+			{
+				const auto name = temporary();
+				m_blocks[node.data.region].push_back(declaration(node.data.type, name, expression));
+				expression = variable(name);
+			}
+		}
 		else if (node.data.kind == ShaderNodeKind::IfElse) expression = input(node, 0);
 		else if (node.data.kind == ShaderNodeKind::Select && node.data.properties.contains("branch"))
 		{

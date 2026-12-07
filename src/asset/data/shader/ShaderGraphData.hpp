@@ -25,6 +25,8 @@ struct ShaderValueSocket
 	std::string semantic;
 	std::string defaultValue;
 	bool effect = false;
+	std::string sourceStorage; ///< Source category retained after terminal grouping.
+	std::string sourceDeclaration; ///< Declaration identity for block and binding details.
 	bool operator==(const ShaderValueSocket&) const = default;
 };
 

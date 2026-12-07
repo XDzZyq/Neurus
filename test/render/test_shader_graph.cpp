@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 #include <algorithm>
 #include <nlohmann/json.hpp>
+#include <map>
 #include <set>
 
 namespace neurus {
@@ -54,6 +55,85 @@ void main(){ vec4 p = pc.model * vec4(position,1.0); world = p.xyz * pc.tint.rgb
 	const auto generated = ShaderGraphTranslator::ToAST(*translated.graph);
 	ASSERT_TRUE(generated.Ok()) << (generated.diagnostics.empty() ? generated.ast.error : generated.diagnostics.front());
 	EXPECT_NE(generated.ast.source.find("gl_Position"), std::string::npos);
+}
+
+TEST(ShaderGraphTranslatorTest, GroupsInputSourcesAndFoldsOnlyUnnamedLiterals)
+{
+	const auto ast = ShaderAstBackend::Parse(R"(#version 450
+layout(location=0) in float x;
+layout(location=0) out float result;
+struct Material { float gain; };
+layout(set=1,binding=3) uniform Material material;
+layout(set=1,binding=2) uniform Camera { float gain; } camera;
+layout(push_constant) uniform Parameters { float offset; } pc;
+void main(){ float named = 0.75; result = x * camera.gain + material.gain + pc.offset + 0.25 + named; }
+)");
+	ASSERT_TRUE(ast.error.empty()) << ast.error;
+	auto imported = ShaderGraphTranslator::ToGraph(ast, ShaderType::FRAGMENT);
+	ASSERT_TRUE(imported.graph);
+	ASSERT_TRUE(imported.graph->functions.front().editable) << imported.graph->functions.front().diagnostic;
+	const auto* source = kind(*imported.graph, ShaderNodeKind::Input);
+	ASSERT_NE(source, nullptr);
+	std::map<std::string, std::pair<std::string, std::string>> inputs;
+	for (const auto& socket : source->outputs)
+		inputs[socket->data.semantic] = {socket->data.sourceStorage, socket->data.sourceDeclaration};
+	EXPECT_EQ(inputs.at("camera.gain").first, "Uniform Buffer");
+	EXPECT_EQ(inputs.at("material.gain").first, "Uniform");
+	EXPECT_EQ(inputs.at("pc.offset").first, "Push Constants");
+	EXPECT_EQ(inputs.at("x").first, "Input");
+	EXPECT_NE(inputs.at("camera.gain").second, inputs.at("pc.offset").second);
+	bool named = false, inlineValue = false;
+	std::string inlineNode, inlineSocket;
+	for (const auto& node : imported.graph->nodes)
+	{
+		if (node->data.kind == ShaderNodeKind::Constant)
+		{
+			EXPECT_NE(node->data.value, "0.25");
+			if (node->data.value == "0.75") named = node->data.properties.contains("named");
+		}
+		for (const auto& input : node->inputs)
+			if (input->data.defaultValue == "0.25")
+			{
+				inlineValue = true;
+				EXPECT_EQ(input->incoming.from, nullptr);
+				inlineNode = node->data.id;
+				inlineSocket = input->data.id;
+			}
+	}
+	EXPECT_TRUE(named);
+	ASSERT_TRUE(inlineValue);
+	const auto restored = ShaderGraphData::Deserialize(imported.graph->Serialize());
+	ASSERT_NE(restored, nullptr);
+	EXPECT_EQ(*restored, *imported.graph);
+	std::string error;
+	ASSERT_TRUE(ShaderGraphTranslator::SetParameter(*restored, inlineNode, "default:" + inlineSocket, "0.5", &error))
+		<< error;
+	const auto generated = ShaderGraphTranslator::ToAST(*restored);
+	ASSERT_TRUE(generated.Ok()) << (generated.diagnostics.empty() ? generated.ast.error : generated.diagnostics.front());
+	EXPECT_NE(generated.ast.source.find("0.5"), std::string::npos);
+	const auto reparsed = ShaderAstBackend::Parse(generated.ast.source);
+	ASSERT_TRUE(reparsed.error.empty()) << reparsed.error;
+	const auto reimported = ShaderGraphTranslator::ToGraph(reparsed, ShaderType::FRAGMENT);
+	ASSERT_TRUE(reimported.graph);
+	EXPECT_TRUE(std::ranges::any_of(reimported.graph->nodes, [](const auto& node) {
+		return node->data.kind == ShaderNodeKind::Constant && node->data.value == "0.75";
+	}));
+
+	auto legacy = nlohmann::json::parse(imported.graph->Serialize());
+	legacy["schema"] = 2;
+	for (auto& node : legacy["nodes"])
+		for (auto& output : node["outputs"])
+		{
+			output["data"].erase("sourceStorage");
+			output["data"].erase("sourceDeclaration");
+		}
+	const auto migrated = ShaderGraphData::Deserialize(legacy.dump());
+	ASSERT_NE(migrated, nullptr);
+	const auto* migratedSource = kind(*migrated, ShaderNodeKind::Input);
+	ASSERT_NE(migratedSource, nullptr);
+	EXPECT_TRUE(std::ranges::any_of(migratedSource->outputs, [](const auto& socket) {
+		return socket->data.semantic == "pc.offset" && socket->data.sourceStorage == "Push Constants";
+	}));
 }
 
 TEST(ShaderGraphTranslatorTest, ReassignmentUsesReachingValueAndSharedTemporary)
@@ -321,6 +401,9 @@ void main(){outColor=pc.color;})");
 	ASSERT_NE(colorSocket, nullptr); ASSERT_NE(tintSocket, nullptr);
 	EXPECT_EQ(colorSocket->data.id, originalId);
 	EXPECT_NE(tintSocket->data.id, originalId);
+	EXPECT_EQ(colorSocket->data.sourceStorage, "Push Constants");
+	EXPECT_EQ(tintSocket->data.sourceStorage, "Push Constants");
+	EXPECT_EQ(colorSocket->data.sourceDeclaration, tintSocket->data.sourceDeclaration);
 	ASSERT_EQ(sink->inputs.size(), 1u);
 	EXPECT_EQ(sink->inputs.front()->incoming.from, colorSocket);
 	const auto clone = imported.graph->Clone();

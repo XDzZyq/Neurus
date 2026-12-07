@@ -150,7 +150,8 @@ TEST(ShaderReflection, RowMajorPushMatrixUsesRowCountForRange)
 	const std::string code = R"(#version 450
 layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
 layout(push_constant) uniform Params { layout(row_major) mat3x2 transform; } pc;
-void main() { if (pc.transform[0][0] > 0.0) {} }
+layout(set = 0, binding = 0) buffer Result { float value; } resultBuffer;
+void main() { resultBuffer.value = pc.transform[0][0]; }
 )";
 	const auto words = compiler.CompileGlslToSpv(code, shaderc_glsl_compute_shader, "main", "row-major push");
 	ASSERT_FALSE(words.empty()) << compiler.GetErrorMessage();

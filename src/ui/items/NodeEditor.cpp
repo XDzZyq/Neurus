@@ -1,5 +1,6 @@
 #include "ui/items/NodeEditor.hpp"
 #include "ui/items/NodeEditorStyle.hpp"
+#include "ui/models/ShaderComputationModel.hpp"
 #include "ui/utils/I18n.hpp"
 #include "ui/utils/Theme.hpp"
 
@@ -9,6 +10,7 @@
 
 #include <QApplication>
 #include <QContextMenuEvent>
+#include <QFontMetricsF>
 #include <QImage>
 #include <QMenu>
 #include <QMouseEvent>
@@ -160,6 +162,35 @@ std::optional<NodeEditor::Socket> NodeEditor::SocketAt(QPoint viewportPos) const
 	return {};
 }
 
+std::optional<NodeEditor::Socket> NodeEditor::InlineSliderAt(QPoint viewportPos) const
+{
+	const auto* shader = dynamic_cast<const ShaderComputationModel*>(m_model.get());
+	const auto* node = NodeAt(viewportPos);
+	if (!shader || !shader->Editable() || !node) return {};
+	const auto id = node->nodeId();
+	const auto local = node->mapFromScene(mapToScene(viewportPos));
+	for (PortIndex index = 0; index < m_model->nodeData(id, NodeRole::InPortCount).toUInt(); ++index)
+		if (shader->InlineSliderRect(id, index, m_scene->nodeGeometry(), QFontMetricsF(font()))
+			.adjusted(-3, -5, 3, 5).contains(local))
+			return Socket{id, PortType::In, index};
+	return {};
+}
+
+QString NodeEditor::InlineSliderValue(QPoint viewportPos) const
+{
+	const auto* shader = dynamic_cast<const ShaderComputationModel*>(m_model.get());
+	const auto* node = m_scene->nodeGraphicsObject(m_slider->node);
+	const auto local = node->mapFromScene(mapToScene(viewportPos));
+	const auto track = shader->InlineSliderRect(m_slider->node, m_slider->index,
+		m_scene->nodeGeometry(), QFontMetricsF(font()));
+	const auto [minimum, maximum] = shader->InlineSliderBounds(m_slider->node, m_slider->index);
+	const double fraction = std::clamp((local.x() - track.left()) / track.width(), 0.0, 1.0);
+	const double value = minimum + (maximum - minimum) * fraction;
+	const auto* socket = shader->Socket(m_slider->node, PortType::In, m_slider->index);
+	if (socket->type == "int" || socket->type == "uint") return QString::number(std::llround(value));
+	return QString::number(value, 'g', socket->type == "double" ? 12 : 7);
+}
+
 QPointF NodeEditor::SocketPosition(Socket s) const
 {
 	const auto* node = m_scene->nodeGraphicsObject(s.node);
@@ -181,7 +212,7 @@ std::optional<ConnectionId> NodeEditor::DropConnection(QPoint pos) const
 
 void NodeEditor::mousePressEvent(QMouseEvent* event)
 {
-	if (m_moving || m_wire || m_panning)
+	if (m_moving || m_wire || m_slider || m_panning)
 	{
 		event->accept();
 		return;
@@ -197,6 +228,22 @@ void NodeEditor::mousePressEvent(QMouseEvent* event)
 	}
 	if (event->button() == Qt::LeftButton)
 	{
+		if (const auto slider = InlineSliderAt(event->pos()))
+		{
+			m_slider = slider;
+			auto* shader = dynamic_cast<ShaderComputationModel*>(m_model.get());
+			m_sliderOriginal = shader->Socket(slider->node, PortType::In, slider->index)->defaultValue;
+			m_sliderPreview = QString::fromStdString(m_sliderOriginal);
+			if (auto* item = m_scene->nodeGraphicsObject(slider->node))
+			{
+				m_scene->clearSelection();
+				item->setSelected(true);
+				emit nodeSelected(slider->node);
+			}
+			CapturePointer();
+			event->accept();
+			return;
+		}
 		m_pressPosition = event->pos();
 		m_scene->clearSelection();
 		if (auto* node = NodeAt(event->pos()))
@@ -225,7 +272,14 @@ void NodeEditor::mousePressEvent(QMouseEvent* event)
 
 void NodeEditor::mouseMoveEvent(QMouseEvent* event)
 {
-	if (m_panning)
+	if (m_slider)
+	{
+		m_sliderPreview = InlineSliderValue(event->pos());
+		dynamic_cast<ShaderComputationModel*>(m_model.get())->PreviewInlineSlider(
+			m_slider->node, m_slider->index, m_sliderPreview.toStdString());
+		viewport()->update();
+	}
+	else if (m_panning)
 	{
 		const QPoint delta = event->pos() - m_lastPanPosition;
 		m_lastPanPosition = event->pos();
@@ -252,7 +306,17 @@ void NodeEditor::mouseMoveEvent(QMouseEvent* event)
 
 void NodeEditor::mouseReleaseEvent(QMouseEvent* event)
 {
-	if (event->button() == Qt::MiddleButton && m_panning)
+	if (event->button() == Qt::LeftButton && m_slider)
+	{
+		const auto slider = *m_slider;
+		const auto original = m_sliderOriginal;
+		const auto value = InlineSliderValue(event->pos());
+		dynamic_cast<ShaderComputationModel*>(m_model.get())->PreviewInlineSlider(
+			slider.node, slider.index, original);
+		EndGesture();
+		if (value.toStdString() != original) emit inlineDefaultRequested(slider.node, slider.index, value);
+	}
+	else if (event->button() == Qt::MiddleButton && m_panning)
 	{
 		EndGesture();
 	}
@@ -298,6 +362,9 @@ void NodeEditor::CancelGesture()
 {
 	if (m_moving)
 		m_moving->setPos(m_moveOrigin);
+	if (m_slider)
+		dynamic_cast<ShaderComputationModel*>(m_model.get())->PreviewInlineSlider(
+			m_slider->node, m_slider->index, m_sliderOriginal);
 	EndGesture();
 }
 
@@ -305,6 +372,9 @@ void NodeEditor::EndGesture()
 {
 	m_moving.clear();
 	m_wire.reset();
+	m_slider.reset();
+	m_sliderOriginal.clear();
+	m_sliderPreview.clear();
 	m_panning = false;
 	viewport()->setCursor(Qt::ArrowCursor);
 	if (QWidget::mouseGrabber() == viewport())
@@ -314,7 +384,7 @@ void NodeEditor::EndGesture()
 
 void NodeEditor::keyPressEvent(QKeyEvent* event)
 {
-	if (event->key() == Qt::Key_Escape && (m_wire || m_moving || m_panning))
+	if (event->key() == Qt::Key_Escape && (m_wire || m_slider || m_moving || m_panning))
 	{
 		CancelGesture();
 		event->accept();

@@ -98,7 +98,13 @@ void reconcileGrouped(ShaderGraphData& graph, ShaderGraphData::NodeType& node,
 			std::string type;
 			if (incoming)
 				for (const auto& candidate : incoming->outputs)
-					if (candidate->data.semantic == path) { type = candidate->data.type; break; }
+					if (candidate->data.semantic == path)
+					{
+						type = candidate->data.type;
+						socket->data.sourceStorage = candidate->data.sourceStorage;
+						socket->data.sourceDeclaration = candidate->data.sourceDeclaration;
+						break;
+					}
 			if (type.empty()) type = declaredType(graph, path, false);
 			if (type.empty() && path.starts_with("gl_")) type = socket->data.type;
 			if (type.empty())
@@ -284,6 +290,7 @@ void ShaderGraphTranslator::UpdateInterface(ShaderGraphData& graph, const Shader
 		for (const auto& declaration : graph.declarations)
 		{
 			if (declaration.storage != "Input" && declaration.storage != "Uniform"
+				&& declaration.storage != "Uniform Buffer"
 				&& declaration.storage != "Push Constants") continue;
 			const auto append = [&](const std::string& path, const std::string& type, const std::string& id) {
 				if (std::ranges::any_of((*source)->outputs, [&](const auto& socket) {
@@ -296,7 +303,10 @@ void ShaderGraphTranslator::UpdateInterface(ShaderGraphData& graph, const Shader
 					});
 				};
 				while (used(unique)) unique = "interface-socket-" + std::to_string(graph.nextId++);
-				(*source)->AddOutput(path)->data = {unique, type, path, {}, false};
+				auto* socket = (*source)->AddOutput(path);
+				socket->data = {unique, type, path, {}, false};
+				socket->data.sourceStorage = declaration.storage;
+				socket->data.sourceDeclaration = declaration.id;
 			};
 			append(declaration.name, declaration.type, "source:" + declaration.id + ":value");
 			for (const auto& [field, type] : declaration.fields)
@@ -374,6 +384,7 @@ void ShaderGraphTranslator::UpdateInterface(ShaderGraphData& graph, const Shader
 	}
 	graph.sourceTree = ast.tree;
 	graph.declarations = next.declarations;
+	graph.GroupTerminals();
 }
 
 } // namespace neurus

@@ -4,8 +4,10 @@
 #include <QtNodes/NodeData>
 #include <QtNodes/NodeStyle>
 #include <QtNodes/internal/AbstractNodeGeometry.hpp>
+#include <QFontMetricsF>
 
 #include <algorithm>
+#include <cmath>
 #include <functional>
 #include <set>
 #include <string_view>
@@ -33,6 +35,19 @@ std::string numericShape(const std::string& type)
 				return "matrix" + dimensions;
 		}
 	return {};
+}
+
+QString sourceGroupCaption(const std::string& storage)
+{
+	auto& i18n = I18n::instance();
+	if (storage == "Uniform Buffer") return i18n.translate("Uniform Buffers");
+	if (storage == "Push Constants") return i18n.translate("Push Constants");
+	if (storage == "Storage Buffer") return i18n.translate("Storage Buffers");
+	if (storage == "Uniform") return i18n.translate("Uniforms");
+	if (storage == "Function Input") return i18n.translate("Function Input");
+	if (storage == "Built-in") return i18n.translate("Built-in");
+	if (storage == "Input") return i18n.translate("Input");
+	return QString::fromStdString(storage);
 }
 }
 
@@ -65,7 +80,12 @@ QString ShaderNodeCaption(ShaderNodeKind kind)
 
 QString ShaderNodeTitle(const ShaderComputationNode& node)
 {
-	if (node.kind == ShaderNodeKind::Constant) return QString::fromStdString(node.value);
+	if (node.kind == ShaderNodeKind::Constant)
+	{
+		const auto named = node.properties.find("named");
+		return QString::fromStdString((named == node.properties.end() ? std::string{} : named->second + " = ")
+			+ node.value);
+	}
 	if (node.kind == ShaderNodeKind::PickDimension || node.kind == ShaderNodeKind::ReplaceDimensions)
 		return ShaderNodeCaption(node.kind) + ": " + QString::fromStdString(node.member);
 	if (node.kind == ShaderNodeKind::Math || node.kind == ShaderNodeKind::VectorMath
@@ -80,6 +100,7 @@ void ShaderComputationModel::Rebuild(const ShaderGraphData* graph, const std::st
 	(void)resetLayout;
 	m_nodes.clear();
 	m_nodeIds.clear();
+	m_sliderRanges.clear();
 	m_editable = editable;
 	NodeStyle style;
 	style.ShadowEnabled = false;
@@ -113,6 +134,9 @@ void ShaderComputationModel::Rebuild(const ShaderGraphData* graph, const std::st
 			m_nodes[source].links.insert(link);
 			m_nodes[target].links.insert(link);
 		}
+	for (NodeId id = 0; id < m_nodes.size(); ++id)
+		for (PortIndex port = 0; port < m_nodes[id].inputs.size(); ++port)
+			if (HasInlineSlider(id, port)) m_sliderRanges[{id, port}] = InlineSliderBounds(id, port);
 
 	std::vector<int> ranks(m_nodes.size(), -1);
 	std::set<NodeId> visiting;
@@ -165,6 +189,42 @@ const ShaderValueSocket* ShaderComputationModel::Socket(NodeId id, PortType side
 	if (!nodeExists(id) || side == PortType::None) return nullptr;
 	const auto& ports = side == PortType::In ? m_nodes[id].inputs : m_nodes[id].outputs;
 	return port < ports.size() ? &ports[port].value : nullptr;
+}
+
+bool ShaderComputationModel::HasInlineSlider(NodeId id, PortIndex port) const
+{
+	if (!nodeExists(id) || port >= m_nodes[id].inputs.size()) return false;
+	const auto& input = m_nodes[id].inputs[port];
+	return input.sourceNode.empty() && !input.value.defaultValue.empty()
+		&& (input.value.type == "float" || input.value.type == "double"
+			|| input.value.type == "int" || input.value.type == "uint");
+}
+
+QRectF ShaderComputationModel::InlineSliderRect(NodeId id, PortIndex port,
+	const AbstractNodeGeometry& geometry, const QFontMetricsF& font) const
+{
+	if (!HasInlineSlider(id, port)) return {};
+	const auto& input = m_nodes[id].inputs[port];
+	const auto prefix = QString::fromStdString(input.name + " : " + input.value.type);
+	const auto text = geometry.portTextPosition(id, PortType::In, port);
+	return {text.x() + font.horizontalAdvance(prefix) + 5, geometry.portPosition(id, PortType::In, port).y() - 4,
+		font.horizontalAdvance(QString(16, ' ')) - 10, 8};
+}
+
+std::pair<double, double> ShaderComputationModel::InlineSliderBounds(NodeId id, PortIndex port) const
+{
+	const auto saved = m_sliderRanges.find({id, port});
+	if (saved != m_sliderRanges.end()) return saved->second;
+	const auto& input = m_nodes[id].inputs[port].value;
+	const double value = QString::fromStdString(input.defaultValue).toDouble();
+	const bool integer = input.type == "int" || input.type == "uint";
+	const double extent = std::max(integer ? 10.0 : 1.0, std::abs(value) * 2.0);
+	return {input.type == "uint" ? 0.0 : -extent, extent};
+}
+
+void ShaderComputationModel::PreviewInlineSlider(NodeId id, PortIndex port, const std::string& value)
+{
+	if (nodeExists(id) && port < m_nodes[id].inputs.size()) m_nodes[id].inputs[port].value.defaultValue = value;
 }
 
 NodeId ShaderComputationModel::FindNode(const std::string& id) const
@@ -263,7 +323,19 @@ QVariant ShaderComputationModel::portData(NodeId id, PortType side, PortIndex in
 	{
 	case PortRole::CaptionVisible: return true;
 	case PortRole::Caption:
-		return QString::fromStdString(port.name) + " : " + type;
+	{
+		QString caption = QString::fromStdString(port.name) + " : " + type;
+		if (side == PortType::Out && m_nodes[id].value.kind == ShaderNodeKind::Input
+			&& !value->sourceStorage.empty())
+		{
+			const bool first = index == 0 || m_nodes[id].outputs[index - 1].value.sourceStorage != value->sourceStorage
+				|| m_nodes[id].outputs[index - 1].value.sourceDeclaration != value->sourceDeclaration;
+			if (first) caption.prepend(sourceGroupCaption(value->sourceStorage) + " | ");
+		}
+		if (side == PortType::In && HasInlineSlider(id, index))
+			caption += QString(16, ' ') + QString::fromStdString(value->defaultValue);
+		return caption;
+	}
 	case PortRole::DataType: return QVariant::fromValue(NodeDataType{type, type});
 	default: return {};
 	}
