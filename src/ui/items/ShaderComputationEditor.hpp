@@ -41,6 +41,7 @@ private:
 	void PopulateValue();
 	void Submit(ShaderGraphEdit edit);
 	void AddNode();
+	void ShowAddMenu();
 	std::shared_ptr<const ShaderGraphData> m_document;
 	ShaderEditorTarget m_target;
 	ShaderType m_stage = ShaderType::VERTEX;

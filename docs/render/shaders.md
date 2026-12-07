@@ -140,6 +140,10 @@ includes loops, out/inout helper parameters, and unsupported early-return/effect
 final language validator and SPIR-V compiler; the graph is not a whole-program
 optimizer.
 
+Press **Shift+A** over the Shader Graph to search for a node and place it at the
+cursor. The menu closes when its target changes and does not intercept typing
+in a text field. The toolbar also provides the detailed node-creation dialog.
+
 Node addition, removal, connection, defaults, parameters and layout pass through
 revision-checked Editor intents. The UI receives immutable graph snapshots.
 Stable graph identities and layout are saved with the stage, including incomplete

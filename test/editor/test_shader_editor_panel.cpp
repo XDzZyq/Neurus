@@ -5,6 +5,7 @@
 #include <gtest/gtest.h>
 
 #include <QApplication>
+#include <QAction>
 #include <QTest>
 #include <QTreeView>
 #include <QListWidget>
@@ -14,6 +15,9 @@
 #include <QLabel>
 #include <QFocusEvent>
 #include <QDialog>
+#include <QLineEdit>
+#include <QMenu>
+#include <QPointer>
 #include <QTimer>
 #include <QtNodes/BasicGraphicsScene>
 
@@ -245,6 +249,67 @@ TEST_F(ShaderEditorPanelTest, AddAndRemoveTypedNodesAreSeparateUndoSteps)
     m_operations.Undo();
     RefreshPanel();
     EXPECT_EQ(VertexUnit().graph->nodes.size(), originalCount);
+}
+
+TEST_F(ShaderEditorPanelTest, ShiftAAddsVectorMathThroughSharedHistory)
+{
+	auto* modes = m_panel.findChild<QComboBox*>("shaderModeCombo");
+	auto* canvas = m_panel.findChild<NodeEditor*>("shaderComputationCanvas");
+	ASSERT_NE(modes, nullptr);
+	ASSERT_NE(canvas, nullptr);
+	modes->setCurrentIndex(2);
+	canvas->viewport()->setFocus();
+	QApplication::processEvents();
+	const auto originalCount = VertexUnit().graph->nodes.size();
+	QTest::keyClick(canvas->viewport(), Qt::Key_A, Qt::ShiftModifier);
+	auto* menu = m_panel.findChild<QMenu*>("shaderGraphAddMenu");
+	ASSERT_NE(menu, nullptr);
+	auto* search = menu->findChild<QLineEdit*>("shaderGraphAddSearch");
+	ASSERT_NE(search, nullptr);
+	search->setText("Vector Math");
+	QAction* choice = nullptr;
+	for (auto* action : menu->actions())
+		if (action->isVisible() && action->text() == "Vector Math") choice = action;
+	ASSERT_NE(choice, nullptr);
+	choice->trigger();
+	menu->close();
+	Frame();
+	ASSERT_EQ(VertexUnit().graph->nodes.size(), originalCount + 1);
+	EXPECT_EQ(VertexUnit().graph->nodes.back()->data.kind, ShaderNodeKind::VectorMath);
+	EXPECT_TRUE(VertexUnit().graph->nodes.back()->data.positioned);
+	m_operations.Undo();
+	RefreshPanel();
+	EXPECT_EQ(VertexUnit().graph->nodes.size(), originalCount);
+	modes->setCurrentIndex(0);
+	auto* code = m_panel.findChild<CodeEditor*>();
+	ASSERT_NE(code, nullptr);
+	code->setFocus();
+	QTest::keyClick(code, Qt::Key_A, Qt::ShiftModifier);
+	EXPECT_TRUE(std::ranges::none_of(m_panel.findChildren<QMenu*>("shaderGraphAddMenu"),
+		[](const auto* pendingMenu) { return pendingMenu->isVisible(); }));
+}
+
+TEST_F(ShaderEditorPanelTest, ShaderAddMenuClosesWhenTargetChanges)
+{
+	auto* modes = m_panel.findChild<QComboBox*>("shaderModeCombo");
+	auto* canvas = m_panel.findChild<NodeEditor*>("shaderComputationCanvas");
+	ASSERT_NE(modes, nullptr);
+	ASSERT_NE(canvas, nullptr);
+	modes->setCurrentIndex(2);
+	canvas->viewport()->setFocus();
+	QApplication::processEvents();
+	QTest::keyClick(canvas->viewport(), Qt::Key_A, Qt::ShiftModifier);
+	QPointer<QMenu> menu = m_panel.findChild<QMenu*>("shaderGraphAddMenu");
+	ASSERT_FALSE(menu.isNull());
+	int edits = 0;
+	QObject::connect(&m_panel, &ShaderEditorPanel::graphEdited, [&edits](const auto&) { ++edits; });
+	m_uiContext.activeShader.target.shaderUid = 0;
+	m_uiContext.activeShader.canCreate = true;
+	m_uiContext.activeShader.stages.clear();
+	RefreshPanel();
+	QApplication::processEvents();
+	EXPECT_TRUE(menu.isNull() || !menu->isVisible());
+	EXPECT_EQ(edits, 0);
 }
 
 TEST_F(ShaderEditorPanelTest, InvalidSourceDisablesGraphEditingAndUndoRestoresIt)

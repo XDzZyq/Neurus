@@ -8,7 +8,9 @@
 
 #include <QtNodes/BasicGraphicsScene>
 #include <QtNodes/internal/NodeGraphicsObject.hpp>
+#include <QApplication>
 #include <QComboBox>
+#include <QCursor>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QFormLayout>
@@ -16,10 +18,14 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMenu>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QShortcut>
 #include <QSignalBlocker>
+#include <QTextEdit>
 #include <QVBoxLayout>
+#include <QWidgetAction>
 
 #include <algorithm>
 
@@ -55,6 +61,23 @@ bool literalType(const std::string& type)
 				&& dimensions[0] >= '2' && dimensions[0] <= '4' && dimensions[2] >= '2' && dimensions[2] <= '4') return true;
 		}
 	return false;
+}
+
+const ShaderGraphFunction* firstCallableHelper(const ShaderGraphData& graph, const std::string& current)
+{
+	for (const auto& candidate : graph.functions)
+	{
+		if (!candidate.editable || candidate.name == "main" || candidate.id == current) continue;
+		if (std::ranges::count(graph.functions, candidate.name, &ShaderGraphFunction::name) != 1) continue;
+		const bool hasEffects = std::ranges::any_of(graph.nodes, [&](const auto& node) {
+			return node->data.function == candidate.id
+				&& (node->data.kind == ShaderNodeKind::Effect
+					|| (node->data.kind == ShaderNodeKind::Output && std::ranges::any_of(node->inputs,
+						[](const auto& input) { return input->data.semantic != "return"; })));
+		});
+		if (!hasEffects) return &candidate;
+	}
+	return nullptr;
 }
 }
 
@@ -152,6 +175,10 @@ ShaderComputationEditor::ShaderComputationEditor(QWidget* parent) : QWidget(pare
 	auto* removeShortcut = new QShortcut(QKeySequence::Delete, m_canvas);
 	removeShortcut->setContext(Qt::WidgetWithChildrenShortcut);
 	connect(removeShortcut, &QShortcut::activated, m_remove, &QPushButton::click);
+	auto* addShortcut = new QShortcut(QKeySequence(Qt::SHIFT | Qt::Key_A), this);
+	addShortcut->setContext(Qt::WidgetWithChildrenShortcut);
+	addShortcut->setAutoRepeat(false);
+	connect(addShortcut, &QShortcut::activated, this, &ShaderComputationEditor::ShowAddMenu);
 	connect(m_parameter, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &ShaderComputationEditor::PopulateValue);
 	connect(m_apply, &QPushButton::clicked, this, [this]() {
 		if (!m_apply->isEnabled()) return;
@@ -457,7 +484,84 @@ void ShaderComputationEditor::AddNode()
 	edit.nodeKind = ShaderNodeKindName(static_cast<ShaderNodeKind>(list->currentItem()->data(Qt::UserRole).toInt()));
 	edit.parameter = operation->currentText().toStdString();
 	edit.value = type->currentText().toStdString();
+	const auto center = m_canvas->mapToScene(m_canvas->viewport()->rect().center());
+	edit.x = static_cast<float>(center.x());
+	edit.y = static_cast<float>(center.y());
 	Submit(std::move(edit));
+}
+
+void ShaderComputationEditor::ShowAddMenu()
+{
+	const auto* focus = QApplication::focusWidget();
+	if (!m_add->isEnabled() || !isVisible() || !m_canvas->isVisible() || m_canvas->HasActiveGesture()
+		|| qobject_cast<const QLineEdit*>(focus) || qobject_cast<const QPlainTextEdit*>(focus)
+		|| qobject_cast<const QTextEdit*>(focus)) return;
+	const auto target = m_target;
+	const auto stage = m_stage;
+	const auto revision = m_revision;
+	const auto function = m_functions->currentData();
+	auto* anchor = m_canvas->viewport();
+	auto point = anchor->mapFromGlobal(QCursor::pos());
+	if (!anchor->rect().contains(point)) point = anchor->rect().center();
+	const auto position = m_canvas->mapToScene(point);
+	auto* menu = new QMenu(this);
+	menu->setObjectName("shaderGraphAddMenu");
+	menu->setAttribute(Qt::WA_DeleteOnClose);
+	auto* search = new QLineEdit(menu);
+	search->setObjectName("shaderGraphAddSearch");
+	search->setPlaceholderText(I18n::instance().translate("Search nodes"));
+	auto* searchAction = new QWidgetAction(menu);
+	searchAction->setDefaultWidget(search);
+	menu->addAction(searchAction);
+	const ShaderNodeKind kinds[] = {ShaderNodeKind::Constant, ShaderNodeKind::Math, ShaderNodeKind::VectorMath,
+		ShaderNodeKind::MatrixMath, ShaderNodeKind::PickDimension, ShaderNodeKind::Combine,
+		ShaderNodeKind::ReplaceDimensions, ShaderNodeKind::MakeStruct, ShaderNodeKind::BreakStruct,
+		ShaderNodeKind::ArrayElement, ShaderNodeKind::TextureSample, ShaderNodeKind::FunctionCall};
+	QList<QAction*> choices;
+	for (const auto kind : kinds)
+	{
+		auto* action = menu->addAction(ShaderNodeCaption(kind));
+		if (kind == ShaderNodeKind::MakeStruct || kind == ShaderNodeKind::BreakStruct)
+			action->setEnabled(m_document && std::ranges::any_of(m_document->declarations,
+				[](const auto& declaration) { return !declaration.fields.empty(); }));
+		if (kind == ShaderNodeKind::FunctionCall)
+			action->setEnabled(m_document && firstCallableHelper(*m_document, function.toString().toStdString()));
+		choices.append(action);
+		connect(action, &QAction::triggered, this, [this, target, stage, revision, function, position, kind] {
+			if (target != m_target || stage != m_stage || revision != m_revision
+				|| function != m_functions->currentData() || !m_add->isEnabled()) return;
+			ShaderGraphEdit edit;
+			edit.kind = ShaderGraphEditKind::Add;
+			edit.nodeKind = ShaderNodeKindName(kind);
+			edit.value = kind == ShaderNodeKind::VectorMath || kind == ShaderNodeKind::Combine ? "vec3"
+				: kind == ShaderNodeKind::MatrixMath ? "mat4"
+				: kind == ShaderNodeKind::PickDimension || kind == ShaderNodeKind::ReplaceDimensions
+					|| kind == ShaderNodeKind::ArrayElement ? "vec4"
+				: kind == ShaderNodeKind::TextureSample ? "sampler2D" : "float";
+			if (kind == ShaderNodeKind::VectorMath) edit.parameter = "normalize";
+			if (kind == ShaderNodeKind::MatrixMath) edit.parameter = "*";
+			if (kind == ShaderNodeKind::TextureSample) edit.parameter = "texture";
+			if (kind == ShaderNodeKind::MakeStruct || kind == ShaderNodeKind::BreakStruct)
+				for (const auto& declaration : m_document->declarations)
+					if (!declaration.fields.empty()) { edit.value = declaration.type; break; }
+			if (kind == ShaderNodeKind::FunctionCall)
+				if (const auto* helper = firstCallableHelper(*m_document, function.toString().toStdString()))
+				{ edit.parameter = helper->name; edit.value = helper->returnType; }
+			edit.x = static_cast<float>(position.x());
+			edit.y = static_cast<float>(position.y());
+			Submit(std::move(edit));
+		});
+	}
+	connect(search, &QLineEdit::textChanged, menu, [choices](const QString& query) {
+		for (auto* action : choices) action->setVisible(action->text().contains(query, Qt::CaseInsensitive));
+	});
+	connect(search, &QLineEdit::returnPressed, menu, [menu, choices] {
+		for (auto* action : choices) if (action->isVisible() && action->isEnabled())
+		{ action->trigger(); menu->close(); break; }
+	});
+	connect(m_graph, &QtNodes::AbstractGraphModel::modelReset, menu, &QMenu::close);
+	menu->popup(anchor->mapToGlobal(point));
+	search->setFocus();
 }
 
 void ShaderComputationEditor::Retranslate()
