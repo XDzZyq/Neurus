@@ -8,12 +8,15 @@
 #include "editor/events/SceneEvents.hpp"
 #include "editor/events/ShaderEvents.hpp"
 
+#include <array>
 #include <string>
+#include <vector>
 
-class QComboBox;
+class QButtonGroup;
 class QLabel;
 class QPushButton;
 class QStackedWidget;
+class QToolButton;
 class QWidget;
 
 namespace neurus { class CodeEditor; class ShaderStructureEditor; class ShaderComputationEditor; struct ShaderUnit; }
@@ -64,10 +67,10 @@ private:
 	void setShowEmptyState(bool show);
 
 	// --- Top toolbar ---
-	QLabel*       m_modeLabel    = nullptr;  // "Mode:"
-	QComboBox*    m_modeCombo    = nullptr;  // "Code" | "Structure" | "Shader Graph"
-	QLabel*       m_stageLabel   = nullptr;  // "Stage:"
-	QComboBox*    m_stageCombo   = nullptr;  // VERTEX | FRAGMENT
+	QButtonGroup* m_modeGroup   = nullptr;
+	QButtonGroup* m_stageGroup  = nullptr;
+	std::array<QToolButton*, 3> m_modeButtons{};
+	std::array<QToolButton*, 4> m_stageButtons{};
 	QPushButton*  m_compileBtn   = nullptr;
 	QPushButton*  m_saveBtn      = nullptr;
 
@@ -86,6 +89,7 @@ private:
 	// --- Empty state / create button ---
 	QLabel*      m_emptyLabel = nullptr;
 	QPushButton* m_createBtn  = nullptr;
+	QWidget*     m_blankSpace = nullptr;
 
 	// --- State ---
 	ShaderEditorTarget m_target;
@@ -95,6 +99,7 @@ private:
 	bool m_readOnly = true;
 	bool m_refreshStage = false;
 	QLabel* m_diagnostics = nullptr;
+	std::vector<ShaderType> m_displayedStages;
 	int  m_cachedStageType      = 0;   // 0=VERTEX, 1=FRAGMENT
 	int  m_cachedShaderVersion  = -1;  // ShaderUnit::m_version; -1 = no shader
 	bool m_showingCreateButton  = false;

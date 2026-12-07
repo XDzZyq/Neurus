@@ -6,12 +6,14 @@
 
 #include <QApplication>
 #include <QAction>
+#include <QButtonGroup>
 #include <QTest>
 #include <QTreeView>
 #include <QListWidget>
 #include <QComboBox>
 #include <QPushButton>
 #include <QStackedWidget>
+#include <QToolButton>
 #include <QLabel>
 #include <QFocusEvent>
 #include <QDialog>
@@ -44,6 +46,7 @@
 #include "scene/Scene.hpp"
 #include "ui/UIContext.hpp"
 #include "ui/panels/ShaderEditorPanel.hpp"
+#include "ui/utils/Theme.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -154,10 +157,10 @@ TEST_F(ShaderEditorPanelTest, StructureAndGraphEditsShareUndoAndRefresh)
     EXPECT_EQ(VertexUnit().parsed.AB_list.front().name, "renamed");
     const auto afterStructure = VertexUnit().code;
 
-    auto* modes = m_panel.findChild<QComboBox*>("shaderModeCombo");
+    auto* modes = m_panel.findChild<QButtonGroup*>("shaderModeButtons");
     ASSERT_NE(modes, nullptr);
-    ASSERT_EQ(modes->count(), 3);
-    modes->setCurrentIndex(2);
+    ASSERT_EQ(modes->buttons().size(), 3);
+    modes->button(2)->click();
     const auto* value = Find(ShaderNodeKind::Constant, "0.375");
     ASSERT_NE(value, nullptr);
     const auto id = value->data.id;
@@ -188,6 +191,38 @@ TEST_F(ShaderEditorPanelTest, StructureAndGraphEditsShareUndoAndRefresh)
     m_operations.Redo();
     RefreshPanel();
     EXPECT_EQ(VertexUnit().parsed.AB_list.front().name, "renamed");
+}
+
+TEST_F(ShaderEditorPanelTest, HeaderButtonsSwitchModesAndStages)
+{
+	ShaderUnit fragment;
+	fragment.code = "#version 450\nvoid main() {}";
+	fragment.parsed = ShaderParser::ParseShaderCode(fragment.code, ShaderType::FRAGMENT);
+	m_uiContext.activeShader.stages.push_back({ShaderType::FRAGMENT, &fragment});
+	RefreshPanel();
+	QApplication::processEvents();
+	auto* modes = m_panel.findChild<QButtonGroup*>("shaderModeButtons");
+	auto* stages = m_panel.findChild<QButtonGroup*>("shaderStageButtons");
+	auto* compile = m_panel.findChild<QPushButton*>("shaderCompileButton");
+	auto* save = m_panel.findChild<QPushButton*>("shaderSaveButton");
+	ASSERT_NE(modes, nullptr);
+	ASSERT_NE(stages, nullptr);
+	ASSERT_NE(compile, nullptr);
+	ASSERT_NE(save, nullptr);
+	EXPECT_EQ(modes->checkedId(), 1);
+	EXPECT_EQ(stages->checkedId(), static_cast<int>(ShaderType::VERTEX));
+	EXPECT_FALSE(modes->button(0)->icon().isNull());
+	EXPECT_FALSE(stages->button(0)->icon().isNull());
+	EXPECT_NEAR(modes->button(0)->geometry().center().y(), compile->geometry().center().y(), 1);
+	EXPECT_NEAR(compile->geometry().center().y(), stages->button(0)->geometry().center().y(), 1);
+	EXPECT_LT(modes->button(2)->x(), compile->x());
+	EXPECT_LT(save->x(), stages->button(0)->x());
+	modes->button(0)->click();
+	EXPECT_EQ(m_panel.findChild<QStackedWidget*>()->currentIndex(), 0);
+	stages->button(static_cast<int>(ShaderType::FRAGMENT))->click();
+	RefreshPanel();
+	EXPECT_EQ(stages->checkedId(), static_cast<int>(ShaderType::FRAGMENT));
+	EXPECT_EQ(m_panel.findChild<CodeEditor*>()->getCode(), fragment.code);
 }
 
 TEST_F(ShaderEditorPanelTest, GraphConnectionChangesValueFlowAndHistoryRestoresIt)
@@ -253,11 +288,11 @@ TEST_F(ShaderEditorPanelTest, AddAndRemoveTypedNodesAreSeparateUndoSteps)
 
 TEST_F(ShaderEditorPanelTest, ShiftAAddsVectorMathThroughSharedHistory)
 {
-	auto* modes = m_panel.findChild<QComboBox*>("shaderModeCombo");
+	auto* modes = m_panel.findChild<QButtonGroup*>("shaderModeButtons");
 	auto* canvas = m_panel.findChild<NodeEditor*>("shaderComputationCanvas");
 	ASSERT_NE(modes, nullptr);
 	ASSERT_NE(canvas, nullptr);
-	modes->setCurrentIndex(2);
+	modes->button(2)->click();
 	canvas->viewport()->setFocus();
 	QApplication::processEvents();
 	const auto originalCount = VertexUnit().graph->nodes.size();
@@ -280,7 +315,7 @@ TEST_F(ShaderEditorPanelTest, ShiftAAddsVectorMathThroughSharedHistory)
 	m_operations.Undo();
 	RefreshPanel();
 	EXPECT_EQ(VertexUnit().graph->nodes.size(), originalCount);
-	modes->setCurrentIndex(0);
+	modes->button(0)->click();
 	auto* code = m_panel.findChild<CodeEditor*>();
 	ASSERT_NE(code, nullptr);
 	code->setFocus();
@@ -291,11 +326,11 @@ TEST_F(ShaderEditorPanelTest, ShiftAAddsVectorMathThroughSharedHistory)
 
 TEST_F(ShaderEditorPanelTest, ShaderAddMenuClosesWhenTargetChanges)
 {
-	auto* modes = m_panel.findChild<QComboBox*>("shaderModeCombo");
+	auto* modes = m_panel.findChild<QButtonGroup*>("shaderModeButtons");
 	auto* canvas = m_panel.findChild<NodeEditor*>("shaderComputationCanvas");
 	ASSERT_NE(modes, nullptr);
 	ASSERT_NE(canvas, nullptr);
-	modes->setCurrentIndex(2);
+	modes->button(2)->click();
 	canvas->viewport()->setFocus();
 	QApplication::processEvents();
 	QTest::keyClick(canvas->viewport(), Qt::Key_A, Qt::ShiftModifier);
@@ -346,6 +381,17 @@ TEST(ShaderEditorPanelViewTest, DefaultTargetStaysBlankUntilShaderCreation)
 	context.activeShader.stages = {{ShaderType::COMPUTE, &unit}};
 	panel.Refresh(context);
 	EXPECT_EQ(panel.findChild<CodeEditor*>()->getCode(), unit.code);
+	context.activeShader.target.shaderUid = 0;
+	context.activeShader.canCreate = true;
+	context.activeShader.stages.clear();
+	panel.Refresh(context);
+	auto* vertex = panel.findChild<QToolButton*>("shaderVertexStageButton");
+	auto* fragment = panel.findChild<QToolButton*>("shaderFragmentStageButton");
+	ASSERT_NE(vertex, nullptr);
+	ASSERT_NE(fragment, nullptr);
+	EXPECT_FALSE(vertex->isHidden());
+	EXPECT_FALSE(fragment->isHidden());
+	EXPECT_FALSE(vertex->isEnabled());
 	context.activeShader.target = {4, 0, 12, "fxaa", 0};
 	context.activeShader.label = "Anti-aliasing";
 	context.activeShader.canCreate = true;
@@ -359,10 +405,11 @@ TEST(ShaderEditorPanelViewTest, DefaultTargetStaysBlankUntilShaderCreation)
 	panel.Refresh(context);
 	panel.show();
 	QApplication::processEvents();
-	auto* stage = panel.findChild<QComboBox*>("shaderStageCombo");
+	auto* stage = panel.findChild<QToolButton*>("shaderComputeStageButton");
 	ASSERT_NE(stage, nullptr);
-	EXPECT_EQ(stage->count(), 1);
-	EXPECT_EQ(stage->currentData().toInt(), static_cast<int>(ShaderType::COMPUTE));
+	EXPECT_FALSE(stage->isHidden());
+	EXPECT_TRUE(stage->isChecked());
+	EXPECT_FALSE(stage->isEnabled());
 	auto* code = panel.findChild<CodeEditor*>();
 	ASSERT_NE(code, nullptr);
 	EXPECT_TRUE(code->isReadOnly());
@@ -381,6 +428,9 @@ TEST(ShaderEditorPanelViewTest, DefaultTargetStaysBlankUntilShaderCreation)
 	auto* create = panel.findChild<QPushButton*>("shaderCreateButton");
 	ASSERT_NE(create, nullptr);
 	ASSERT_TRUE(create->isVisible());
+	EXPECT_LT(create->y(), 100);
+	EXPECT_GT(create->y(), compile->y());
+	EXPECT_EQ(create->width(), compile->parentWidget()->width() - 2 * UiMetrics::PANEL_MARGIN);
 	QTest::mouseClick(create, Qt::LeftButton);
 	EXPECT_EQ(creates, 1);
 }
@@ -517,7 +567,7 @@ TEST(ShaderEditorPanelViewTest, GraphShaderCreateDraftSwitchAndExplicitCompileUs
 	panel.findChild<QStackedWidget*>()->setCurrentIndex(0);
 	QApplication::processEvents();
 	auto* code = panel.findChild<CodeEditor*>();
-	auto* stages = panel.findChild<QComboBox*>("shaderStageCombo");
+	auto* stages = panel.findChild<QButtonGroup*>("shaderStageButtons");
 	auto* create = panel.findChild<QPushButton*>("shaderCreateButton");
 	auto* compile = panel.findChild<QPushButton*>("shaderCompileButton");
 	auto* diagnostics = panel.findChild<QLabel*>("shaderDiagnostics");
@@ -528,7 +578,7 @@ TEST(ShaderEditorPanelViewTest, GraphShaderCreateDraftSwitchAndExplicitCompileUs
 	ASSERT_NE(diagnostics, nullptr);
 	ASSERT_TRUE(create->isVisible());
 	EXPECT_TRUE(code->isReadOnly());
-	EXPECT_EQ(stages->count(), 0);
+	EXPECT_TRUE(std::ranges::none_of(stages->buttons(), [](const auto* button) { return !button->isHidden(); }));
 	EXPECT_FALSE(panel.findChild<QStackedWidget*>()->isVisible());
 	EXPECT_TRUE(code->getCode().empty());
 	QTest::mouseClick(create, Qt::LeftButton);
@@ -536,8 +586,8 @@ TEST(ShaderEditorPanelViewTest, GraphShaderCreateDraftSwitchAndExplicitCompileUs
 	refresh();
 	EXPECT_FALSE(code->isReadOnly());
 	EXPECT_FALSE(create->isVisible());
-	ASSERT_EQ(stages->count(), 1);
-	EXPECT_EQ(stages->currentData().toInt(), static_cast<int>(ShaderType::COMPUTE));
+	EXPECT_FALSE(stages->button(static_cast<int>(ShaderType::COMPUTE))->isHidden());
+	EXPECT_TRUE(stages->button(static_cast<int>(ShaderType::COMPUTE))->isChecked());
 	const auto originalCode = code->getCode();
 	const auto target = editor.GetActiveShaderView().target;
 	auto shader = editor.GetResourceManager().Get<ShaderData>(target.shaderUid);
@@ -547,7 +597,7 @@ TEST(ShaderEditorPanelViewTest, GraphShaderCreateDraftSwitchAndExplicitCompileUs
 	editor.Edit();
 	EXPECT_EQ(shader->GetStage(ShaderType::COMPUTE).spv, originalSpv);
 	select("geometry");
-	EXPECT_EQ(stages->count(), 0);
+	EXPECT_TRUE(std::ranges::none_of(stages->buttons(), [](const auto* button) { return !button->isHidden(); }));
 	EXPECT_TRUE(code->getCode().empty());
 	EXPECT_TRUE(create->isVisible());
 	select("compose");

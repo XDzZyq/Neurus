@@ -382,9 +382,6 @@ msgstr "内存限制 (MB)"
 msgid "Mesh"
 msgstr "网格"
 
-msgid "Mode:"
-msgstr "模式："
-
 msgid "Moving Average"
 msgstr "移动平均"
 
@@ -654,9 +651,6 @@ msgstr "方形"
 
 msgid "Stage Settings"
 msgstr "阶段设置"
-
-msgid "Stage:"
-msgstr "阶段："
 
 msgid "Stipple"
 msgstr "点画"
@@ -943,3 +937,9 @@ msgstr "视口可见性"
 
 #~ msgid "This shader has no function bodies to display."
 #~ msgstr "此着色器没有可显示的函数体。"
+
+#~ msgid "Mode:"
+#~ msgstr "模式："
+
+#~ msgid "Stage:"
+#~ msgstr "阶段："

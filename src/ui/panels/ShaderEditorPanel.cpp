@@ -4,17 +4,21 @@
 #include "ui/items/ShaderStructureEditor.hpp"
 #include "ui/items/ShaderComputationEditor.hpp"
 #include "ui/UIContext.hpp"
+#include "ui/Icons.hpp"
 #include "ui/utils/I18n.hpp"
 #include "ui/utils/Theme.hpp"
 #include "asset/data/shader/ShaderUnit.hpp"
 
-#include <QComboBox>
+#include <QButtonGroup>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
-#include <QSignalBlocker>
+#include <QSizePolicy>
 #include <QStackedWidget>
+#include <QToolButton>
 #include <QVBoxLayout>
+
+#include <algorithm>
 
 namespace neurus {
 
@@ -25,27 +29,59 @@ ShaderEditorPanel::ShaderEditorPanel(QWidget* parent)
 	root->setContentsMargins(UiMetrics::PANEL_MARGIN, UiMetrics::PANEL_MARGIN,
 	                        UiMetrics::PANEL_MARGIN, UiMetrics::PANEL_MARGIN);
 	root->setSpacing(UiMetrics::SPACING);
-	auto* modes = new QHBoxLayout();
-	m_modeLabel = new QLabel(this);
-	m_modeCombo = new QComboBox(this);
-	m_modeCombo->setObjectName("shaderModeCombo");
-	m_modeCombo->addItems({"Code", "Structure", "Shader Graph"});
-	m_modeCombo->setCurrentIndex(1);
-	modes->addWidget(m_modeLabel);
-	modes->addWidget(m_modeCombo, 1);
-	m_stageLabel = new QLabel(this);
-	m_stageCombo = new QComboBox(this);
-	m_stageCombo->setObjectName("shaderStageCombo");
-	modes->addWidget(m_stageLabel);
-	modes->addWidget(m_stageCombo, 1);
-	root->addLayout(modes);
-	auto* actions = new QHBoxLayout();
+	auto* toolbar = new QHBoxLayout();
+	toolbar->setSpacing(UiMetrics::SPACING);
+	m_modeGroup = new QButtonGroup(this);
+	m_modeGroup->setObjectName("shaderModeButtons");
+	const std::array modeIcons{"shader_editor:code_mode", "shader_editor:struct_mode", "shader_editor:graph_mode"};
+	for (int mode = 0; mode < static_cast<int>(m_modeButtons.size()); ++mode)
+	{
+		auto* button = new QToolButton(this);
+		button->setCheckable(true);
+		button->setIcon(Icons::GetIcon(modeIcons[mode]));
+		button->setIconSize({20, 20});
+		button->setFixedSize(34, 32);
+		m_modeGroup->addButton(button, mode);
+		m_modeButtons[mode] = button;
+		toolbar->addWidget(button);
+	}
+	m_modeButtons[0]->setObjectName("shaderCodeModeButton");
+	m_modeButtons[1]->setObjectName("shaderStructureModeButton");
+	m_modeButtons[2]->setObjectName("shaderGraphModeButton");
+	m_modeButtons[1]->setChecked(true);
+	toolbar->addStretch(1);
 	m_compileBtn = new QPushButton(this);
 	m_compileBtn->setObjectName("shaderCompileButton");
 	m_saveBtn = new QPushButton(this);
-	actions->addWidget(m_compileBtn, 1);
-	actions->addWidget(m_saveBtn, 1);
-	root->addLayout(actions);
+	m_saveBtn->setObjectName("shaderSaveButton");
+	toolbar->addWidget(m_compileBtn);
+	toolbar->addWidget(m_saveBtn);
+	toolbar->addStretch(1);
+	m_stageGroup = new QButtonGroup(this);
+	m_stageGroup->setObjectName("shaderStageButtons");
+	const std::array stageIcons{"shader_editor:vertex_shader", "shader_editor:fragment_shader", "shader_editor:compute_shader"};
+	for (int stage = 0; stage < static_cast<int>(m_stageButtons.size()); ++stage)
+	{
+		auto* button = new QToolButton(this);
+		button->setCheckable(true);
+		button->setFixedSize(34, 32);
+		button->setIconSize({20, 20});
+		if (stage < static_cast<int>(stageIcons.size())) button->setIcon(Icons::GetIcon(stageIcons[stage]));
+		else button->setText("G");
+		button->hide();
+		m_stageGroup->addButton(button, stage);
+		m_stageButtons[stage] = button;
+		toolbar->addWidget(button);
+	}
+	m_stageButtons[0]->setObjectName("shaderVertexStageButton");
+	m_stageButtons[1]->setObjectName("shaderFragmentStageButton");
+	m_stageButtons[2]->setObjectName("shaderComputeStageButton");
+	m_stageButtons[3]->setObjectName("shaderGeometryStageButton");
+	root->addLayout(toolbar);
+	m_createBtn = new QPushButton(this);
+	m_createBtn->setObjectName("shaderCreateButton");
+	m_createBtn->hide();
+	root->addWidget(m_createBtn);
 	m_diagnostics = new QLabel(this);
 	m_diagnostics->setObjectName("shaderDiagnostics");
 	m_diagnostics->setTextFormat(Qt::PlainText);
@@ -56,10 +92,6 @@ ShaderEditorPanel::ShaderEditorPanel(QWidget* parent)
 	m_emptyLabel->setAlignment(Qt::AlignCenter);
 	m_emptyLabel->setProperty("muted", true);
 	root->addWidget(m_emptyLabel);
-	m_createBtn = new QPushButton(this);
-	m_createBtn->setObjectName("shaderCreateButton");
-	m_createBtn->hide();
-	root->addWidget(m_createBtn);
 	m_contentStack = new QStackedWidget(this);
 	m_codeEditor = new CodeEditor(this);
 	m_codeEditor->setLanguage(CodeEditor::Language::GLSL);
@@ -70,15 +102,19 @@ ShaderEditorPanel::ShaderEditorPanel(QWidget* parent)
 	m_contentStack->addWidget(m_graphEditor);
 	m_contentStack->setCurrentIndex(1);
 	root->addWidget(m_contentStack, 1);
+	m_blankSpace = new QWidget(this);
+	m_blankSpace->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+	root->addWidget(m_blankSpace, 1);
+	m_contentStack->hide();
 
-	connect(m_modeCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int mode) {
+	connect(m_modeGroup, &QButtonGroup::idClicked, this, [this](int mode) {
 		FinishCodeGesture();
 		m_contentStack->setCurrentIndex(mode);
 	});
 	connect(m_compileBtn, &QPushButton::clicked, this, [this]() {
 		if (m_readOnly || !m_target.shaderUid || m_refreshStage) return;
 		FinishCodeGesture();
-		emit compileRequested({m_target, static_cast<ShaderType>(m_cachedStageType), m_modeCombo->currentIndex() == 1});
+		emit compileRequested({m_target, static_cast<ShaderType>(m_cachedStageType), m_modeGroup->checkedId() == 1});
 	});
 	connect(m_codeEditor, &CodeEditor::codeChanged, this, [this](const std::string& code) {
 		if (m_readOnly || !m_target.shaderUid || m_refreshStage) return;
@@ -109,7 +145,9 @@ ShaderEditorPanel::ShaderEditorPanel(QWidget* parent)
 		emit fieldRemoved(edit);
 	});
 	connect(m_structureEditor, &ShaderStructureEditor::functionRequested, this, [this](const auto& name) {
-		m_modeCombo->setCurrentIndex(2);
+		m_modeButtons[2]->setChecked(true);
+		FinishCodeGesture();
+		m_contentStack->setCurrentIndex(2);
 		m_graphEditor->SelectFunction(name);
 	});
 	connect(m_structureEditor, &ShaderStructureEditor::declarationSelected,
@@ -117,9 +155,9 @@ ShaderEditorPanel::ShaderEditorPanel(QWidget* parent)
 	connect(m_createBtn, &QPushButton::clicked, this, [this]() {
 		if (m_target.objectUid || m_target.graphUid) emit shaderCreateRequested({m_target});
 	});
-	connect(m_stageCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int index) {
+	connect(m_stageGroup, &QButtonGroup::idClicked, this, [this](int stage) {
 		FinishCodeGesture();
-		if (index >= 0) m_cachedStageType = m_stageCombo->itemData(index).toInt();
+		m_cachedStageType = stage;
 		m_refreshStage = true;
 		m_codeEditor->setReadOnly(true);
 		m_structureEditor->SetReadOnly(true);
@@ -143,11 +181,19 @@ void ShaderEditorPanel::Restyle()
 void ShaderEditorPanel::Retranslate()
 {
 	auto& i18n = I18n::instance();
-	m_modeLabel->setText(i18n.translate("Mode:"));
-	m_modeCombo->setItemText(0, i18n.translate("Code"));
-	m_modeCombo->setItemText(1, i18n.translate("Structure"));
-	m_modeCombo->setItemText(2, i18n.translate("Shader Graph"));
-	m_stageLabel->setText(i18n.translate("Stage:"));
+	const std::array modeNames{i18n.translate("Code"), i18n.translate("Structure"), i18n.translate("Shader Graph")};
+	for (size_t mode = 0; mode < m_modeButtons.size(); ++mode)
+	{
+		m_modeButtons[mode]->setToolTip(modeNames[mode]);
+		m_modeButtons[mode]->setAccessibleName(modeNames[mode]);
+	}
+	const std::array stageNames{QStringLiteral("VERTEX"), QStringLiteral("FRAGMENT"),
+		QStringLiteral("COMPUTE"), QStringLiteral("GEOMETRY")};
+	for (size_t stage = 0; stage < m_stageButtons.size(); ++stage)
+	{
+		m_stageButtons[stage]->setToolTip(stageNames[stage]);
+		m_stageButtons[stage]->setAccessibleName(stageNames[stage]);
+	}
 	m_compileBtn->setText(i18n.translate("Compile"));
 	m_saveBtn->setText(i18n.translate("Save"));
 	m_emptyLabel->setText(i18n.translate("No shader target selected"));
@@ -180,24 +226,33 @@ void ShaderEditorPanel::Refresh(const UIContext& ctx)
 	m_target = view.target;
 	m_readOnly = view.readOnly;
 	setShowCreateButton(view.canCreate);
-	bool stagesChanged = static_cast<int>(view.stages.size()) != m_stageCombo->count();
-	for (int i = 0; !stagesChanged && i < m_stageCombo->count(); ++i)
-		stagesChanged = m_stageCombo->itemData(i).toInt() != static_cast<int>(view.stages[i].stage);
+	std::vector<ShaderType> availableStages;
+	for (const auto& stage : view.stages) availableStages.push_back(stage.stage);
+	if (availableStages.empty() && view.canCreate && view.target.objectUid)
+		availableStages = {ShaderType::VERTEX, ShaderType::FRAGMENT};
+	const bool stagesChanged = availableStages != m_displayedStages;
 	if (stagesChanged)
 	{
 		FinishCodeGesture();
-		QSignalBlocker block(m_stageCombo);
-		m_stageCombo->clear();
-		for (const auto& stage : view.stages)
+		m_displayedStages.clear();
+		for (auto* button : m_stageButtons) button->hide();
+		for (const auto stage : availableStages)
 		{
-			const int value = static_cast<int>(stage.stage);
-			const char* name = value == 0 ? "VERTEX" : value == 1 ? "FRAGMENT" : value == 2 ? "COMPUTE" : "GEOMETRY";
-			m_stageCombo->addItem(name, value);
+			m_stageButtons[static_cast<int>(stage)]->show();
+			m_displayedStages.push_back(stage);
 		}
-		int index = m_stageCombo->findData(m_cachedStageType);
-		if (index < 0 && !view.stages.empty()) index = 0;
-		m_stageCombo->setCurrentIndex(index);
-		if (index >= 0) m_cachedStageType = m_stageCombo->itemData(index).toInt();
+		if (!m_displayedStages.empty())
+		{
+			if (std::ranges::find(m_displayedStages, static_cast<ShaderType>(m_cachedStageType)) == m_displayedStages.end())
+				m_cachedStageType = static_cast<int>(m_displayedStages.front());
+			m_stageButtons[m_cachedStageType]->setChecked(true);
+		}
+		else
+		{
+			m_stageGroup->setExclusive(false);
+			for (auto* button : m_stageButtons) button->setChecked(false);
+			m_stageGroup->setExclusive(true);
+		}
 	}
 	const ShaderUnit* unit = nullptr;
 	if (view.target.shaderUid && !view.canCreate)
@@ -220,7 +275,8 @@ void ShaderEditorPanel::Refresh(const UIContext& ctx)
 	m_diagnostics->setVisible(!error.empty());
 	setShowEmptyState(!unit && !view.canCreate);
 	m_contentStack->setVisible(unit != nullptr);
-	m_stageCombo->setEnabled(unit != nullptr);
+	m_blankSpace->setVisible(unit == nullptr);
+	for (auto* button : m_stageButtons) button->setEnabled(unit != nullptr);
 	m_compileBtn->setEnabled(unit && !m_readOnly);
 	m_saveBtn->setEnabled(false);
 	m_codeEditor->setReadOnly(!unit || m_readOnly);

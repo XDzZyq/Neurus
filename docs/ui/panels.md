@@ -119,10 +119,11 @@ See [Items](items.md) for `ProfilingRow` / `ProfilingHead`.
 
 ## ShaderEditorPanel
 
-`ShaderEditorPanel` (`src/ui/panels/ShaderEditorPanel.hpp`) edits the GLSL shader of the active mesh in two modes selected by a `QComboBox` in a `QStackedWidget`:
+`ShaderEditorPanel` (`src/ui/panels/ShaderEditorPanel.hpp`) edits the GLSL shader of the active mesh or render-graph pass. Its top toolbar groups three icon buttons for Code, Structure and Shader Graph on the left, Compile and Save in the middle, and the available shader-stage buttons on the right. Create Shader spans a row directly below the toolbar when a shader has not yet been created. The empty editor keeps these controls at the top.
 
 - **Code mode**: raw GLSL in a `CodeEditor` widget (line numbers, GLSL syntax highlighting). Text changes emit `codeEdited`.
 - **Structure mode**: a `QTreeView` (`ShaderStructModel` + `ShaderFieldDelegate`) showing the parsed `ShaderStruct` IR as a 3-level tree (sections -> fields/structs -> members). Type/name cells are edited inline via `QComboBox` / `QLineEdit` editors and emit `structEdited`.
+- **Shader Graph mode**: a computation-flow node editor whose edits use the same shader history.
 
 Each section header row and each struct-definition row carries a "+" glyph painted at the row's right edge by `ShaderFieldDelegate` (no per-row index widgets - `QTreeView::setIndexWidget` fought with the frequent model resets and macOS accessibility, swallowing input after a click). Clicking it appends a new entry to that section (or a member field to that struct) and emits `fieldAdded`. A toolbar "-" removes the selected entry. Both "Create Shader" (no shader yet) and "Compile" buttons are available; Compile re-parses/generates/compiles and bumps the shader version so the geometry-pass pipeline rebuilds.
 
