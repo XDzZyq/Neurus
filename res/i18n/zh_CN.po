@@ -238,6 +238,9 @@ msgstr "退出(&X)"
 msgid "Edit palette"
 msgstr "编辑调色板"
 
+msgid "Effect"
+msgstr "效果"
+
 msgid "Empty Pass"
 msgstr "空通道"
 

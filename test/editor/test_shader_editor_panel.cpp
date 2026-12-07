@@ -338,8 +338,8 @@ void main() { color = pc.tint.rgb * pc.power; }
 	const ShaderGraphData::NodeType* output = nullptr;
 	for (const auto& node : unit.graph->nodes)
 	{
-		if (node->data.kind == ShaderNodeKind::Input && node->data.properties.contains("symbol")
-			&& node->data.properties.at("symbol") == "pc") parameter = node.get();
+		if (node->data.kind == ShaderNodeKind::Input && std::ranges::any_of(node->outputs,
+			[](const auto& socket) { return socket->data.semantic.starts_with("pc."); })) parameter = node.get();
 		if (node->data.kind == ShaderNodeKind::PickDimension) pick = node.get();
 		if (node->data.kind == ShaderNodeKind::Output) output = node.get();
 	}
@@ -362,8 +362,8 @@ void main() { color = pc.tint.rgb * pc.power; }
 	ASSERT_NE(inputId, QtNodes::InvalidNodeId);
 	ASSERT_NE(outputId, QtNodes::InvalidNodeId);
 	EXPECT_EQ(model.nodeData(inputId, QtNodes::NodeRole::OutPortCount).toUInt(), parameter->outputs.size());
-	EXPECT_TRUE(std::ranges::any_of(parameter->outputs, [](const auto& socket) { return socket->name == "tint"; }));
-	EXPECT_TRUE(std::ranges::any_of(parameter->outputs, [](const auto& socket) { return socket->name == "power"; }));
+	EXPECT_TRUE(std::ranges::any_of(parameter->outputs, [](const auto& socket) { return socket->data.semantic == "pc.tint"; }));
+	EXPECT_TRUE(std::ranges::any_of(parameter->outputs, [](const auto& socket) { return socket->data.semantic == "pc.power"; }));
 	EXPECT_EQ(model.nodeData(outputId, QtNodes::NodeRole::OutPortCount).toUInt(), 0u);
 	EXPECT_LT(model.nodeData(inputId, QtNodes::NodeRole::Position).toPointF().x(),
 		model.nodeData(outputId, QtNodes::NodeRole::Position).toPointF().x());

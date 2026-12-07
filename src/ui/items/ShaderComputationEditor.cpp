@@ -254,12 +254,16 @@ void ShaderComputationEditor::SelectFunction(const std::string& name)
 void ShaderComputationEditor::SelectDeclaration(const std::string& identity)
 {
 	if (!m_document) return;
-	const auto symbol = identity.substr(0, identity.find('.'));
 	const auto function = m_functions->currentData().toString().toStdString();
 	const ShaderGraphData::NodeType* selected = nullptr;
+	const auto matches = [&](const auto& socket) {
+		const auto& semantic = socket->data.semantic;
+		return semantic == identity || semantic.starts_with(identity + ".")
+			|| identity.starts_with(semantic + ".");
+	};
 	for (const auto& node : m_document->nodes)
-		if ((node->data.kind == ShaderNodeKind::Input || node->data.kind == ShaderNodeKind::Output)
-			&& node->data.properties.contains("symbol") && node->data.properties.at("symbol") == symbol)
+		if ((node->data.kind == ShaderNodeKind::Input && std::ranges::any_of(node->outputs, matches))
+			|| (node->data.kind == ShaderNodeKind::Output && std::ranges::any_of(node->inputs, matches)))
 		{
 			selected = node.get();
 			if (node->data.function == function) break;

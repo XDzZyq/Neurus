@@ -1007,13 +1007,15 @@ TEST_F(ShaderControllerTest, StructureEditsPreserveAuthoredGraphSourcesAcrossDec
 	m_eventBus.Emit(editor::event::ShaderGraphEditRequested{ShaderUid(), kStage, VertexUnit().GetVersion(), change});
 	ASSERT_TRUE(VertexUnit().graphAuthored);
 	const auto parameter = std::ranges::find_if(VertexUnit().graph->nodes, [](const auto& node) {
-		const auto symbol = node->data.properties.find("symbol");
-		return symbol != node->data.properties.end() && symbol->second == "pc";
+		return node->data.kind == ShaderNodeKind::Input &&
+			std::ranges::any_of(node->outputs, [](const auto& socket) {
+				return socket->data.semantic == "pc.scale";
+			});
 	});
 	ASSERT_NE(parameter, VertexUnit().graph->nodes.end());
 	const auto sourceId = (*parameter)->data.id;
 	const auto field = std::ranges::find_if((*parameter)->outputs, [](const auto& socket) {
-		return socket->data.semantic == "scale";
+		return socket->data.semantic == "pc.scale";
 	});
 	ASSERT_NE(field, (*parameter)->outputs.end());
 	const auto fieldId = (*field)->data.id;
@@ -1021,7 +1023,9 @@ TEST_F(ShaderControllerTest, StructureEditsPreserveAuthoredGraphSourcesAcrossDec
 		ShaderUid(), kStage, ShaderSection::UniformBuffers, 0, -1});
 	ASSERT_TRUE(VertexUnit().graphError.empty()) << VertexUnit().graphError;
 	ASSERT_TRUE(VertexUnit().graph->Find(sourceId));
-	EXPECT_EQ(VertexUnit().graph->Find(sourceId)->data.properties.at("symbol"), "pc");
+	EXPECT_TRUE(std::ranges::any_of(VertexUnit().graph->Find(sourceId)->outputs, [&](const auto& socket) {
+		return socket->data.id == fieldId && socket->data.semantic == "pc.scale";
+	}));
 	m_eventBus.Emit(editor::event::ShaderFieldSetRequested{
 		ShaderUid(), kStage, ShaderSection::PushConstants, 0, -1, "name", std::string("strength")});
 	ASSERT_TRUE(VertexUnit().graphError.empty()) << VertexUnit().graphError;
@@ -1029,7 +1033,7 @@ TEST_F(ShaderControllerTest, StructureEditsPreserveAuthoredGraphSourcesAcrossDec
 	ASSERT_TRUE(renamed);
 	const auto socket = std::ranges::find_if(renamed->outputs, [&](const auto& output) { return output->data.id == fieldId; });
 	ASSERT_NE(socket, renamed->outputs.end());
-	EXPECT_EQ((*socket)->data.semantic, "strength");
+	EXPECT_EQ((*socket)->data.semantic, "pc.strength");
 	EXPECT_NE(VertexUnit().code.find("pc.strength"), std::string::npos);
 	m_operations.Undo();
 	ASSERT_TRUE(VertexUnit().graphError.empty()) << VertexUnit().graphError;
@@ -1065,13 +1069,14 @@ TEST_F(ShaderControllerTest, StructureAddedBindingBecomesAnAuthoredGraphSource)
 	m_operations.Undo();
 	EXPECT_EQ(VertexUnit().graph->Serialize(), addedGraph);
 	const auto source = std::ranges::find_if(VertexUnit().graph->nodes, [](const auto& node) {
-		const auto symbol = node->data.properties.find("symbol");
-		return node->data.kind == ShaderNodeKind::Input && symbol != node->data.properties.end()
-			&& symbol->second == "extra";
+		return node->data.kind == ShaderNodeKind::Input &&
+			std::ranges::any_of(node->outputs, [](const auto& socket) {
+				return socket->data.semantic == "extra.gain";
+			});
 	});
 	ASSERT_NE(source, VertexUnit().graph->nodes.end());
 	const auto field = std::ranges::find_if((*source)->outputs, [](const auto& socket) {
-		return socket->data.semantic == "gain";
+		return socket->data.semantic == "extra.gain";
 	});
 	ASSERT_NE(field, (*source)->outputs.end());
 	EXPECT_EQ((*field)->data.type, "float");

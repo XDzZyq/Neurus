@@ -14,7 +14,7 @@ enum class ShaderNodeKind
 {
 	Input, Output, Constant, Math, VectorMath, MatrixMath, PickDimension,
 	Combine, ReplaceDimensions, MakeStruct, BreakStruct, ArrayElement,
-	TextureSample, FunctionCall, IfElse, Select, Code
+	TextureSample, FunctionCall, IfElse, Select, Code, Effect
 };
 
 /// A typed computation socket. Its identity is independent of its display name.
@@ -84,6 +84,8 @@ public:
 	std::string Serialize() const;
 	static std::shared_ptr<ShaderGraphData> Deserialize(const std::string& data);
 	std::shared_ptr<ShaderGraphData> Clone() const;
+	/// Merge legacy per-symbol terminals into one pair per editable function.
+	void GroupTerminals();
 	NodeType* Find(const std::string& id);
 	const NodeType* Find(const std::string& id) const;
 	bool operator==(const ShaderGraphData& other) const;

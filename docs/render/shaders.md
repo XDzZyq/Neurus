@@ -123,8 +123,11 @@ runtime interface metadata. Before **Create Shader**, all three editor views are
 empty. Creating a project shader materializes its editable structure, AST and
 computation graph from the source while retaining the compiled artifact.
 
-A push-constant or uniform-block instance exposes named field outputs on one
-node. A vector swizzle such as `.rgb` becomes **Pick Dimension**; a writable
+Each editable function has one **Input** node and one **Output** node. Input
+sockets carry full names such as `pc.model`, `pc.tint` and vertex attributes;
+Output sockets receive the values assigned to stage outputs or the function
+return. Ordered operations such as image stores remain separate computation
+nodes. A vector swizzle such as `.rgb` becomes **Pick Dimension**; a writable
 swizzle becomes **Replace Dimensions**. Local assignment updates the reaching
 value instead of introducing a disconnected variable source. Shared computations
 fan out and lower to temporary values rather than copied expression subtrees.

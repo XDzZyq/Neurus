@@ -81,6 +81,7 @@ public:
 			const auto& item = content(m_tree[i]);
 			if (item.contains("FunctionDefinition")) function(item.at("FunctionDefinition"), i);
 		}
+		m_graph->GroupTerminals();
 		return m_graph;
 	}
 

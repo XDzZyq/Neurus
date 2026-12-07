@@ -17,7 +17,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(ShaderGraphDeclaration, id, name, type, stora
 
 std::string ShaderGraphData::Serialize() const
 {
-	Json result{{"schema", 1}, {"stage", stage}, {"nextId", nextId}, {"sourceTree", sourceTree},
+	Json result{{"schema", 2}, {"stage", stage}, {"nextId", nextId}, {"sourceTree", sourceTree},
 		{"functions", functions}, {"regions", regions}, {"declarations", declarations},
 		{"diagnostics", diagnostics}, {"nodes", Json::array()}};
 	for (const auto& node : nodes)
@@ -42,7 +42,8 @@ std::shared_ptr<ShaderGraphData> ShaderGraphData::Deserialize(const std::string&
 {
 	auto graph = std::make_shared<ShaderGraphData>();
 	const auto document = Json::parse(data);
-	if (document.at("schema") != 1) throw std::invalid_argument("Unsupported shader graph schema");
+	const int schema = document.at("schema").get<int>();
+	if (schema != 1 && schema != 2) throw std::invalid_argument("Unsupported shader graph schema");
 	document.at("stage").get_to(graph->stage);
 	if (graph->stage < ShaderType::VERTEX || graph->stage > ShaderType::GEOMETRY)
 		throw std::invalid_argument("Invalid shader graph stage");
@@ -57,7 +58,7 @@ std::shared_ptr<ShaderGraphData> ShaderGraphData::Deserialize(const std::string&
 		auto payload = item.at("data").get<ShaderComputationNode>();
 		if (payload.id.empty() || graph->Find(payload.id))
 			throw std::invalid_argument("Duplicate shader graph node identity");
-		if (payload.kind < ShaderNodeKind::Input || payload.kind > ShaderNodeKind::Code)
+		if (payload.kind < ShaderNodeKind::Input || payload.kind > ShaderNodeKind::Effect)
 			throw std::invalid_argument("Invalid shader graph node kind");
 		auto* node = graph->AddNode(item.at("name"), std::move(payload));
 		std::set<std::string> inputs, outputs;
@@ -93,7 +94,111 @@ std::shared_ptr<ShaderGraphData> ShaderGraphData::Deserialize(const std::string&
 				throw std::invalid_argument("Invalid shader graph connection");
 		}
 	}
+	if (schema == 1) graph->GroupTerminals();
 	return graph;
+}
+
+void ShaderGraphData::GroupTerminals()
+{
+	for (const auto& function : functions)
+	{
+		if (!function.editable) continue;
+		NodeType *source = nullptr, *sink = nullptr;
+		std::vector<NodeType*> redundant;
+		for (const auto& entry : nodes)
+		{
+			auto* current = entry.get();
+			if (current->data.function != function.id) continue;
+			if (current->data.kind == ShaderNodeKind::Output && current->data.operation == "imageStore")
+			{
+				current->data.kind = ShaderNodeKind::Effect;
+				continue;
+			}
+			if (current->data.kind == ShaderNodeKind::Input)
+			{
+				const auto symbol = current->data.properties.find("symbol");
+				if (symbol == current->data.properties.end())
+				{
+					if (!source) source = current;
+					continue; // Already grouped.
+				}
+				for (auto& output : current->outputs)
+				{
+					const auto member = output->data.semantic;
+					const auto path = symbol->second + (member.empty() || member == "value" ? "" : "." + member);
+					output->name = path;
+					output->data.semantic = path;
+					output->data.id = "source:" + current->data.sourcePath + ":" + output->data.id;
+					output->owner = source ? source : current;
+				}
+				if (!source)
+				{
+					source = current;
+					source->name = source->data.label = "Input";
+					source->data.operation = "Input";
+					source->data.type = "void";
+					source->data.properties.clear();
+				}
+				else
+				{
+					for (auto& output : current->outputs) source->outputs.push_back(std::move(output));
+					current->outputs.clear(); redundant.push_back(current);
+				}
+			}
+			else if (current->data.kind == ShaderNodeKind::Output)
+			{
+				const auto symbol = current->data.properties.find("symbol");
+				const auto destination = current->data.operation == "Return" ? "return"
+					: symbol == current->data.properties.end() ? std::string{} : symbol->second;
+				if (destination.empty())
+				{
+					if (!sink) sink = current;
+					continue; // Already grouped.
+				}
+				for (auto& input : current->inputs)
+				{
+					input->name = destination == "return" ? "Return" : destination;
+					input->data.semantic = destination;
+					input->data.id = destination == "return" ? "return" : "target:" + destination;
+					input->owner = sink ? sink : current;
+				}
+				if (!sink)
+				{
+					sink = current;
+					sink->name = sink->data.label = "Output";
+					sink->data.operation = "Output";
+					sink->data.type = "void";
+					sink->data.properties.clear();
+				}
+				else
+				{
+					for (auto& input : current->inputs) sink->inputs.push_back(std::move(input));
+					current->inputs.clear(); redundant.push_back(current);
+				}
+			}
+		}
+		for (auto* current : redundant) RemoveNode(current);
+		if (!source)
+		{
+			ShaderComputationNode data;
+			do { data.id = "n" + std::to_string(nextId++); } while (Find(data.id));
+			data.function = function.id;
+			data.region = "root"; data.kind = ShaderNodeKind::Input;
+			data.label = data.operation = "Input"; data.type = "void";
+			const auto id = data.id;
+			AddNode(id, std::move(data));
+		}
+		if (!sink)
+		{
+			ShaderComputationNode data;
+			do { data.id = "n" + std::to_string(nextId++); } while (Find(data.id));
+			data.function = function.id;
+			data.region = "root"; data.kind = ShaderNodeKind::Output;
+			data.label = data.operation = "Output"; data.type = "void";
+			const auto id = data.id;
+			AddNode(id, std::move(data));
+		}
+	}
 }
 
 std::shared_ptr<ShaderGraphData> ShaderGraphData::Clone() const { return Deserialize(Serialize()); }
@@ -133,6 +238,7 @@ std::string ShaderNodeKindName(ShaderNodeKind kind)
 	case ShaderNodeKind::IfElse: return "If / Else";
 	case ShaderNodeKind::Select: return "Select";
 	case ShaderNodeKind::Code: return "Code-only";
+	case ShaderNodeKind::Effect: return "Effect";
 	}
 	return "Unknown";
 }

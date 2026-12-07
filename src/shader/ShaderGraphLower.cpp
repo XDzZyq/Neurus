@@ -42,30 +42,33 @@ public:
 				if (region.function == m_function) m_blocks[region.id] = Json::array();
 			const auto order = m_graph.TopologicalSort();
 			const Node* returnNode = nullptr;
+			std::size_t returnIndex = 0;
 			for (const auto* node : order)
 			{
-				if (node->data.function != m_function || node->data.kind != ShaderNodeKind::Output) continue;
-				if (node->data.operation == "Return") { returnNode = node; continue; }
-				if (node->data.operation == "imageStore")
+				if (node->data.function != m_function) continue;
+				if (node->data.kind == ShaderNodeKind::Effect && node->data.operation == "imageStore")
 				{
 					Json arguments = Json::array();
 					for (std::size_t i = 0; i < node->inputs.size(); ++i)
 						if (!node->inputs[i]->data.effect) arguments.push_back(input(*node, i));
 					m_blocks[node->data.region].push_back(expressionStatement(call("imageStore", arguments)));
 				}
-				else
+				else if (node->data.kind == ShaderNodeKind::Output)
 				{
-					const auto found = node->data.properties.find("symbol");
-					if (found == node->data.properties.end()) throw std::invalid_argument("Output has no declared destination");
-					const auto rhs = input(*node, 0);
-					m_blocks[node->data.region].push_back(assignment(variable(found->second), rhs));
+					for (std::size_t i = 0; i < node->inputs.size(); ++i)
+					{
+						const auto& destination = node->inputs[i]->data.semantic;
+						if (destination.empty()) throw std::invalid_argument("Output has no declared destination");
+						if (destination == "return")
+						{
+							returnNode = node; returnIndex = i;
+						}
+						else m_blocks[node->data.region].push_back(assignment(variable(destination), input(*node, i)));
+					}
 				}
 			}
 			if (returnNode)
-			{
-				const auto value = input(*returnNode, 0);
-				m_blocks["root"].push_back(wrap(Json{{"Jump", wrap(Json{{"Return", value}})}}));
-			}
+				m_blocks["root"].push_back(wrap(Json{{"Jump", wrap(Json{{"Return", input(*returnNode, returnIndex)}})}}));
 			auto& definition = m_tree.at(Json::json_pointer(function.sourcePath));
 			definition["content"]["statement"] = compound(m_blocks.at("root"));
 		}
@@ -109,9 +112,11 @@ private:
 		Json expression;
 		if (node.data.kind == ShaderNodeKind::Input)
 		{
-			expression = node.data.properties.contains("symbol") ? variable(node.data.properties.at("symbol"))
-				: Json::parse(node.data.syntax);
-			if (!output.data.semantic.empty() && output.data.semantic != "value") expression = dot(expression, output.data.semantic);
+			const auto& path = output.data.semantic;
+			if (path.empty()) throw std::invalid_argument("Input socket has no source path");
+			const auto split = path.find('.');
+			expression = variable(path.substr(0, split));
+			if (split != std::string::npos) expression = dot(expression, path.substr(split + 1));
 		}
 		else if (node.data.kind == ShaderNodeKind::Constant) expression = literal(node.data.type, node.data.value);
 		else if (node.data.kind == ShaderNodeKind::IfElse) expression = input(node, 0);

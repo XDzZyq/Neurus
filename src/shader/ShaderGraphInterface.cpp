@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <map>
+#include <set>
 #include <stdexcept>
 
 namespace neurus {
@@ -42,6 +43,109 @@ void reconcileSockets(Sockets& current, const Sockets& incoming,
 	}
 }
 
+std::string renamedPath(const std::string& path,
+	const std::map<std::string, std::string>& symbolRenames,
+	const std::map<std::string, std::string>& memberRenames)
+{
+	if (const auto found = memberRenames.find(path); found != memberRenames.end()) return found->second;
+	const auto split = path.find('.');
+	const auto root = path.substr(0, split);
+	const auto found = symbolRenames.find(root);
+	return (found == symbolRenames.end() ? root : found->second)
+		+ (split == std::string::npos ? "" : path.substr(split));
+}
+
+std::string declaredType(const ShaderGraphData& graph, const std::string& path, bool output)
+{
+	const auto split = path.find('.');
+	const auto root = path.substr(0, split);
+	for (const auto& declaration : graph.declarations)
+	{
+		if (declaration.name != root && declaration.instance != root) continue;
+		if (declaration.storage == "Struct" || declaration.storage == "Global"
+			|| declaration.storage == "Storage Buffer") continue;
+		if (output != (declaration.storage == "Output")) continue;
+		if (split == std::string::npos) return declaration.type;
+		for (const auto& [name, type] : declaration.fields)
+			if (name == path.substr(split + 1)) return type;
+	}
+	return {};
+}
+
+void reconcileGrouped(ShaderGraphData& graph, ShaderGraphData::NodeType& node,
+	const ShaderGraphData::NodeType* incoming,
+	const std::map<std::string, std::string>& symbolRenames,
+	const std::map<std::string, std::string>& memberRenames)
+{
+	const bool source = node.data.kind == ShaderNodeKind::Input;
+	std::set<std::string> retained;
+	node.data.properties.erase("interfaceError");
+	if (source)
+	{
+		const auto uniqueId = [&](std::string candidate) {
+			const auto used = [&](const std::string& id) {
+				return std::ranges::any_of(node.outputs, [&](const auto& output) {
+					return output->data.id == id;
+				});
+			};
+			while (used(candidate)) candidate = "interface-socket-" + std::to_string(graph.nextId++);
+			return candidate;
+		};
+		for (auto it = node.outputs.begin(); it != node.outputs.end();)
+		{
+			auto& socket = *it;
+			const auto path = renamedPath(socket->data.semantic, symbolRenames, memberRenames);
+			std::string type;
+			if (incoming)
+				for (const auto& candidate : incoming->outputs)
+					if (candidate->data.semantic == path) { type = candidate->data.type; break; }
+			if (type.empty()) type = declaredType(graph, path, false);
+			if (type.empty() && path.starts_with("gl_")) type = socket->data.type;
+			if (type.empty())
+			{
+				if (socket->targets.empty()) { it = node.outputs.erase(it); continue; }
+				node.data.properties["interfaceError"] = "Shader interface value is no longer declared: " + socket->name;
+				++it; continue;
+			}
+			socket->name = socket->data.semantic = path;
+			socket->data.type = type;
+			retained.insert(path);
+			++it;
+		}
+		if (incoming)
+			for (const auto& socket : incoming->outputs)
+				if (!retained.contains(socket->data.semantic))
+				{
+					auto data = socket->data;
+					data.id = uniqueId(data.id);
+					node.AddOutput(socket->name)->data = std::move(data);
+				}
+	}
+	else
+	{
+		for (auto it = node.inputs.begin(); it != node.inputs.end();)
+		{
+			auto& socket = *it;
+			const auto path = renamedPath(socket->data.semantic, symbolRenames, memberRenames);
+			std::string type;
+			if (incoming)
+				for (const auto& candidate : incoming->inputs)
+					if (candidate->data.semantic == path) { type = candidate->data.type; break; }
+			if (type.empty()) type = declaredType(graph, path, true);
+			if (path == "return" || (path.starts_with("gl_") && type.empty())) type = socket->data.type;
+			if (type.empty())
+			{
+				if (!socket->incoming.from) { it = node.inputs.erase(it); continue; }
+				node.data.properties["interfaceError"] = "Shader interface value is no longer declared: " + socket->name;
+				++it; continue;
+			}
+			socket->name = socket->data.semantic = path;
+			socket->data.type = type;
+			++it;
+		}
+	}
+}
+
 } // namespace
 
 void ShaderGraphTranslator::UpdateInterface(ShaderGraphData& graph, const ShaderAST& ast,
@@ -52,6 +156,7 @@ void ShaderGraphTranslator::UpdateInterface(ShaderGraphData& graph, const Shader
 	if (!imported.graph)
 		throw std::invalid_argument("Cannot reconcile an invalid shader interface");
 	const auto& next = *imported.graph;
+	graph.declarations = next.declarations;
 	std::map<std::string, std::map<std::string, std::string>> memberRenames;
 	for (const auto& [from, to] : renamedMembers)
 	{
@@ -84,6 +189,16 @@ void ShaderGraphTranslator::UpdateInterface(ShaderGraphData& graph, const Shader
 	{
 		if (node->data.kind != ShaderNodeKind::Input && node->data.kind != ShaderNodeKind::Output)
 			continue;
+		if (node->data.properties.find("symbol") == node->data.properties.end())
+		{
+			if (!functionIds.contains(node->data.function)) continue;
+			const auto match = std::ranges::find_if(next.nodes, [&](const auto& candidate) {
+				return candidate->data.kind == node->data.kind && candidate->data.function == node->data.function;
+			});
+			reconcileGrouped(graph, *node, match == next.nodes.end() ? nullptr : match->get(),
+				symbolRenames, renamedMembers);
+			continue;
+		}
 		const auto previousSymbol = symbol(node->data);
 		if (previousSymbol.empty()) continue;
 		auto name = previousSymbol;
@@ -155,6 +270,38 @@ void ShaderGraphTranslator::UpdateInterface(ShaderGraphData& graph, const Shader
 				return value->data.semantic == output->data.semantic;
 			});
 			if (!exists) node->AddOutput(output->name)->data = output->data;
+		}
+	}
+	// Even a temporarily Code-only reimport must expose newly declared sources
+	// on the existing authored function graph.
+	for (const auto& function : graph.functions)
+	{
+		if (!function.editable || !functionIds.contains(function.id)) continue;
+		auto source = std::ranges::find_if(graph.nodes, [&](const auto& node) {
+			return node->data.function == function.id && node->data.kind == ShaderNodeKind::Input;
+		});
+		if (source == graph.nodes.end()) continue;
+		for (const auto& declaration : graph.declarations)
+		{
+			if (declaration.storage != "Input" && declaration.storage != "Uniform"
+				&& declaration.storage != "Push Constants") continue;
+			const auto append = [&](const std::string& path, const std::string& type, const std::string& id) {
+				if (std::ranges::any_of((*source)->outputs, [&](const auto& socket) {
+					return socket->data.semantic == path;
+				})) return;
+				auto unique = id;
+				const auto used = [&](const std::string& candidate) {
+					return std::ranges::any_of((*source)->outputs, [&](const auto& socket) {
+						return socket->data.id == candidate;
+					});
+				};
+				while (used(unique)) unique = "interface-socket-" + std::to_string(graph.nextId++);
+				(*source)->AddOutput(path)->data = {unique, type, path, {}, false};
+			};
+			append(declaration.name, declaration.type, "source:" + declaration.id + ":value");
+			for (const auto& [field, type] : declaration.fields)
+				append(declaration.name + "." + field, type,
+					"source:" + declaration.id + ":field:" + field);
 		}
 	}
 	for (auto* node : removedSources) graph.RemoveNode(node);

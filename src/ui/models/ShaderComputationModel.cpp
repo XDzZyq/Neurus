@@ -58,6 +58,7 @@ QString ShaderNodeCaption(ShaderNodeKind kind)
 	case ShaderNodeKind::IfElse: return i18n.translate("If / Else");
 	case ShaderNodeKind::Select: return i18n.translate("Select");
 	case ShaderNodeKind::Code: return i18n.translate("Code");
+	case ShaderNodeKind::Effect: return i18n.translate("Effect");
 	}
 	return {};
 }
@@ -261,7 +262,8 @@ QVariant ShaderComputationModel::portData(NodeId id, PortType side, PortIndex in
 	switch (role)
 	{
 	case PortRole::CaptionVisible: return true;
-	case PortRole::Caption: return QString::fromStdString(port.name) + " : " + type;
+	case PortRole::Caption:
+		return QString::fromStdString(port.name) + " : " + type;
 	case PortRole::DataType: return QVariant::fromValue(NodeDataType{type, type});
 	default: return {};
 	}

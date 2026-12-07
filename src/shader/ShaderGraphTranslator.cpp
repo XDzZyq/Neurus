@@ -113,7 +113,10 @@ Signature signature(const ShaderGraphData& graph, ShaderNodeKind kind, const std
 		if (std::count_if(graph.functions.begin(), graph.functions.end(), [&](const auto& item) { return item.name == found->name; }) != 1)
 			throw std::invalid_argument("Overloaded helper calls require Code mode");
 		for (const auto& node : graph.nodes)
-			if (node->data.function == found->id && node->data.kind == ShaderNodeKind::Output && node->data.operation != "Return")
+			if (node->data.function == found->id &&
+				(node->data.kind == ShaderNodeKind::Effect ||
+				(node->data.kind == ShaderNodeKind::Output && std::ranges::any_of(node->inputs,
+						[](const auto& input) { return input->data.semantic != "return"; }))))
 				throw std::invalid_argument("Function has effects and cannot be used as a value node");
 		const auto tree = Json::parse(graph.sourceTree);
 		const auto& prototype = content(content(tree.at(Json::json_pointer(found->sourcePath))).at("prototype"));
