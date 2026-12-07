@@ -26,6 +26,7 @@
 #include "shader/ShaderLibrary.hpp"
 #include "shader/ShaderGenerator.hpp"
 #include "shader/ShaderParser.hpp"
+#include "shader/ShaderAstBackend.hpp"
 
 #include "core/Log.hpp"
 
@@ -285,39 +286,6 @@ void OnUnitCompile(const neurus::editor::intent::CompileShaderUnit& e,
 	}
 }
 
-// A pooled stage can acquire a graph consumer after a mesh-only edit was recorded.
-template<class Write>
-void applyUnitEdit(const neurus::ControllerContext& ctx, int uid, int stage, PassShaderEditSource source, Write write)
-{
-	auto* live = FindUnit(ctx, uid, stage);
-	if (!live)
-		return;
-	if (!ctx.render || !ctx.render->ReferencesShader(uid))
-	{
-		write(*live);
-		live->BumpVersion();
-		neurus::notify::Mutated(ctx.events);
-		return;
-	}
-
-	const auto before = *live;
-	const auto type = static_cast<neurus::ShaderType>(stage);
-	const neurus::ShaderUnit* changed = nullptr;
-	bool portsChanged = false;
-	try
-	{
-		write(*live);
-		ctx.events.Emit(neurus::editor::event::PassShaderDraftCompileRequested{uid, type, source, before, changed, portsChanged});
-		if (changed)
-			ctx.events.Emit(neurus::editor::event::GraphCommitRequested{portsChanged, {uid}});
-	}
-	catch (...)
-	{
-		ctx.events.Emit(neurus::editor::event::PassShaderStageSetRequested{uid, type, before, portsChanged});
-		throw;
-	}
-}
-
 } // anonymous namespace
 
 namespace neurus {
@@ -419,6 +387,87 @@ void refreshShaderStructure(const ControllerContext& ctx, int shaderUid)
 	}
 }
 
+// Parsing is a CPU edit, independent of shaderc and GPU publication. An incomplete
+// draft keeps the previous interface, but cannot expose an editable stale AST.
+void parseEditedSource(ShaderUnit& unit, ShaderType stage)
+{
+	auto parsed = ShaderParser::ParseShaderCode(unit.code, stage);
+	if (parsed.ast.error.empty())
+		unit.parsed = std::move(parsed);
+	else
+		unit.parsed.ast = std::move(parsed.ast);
+	unit.compileError.clear();
+}
+
+// Legacy field operations remain replayable; their edits also become visible in
+// the code and AST views without compiling or replacing the last working SPIR-V.
+void generateEditedStructure(ShaderUnit& unit, ShaderType stage)
+{
+	// A legacy-only or invalid draft has no lossless AST to patch. Retain its
+	// authored source and independent fields until the source is repaired.
+	if (unit.parsed.ast.tree.empty())
+		return;
+	try
+	{
+		const auto code = ShaderGenerator::Generate(unit.parsed);
+		auto parsed = ShaderParser::ParseShaderCode(code, stage);
+		if (!parsed.ast.error.empty())
+			throw std::invalid_argument(parsed.ast.error);
+		// Fine-grained field history owns exact spellings and list ordering.
+		// Refresh the AST without normalizing those editable legacy values.
+		auto projection = unit.parsed;
+		projection.ast = {};
+		parsed.ast.legacySource = ShaderGenerator::Generate(projection);
+		unit.code = code;
+		unit.parsed.ast = std::move(parsed.ast);
+		unit.compileError.clear();
+	}
+	catch (const std::exception& failure)
+	{
+		// Keep the last lossless tree so correcting or undoing the field edit
+		// can patch it again without regenerating unsupported declarations.
+		unit.parsed.ast.error = failure.what();
+	}
+}
+
+// A pooled stage can acquire a graph consumer after a mesh-only edit was recorded.
+template<class Write>
+void applyUnitEdit(const neurus::ControllerContext& ctx, int uid, int stage, PassShaderEditSource source, Write write)
+{
+	auto* live = FindUnit(ctx, uid, stage);
+	if (!live)
+		return;
+	if (!ctx.render || !ctx.render->ReferencesShader(uid))
+	{
+		write(*live);
+		if (source == PassShaderEditSource::Code)
+			parseEditedSource(*live, static_cast<ShaderType>(stage));
+		else
+			generateEditedStructure(*live, static_cast<ShaderType>(stage));
+		live->BumpVersion();
+		neurus::notify::Mutated(ctx.events);
+		return;
+	}
+
+	const auto before = *live;
+	const auto type = static_cast<neurus::ShaderType>(stage);
+	const neurus::ShaderUnit* changed = nullptr;
+	bool portsChanged = false;
+	try
+	{
+		write(*live);
+		ctx.events.Emit(neurus::editor::event::PassShaderDraftCompileRequested{uid, type, source, before, changed, portsChanged});
+		if (changed)
+			ctx.events.Emit(neurus::editor::event::GraphCommitRequested{portsChanged, {uid}});
+	}
+	catch (...)
+	{
+		ctx.events.Emit(neurus::editor::event::PassShaderStageSetRequested{uid, type, before, portsChanged});
+		throw;
+	}
+}
+
+
 void CompileDraft(const ControllerContext& ctx, const editor::event::PassShaderDraftCompileRequested& e)
 {
 	e.changed = nullptr;
@@ -476,6 +525,10 @@ void SetPassShaderStage(const ControllerContext& ctx, const editor::event::PassS
 	auto& shader = RequireShader(ctx, event.shaderUid, event.stage);
 	auto& live = shader.GetStage(event.stage);
 	auto target = event.unit;
+	// Project history serializes authored source and legacy metadata, not the
+	// derived syntax graph. Rebuild only that graph when restoring a stage.
+	if (target.parsed.ast.tree.empty())
+		target.parsed.ast = ShaderParser::ParseShaderCode(target.code, event.stage).ast;
 
 	target.m_version = live.m_version + 1;
 	std::swap(live, target);
@@ -540,10 +593,45 @@ void ShaderController::Init(ControllerContext& ctx)
 				return;
 			auto before = unit->code;
 			unit->code = e.code;
+			parseEditedSource(*unit, e.stage);
 			unit->BumpVersion();
+			refreshShaderStructure(ctx, e.shaderUid);
 			ctx.events.Emit(editor::event::SceneModified{});
 			if (!IsEditing(e.shaderUid, e.stage))
 				ctx.ops.Submit(std::make_unique<SetShaderCodeOp>(e.shaderUid, e.stage, std::move(before), e.code));
+		}
+	});
+	ctx.events.Subscribe<editor::event::ShaderAstEditRequested>([this, ctx](const auto& e) {
+		auto* unit = FindUnit(ctx, e.shaderUid, static_cast<int>(e.stage));
+		if (!unit || unit->GetVersion() != e.revision || !unit->parsed.ast.error.empty()
+		    || unit->parsed.ast.tree.empty())
+			return;
+		FinishEditing(ctx);
+		try
+		{
+			const auto& ast = unit->parsed.ast;
+			std::string code;
+			switch (e.kind)
+			{
+			case ShaderAstEditKind::Replace:
+				code = ShaderAstBackend::Replace(ast, e.node, e.source);
+				break;
+			case ShaderAstEditKind::Connect:
+				code = ShaderAstBackend::Connect(ast, e.sourceNode, e.node, e.input);
+				break;
+			case ShaderAstEditKind::Remove:
+				code = ShaderAstBackend::Remove(ast, e.node);
+				break;
+			case ShaderAstEditKind::Append:
+				code = ShaderAstBackend::Append(ast, e.node, e.source);
+				break;
+			}
+			unit->compileError.clear();
+			ctx.events.Emit(editor::event::ShaderCodeSetRequested{e.shaderUid, e.stage, std::move(code)});
+		}
+		catch (const std::exception& failure)
+		{
+			unit->compileError = failure.what();
 		}
 	});
 	ctx.events.Subscribe<editor::event::ShaderFieldSetRequested>([this, ctx](const auto& e) {
@@ -573,6 +661,7 @@ void ShaderController::Init(ControllerContext& ctx)
 			});
 			if (changed)
 			{
+				generateEditedStructure(*unit, e.stage);
 				unit->BumpVersion();
 				refreshShaderStructure(ctx, e.shaderUid);
 				ctx.events.Emit(editor::event::SceneModified{});
@@ -617,6 +706,7 @@ void ShaderController::Init(ControllerContext& ctx)
 					changedElement = list[e.index];
 					list.erase(list.begin() + e.index);
 				}
+				generateEditedStructure(*unit, e.stage);
 				unit->BumpVersion();
 				refreshShaderStructure(ctx, e.shaderUid);
 				ctx.events.Emit(editor::event::SceneModified{});
@@ -629,18 +719,23 @@ void ShaderController::Init(ControllerContext& ctx)
 
 	// A pooled shader can be shared by meshes and graph passes.
 	ctx.events.Subscribe<editor::intent::SetShaderUnitCode>(
-		[ctx](const editor::intent::SetShaderUnitCode& e) { OnUnitCodeSet(e, ctx); });
+		[this, ctx](const editor::intent::SetShaderUnitCode& e) { FinishEditing(ctx); OnUnitCodeSet(e, ctx); });
 	ctx.events.Subscribe<editor::intent::SetShaderUnitStruct>(
-		[ctx](const editor::intent::SetShaderUnitStruct& e) { OnUnitStructSet(e, ctx); });
+		[this, ctx](const editor::intent::SetShaderUnitStruct& e) { FinishEditing(ctx); OnUnitStructSet(e, ctx); });
 	ctx.events.Subscribe<editor::intent::CompileShaderUnit>(
-		[ctx](const editor::intent::CompileShaderUnit& e) { OnUnitCompile(e, ctx); });
+		[this, ctx](const editor::intent::CompileShaderUnit& e) { FinishEditing(ctx); OnUnitCompile(e, ctx); });
 	ctx.events.Subscribe<editor::event::ShaderUnitCodeSetRequested>(
 		[ctx](const editor::event::ShaderUnitCodeSetRequested& e) {
 			applyUnitEdit(ctx, e.shaderUid, e.stage, PassShaderEditSource::Code, [&](auto& live) { live.code = e.code; });
 		});
 	ctx.events.Subscribe<editor::event::ShaderUnitStructSetRequested>(
 		[ctx](const editor::event::ShaderUnitStructSetRequested& e) {
-			applyUnitEdit(ctx, e.shaderUid, e.stage, PassShaderEditSource::Structure, [&](auto& live) { live.parsed = e.parsed; });
+			applyUnitEdit(ctx, e.shaderUid, e.stage, PassShaderEditSource::Structure, [&](auto& live) {
+				auto previousAst = std::move(live.parsed.ast);
+				live.parsed = e.parsed;
+				if (live.parsed.ast.tree.empty())
+					live.parsed.ast = std::move(previousAst);
+			});
 		});
 
 	ctx.events.Subscribe<editor::event::PassShaderDraftCompileRequested>(

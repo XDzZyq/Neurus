@@ -19,6 +19,7 @@
 #include "render_api/RenderRequests.hpp"
 #include "scene/Mesh.hpp"
 #include "scene/Scene.hpp"
+#include "shader/ShaderAstBackend.hpp"
 
 #include <algorithm>
 #include <variant>
@@ -296,7 +297,10 @@ TEST_F(ActiveShaderTest, SerializedCompileUndoRestoresBytecodeAndEditableStructu
 	const auto& restored = shader->GetStage(stage);
 	EXPECT_EQ(restored.code, tinted);
 	EXPECT_EQ(restored.spv, before.spv);
-	EXPECT_EQ(restored.parsed.uniform_list.front().name, "unfinishedInput");
+	// Valid code is now the shared source for structure and graph modes.
+	EXPECT_EQ(restored.parsed.uniform_list.front().name, before.parsed.uniform_list.front().name);
+	EXPECT_TRUE(restored.parsed.ast.error.empty()) << restored.parsed.ast.error;
+	EXPECT_TRUE(restored.parsed.ast.graph);
 	ASSERT_NO_THROW(editor.GetOperations().Redo());
 	EXPECT_EQ(shader->GetStage(stage).spv, compiled);
 }
@@ -511,11 +515,31 @@ TEST_F(ActiveShaderTest, MeshCompileUsesTheSamePooledFlowAndWarmsItsPipeline)
 	ASSERT_TRUE(shader);
 	const auto stage = neurus::ShaderType::FRAGMENT;
 	const auto before = shader->GetStage(stage);
-	auto code = before.code;
-	const auto position = code.find("gAlbedo = vec4(1.0, 1.0, 1.0, 1.0)");
-	ASSERT_NE(position, std::string::npos);
-	code.replace(position, std::string("gAlbedo = vec4(1.0, 1.0, 1.0, 1.0)").size(),
-		"gAlbedo = vec4(1.0, 0.25, 0.25, 1.0)");
+	const auto& nodes = before.parsed.ast.nodes;
+	const auto output = std::ranges::find_if(nodes, [](const auto& node) {
+		return node.expression && node.source == "gAlbedo";
+	});
+	ASSERT_NE(output, nodes.end());
+	const auto assignment = std::ranges::find_if(nodes, [&](const auto& node) {
+		return node.id == output->parent;
+	});
+	ASSERT_NE(assignment, nodes.end());
+	ASSERT_EQ(assignment->inputs.size(), 2u);
+	EXPECT_EQ(assignment->inputs.front().node, output->id);
+	const auto value = std::ranges::find_if(nodes, [&](const auto& node) {
+		return node.id == assignment->inputs.back().node;
+	});
+	ASSERT_NE(value, nodes.end());
+	EXPECT_EQ(value->label, "vec4");
+	ASSERT_EQ(value->inputs.size(), 4u);
+	for (const auto& input : value->inputs)
+	{
+		const auto argument = std::ranges::find_if(nodes, [&](const auto& node) { return node.id == input.node; });
+		ASSERT_NE(argument, nodes.end());
+		EXPECT_DOUBLE_EQ(std::stod(argument->source), 1.0);
+	}
+	// Change the constructor operand independently of the emitter's float spelling.
+	const auto code = neurus::ShaderAstBackend::Replace(before.parsed.ast, value->id, "vec4(1.0, 0.25, 0.25, 1.0)");
 	sink.requests.clear();
 	Code(target, stage, code);
 	EXPECT_EQ(shader->GetStage(stage).spv, before.spv);
@@ -588,6 +612,63 @@ TEST_F(ActiveShaderTest, SelectionFinishesTypingBeforeRecordingItsOwnHistory)
 	EXPECT_EQ(editor.GetActiveShaderView().stages.front().unit->code, "pending draft");
 	editor.GetOperations().Undo();
 	EXPECT_EQ(editor.GetActiveShaderView().stages.front().unit->code, source);
+}
+
+TEST_F(ActiveShaderTest, AstExpressionEditsShareHistoryAndRejectStaleRevisions)
+{
+	const auto target = Create().target;
+	const auto stage = neurus::ShaderType::COMPUTE;
+	const auto shader = editor.GetResourceManager().Get<neurus::ShaderData>(target.shaderUid);
+	ASSERT_TRUE(shader);
+	const auto bytecode = shader->GetStage(stage).spv;
+	std::string source = shader->GetStage(stage).code;
+	const auto main = source.find("void main");
+	ASSERT_NE(main, std::string::npos);
+	source.insert(main, "float graphValue() { return 0.375; }\n");
+	Code(target, stage, source);
+	const auto& unit = shader->GetStage(stage);
+	ASSERT_TRUE(unit.parsed.ast.error.empty()) << unit.parsed.ast.error;
+	const auto value = std::ranges::find_if(unit.parsed.ast.nodes, [](const auto& node) {
+		return node.expression && node.source == "0.375";
+	});
+	ASSERT_NE(value, unit.parsed.ast.nodes.end());
+	neurus::editor::intent::EditEditorShaderAst edit;
+	edit.target = target;
+	edit.stage = stage;
+	edit.revision = unit.GetVersion();
+	edit.kind = neurus::ShaderAstEditKind::Replace;
+	edit.node = value->id;
+	edit.source = "0.625";
+	const auto history = editor.GetHistory().undo.size();
+	sink.requests.clear();
+	editor.OnUIEvent(edit);
+	editor.Edit();
+	const auto changed = shader->GetStage(stage).code;
+	EXPECT_NE(changed.find("0.625"), std::string::npos);
+	EXPECT_EQ(editor.GetHistory().undo.size(), history + 1);
+	EXPECT_EQ(shader->GetStage(stage).spv, bytecode);
+	EXPECT_TRUE(sink.requests.empty());
+	// The same path may still exist, but the old revision must never address the new tree.
+	edit.source = "0.875";
+	editor.OnUIEvent(edit);
+	editor.Edit();
+	EXPECT_EQ(shader->GetStage(stage).code, changed);
+	EXPECT_EQ(editor.GetHistory().undo.size(), history + 1);
+	editor.GetOperations().Undo();
+	EXPECT_EQ(shader->GetStage(stage).code, source);
+	editor.GetOperations().Redo();
+	EXPECT_EQ(shader->GetStage(stage).code, changed);
+	EXPECT_EQ(shader->GetStage(stage).spv, bytecode);
+	EXPECT_TRUE(sink.requests.empty());
+	Code(target, stage, "#version 450\nvoid main() { float value = ; }");
+	ASSERT_FALSE(shader->GetStage(stage).parsed.ast.error.empty());
+	edit.revision = shader->GetStage(stage).GetVersion();
+	const auto invalidSource = shader->GetStage(stage).code;
+	const auto invalidHistory = editor.GetHistory().undo.size();
+	editor.OnUIEvent(edit);
+	editor.Edit();
+	EXPECT_EQ(shader->GetStage(stage).code, invalidSource);
+	EXPECT_EQ(editor.GetHistory().undo.size(), invalidHistory);
 }
 
 } // namespace

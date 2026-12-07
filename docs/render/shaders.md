@@ -13,7 +13,9 @@ src/asset/data/
     ShaderData.hpp/.cpp         UID bundle, stage values and source text IO
     shader/
         ShaderStage.hpp         ShaderType + ShaderTypeFromPath + default paths
-        ShaderStruct.hpp/.cpp   parsed GLSL IR
+        ShaderStruct.hpp/.cpp   parsed GLSL interface and compatibility fields
+        ShaderAst.hpp          owned AST document and inspectable syntax nodes
+        ShaderGraph.hpp        core Graph<> with shader node/socket payloads
         ShaderStructSerialize.hpp  cereal overloads for the IR
         ShaderUnit.hpp          path, code, parsed IR, SPIR-V, version
 
@@ -21,6 +23,7 @@ src/shader/
     RenderShader.hpp/.cpp       ShaderData + vertex/fragment parse/generate
     ComputeShader.hpp/.cpp      ShaderData + compute parse/generate
     ShaderParser, ShaderGenerator, ShaderCompiler, ShaderLibrary
+    ShaderAstBackend.hpp/.cpp   glsl-lang bridge and checked AST editing
     BuiltInRenderData.hpp/.cpp  compiled defaults, port catalog and fallback graph
     registrations/
         ShaderRegistration.hpp/.cpp  pooled shader cereal registration
@@ -78,6 +81,72 @@ flowchart TD
     data --> unit
     unit --> upload --> gpu --> pipeline
 ```
+
+## Parsing and Shader Graph
+
+GLSL parsing and generation use `glsl-lang`, pinned to version 0.8.1 as a
+Neurus-Lib submodule at `lib/src/glsl-lang`. Neurus-Lib builds the C ABI bridge
+from `lib/scripts/glsl_lang_bridge` and publishes it in its prebuilt archives.
+The Rust library owns parsing and AST serialization; no Rust
+pointers or compiler lifetimes escape into Asset, Editor or UI. The resulting
+`ShaderAstDocument` contains an owned tree, inspectable nodes, source text and
+diagnostics. `ShaderStruct` retains the interface projection used by existing
+render-graph validation, resource upload metadata and scripting contracts.
+
+`ShaderGraph` specializes the shared `Graph<ShaderGraphSocket, ShaderGraphNode>`
+model. Its nodes carry AST identity, source, kind and owning function; sockets
+identify operand roles. Connections use the graph's owned input/output sockets,
+and the graph supports the same dependency traversal and topological sort as
+other core graphs. The UI receives an immutable snapshot and submits edits to
+Editor rather than mutating that snapshot.
+
+The Shader Editor has three views of one stage:
+
+- **Code** edits the authored GLSL text, including incomplete drafts.
+- **Structure** displays the AST hierarchy and edits declarations, functions,
+  statements and expressions through their GLSL representation.
+- **Shader Graph** displays expressions and operand connections inside a selected
+  function. Selecting a node exposes its source for editing. Straight-line
+  expressions and `if/else` are represented explicitly; unsupported control flow,
+  such as loops, remains an opaque code node with its full AST preserved.
+
+An operand connection substitutes a copy of the source expression into the target
+operand. It does not introduce a shared temporary or change evaluation order by
+deduplicating expressions. Connections reject cycles, cross-function operands,
+assignment-target replacement and expressions whose duplication could introduce
+side effects. User-defined function calls are conservatively excluded from
+operand copying; their source remains editable. This is an editable syntax graph,
+not a whole-program data-flow optimizer.
+
+The glsl-lang AST supplies syntax, not full semantic type checking. **Compile**
+still invokes shaderc to validate GLSL and produce SPIR-V. Parsing or editing the
+graph never publishes GPU code by itself. The application retains the last
+working GPU artifact until explicit compilation and CPU interface parsing both
+succeed.
+
+AST emission preserves program structure rather than original formatting or
+comments. Preprocessor macros are expanded for AST construction; generating code
+after a structure or graph edit can therefore replace macro uses with expanded
+expressions. The existing file-loading parse/generate pipeline also normalizes
+source on import. Constructs that are not exposed as visual operations remain in
+the tree and are emitted along with the edited nodes.
+
+glsl-lang 0.8.1 has a finite built-in extension registry. A valid compiler extension
+that is absent from that registry, such as `GL_EXT_debug_printf`, produces a parse
+diagnostic and leaves the source editable in Code mode; structure and graph edits
+are unavailable for that source. Publishing a new GPU artifact also requires
+current CPU interface metadata, so a parser rejection leaves the preceding
+metadata and working artifact intact even if shaderc accepts the source. Unknown
+directives are never stripped to force parsing to succeed. The low-level shaderc
+compiler remains available independently of the AST editor.
+
+Graph node addresses belong to one shader revision. Every structure/graph edit
+captures the project, owner, pooled shader, stage and revision. Editor rejects
+stale requests, and an invalid source draft disables AST edits until parsing
+succeeds again. The source draft and its diagnostics remain editable; parse
+failure does not discard the preceding interface metadata. Structure/graph
+edits use the same source-edit history as code mode, so undo and redo restore
+the source and rebuild the corresponding AST and graph together.
 
 ## Edit flow
 

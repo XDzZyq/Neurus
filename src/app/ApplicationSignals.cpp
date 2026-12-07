@@ -484,6 +484,7 @@ void Application::PanelSignals(neurus::UIEvents& uiEvents)
 		ConnectUIEvent(shaderPanel, &neurus::ShaderEditorPanel::shaderCreateRequested);
 		ConnectUIEvent(shaderPanel, &neurus::ShaderEditorPanel::compileRequested);
 		ConnectUIEvent(shaderPanel, &neurus::ShaderEditorPanel::codeEdited);
+		ConnectUIEvent(shaderPanel, &neurus::ShaderEditorPanel::astEdited);
 		ConnectUIEvent(shaderPanel, &neurus::ShaderEditorPanel::structEdited);
 		ConnectUIEvent(shaderPanel, &neurus::ShaderEditorPanel::fieldAdded);
 		ConnectUIEvent(shaderPanel, &neurus::ShaderEditorPanel::editBegin);

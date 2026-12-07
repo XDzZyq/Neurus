@@ -82,6 +82,9 @@ msgstr "激活相机"
 msgid "Add"
 msgstr "添加"
 
+msgid "Add shader node"
+msgstr "添加着色器节点"
+
 msgid "Algorithm"
 msgstr "算法"
 
@@ -105,6 +108,12 @@ msgstr "抗锯齿"
 
 msgid "Appearance"
 msgstr "外观"
+
+msgid "Append a statement to the selected block"
+msgstr "在所选代码块末尾添加语句"
+
+msgid "Apply"
+msgstr "应用"
 
 msgid "Area Light"
 msgstr "面光源"
@@ -135,6 +144,9 @@ msgstr "CPU (毫秒)"
 
 msgid "Camera"
 msgstr "摄像机"
+
+msgid "Cancel"
+msgstr "取消"
 
 msgid "Cast Shadow"
 msgstr "投射阴影"
@@ -193,6 +205,9 @@ msgstr "调度"
 msgid "Display name (original: %1)"
 msgstr "显示名称（原名：%1）"
 
+msgid "Drag an expression output to replace an operand. Control-flow blocks retain statement order."
+msgstr "拖动表达式输出以替换操作数。控制流代码块保留语句顺序。"
+
 msgid "Draws"
 msgstr "绘制"
 
@@ -235,6 +250,12 @@ msgstr "FXAA 最小边缘"
 msgid "FXAA Subpix"
 msgstr "FXAA 亚像素"
 
+msgid "Fit"
+msgstr "适应视图"
+
+msgid "Fix GLSL syntax in Code mode to edit the shader structure and graph."
+msgstr "请先在代码模式中修正 GLSL 语法，再编辑着色器结构和节点图。"
+
 msgid "Fixed EMA (1/8)"
 msgstr "固定 EMA (1/8)"
 
@@ -246,6 +267,9 @@ msgstr "前向"
 
 msgid "Frame"
 msgstr "帧"
+
+msgid "Function:"
+msgstr "函数："
 
 msgid "Functions"
 msgstr "函数"
@@ -286,6 +310,9 @@ msgstr "强度"
 msgid "Kernel Size"
 msgstr "内核大小"
 
+msgid "Kind"
+msgstr "类别"
+
 msgid "Language"
 msgstr "语言"
 
@@ -318,6 +345,9 @@ msgstr "移动平均"
 
 msgid "Name"
 msgstr "名称"
+
+msgid "New shader declaration"
+msgstr "新建着色器声明"
 
 msgid "No logs to display"
 msgstr "暂无日志"
@@ -508,8 +538,20 @@ msgstr "脚本"
 msgid "Secondary text"
 msgstr "次要文本"
 
+msgid "Select a declaration, statement or expression, edit its GLSL, then Apply."
+msgstr "选择声明、语句或表达式，编辑其 GLSL 代码后点击应用。"
+
+msgid "Select a shader node to edit"
+msgstr "选择要编辑的着色器节点"
+
 msgid "Selection"
 msgstr "选中"
+
+msgid "Shader Graph"
+msgstr "着色器节点图"
+
+msgid "Shader structure"
+msgstr "着色器结构"
 
 msgid "Shadow Mapping"
 msgstr "阴影映射"
@@ -579,6 +621,9 @@ msgstr "场景为空"
 
 msgid "Theme"
 msgstr "主题"
+
+msgid "This shader has no function bodies to display."
+msgstr "此着色器没有可显示的函数体。"
 
 msgid "Time limit (s)"
 msgstr "时间限制 (秒)"
@@ -762,10 +807,6 @@ msgid "Frames accumulated before rendering stops."
 msgstr "累积多少帧后停止渲染。"
 
 msgctxt "Tooltip"
-msgid "Remove entry"
-msgstr "移除条目"
-
-msgctxt "Tooltip"
 msgid "Render visibility"
 msgstr "渲染可见性"
 
@@ -784,3 +825,7 @@ msgstr "视口可见性"
 #~ msgctxt "Dock"
 #~ msgid "Texture Viewer"
 #~ msgstr "纹理查看器"
+
+#~ msgctxt "Tooltip"
+#~ msgid "Remove entry"
+#~ msgstr "移除条目"

@@ -164,6 +164,12 @@ jobs:
           grep -q "Using pre-compiled qtadvanceddocking" "${{ runner.temp }}/configure.log" \
             || { echo "::error::prebuilt ADS not used — Qt drift between producer and consumer CI"; tail -50 "${{ runner.temp }}/configure.log"; exit 1; }
 
+      - name: Assert the released glsl-lang archive was used
+        shell: bash
+        run: |
+          grep -q "Using pre-compiled glsl-lang" "${{ runner.temp }}/configure.log" \
+            || { echo "::error::glsl-lang release archive was not used"; tail -30 "${{ runner.temp }}/configure.log"; exit 1; }
+
       - name: Build
         run: cmake --build build --config ${{ matrix.configuration }} --parallel
 
@@ -225,6 +231,12 @@ jobs:
         run: |
           grep -q "Using shaderc from .*lib/prebuilt/linux/shaderc" "${{ runner.temp }}/configure.log" \
             || { echo "::error::Linux build did not use the released prebuilt shaderc"; tail -30 "${{ runner.temp }}/configure.log"; exit 1; }
+
+      - name: Assert the released glsl-lang archive was used
+        shell: bash
+        run: |
+          grep -q "Using pre-compiled glsl-lang" "${{ runner.temp }}/configure.log" \
+            || { echo "::error::glsl-lang release archive was not used"; tail -30 "${{ runner.temp }}/configure.log"; exit 1; }
 
       - name: Build
         run: cmake --build build/linux --parallel

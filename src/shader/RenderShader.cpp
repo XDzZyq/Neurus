@@ -55,6 +55,23 @@ bool RenderShader::CompileToSpv(std::string* outError)
 {
 	sh_errorMessage.clear();
 	if (outError != nullptr) outError->clear();
+	// Validate every uncompiled stage before changing either runtime artifact.
+	for (auto type : {ShaderType::VERTEX, ShaderType::FRAGMENT})
+	{
+		if (!HasStage(type)) continue;
+		auto& unit = GetStage(type);
+		// Rebuild the derived AST without replacing saved compatibility edits.
+		if (unit.parsed.ast.tree.empty() && !unit.code.empty())
+			unit.parsed.ast = ShaderParser::ParseShaderCode(unit.code, type).ast;
+		if (unit.spv.empty() && !unit.code.empty()
+		    && (unit.parsed.ast.tree.empty() || !unit.parsed.ast.error.empty()))
+		{
+			unit.compileError = "Cannot rebuild shader interface: " + unit.parsed.ast.error;
+			sh_errorMessage = unit.compileError;
+			if (outError != nullptr) *outError = sh_errorMessage;
+			return false;
+		}
+	}
 	bool allOk = true;
 	for (auto type : {ShaderType::VERTEX, ShaderType::FRAGMENT})
 	{

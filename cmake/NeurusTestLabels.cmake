@@ -61,7 +61,7 @@ neurus_test_labels(Script High ScriptEditorWrites ScriptEngine ScriptGraphTest
 	ScriptHotReload ScriptShader ScriptWrites)
 neurus_test_labels(Script Critical ScriptFileRoundTripTest ScriptIsolation ScriptSandbox)
 neurus_test_labels(Shader Medium ShaderParserTest ShaderPorts ShaderUnitImport)
-neurus_test_labels(Shader High BuiltInRenderDataTest)
+neurus_test_labels(Shader High BuiltInRenderDataTest ShaderAstBackendTest)
 neurus_test_labels(UI Low CodeHighlighterPython I18nTest LogFilterProxyTest LogModelTest
 	POCatalogTest ScalarSliderModel)
 neurus_test_labels(UI Medium AppearanceTest ThemeTest WidgetThemeTest DebugPropertiesTest DockIdentityTest FloatingWindowTest GraphGestureTest NodeEditorPanelTest

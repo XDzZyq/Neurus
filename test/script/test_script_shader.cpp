@@ -104,7 +104,7 @@ mesh.shader.create(fragment=compute)
 	EXPECT_GT(neurus::LogBuffer::instance().ErrorCount(), errors);
 }
 
-TEST_F(ScriptShader, CompileFailureRaisesTheCompilerMessage)
+TEST_F(ScriptShader, CompileFailureRaisesTheFrontendMessage)
 {
 	const std::size_t before = neurus::LogBuffer::instance().ErrorCount();
 	Run(R"(
@@ -119,11 +119,11 @@ try:
     frag.compile(by="struct")
     raise AssertionError("compile should have failed")
 except RuntimeError as e:
-    assert "error" in str(e).lower()
+    assert "bad" in str(e)
 )");
-	// The shaderc failure logs two NEURUS_ERR lines (message + GLSL source);
-	// a failed Python assertion inside the catch would add one more.
-	EXPECT_EQ(neurus::LogBuffer::instance().ErrorCount() - before, 2);
+	// AST generation rejects the malformed declaration before shaderc. The
+	// diagnostic reaches Python; a failed catch assertion would log an error.
+	EXPECT_EQ(neurus::LogBuffer::instance().ErrorCount(), before);
 }
 
 TEST_F(ScriptShader, CodeEditMarksProjectDirty)

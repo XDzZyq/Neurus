@@ -60,6 +60,9 @@ void ComputeShader::ReloadContent()
 bool ComputeShader::CompileToSpv()
 {
 	auto& unit = sh_stages[ShaderType::COMPUTE];
+	// Rebuild the derived AST without replacing saved compatibility edits.
+	if (unit.parsed.ast.tree.empty() && !unit.code.empty())
+		unit.parsed.ast = ShaderParser::ParseShaderCode(unit.code, ShaderType::COMPUTE).ast;
 	if (!unit.spv.empty()) return true;
 	if (unit.code.empty())
 	{
@@ -67,6 +70,11 @@ bool ComputeShader::CompileToSpv()
 		return false;
 	}
 
+	if (unit.parsed.ast.tree.empty() || !unit.parsed.ast.error.empty())
+	{
+		unit.compileError = "Cannot rebuild shader interface: " + unit.parsed.ast.error;
+		return false;
+	}
 	unit.compileError.clear();
 	unit.spv = ShaderLibrary::Compile(unit, ShaderType::COMPUTE, sh_name, &unit.compileError);
 	if (unit.spv.empty())

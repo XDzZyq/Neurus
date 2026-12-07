@@ -42,6 +42,8 @@ public:
 	QtNodes::BasicGraphicsScene& Scene() { return *m_scene; }
 	void FitDocument();
 	bool HasActiveGesture() const { return m_wire.has_value() || m_moving || m_panning; }
+	void CancelActiveGesture() { CancelGesture(); }
+	void SetLabelEditingEnabled(bool enabled) { m_labelEditing = enabled; }
 
 signals:
 	void nodeMoveRequested(QtNodes::NodeId id, QPointF position);
@@ -85,6 +87,7 @@ private:
 	std::unique_ptr<QtNodes::AbstractGraphModel> m_model;
 	std::unique_ptr<QtNodes::BasicGraphicsScene> m_scene;
 	bool m_fitOnShow = false;
+	bool m_labelEditing = true;
 	bool m_panning = false;
 	QPoint m_lastPanPosition;
 	QPointer<QtNodes::NodeGraphicsObject> m_moving;

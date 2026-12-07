@@ -10,6 +10,7 @@ pre-compiled dependencies fetched by the `lib/` submodule.
 - Vulkan SDK 1.4.x (with `$env:VULKAN_SDK` set)
 - Qt 6.8+ (with `CMAKE_PREFIX_PATH` pointing to install)
 - GNU Make (via MSYS2, Chocolatey, or Git Bash)
+- Rust stable and Cargo only when building the GLSL parser from source
 
 ## Quick Start
 
@@ -121,7 +122,7 @@ and verified by `make update` from the `lib-<sha12>` release that Neurus-Lib
 publishes for every commit on `main`. `cmake/Dependencies.cmake` falls back to
 `$VULKAN_SDK/lib/libshaderc_shared.so` only when that archive has not been
 fetched yet, so a fresh checkout still configures. `lib/prebuilt/linux` carries
-shaderc only: `qtadvanceddocking` is a Qt library and the Linux build has no Qt.
+shaderc and glsl-lang: `qtadvanceddocking` is a Qt library and the Linux build has no Qt.
 
 **GPU prerequisite.** The NVIDIA kernel module alone is not enough: a container
 image without the graphics userland (no `libGLX_nvidia.so.0`) enumerates only
@@ -172,6 +173,27 @@ on push and skips the build jobs by condition on pull requests, reporting throug
 a single `ci-gate` status check. See `.github/instructions/tips.instructions.md`
 for the graphify pipeline details.
 
+## GLSL Parser Bridge
+
+Neurus-Lib pins glsl-lang 0.8.1 as the `lib/src/glsl-lang` Git submodule and
+owns its Rust C ABI bridge under `lib/scripts/glsl_lang_bridge/`. The bridge's
+`Cargo.lock` pins the remaining Rust dependencies. Neurus links the resulting
+static library into `neurus_shader`; shaderc continues to compile SPIR-V.
+Neither parser nor bridge depends on Qt or a Vulkan runtime.
+
+`make update` downloads the matching Neurus-Lib release. CMake prefers its
+`lib/prebuilt/<platform>/glsl-lang/` archive and header, so normal desktop and
+headless builds do not require Rust. Consumer CI checks that this archive is
+used; Neurus-Lib's producer CI owns the Rust build and ABI smoke test.
+
+If the archive is absent, CMake builds the pinned sources with Rust stable and
+Cargo. Set `NEURUS_GLSL_LANG_FROM_SOURCE=ON` to select this path explicitly.
+On Windows, use the MSVC Rust toolchain matching the C++ architecture. CMake
+finds `cargo` on `PATH`; `CARGO_EXECUTABLE` can name an isolated installation.
+Explicit `CARGO_HOME` and `RUSTUP_HOME` values at configure time are retained
+for subsequent builds. The first source build needs registry access or a
+populated Cargo cache. No separate manual Cargo invocation is required.
+
 ## Dependency System
 
 Neurus supports two modes for third-party dependencies that can be compiled
@@ -185,6 +207,7 @@ extracted into `lib/prebuilt/<platform>/`, inside the `lib` submodule
 libraries and skips source builds for:
 
 - **shaderc** - shader compilation library (saves ~40-60s per build)
+- **glsl-lang** - GLSL parser and AST bridge (no Rust toolchain needed by consumers)
 - **qtadvanceddocking** - Qt Advanced Docking System (saves ~15s per build),
   **only when its compatibility stamp matches this build** (see below)
 

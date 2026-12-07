@@ -84,6 +84,11 @@ Explicit compilation replaces SPIR-V and publishes only on success. The current 
 structure drives graph ports, validation and metadata even when compilation fails; do not
 cache a separate compiled structure. Structure edits refresh the graph view immediately,
 reconciling compatible socket names and showing unsupported interfaces as diagnostics.
+Code, AST Structure and Shader Graph edits share the same pooled source and history.
+The Shader module rebuilds derived AST and immutable `Graph<>` snapshots; UI renders
+custom shader nodes and submits revision-checked edits through Editor. Syntax parsing
+never publishes GPU work. Reject compilation publication if the edited source cannot
+produce current CPU interface metadata; never pair new bytecode with stale metadata.
 Source and structure edits save with the shader. Compile history owns the exact bytecode
 and edited stage values needed to undo publication without recompiling edited source.
 Custom compute nodes use the same graph document, publication and runtime mapping.

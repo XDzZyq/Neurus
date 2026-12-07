@@ -10,6 +10,7 @@
 #pragma once
 
 #include <string>
+#include <cstddef>
 #include <vector>
 #include <variant>
 
@@ -40,11 +41,23 @@ enum class ShaderSection : int
 	PushConstants = 7,  ///< push_constants   (S_PushConstant)- push-constant members
 };
 
+/// AST edits operate on one revision; node addresses are never reused after a source change.
+enum class ShaderAstEditKind { Replace, Connect, Remove, Append };
+
 namespace editor::intent {
 
 // User intentions: Editor resolves and validates the captured UI context.
 struct CreateEditorShader { ShaderEditorTarget target; };
 struct SetEditorShaderCode { ShaderEditorTarget target; ShaderType stage; std::string code; };
+struct EditEditorShaderAst
+{
+	ShaderEditorTarget target;
+	ShaderType stage;
+	int revision = 0;
+	ShaderAstEditKind kind = ShaderAstEditKind::Replace;
+	std::string node, source, sourceNode;
+	std::size_t input = 0;
+};
 struct SetEditorShaderField
 {
 	ShaderEditorTarget target;
@@ -76,6 +89,15 @@ struct ShaderEditingFinishRequested {};
 /// Forget interaction state when the project is replaced.
 struct ShaderEditingCancelRequested {};
 struct ShaderCompileRequested { int shaderUid; ShaderType stage; bool fromStructure = false; };
+struct ShaderAstEditRequested
+{
+	int shaderUid;
+	ShaderType stage;
+	int revision;
+	ShaderAstEditKind kind;
+	std::string node, source, sourceNode;
+	std::size_t input;
+};
 struct ShaderFieldAddRequested
 {
 	int shaderUid;

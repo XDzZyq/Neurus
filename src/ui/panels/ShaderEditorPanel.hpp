@@ -1,9 +1,6 @@
 /**
  * @file ShaderEditorPanel.hpp
- * @brief Shader Editor dock panel -- Struct mode + Code mode.
- *
- * Provides a tree-based Struct Editor for editing mesh and render-graph GLSL shaders.
- * A QStackedWidget switches between Code Editor and Struct Editor views.
+ * @brief Code, AST structure and expression graph views of one shader stage.
  */
 #pragma once
 
@@ -15,13 +12,11 @@
 
 class QComboBox;
 class QLabel;
-class QModelIndex;
 class QPushButton;
 class QStackedWidget;
-class QTreeView;
 class QWidget;
 
-namespace neurus { class CodeEditor; class ObjectID; class ShaderFieldDelegate; class ShaderStructModel; struct ShaderUnit; }
+namespace neurus { class CodeEditor; class ShaderAstEditor; struct ShaderUnit; }
 
 namespace neurus
 {
@@ -49,6 +44,7 @@ signals:
 	void shaderCreateRequested(const editor::intent::CreateEditorShader& e);
 	void compileRequested(const editor::intent::CompileEditorShader& e);
 	void codeEdited(const editor::intent::SetEditorShaderCode& e);
+	void astEdited(const editor::intent::EditEditorShaderAst& e);
 	void structEdited(const editor::intent::SetEditorShaderField& e);
 	void fieldAdded(const editor::intent::AddEditorShaderField& e);
 	void editBegin(const editor::intent::BeginEditorShaderEdit& e);
@@ -60,9 +56,6 @@ private:
 	void BeginCodeGesture();
 	void populateSections(const ShaderUnit* shaderUnit, bool objectChanged);
 
-	/** @brief Emits fieldAdded for the section/struct-def row whose "+" was clicked. */
-	void handleAddClick(const QModelIndex& index);
-
 	/** @brief Shows the "Create Shader" button for objects without a shader. */
 	void setShowCreateButton(bool show);
 
@@ -71,7 +64,7 @@ private:
 
 	// --- Top toolbar ---
 	QLabel*       m_modeLabel    = nullptr;  // "Mode:"
-	QComboBox*    m_modeCombo    = nullptr;  // "Code" | "Structure"
+	QComboBox*    m_modeCombo    = nullptr;  // "Code" | "Structure" | "Shader Graph"
 	QLabel*       m_stageLabel   = nullptr;  // "Stage:"
 	QComboBox*    m_stageCombo   = nullptr;  // VERTEX | FRAGMENT
 	QPushButton*  m_compileBtn   = nullptr;
@@ -84,10 +77,10 @@ private:
 	CodeEditor* m_codeEditor = nullptr;
 
 	// --- Struct Editor (Page 1) ---
-	QTreeView* m_treeView = nullptr;
-	ShaderStructModel* m_model = nullptr;
-	ShaderFieldDelegate* m_delegate = nullptr;
-	QPushButton* m_removeBtn = nullptr;
+	ShaderAstEditor* m_structureEditor = nullptr;
+
+	// --- Expression Graph (Page 2) ---
+	ShaderAstEditor* m_graphEditor = nullptr;
 
 	// --- Empty state / create button ---
 	QLabel*      m_emptyLabel = nullptr;

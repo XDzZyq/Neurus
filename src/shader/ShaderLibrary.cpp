@@ -182,18 +182,23 @@ std::vector<uint32_t> ShaderLibrary::Compile(
 
 void ShaderLibrary::CompileEditedUnit(ShaderUnit& candidate, ShaderType stage, const std::string& name, bool fromStruct)
 {
+	auto compiled = candidate;
 	if (fromStruct)
-		candidate.code = ShaderGenerator::Generate(candidate.parsed);
+		compiled.code = ShaderGenerator::Generate(compiled.parsed);
 
-	// Compile the actual source before extracting metadata. A parser that recognizes only
-	// the renderer's declaration subset must never turn invalid user GLSL into a valid edit.
+	// Publication needs bytecode and current CPU interface metadata from the same source.
+	// Keep the caller's working artifact and draft untouched if either frontend rejects it.
 	std::string error;
-	candidate.spv = Compile(candidate, stage, name, &error);
-	if (candidate.spv.empty())
+	compiled.spv = Compile(compiled, stage, name, &error);
+	if (compiled.spv.empty())
 		throw std::invalid_argument(name + " " + ShaderData::TypeToString(stage) + ": " + error);
-	if (!fromStruct)
-		candidate.parsed = ShaderParser::ParseShaderCode(candidate.code, stage);
-	candidate.compileError.clear();
+	auto parsed = ShaderParser::ParseShaderCode(compiled.code, stage);
+	if (parsed.ast.tree.empty() || !parsed.ast.error.empty())
+		throw std::invalid_argument(name + " " + ShaderData::TypeToString(stage)
+		    + ": cannot rebuild shader interface: " + parsed.ast.error);
+	compiled.parsed = std::move(parsed);
+	compiled.compileError.clear();
+	candidate = std::move(compiled);
 }
 
 std::unordered_map<ShaderType, std::vector<uint32_t>> ShaderLibrary::CompileAll(

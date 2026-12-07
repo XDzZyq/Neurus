@@ -413,7 +413,7 @@ void NodeEditor::contextMenuEvent(QContextMenuEvent* event)
 			info += "  (" + type.name + ")";
 	}
 	menu->addSection(info);
-	if (!m_model->nodeFlags(id).testFlag(NodeFlag::Locked))
+	if (m_labelEditing && !m_model->nodeFlags(id).testFlag(NodeFlag::Locked))
 	{
 		const auto side = socket ? socket->side : PortType::None;
 		const auto index = socket ? socket->index : InvalidPortIndex;

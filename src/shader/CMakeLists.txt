@@ -1,5 +1,8 @@
 # CPU shader processing; no Vulkan device or Qt dependency.
+include(${CMAKE_SOURCE_DIR}/cmake/NeurusGlslLang.cmake)
 add_library(neurus_shader STATIC
+	ShaderAstBackend.hpp
+	ShaderAstBackend.cpp
 	BuiltInRenderData.hpp
 	BuiltInRenderData.cpp
 	RenderShader.hpp
@@ -18,5 +21,5 @@ add_library(neurus_shader STATIC
 	registrations/ShaderRegistration.cpp
 )
 target_include_directories(neurus_shader PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
-target_link_libraries(neurus_shader PUBLIC neurus_asset_data PRIVATE shaderc_shared)
+target_link_libraries(neurus_shader PUBLIC neurus_asset_data PRIVATE shaderc_shared neurus_glsl_lang nlohmann_json)
 target_compile_features(neurus_shader PUBLIC cxx_std_20)

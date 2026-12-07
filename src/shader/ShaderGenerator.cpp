@@ -6,8 +6,10 @@
 #include "shader/ShaderGenerator.hpp"
 
 #include "asset/data/shader/ShaderStruct.hpp"
+#include "shader/ShaderAstBackend.hpp"
 
 #include <sstream>
+#include <stdexcept>
 
 namespace neurus {
 
@@ -22,6 +24,19 @@ const char* ShaderGenerator::InterpStr(Interp i)
 
 std::string ShaderGenerator::Generate(ShaderStruct& s)
 {
+	if (!s.ast.tree.empty())
+	{
+		auto projection = s;
+		projection.ast = {};
+		const auto legacy = Generate(projection);
+		const auto source = legacy == s.ast.legacySource
+		    ? ShaderAstBackend::Generate(s.ast)
+		    : ShaderAstBackend::MergeLegacy(s.ast, s.ast.legacySource, legacy);
+		s.is_struct_changed = false;
+		return source;
+	}
+	if (!s.ast.error.empty())
+		throw std::invalid_argument("Cannot generate an unparsed shader: " + s.ast.error);
 	// Empty shader -> minimal stub
 	if (s.IsEmpty())
 	{
@@ -243,7 +258,8 @@ std::string ShaderGenerator::Generate(ShaderStruct& s)
 	{
 		for (const auto& c : s.const_list)
 		{
-			result << "const " << ShaderStruct::ParseType(c.returnType) << " " << c.name
+			result << "const " << (c.returnType == ParaType::CUSTOM && !c.returnTypeName.empty()
+			    ? c.returnTypeName : ShaderStruct::ParseType(c.returnType)) << " " << c.name
 			       << " = " << c.body << ";\n";
 		}
 		result << "\n";
@@ -264,7 +280,8 @@ std::string ShaderGenerator::Generate(ShaderStruct& s)
 	{
 		for (const auto& f : s.func_list)
 		{
-			result << ShaderStruct::ParseType(f.returnType) << " " << f.name
+			result << (f.returnType == ParaType::CUSTOM && !f.returnTypeName.empty()
+			    ? f.returnTypeName : ShaderStruct::ParseType(f.returnType)) << " " << f.name
 			       << ShaderStruct::ParseArgs(f.args) << "\n{\n"
 			       << f.body << "\n}\n\n";
 		}

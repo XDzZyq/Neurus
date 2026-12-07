@@ -859,3 +859,66 @@ TEST(PassShaderEditing, RejectsChangedBuiltInPortContract)
 		EXPECT_NE(message.find("port contract"), std::string::npos) << message;
 	}
 }
+
+TEST_F(ShaderControllerTest, ScriptCodeEditsRefreshAstWithoutReplacingBytecode)
+{
+	const std::string before = "#version 450\nlayout(location=0) in vec3 position; void main() { gl_Position = vec4(position, 1.0); }";
+	const std::string after = "#version 450\nlayout(location=1) in vec3 normal; void main() { gl_Position = vec4(normal, 1.0); }";
+	VertexUnit().code = before;
+	VertexUnit().parsed = ShaderParser::ParseShaderCode(before, kStage);
+	VertexUnit().spv = {0x07230203, 42};
+	const auto bytecode = VertexUnit().spv;
+	m_eventBus.Emit(editor::intent::SetShaderUnitCode{ShaderUid(), kVertex, after});
+	ASSERT_TRUE(VertexUnit().parsed.ast.error.empty()) << VertexUnit().parsed.ast.error;
+	ASSERT_EQ(VertexUnit().parsed.AB_list.size(), 1u);
+	EXPECT_EQ(VertexUnit().parsed.AB_list.front().name, "normal");
+	EXPECT_TRUE(VertexUnit().parsed.ast.graph);
+	EXPECT_EQ(VertexUnit().spv, bytecode);
+	m_operations.Undo();
+	EXPECT_EQ(VertexUnit().code, before);
+	ASSERT_EQ(VertexUnit().parsed.AB_list.size(), 1u);
+	EXPECT_EQ(VertexUnit().parsed.AB_list.front().name, "position");
+	m_operations.Redo();
+	EXPECT_EQ(VertexUnit().parsed.AB_list.front().name, "normal");
+	m_eventBus.Emit(editor::intent::SetShaderUnitCode{ShaderUid(), kVertex, "void main( incomplete"});
+	EXPECT_FALSE(VertexUnit().parsed.ast.error.empty());
+	EXPECT_TRUE(VertexUnit().parsed.ast.tree.empty());
+	EXPECT_EQ(VertexUnit().parsed.AB_list.front().name, "normal");
+	EXPECT_EQ(VertexUnit().spv, bytecode);
+}
+
+TEST_F(ShaderControllerTest, LegacyFieldUndoRetainsLosslessAstAfterRejectedGeneration)
+{
+	const std::string code = "#version 450\nlayout(location=0) in vec3 position; void main() { for (int i=0; i<2; ++i) { gl_Position = vec4(position, 1.0); } }";
+	VertexUnit().code = code;
+	VertexUnit().parsed = ShaderParser::ParseShaderCode(code, kStage);
+	ASSERT_TRUE(VertexUnit().parsed.ast.error.empty()) << VertexUnit().parsed.ast.error;
+	VertexUnit().parsed.AB_list.front().typeName.clear();
+	m_eventBus.Emit(editor::event::ShaderFieldSetRequested{
+		ShaderUid(), kStage, ShaderSection::Attributes, 0, -1, "name", "invalid name"});
+	EXPECT_FALSE(VertexUnit().parsed.ast.error.empty());
+	EXPECT_EQ(VertexUnit().code, code);
+	EXPECT_FALSE(VertexUnit().parsed.ast.tree.empty());
+	m_operations.Undo();
+	EXPECT_TRUE(VertexUnit().parsed.ast.error.empty()) << VertexUnit().parsed.ast.error;
+	EXPECT_EQ(VertexUnit().parsed.AB_list.front().name, "position");
+	EXPECT_TRUE(VertexUnit().parsed.AB_list.front().typeName.empty());
+	EXPECT_NE(VertexUnit().code.find("for"), std::string::npos);
+	EXPECT_TRUE(VertexUnit().parsed.ast.graph);
+}
+
+TEST_F(ShaderControllerTest, ScriptEditFinishesPendingCodeGestureBeforeRecordingItsChange)
+{
+	m_eventBus.Emit(editor::event::ShaderEditBeginRequested{ShaderUid(), kStage});
+	m_eventBus.Emit(editor::event::ShaderCodeSetRequested{ShaderUid(), kStage, "typed draft"});
+	m_eventBus.Emit(editor::intent::SetShaderUnitCode{ShaderUid(), kVertex, "script draft"});
+	m_eventBus.Emit(editor::event::ShaderEditEndRequested{ShaderUid(), kStage});
+	m_operations.Undo();
+	EXPECT_EQ(VertexUnit().code, "typed draft");
+	m_operations.Undo();
+	EXPECT_EQ(VertexUnit().code, "VERT_V0");
+	EXPECT_FALSE(m_operations.CanUndo());
+	m_operations.Redo();
+	m_operations.Redo();
+	EXPECT_EQ(VertexUnit().code, "script draft");
+}

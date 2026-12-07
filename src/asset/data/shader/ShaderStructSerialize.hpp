@@ -25,6 +25,7 @@
 #include <cereal/types/vector.hpp>
 
 #include "ShaderStruct.hpp"
+#include "core/Serialize.hpp"
 
 namespace neurus {
 
@@ -60,6 +61,7 @@ void serialize(Archive& ar, S_Func& v)
 	   cereal::make_nvp("name", v.name),
 	   cereal::make_nvp("body", v.body),
 	   cereal::make_nvp("args", v.args));
+	archive::Optional(ar, cereal::make_nvp("returnTypeName", v.returnTypeName));
 }
 
 /** @brief Serializes an S_PushConstant (push-constant block member). */

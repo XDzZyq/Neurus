@@ -326,6 +326,7 @@ add_executable(neurus_cpu_test
 	asset/test_render_graph_data.cpp
 	asset/test_render_graph_document.cpp
 	render/test_shader_parser.cpp
+	render/test_shader_ast.cpp
 	render/test_shader_ports.cpp
 	editor/test_editor_render_graph.cpp
 	editor/test_active_shader.cpp

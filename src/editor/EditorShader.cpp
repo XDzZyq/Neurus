@@ -78,6 +78,11 @@ void Editor::InitializeShaderEditing()
 		if (MatchesShaderTarget(e.target))
 			ed_eventBus.Emit(editor::event::ShaderCodeSetRequested{e.target.shaderUid, e.stage, e.code});
 	});
+	ed_eventBus.Subscribe<editor::intent::EditEditorShaderAst>([this](const auto& e) {
+		if (e.target.shaderUid && MatchesShaderTarget(e.target))
+			ed_eventBus.Emit(editor::event::ShaderAstEditRequested{e.target.shaderUid, e.stage,
+				e.revision, e.kind, e.node, e.source, e.sourceNode, e.input});
+	});
 	ed_eventBus.Subscribe<editor::intent::SetEditorShaderField>([this](const auto& e) {
 		if (MatchesShaderTarget(e.target))
 			ed_eventBus.Emit(editor::event::ShaderFieldSetRequested{e.target.shaderUid, e.stage,
@@ -157,6 +162,8 @@ ShaderEditorView Editor::GetActiveShaderView()
 	{
 		if (const auto* unit = owner.shader->FindStage(stage))
 		{
+			if (view.error.empty() && !unit->parsed.ast.error.empty())
+				view.error = unit->parsed.ast.error;
 			if (view.error.empty() && !unit->compileError.empty())
 				view.error = unit->compileError;
 			view.stages.push_back({stage, unit});

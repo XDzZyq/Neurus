@@ -101,7 +101,7 @@ import neurus
 compose = neurus.render.graph.create().nodes["compose"]
 shader = compose.create_shader()
 shader.compute.code = shader.compute.code.replace(
-    "vec4(composed, 1.0)", "vec4(composed * vec3(1.0, 0.05, 0.05), 1.0)"
+    "vec4(composed, 1.)", "vec4(composed * vec3(1.0, 0.05, 0.05), 1.0)"
 )
 ```
 
