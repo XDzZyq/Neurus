@@ -118,6 +118,11 @@ The Shader Editor has three views of one stage:
   Input and parameter sources appear before their consumers; output nodes are
   sinks. Functions can be opened separately.
 
+Default shaders compile directly from GLSL to SPIR-V and keep only reflected
+runtime interface metadata. Before **Create Shader**, all three editor views are
+empty. Creating a project shader materializes its editable structure, AST and
+computation graph from the source while retaining the compiled artifact.
+
 A push-constant or uniform-block instance exposes named field outputs on one
 node. A vector swizzle such as `.rgb` becomes **Pick Dimension**; a writable
 swizzle becomes **Replace Dimensions**. Local assignment updates the reaching

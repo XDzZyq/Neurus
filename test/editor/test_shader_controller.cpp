@@ -797,6 +797,9 @@ TEST(PassShaderEditing, MaterializedPrimaryShadersPreserveAllSevenPassInterfaces
 TEST(PassShaderEditing, RejectsIncompatibleCompiledInterfacesAndAcceptsRenamedImage)
 {
 	BuiltInRenderData catalog;
+	const auto original = catalog.ShaderFor(FindPassKind("ComposePass")->shaders.front().name);
+	ASSERT_TRUE(original);
+	const auto originalCode = original->GetStage(ShaderType::COMPUTE).code;
 	const auto shader = catalog.CreatePassShader("ComposePass", "editable");
 	EXPECT_THROW(neurus::ValidatePassShader("GeometryPass", *shader, catalog), std::invalid_argument);
 	auto& compute = shader->GetStage(ShaderType::COMPUTE);
@@ -824,9 +827,7 @@ TEST(PassShaderEditing, RejectsIncompatibleCompiledInterfacesAndAcceptsRenamedIm
 	EXPECT_THROW(neurus::ValidatePassShader("ComposePass", *shader, catalog), std::invalid_argument);
 	edit("binding = 0", "set = 1, binding = 0");
 	EXPECT_THROW(neurus::ValidatePassShader("ComposePass", *shader, catalog), std::invalid_argument);
-	const auto original = catalog.ShaderFor(FindPassKind("ComposePass")->shaders.front().name);
-	ASSERT_TRUE(original);
-	EXPECT_EQ(original->GetStage(ShaderType::COMPUTE).code, source);
+	EXPECT_EQ(original->GetStage(ShaderType::COMPUTE).code, originalCode);
 }
 
 TEST(PassShaderEditing, RejectsChangedBuiltInPortContract)

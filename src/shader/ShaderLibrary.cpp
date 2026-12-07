@@ -8,9 +8,11 @@
 #include "shader/ShaderParser.hpp"
 #include "shader/ShaderAstBackend.hpp"
 #include "shader/ShaderGraphTranslator.hpp"
+#include "asset/data/shader/ShaderInterface.hpp"
 
 #include "core/Log.hpp"
 
+#include <glslang/SPIRV/spirv.hpp11>
 #include <shaderc/shaderc.hpp>
 #include <stdexcept>
 
@@ -25,6 +27,58 @@ static ShaderCompiler& GetCompiler()
 	static thread_local ShaderCompiler s_compiler;
 	return s_compiler;
 }
+
+namespace {
+
+void stripBuiltInSourceDebug(std::vector<uint32_t>& words)
+{
+	if (words.size() < 5 || words[0] != spv::MagicNumber)
+		throw std::runtime_error("Cannot strip malformed built-in SPIR-V");
+	std::vector<uint32_t> runtime(words.begin(), words.begin() + 5);
+	for (size_t offset = 5; offset < words.size();)
+	{
+		const uint32_t count = words[offset] >> spv::WordCountShift;
+		if (!count || count > words.size() - offset)
+			throw std::runtime_error("Cannot strip malformed built-in SPIR-V");
+		const auto op = static_cast<spv::Op>(words[offset] & spv::OpCodeMask);
+		switch (op)
+		{
+			case spv::Op::OpSourceContinued:
+			case spv::Op::OpSource:
+			case spv::Op::OpSourceExtension:
+			case spv::Op::OpLine:
+			case spv::Op::OpNoLine:
+			case spv::Op::OpModuleProcessed:
+				break;
+			default:
+				runtime.insert(runtime.end(), words.begin() + offset, words.begin() + offset + count);
+				break;
+		}
+		offset += count;
+	}
+	words = std::move(runtime);
+}
+
+ShaderUnit loadBuiltInStage(const std::string& path, ShaderType stage, const std::string& name)
+{
+	ShaderUnit unit;
+	unit.path = path;
+	std::string error;
+	const auto source = ShaderData::ReadSource(path, &error);
+	if (!source) throw std::runtime_error(error);
+	unit.code = *source;
+	// Keep source names for CPU graph sockets while preserving the build's optimization policy.
+	auto& compiler = GetCompiler();
+	const auto kind = stage == ShaderType::VERTEX ? shaderc_glsl_vertex_shader :
+	                  stage == ShaderType::FRAGMENT ? shaderc_glsl_fragment_shader : shaderc_glsl_compute_shader;
+	unit.spv = compiler.CompileGlslToSpv(unit.code, kind, "main", name, true);
+	if (unit.spv.empty()) throw std::runtime_error(name + ": " + compiler.GetErrorMessage());
+	unit.parsed = ReflectBuiltInShaderInterface(unit.spv, stage);
+	stripBuiltInSourceDebug(unit.spv);
+	return unit;
+}
+
+} // namespace
 
 // =========================================================================
 // Build-in constants (ported from OpenGL ShaderBuildIn.cpp)
@@ -129,6 +183,25 @@ std::unique_ptr<ComputeShader> ShaderLibrary::LoadComputeShader(
 		return nullptr;
 	}
 	NEURUS_LOG("[ShaderLibrary] Parsed compute shader '" << name << "'");
+	return shader;
+}
+
+std::unique_ptr<RenderShader> ShaderLibrary::LoadBuiltInRenderShader(
+	const std::string& name, const std::string& vertPath, const std::string& fragPath)
+{
+	auto vert = loadBuiltInStage(vertPath, ShaderType::VERTEX, name + "_vert");
+	auto frag = loadBuiltInStage(fragPath, ShaderType::FRAGMENT, name + "_frag");
+	std::string error;
+	if (!ValidateRenderShaderInterface(vert.spv, frag.spv, error))
+		throw std::runtime_error(name + ": " + error);
+	return std::make_unique<RenderShader>(name, std::move(vert), std::move(frag));
+}
+
+std::unique_ptr<ComputeShader> ShaderLibrary::LoadBuiltInComputeShader(
+	const std::string& name, const std::string& compPath)
+{
+	auto shader = std::make_unique<ComputeShader>(name, compPath);
+	shader->GetStage(ShaderType::COMPUTE) = loadBuiltInStage(compPath, ShaderType::COMPUTE, name);
 	return shader;
 }
 

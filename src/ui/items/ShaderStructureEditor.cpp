@@ -125,6 +125,15 @@ void ShaderStructureEditor::SetReadOnly(bool readOnly)
 	UpdateActions();
 }
 
+void ShaderStructureEditor::ClearDocument()
+{
+	m_target = {};
+	m_valid = false;
+	m_readOnly = true;
+	m_model->setShaderStruct(nullptr);
+	Retranslate();
+}
+
 void ShaderStructureEditor::UpdateActions()
 {
 	const auto index = m_tree->currentIndex();

@@ -163,6 +163,7 @@ ShaderEditorView Editor::GetActiveShaderView()
 	view.canCreate = view.readOnly;
 	if (view.canCreate && ed_shaderCreateError && ed_shaderCreateError->first == view.target)
 		view.error = ed_shaderCreateError->second;
+	if (view.readOnly) return view;
 	for (const auto stage : {ShaderType::VERTEX, ShaderType::FRAGMENT, ShaderType::COMPUTE, ShaderType::GEOMETRY})
 	{
 		if (const auto* unit = owner.shader->FindStage(stage))

@@ -43,13 +43,13 @@ DebugPass::DebugPass(const vk::raii::Device& device,
 	, p_descriptorSets(p_descriptorPool.Allocate(p_layout, framesInFlight))
 	// The label is only a log tag - ShaderLibrary does not cache by it - so it
 	// names the consumer, not the file.
-	, p_lineShader(ShaderLibrary::LoadRenderShader("DebugLine",
+	, p_lineShader(ShaderLibrary::LoadBuiltInRenderShader("DebugLine",
 	                                               NEURUS_SHADER_DIR "render/overlay_line.vert.glsl",
 	                                               NEURUS_SHADER_DIR "render/overlay_line.frag.glsl"))
-	, p_pointShader(ShaderLibrary::LoadRenderShader("DebugPoint",
+	, p_pointShader(ShaderLibrary::LoadBuiltInRenderShader("DebugPoint",
 	                                                NEURUS_SHADER_DIR "render/overlay_point.vert.glsl",
 	                                                NEURUS_SHADER_DIR "render/overlay_point.frag.glsl"))
-	, p_wireShader(ShaderLibrary::LoadRenderShader("DebugWire",
+	, p_wireShader(ShaderLibrary::LoadBuiltInRenderShader("DebugWire",
 	                                               NEURUS_SHADER_DIR "render/debug_wire.vert.glsl",
 	                                               NEURUS_SHADER_DIR "render/debug_wire.frag.glsl"))
 {

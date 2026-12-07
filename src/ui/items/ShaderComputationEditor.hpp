@@ -24,6 +24,7 @@ public:
 	~ShaderComputationEditor() override;
 	void SetDocument(const ShaderUnit& unit, const ShaderEditorTarget& target,
 	                 ShaderType stage, int revision, bool readOnly, bool reset);
+	void ClearDocument();
 	void SetReadOnly(bool readOnly);
 	void SelectFunction(const std::string& name);
 	void SelectDeclaration(const std::string& identity);

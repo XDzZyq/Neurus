@@ -41,10 +41,10 @@ IBLPass::IBLPass(const vk::raii::Device& device,
 	: ComputePass(device, physicalDevice, IBLPass::CreateDescriptorSetLayout(device), 1)
 	// --- Self-load compute shaders via ShaderLibrary ---
 	, p_irradianceShader(
-		ShaderLibrary::LoadComputeShader("irradiance",
+		ShaderLibrary::LoadBuiltInComputeShader("irradiance",
 		                                  "res/shaders/compute/irradiance_conv.comp.glsl"))
 	, p_specularShader(
-		ShaderLibrary::LoadComputeShader("importance_samp",
+		ShaderLibrary::LoadBuiltInComputeShader("importance_samp",
 		                                  "res/shaders/compute/importance_samp.comp.glsl"))
 {
 	BuildPipeline(device, "IBLPass");

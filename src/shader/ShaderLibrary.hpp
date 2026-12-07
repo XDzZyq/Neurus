@@ -54,6 +54,12 @@ public:
 		const std::string& name,
 		const std::string& compPath);
 
+	/// Built-in runtime path: compile source GLSL without constructing editable AST or graph drafts.
+	static std::unique_ptr<RenderShader> LoadBuiltInRenderShader(
+		const std::string& name, const std::string& vertPath, const std::string& fragPath);
+	static std::unique_ptr<ComputeShader> LoadBuiltInComputeShader(
+		const std::string& name, const std::string& compPath);
+
 	/**
 	 * @brief Parses and generates one shader stage from a source file.
 	 *

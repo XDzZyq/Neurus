@@ -86,14 +86,14 @@ TEST_F(ActiveShaderTest, DefaultPreviewAndCreationTrackGraphAndMeshOwners)
 	EXPECT_EQ(view.label, "Composition");
 	EXPECT_TRUE(view.readOnly);
 	EXPECT_TRUE(view.canCreate);
-	ASSERT_EQ(view.stages.size(), 1u);
-	EXPECT_EQ(view.stages.front().stage, neurus::ShaderType::COMPUTE);
-	const auto source = view.stages.front().unit->code;
+	EXPECT_TRUE(view.stages.empty());
 	view = Create();
 	EXPECT_FALSE(view.readOnly);
 	EXPECT_FALSE(view.canCreate);
 	EXPECT_GT(view.target.shaderUid, 0);
-	EXPECT_EQ(view.stages.front().unit->code, source);
+	EXPECT_FALSE(view.stages.front().unit->code.empty());
+	EXPECT_FALSE(view.stages.front().unit->parsed.ast.tree.empty());
+	EXPECT_TRUE(view.stages.front().unit->graph != nullptr);
 	const auto uid = view.target.shaderUid;
 	editor.GetOperations().Undo();
 	EXPECT_TRUE(editor.GetActiveShaderView().readOnly);
@@ -101,9 +101,7 @@ TEST_F(ActiveShaderTest, DefaultPreviewAndCreationTrackGraphAndMeshOwners)
 	EXPECT_EQ(editor.GetActiveShaderView().target.shaderUid, uid);
 	Select("geometry");
 	view = editor.GetActiveShaderView();
-	ASSERT_EQ(view.stages.size(), 2u);
-	EXPECT_EQ(view.stages[0].stage, neurus::ShaderType::VERTEX);
-	EXPECT_EQ(view.stages[1].stage, neurus::ShaderType::FRAGMENT);
+	EXPECT_TRUE(view.stages.empty());
 	auto mesh = editor.GetResourceManager().Load<neurus::Mesh>();
 	editor.GetScene().UseMesh(mesh);
 	editor.GetEventQueue().Emit(neurus::editor::intent::SelectObject{mesh->GetObjectID(), 0});
@@ -111,7 +109,7 @@ TEST_F(ActiveShaderTest, DefaultPreviewAndCreationTrackGraphAndMeshOwners)
 	EXPECT_EQ(view.target.objectUid, mesh->GetObjectID());
 	EXPECT_EQ(view.target.graphUid, 0);
 	EXPECT_TRUE(editor.GetRenderGraph().selections.GetActiveObject().empty());
-	EXPECT_EQ(view.stages.size(), 2u);
+	EXPECT_TRUE(view.stages.empty());
 	view = Create();
 	EXPECT_FALSE(view.readOnly);
 	EXPECT_GT(view.target.shaderUid, 0);

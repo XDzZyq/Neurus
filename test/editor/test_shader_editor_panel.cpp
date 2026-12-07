@@ -271,12 +271,16 @@ TEST_F(ShaderEditorPanelTest, InvalidSourceDisablesGraphEditingAndUndoRestoresIt
     EXPECT_TRUE(add->isEnabled());
 }
 
-TEST(ShaderEditorPanelViewTest, ComputeDefaultPreviewUsesSuppliedTargetAndCreatesItsShader)
+TEST(ShaderEditorPanelViewTest, DefaultTargetStaysBlankUntilShaderCreation)
 {
 	ShaderEditorPanel panel;
 	ShaderUnit unit;
 	unit.code = "void main() {}";
 	UIContext context;
+	context.activeShader.target = {4, 21, 0, {}, 22};
+	context.activeShader.stages = {{ShaderType::COMPUTE, &unit}};
+	panel.Refresh(context);
+	EXPECT_EQ(panel.findChild<CodeEditor*>()->getCode(), unit.code);
 	context.activeShader.target = {4, 0, 12, "fxaa", 0};
 	context.activeShader.label = "Anti-aliasing";
 	context.activeShader.canCreate = true;
@@ -297,7 +301,14 @@ TEST(ShaderEditorPanelViewTest, ComputeDefaultPreviewUsesSuppliedTargetAndCreate
 	auto* code = panel.findChild<CodeEditor*>();
 	ASSERT_NE(code, nullptr);
 	EXPECT_TRUE(code->isReadOnly());
-	EXPECT_EQ(code->getCode(), unit.code);
+	EXPECT_TRUE(code->getCode().empty());
+	EXPECT_FALSE(panel.findChild<QStackedWidget*>()->isVisible());
+	auto* tree = panel.findChild<QTreeView*>("shaderStructureTree");
+	ASSERT_NE(tree, nullptr);
+	EXPECT_EQ(tree->model()->rowCount(), 0);
+	auto* canvas = panel.findChild<NodeEditor*>("shaderComputationCanvas");
+	ASSERT_NE(canvas, nullptr);
+	EXPECT_TRUE(canvas->Scene().graphModel().allNodeIds().empty());
 	EXPECT_EQ(edits, 0);
 	auto* compile = panel.findChild<QPushButton*>("shaderCompileButton");
 	ASSERT_NE(compile, nullptr);
@@ -452,13 +463,17 @@ TEST(ShaderEditorPanelViewTest, GraphShaderCreateDraftSwitchAndExplicitCompileUs
 	ASSERT_NE(diagnostics, nullptr);
 	ASSERT_TRUE(create->isVisible());
 	EXPECT_TRUE(code->isReadOnly());
-	EXPECT_EQ(stages->currentData().toInt(), static_cast<int>(ShaderType::COMPUTE));
-	const auto originalCode = code->getCode();
+	EXPECT_EQ(stages->count(), 0);
+	EXPECT_FALSE(panel.findChild<QStackedWidget*>()->isVisible());
+	EXPECT_TRUE(code->getCode().empty());
 	QTest::mouseClick(create, Qt::LeftButton);
 	editor.Edit();
 	refresh();
 	EXPECT_FALSE(code->isReadOnly());
 	EXPECT_FALSE(create->isVisible());
+	ASSERT_EQ(stages->count(), 1);
+	EXPECT_EQ(stages->currentData().toInt(), static_cast<int>(ShaderType::COMPUTE));
+	const auto originalCode = code->getCode();
 	const auto target = editor.GetActiveShaderView().target;
 	auto shader = editor.GetResourceManager().Get<ShaderData>(target.shaderUid);
 	ASSERT_TRUE(shader);
@@ -467,7 +482,9 @@ TEST(ShaderEditorPanelViewTest, GraphShaderCreateDraftSwitchAndExplicitCompileUs
 	editor.Edit();
 	EXPECT_EQ(shader->GetStage(ShaderType::COMPUTE).spv, originalSpv);
 	select("geometry");
-	EXPECT_EQ(stages->count(), 2);
+	EXPECT_EQ(stages->count(), 0);
+	EXPECT_TRUE(code->getCode().empty());
+	EXPECT_TRUE(create->isVisible());
 	select("compose");
 	EXPECT_EQ(code->getCode(), "#version 450\nvoid main() { invalid; }");
 	QTest::mouseClick(compile, Qt::LeftButton);

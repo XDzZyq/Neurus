@@ -204,8 +204,9 @@ void ShaderEditorPanel::Refresh(const UIContext& ctx)
 		if (index >= 0) m_cachedStageType = m_stageCombo->itemData(index).toInt();
 	}
 	const ShaderUnit* unit = nullptr;
-	for (const auto& stage : view.stages)
-		if (static_cast<int>(stage.stage) == m_cachedStageType) unit = stage.unit;
+	if (view.target.shaderUid && !view.canCreate)
+		for (const auto& stage : view.stages)
+			if (static_cast<int>(stage.stage) == m_cachedStageType) unit = stage.unit;
 	std::string error = view.error;
 	if (unit && !unit->parsed.ast.error.empty() && error != unit->parsed.ast.error)
 	{
@@ -231,7 +232,14 @@ void ShaderEditorPanel::Refresh(const UIContext& ctx)
 	m_graphEditor->SetReadOnly(!unit || m_readOnly);
 	if (!unit)
 	{
+		{
+			QSignalBlocker block(m_codeEditor);
+			m_codeEditor->setCode("");
+		}
+		m_structureEditor->ClearDocument();
+		m_graphEditor->ClearDocument();
 		m_cachedShaderVersion = -1;
+		m_refreshStage = false;
 		return;
 	}
 	if (!targetChanged && !stagesChanged && !m_refreshStage && unit->GetVersion() == m_cachedShaderVersion)

@@ -85,6 +85,10 @@ structure drives graph ports, validation and metadata even when compilation fail
 cache a separate compiled structure. Structure edits refresh the graph view immediately,
 reconciling compatible socket names and showing unsupported interfaces as diagnostics.
 Code, semantic Structure and Shader Graph edits share one pooled shader and history.
+Built-in shader loading compiles GLSL directly and reflects lightweight runtime
+interfaces from SPIR-V. Do not construct authoring AST/graphs for defaults or
+expose default preview documents in the Shader Editor. Create Shader materializes
+the editable document; saved custom shaders retain their authoring state.
 ShaderAST and ShaderGraphData are passive Asset models; neither owns GraphMorphism.
 ShaderGraphTranslator in the Shader module groups both directional morphisms and
 semantic analysis/lowering. UI renders immutable typed computation snapshots and

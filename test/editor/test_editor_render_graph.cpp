@@ -1444,13 +1444,14 @@ TEST(EditorRenderGraph, AddCustomNodeMaterializesPositionsAndSelectsInOneUndoSte
 	const auto shaderView = editor.GetActiveShaderView();
 	EXPECT_TRUE(shaderView.canCreate);
 	EXPECT_TRUE(shaderView.readOnly);
-	ASSERT_EQ(shaderView.stages.size(), 1u);
-	EXPECT_EQ(shaderView.stages.front().stage, neurus::ShaderType::COMPUTE);
+	EXPECT_TRUE(shaderView.stages.empty());
 
 	editor.OnUIEvent(neurus::editor::intent::CreateEditorShader{shaderView.target});
 	editor.Edit();
 	EXPECT_GT(editor.GetActiveShaderView().target.shaderUid, 0);
 	EXPECT_FALSE(editor.GetActiveShaderView().readOnly);
+	ASSERT_EQ(editor.GetActiveShaderView().stages.size(), 1u);
+	EXPECT_EQ(editor.GetActiveShaderView().stages.front().stage, neurus::ShaderType::COMPUTE);
 	EXPECT_EQ(editor.GetOperations().GetUndoStack().size(), 2u);
 	editor.GetOperations().Undo();
 	EXPECT_TRUE(editor.GetActiveShaderView().canCreate);

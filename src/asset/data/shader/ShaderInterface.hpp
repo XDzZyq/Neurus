@@ -14,6 +14,9 @@ enum class ShaderType;
 struct ShaderUnit;
 class ShaderStruct;
 
+/// Reads only runtime interface declarations from a compiled built-in stage.
+ShaderStruct ReflectBuiltInShaderInterface(std::span<const uint32_t> words, ShaderType stage);
+
 /// Returns a diagnostic if a shader changes the built-in pass's descriptors, push data or attachment interface.
 std::string PassShaderInterfaceProblem(const ShaderUnit& expected, const ShaderUnit& selected, ShaderType stage);
 

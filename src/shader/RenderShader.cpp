@@ -82,6 +82,7 @@ bool RenderShader::CompileToSpv(std::string* outError)
 	{
 		if (!HasStage(type)) continue;
 		auto& unit = GetStage(type);
+		if (!unit.spv.empty()) continue; // Keep runtime-only defaults free of authoring data.
 		if (unit.graphAuthored && unit.spv.empty()) continue; // validated in the unpublished candidate above
 		// Rebuild the derived AST without replacing saved compatibility edits.
 		if (unit.parsed.ast.tree.empty() && !unit.code.empty())

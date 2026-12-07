@@ -173,6 +173,23 @@ ShaderComputationEditor::~ShaderComputationEditor()
 	for (auto* child : findChildren<QObject*>()) QObject::disconnect(child, nullptr, this, nullptr);
 }
 
+void ShaderComputationEditor::ClearDocument()
+{
+	m_canvas->CancelActiveGesture();
+	m_document.reset();
+	m_target = {};
+	m_revision = -1;
+	m_readOnly = true;
+	m_selected.clear();
+	m_error.clear();
+	{
+		QSignalBlocker block(m_functions);
+		m_functions->clear();
+	}
+	RebuildGraph(true);
+	SelectNode({});
+}
+
 const ShaderGraphData::NodeType* ShaderComputationEditor::SelectedNode() const
 {
 	return m_document ? m_document->Find(m_selected) : nullptr;

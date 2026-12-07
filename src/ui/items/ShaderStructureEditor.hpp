@@ -21,6 +21,7 @@ public:
 	explicit ShaderStructureEditor(QWidget* parent = nullptr);
 	void SetDocument(const ShaderUnit& unit, const ShaderEditorTarget& target,
 	                 ShaderType stage, bool readOnly, bool reset);
+	void ClearDocument();
 	void SetReadOnly(bool readOnly);
 	void Retranslate();
 	void Restyle();

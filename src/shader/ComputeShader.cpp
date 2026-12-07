@@ -62,6 +62,7 @@ void ComputeShader::ReloadContent()
 bool ComputeShader::CompileToSpv()
 {
 	auto& unit = sh_stages[ShaderType::COMPUTE];
+	if (!unit.spv.empty() && unit.parsed.ast.tree.empty()) return true;
 	if (unit.graphAuthored && unit.spv.empty())
 	{
 		try

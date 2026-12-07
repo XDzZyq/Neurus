@@ -28,10 +28,13 @@ std::vector<uint32_t> ShaderCompiler::CompileGlslToSpv(
 	const std::string& source,
 	shaderc_shader_kind kind,
 	const std::string& entryPoint,
-	const std::string& inputName)
+	const std::string& inputName,
+	bool includeDebugInfo)
 {
 	m_lastError.clear();
 	NEURUS_LOG("[ShaderCompiler] Compiling " << inputName);
+	auto options = m_options;
+	if (includeDebugInfo) options.SetGenerateDebugInfo();
 
 	shaderc::SpvCompilationResult result = m_compiler.CompileGlslToSpv(
 		source.c_str(),
@@ -39,7 +42,7 @@ std::vector<uint32_t> ShaderCompiler::CompileGlslToSpv(
 		kind,
 		inputName.c_str(),
 		entryPoint.c_str(),
-		m_options);
+		options);
 
 	if (result.GetCompilationStatus() != shaderc_compilation_status_success)
 	{

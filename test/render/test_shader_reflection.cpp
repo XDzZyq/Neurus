@@ -7,6 +7,9 @@
 
 #include "render/render_graph/ShaderReflection.hpp"
 #include "asset/data/render_graph/CPUGraphValidation.hpp"
+#include "asset/data/render_graph/PassKinds.hpp"
+#include "asset/data/render_graph/PortSource.hpp"
+#include "asset/data/shader/ShaderInterface.hpp"
 #include "shader/BuiltInRenderData.hpp"
 #include "shader/ShaderCompiler.hpp"
 #include "shader/ComputeShader.hpp"
@@ -18,6 +21,145 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include <vector>
+
+TEST(ShaderReflection, BuiltInRuntimeStagesKeepPortsWithoutAuthoringDocuments)
+{
+	neurus::BuiltInRenderData defaults;
+	for (const auto& pass : neurus::kPassKinds)
+	{
+		SCOPED_TRACE(std::string(pass.name));
+		const auto source = defaults.ShaderFor(pass.shaders.front().name);
+		ASSERT_TRUE(source);
+		for (const auto stage : {neurus::ShaderType::VERTEX, neurus::ShaderType::FRAGMENT,
+		                       neurus::ShaderType::COMPUTE})
+		{
+			const auto* unit = source->FindStage(stage);
+			if (!unit) continue;
+			EXPECT_FALSE(unit->spv.empty());
+			EXPECT_TRUE(unit->parsed.ast.tree.empty());
+			EXPECT_FALSE(unit->graph);
+			const auto reflected = neurus::ReflectBuiltInShaderInterface(unit->spv, stage);
+			EXPECT_EQ(reflected.uniform_list, unit->parsed.uniform_list);
+			EXPECT_EQ(reflected.pass_list, unit->parsed.pass_list);
+			EXPECT_EQ(reflected.ubuffer_list, unit->parsed.ubuffer_list);
+			EXPECT_EQ(reflected.SB_list, unit->parsed.SB_list);
+			EXPECT_EQ(reflected.push_constants, unit->parsed.push_constants);
+			const std::string_view payload(reinterpret_cast<const char*>(unit->spv.data()),
+				unit->spv.size() * sizeof(uint32_t));
+			EXPECT_EQ(payload.find(unit->code.substr(0, 48)), std::string_view::npos);
+		}
+		const auto* ports = defaults.Ports().FindPassPorts(pass.name);
+		ASSERT_TRUE(ports);
+		EXPECT_TRUE(ports->problems.empty());
+		std::vector<std::unique_ptr<neurus::ShaderData>> parsedSources;
+		std::vector<const neurus::ShaderData*> parsedStages;
+		std::vector<const neurus::ShaderData*> runtimeStages;
+		for (const auto& recipe : pass.shaders)
+		{
+			const auto runtime = defaults.ShaderFor(recipe.name);
+			ASSERT_TRUE(runtime);
+			runtimeStages.push_back(runtime.get());
+			if (!recipe.computePath.empty())
+				parsedSources.push_back(neurus::ShaderLibrary::LoadComputeShader(std::string(recipe.name),
+					std::string(recipe.computePath)));
+			else
+				parsedSources.push_back(neurus::ShaderLibrary::LoadRenderShader(std::string(recipe.name),
+					std::string(recipe.vertexPath), std::string(recipe.fragmentPath)));
+			ASSERT_TRUE(parsedSources.back());
+			parsedStages.push_back(parsedSources.back().get());
+		}
+		auto expected = neurus::ExtractPassPorts(std::string(pass.name), parsedStages);
+		neurus::AddDeclaredPassPorts(expected, pass);
+		ASSERT_TRUE(expected.problems.empty());
+		ASSERT_EQ(ports->ports.size(), expected.ports.size());
+		for (const auto& port : expected.ports)
+		{
+			const auto* reflected = ports->Find(port.name, port.direction);
+			ASSERT_TRUE(reflected) << port.name;
+			EXPECT_EQ(*reflected, port);
+		}
+		const auto expectedLayout = neurus::ReflectDescriptorLayout(parsedStages, pass.optionalBindings);
+		const auto runtimeLayout = neurus::ReflectDescriptorLayout(runtimeStages, pass.optionalBindings);
+		ASSERT_EQ(runtimeLayout.bindings.size(), expectedLayout.bindings.size());
+		EXPECT_EQ(runtimeLayout.bindingFlags, expectedLayout.bindingFlags);
+		for (size_t binding = 0; binding < expectedLayout.bindings.size(); ++binding)
+		{
+			EXPECT_EQ(runtimeLayout.bindings[binding].binding, expectedLayout.bindings[binding].binding);
+			EXPECT_EQ(runtimeLayout.bindings[binding].descriptorType, expectedLayout.bindings[binding].descriptorType);
+			EXPECT_EQ(runtimeLayout.bindings[binding].descriptorCount, expectedLayout.bindings[binding].descriptorCount);
+			EXPECT_EQ(runtimeLayout.bindings[binding].stageFlags, expectedLayout.bindings[binding].stageFlags);
+		}
+		const auto expectedPush = neurus::PushConstantRangeFromShaders(parsedStages, vk::ShaderStageFlagBits::eAll);
+		const auto runtimePush = neurus::PushConstantRangeFromShaders(runtimeStages, vk::ShaderStageFlagBits::eAll);
+		EXPECT_EQ(runtimePush.offset, expectedPush.offset);
+		EXPECT_EQ(runtimePush.size, expectedPush.size);
+		if (source->GetType() == neurus::ShaderType::COMPUTE)
+		{
+			neurus::ComputeShader runtime("runtime");
+			runtime.GetStage(neurus::ShaderType::COMPUTE) = source->GetStage(neurus::ShaderType::COMPUTE);
+			ASSERT_TRUE(runtime.CompileToSpv());
+			EXPECT_TRUE(runtime.GetStage(neurus::ShaderType::COMPUTE).parsed.ast.tree.empty());
+			EXPECT_FALSE(runtime.GetStage(neurus::ShaderType::COMPUTE).graph);
+		}
+		else
+		{
+			neurus::RenderShader runtime("runtime", source->GetStage(neurus::ShaderType::VERTEX),
+				 source->GetStage(neurus::ShaderType::FRAGMENT));
+			ASSERT_TRUE(runtime.CompileToSpv());
+			EXPECT_TRUE(runtime.GetStage(neurus::ShaderType::VERTEX).parsed.ast.tree.empty());
+			EXPECT_TRUE(runtime.GetStage(neurus::ShaderType::FRAGMENT).parsed.ast.tree.empty());
+			EXPECT_FALSE(runtime.GetStage(neurus::ShaderType::VERTEX).graph);
+			EXPECT_FALSE(runtime.GetStage(neurus::ShaderType::FRAGMENT).graph);
+		}
+		const auto copy = defaults.CreatePassShader(pass.name, "authored");
+		for (const auto stage : {neurus::ShaderType::VERTEX, neurus::ShaderType::FRAGMENT,
+		                       neurus::ShaderType::COMPUTE})
+		{
+			const auto* unit = copy->FindStage(stage);
+			if (!unit) continue;
+			EXPECT_FALSE(unit->parsed.ast.tree.empty());
+			EXPECT_TRUE(unit->graph);
+		}
+		EXPECT_NO_THROW(neurus::ValidatePassShader(pass.name, *copy, defaults));
+	}
+}
+
+TEST(ShaderReflection, OptimizedBuiltInKeepsNamedPortDeclarations)
+{
+	neurus::BuiltInRenderData defaults;
+	const auto source = defaults.ShaderFor("compose");
+	ASSERT_TRUE(source);
+	const auto& stage = source->GetStage(neurus::ShaderType::COMPUTE);
+	neurus::ShaderCompiler compiler;
+	compiler.SetOptimizationLevel(shaderc_optimization_level_performance);
+	compiler.SetGenerateDebugInfo(true);
+	const auto words = compiler.CompileGlslToSpv(stage.code, shaderc_glsl_compute_shader, "main", "compose optimized");
+	ASSERT_FALSE(words.empty()) << compiler.GetErrorMessage();
+	const auto reflected = neurus::ReflectBuiltInShaderInterface(words, neurus::ShaderType::COMPUTE);
+	EXPECT_EQ(reflected.uniform_list, stage.parsed.uniform_list);
+	EXPECT_EQ(reflected.local_size_x, stage.parsed.local_size_x);
+	EXPECT_EQ(reflected.local_size_y, stage.parsed.local_size_y);
+	EXPECT_EQ(reflected.local_size_z, stage.parsed.local_size_z);
+}
+
+TEST(ShaderReflection, RowMajorPushMatrixUsesRowCountForRange)
+{
+	neurus::ShaderCompiler compiler;
+	const std::string code = R"(#version 450
+layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+layout(push_constant) uniform Params { layout(row_major) mat3x2 transform; } pc;
+void main() { if (pc.transform[0][0] > 0.0) {} }
+)";
+	const auto words = compiler.CompileGlslToSpv(code, shaderc_glsl_compute_shader, "main", "row-major push");
+	ASSERT_FALSE(words.empty()) << compiler.GetErrorMessage();
+	const auto reflected = neurus::ReflectBuiltInShaderInterface(words, neurus::ShaderType::COMPUTE);
+	ASSERT_EQ(reflected.push_constants.size(), 1u);
+	EXPECT_EQ(reflected.push_constants.front().offset, 0u);
+	EXPECT_EQ(reflected.push_constants.front().size, 32u);
+	EXPECT_EQ(reflected.push_constants.front().typeName, "mat3x2");
+}
 
 TEST(ShaderReflection, CustomComputePreservesUnusedImageBindingsWithOptimization)
 {

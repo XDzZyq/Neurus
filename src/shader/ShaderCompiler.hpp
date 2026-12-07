@@ -47,6 +47,7 @@ public:
 	 * @param kind       Shader kind (e.g. shaderc_vertex_shader).
 	 * @param entryPoint Entry-point function name (default "main").
 	 * @param inputName  Diagnostic file name shown in error messages.
+	 * @param includeDebugInfo Preserve source names for this compile without changing subsequent calls.
 	 * @return SPIR-V as a vector of uint32_t words.  Empty vector on failure;
 	 *         call GetErrorMessage() for the compiler's error text.
 	 */
@@ -54,7 +55,8 @@ public:
 		const std::string& source,
 		shaderc_shader_kind kind,
 		const std::string& entryPoint,
-		const std::string& inputName);
+		const std::string& inputName,
+		bool includeDebugInfo = false);
 
 	/**
 	 * @brief Returns the compiler's last error message.

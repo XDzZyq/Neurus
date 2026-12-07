@@ -35,7 +35,7 @@ SelectionOutlinePass::SelectionOutlinePass(const vk::raii::Device& device,
 	              SelectionOutlinePass::CreateDescriptorSetLayout(device), numSets)
 	// --- Self-load compute shader via ShaderLibrary ---
 	, p_shader(
-		ShaderLibrary::LoadComputeShader("selection_outline",
+		ShaderLibrary::LoadBuiltInComputeShader("selection_outline",
 		                                  "res/shaders/compute/selection_outline.comp.glsl"))
 {
 	BuildPipeline(device, "SelectionOutlinePass");

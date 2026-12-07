@@ -33,7 +33,7 @@ The editor checks the pass contract - port roles, descriptor and push-constant i
 
 ## Ports from the shader
 
-`BuiltInRenderData` owns the compiled default shaders by recipe and exposes their pass contracts through `IPortSource`. It uses the same Vulkan-free `ExtractPassPorts` routine the CPU validator and `ValidatePassShader` use. The routine reads parsed `ShaderStruct` metadata to derive the shader's image ports:
+`BuiltInRenderData` owns the compiled default shaders by recipe and exposes their pass contracts through `IPortSource`. Defaults compile their GLSL directly to SPIR-V. Lightweight SPIR-V reflection fills only the runtime interface fields needed for ports, descriptor layouts, push constants and dispatch; no editable AST or computation graph is built. `ExtractPassPorts` reads those fields for defaults and the authored `ShaderStruct` for project shaders:
 
 - graphics: a fragment stage's `layout(location = N) out` entries become output ports;
 - bound `sampler*` uniforms become input ports and bound `image*` uniforms become output ports;
