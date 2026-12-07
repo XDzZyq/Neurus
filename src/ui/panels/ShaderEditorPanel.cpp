@@ -46,9 +46,6 @@ ShaderEditorPanel::ShaderEditorPanel(QWidget* parent)
 	actions->addWidget(m_compileBtn, 1);
 	actions->addWidget(m_saveBtn, 1);
 	root->addLayout(actions);
-	m_targetLabel = new QLabel(this);
-	m_targetLabel->setTextFormat(Qt::PlainText);
-	root->addWidget(m_targetLabel);
 	m_diagnostics = new QLabel(this);
 	m_diagnostics->setObjectName("shaderDiagnostics");
 	m_diagnostics->setTextFormat(Qt::PlainText);
@@ -182,7 +179,6 @@ void ShaderEditorPanel::Refresh(const UIContext& ctx)
 	if (targetChanged) FinishCodeGesture();
 	m_target = view.target;
 	m_readOnly = view.readOnly;
-	m_targetLabel->setText(QString::fromStdString(view.label));
 	setShowCreateButton(view.canCreate);
 	bool stagesChanged = static_cast<int>(view.stages.size()) != m_stageCombo->count();
 	for (int i = 0; !stagesChanged && i < m_stageCombo->count(); ++i)

@@ -94,7 +94,6 @@ private:
 	bool m_codeGesture = false;
 	bool m_readOnly = true;
 	bool m_refreshStage = false;
-	QLabel* m_targetLabel = nullptr;
 	QLabel* m_diagnostics = nullptr;
 	int  m_cachedStageType      = 0;   // 0=VERTEX, 1=FRAGMENT
 	int  m_cachedShaderVersion  = -1;  // ShaderUnit::m_version; -1 = no shader
