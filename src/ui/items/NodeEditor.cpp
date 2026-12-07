@@ -188,7 +188,7 @@ QString NodeEditor::InlineSliderValue(QPoint viewportPos) const
 	const double value = minimum + (maximum - minimum) * fraction;
 	const auto* socket = shader->Socket(m_slider->node, PortType::In, m_slider->index);
 	if (socket->type == "int" || socket->type == "uint") return QString::number(std::llround(value));
-	return QString::number(value, 'g', socket->type == "double" ? 12 : 7);
+	return QString::number(value, 'f', 3);
 }
 
 QPointF NodeEditor::SocketPosition(Socket s) const

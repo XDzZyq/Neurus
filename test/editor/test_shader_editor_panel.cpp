@@ -638,6 +638,8 @@ void main(){y=x+0.25;}
 	ASSERT_NE(model.Socket(id, QtNodes::PortType::In, port), nullptr);
 	EXPECT_EQ(model.Socket(id, QtNodes::PortType::In, port)->defaultValue, "0.25");
 	EXPECT_EQ(model.Socket(id, QtNodes::PortType::In, port)->type, "float");
+	EXPECT_TRUE(model.portData(id, QtNodes::PortType::In, port,
+		QtNodes::PortRole::Caption).toString().endsWith("0.250"));
 	EXPECT_TRUE(model.connections(id, QtNodes::PortType::In, port).empty());
 	ASSERT_TRUE(model.HasInlineSlider(id, port));
 	const auto track = model.InlineSliderRect(id, port, canvas->Scene().nodeGeometry(),
@@ -658,6 +660,7 @@ void main(){y=x+0.25;}
 	QTest::mousePress(canvas->viewport(), Qt::LeftButton, {}, from);
 	QTest::mouseMove(canvas->viewport(), to);
 	EXPECT_NE(model.Socket(id, QtNodes::PortType::In, port)->defaultValue, "0.25");
+	EXPECT_EQ(unit.graph->Find(nodeId)->inputs[port]->data.defaultValue, "0.25");
 	QTest::mouseRelease(canvas->viewport(), Qt::LeftButton, {}, to);
 	EXPECT_EQ(edits, 1);
 	EXPECT_EQ(moves, 0);
@@ -666,6 +669,9 @@ void main(){y=x+0.25;}
 	EXPECT_EQ(submitted.node, nodeId);
 	EXPECT_EQ(submitted.input, socketId);
 	EXPECT_NE(submitted.value, "0.25");
+	const auto decimal = submitted.value.find('.');
+	ASSERT_NE(decimal, std::string::npos);
+	EXPECT_EQ(submitted.value.size() - decimal - 1, 3u);
 }
 
 TEST(ShaderEditorPanelViewTest, SwitchingTargetEndsGestureForOriginalShaderAndDoesNotEmitRefreshEdits)

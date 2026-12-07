@@ -133,8 +133,9 @@ remain in the saved graph. Literals written directly in expressions are
 shown on the consuming input as draggable numeric sliders; a literal assigned
 to a named variable remains a separate Constant node. Socket sliders submit
 one default-value edit on release after a live drag preview and share the graph's
-undo history. Exact values, including vector and matrix defaults, remain editable
-in the inspector.
+undo history. The canvas shows three decimals for scalar sliders; exact stored
+values remain available in the inspector until edited. Vector and matrix defaults
+also remain editable there.
 Output sockets receive the values assigned to stage outputs or the function
 return. Ordered operations such as image stores remain separate computation
 nodes. A vector swizzle such as `.rgb` becomes **Pick Dimension**; a writable

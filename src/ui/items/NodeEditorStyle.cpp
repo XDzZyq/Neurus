@@ -123,12 +123,12 @@ public:
 						: socket->sourceStorage == "Uniform Buffer" ? themeColor(m_theme, "vector3Color") : muted;
 					const qreal top = geometry.portPosition(id, PortType::Out, first).y() - spacing / 2;
 					const qreal bottom = geometry.portPosition(id, PortType::Out, last).y() + spacing / 2;
-					QRectF band(7, top, body.width() - 14, bottom - top);
+					QRectF band(3, top - 4, body.width() - 6, bottom - top + 8);
 					color.setAlpha(24);
 					painter->setPen(Qt::NoPen);
 					painter->setBrush(color);
 					painter->drawRoundedRect(band, 4, 4);
-					const QRectF caption(12, top, body.width() * 0.38, spacing);
+					const QRectF caption(8, top, body.width() * 0.38, spacing);
 					drawHeading(*painter, caption, shader->SourceGroupCaption(id, first), false, muted);
 				}
 				first = last + 1;

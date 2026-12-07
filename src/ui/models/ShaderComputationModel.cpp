@@ -364,7 +364,12 @@ QVariant ShaderComputationModel::portData(NodeId id, PortType side, PortIndex in
 			}
 		}
 		if (side == PortType::In && HasInlineSlider(id, index))
-			caption += QString(16, ' ') + QString::fromStdString(value->defaultValue);
+		{
+			const auto display = value->type == "int" || value->type == "uint"
+				? QString::fromStdString(value->defaultValue)
+				: QString::number(QString::fromStdString(value->defaultValue).toDouble(), 'f', 3);
+			caption += QString(16, ' ') + display;
+		}
 		return caption;
 	}
 	case PortRole::DataType: return QVariant::fromValue(NodeDataType{type, type});
