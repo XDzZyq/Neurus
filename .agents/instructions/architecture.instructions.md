@@ -94,8 +94,9 @@ interfaces from SPIR-V. Do not construct authoring AST/graphs for defaults or
 expose default preview documents in the Shader Editor. Create Shader materializes
 the editable document; saved custom shaders retain their authoring state.
 ShaderAST and ShaderGraphData are passive Asset models; neither owns GraphMorphism.
-ShaderGraphTranslator in the Shader module groups both directional morphisms and
-semantic analysis/lowering. UI renders immutable typed computation snapshots and
+ShaderGraphMorphism in the Shader module owns fusion and expansion through the
+generic morphisms; ShaderGraphTranslator coordinates semantic analysis and lowering.
+UI renders immutable typed computation snapshots and
 submits revision-checked semantic edits through Editor; raw AST edits are internal.
 Persist graph topology, stable socket/node IDs, layout and incomplete drafts. Track
 whether code or graph is authoritative so stale generated code never replaces an

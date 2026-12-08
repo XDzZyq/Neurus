@@ -6,6 +6,7 @@
 #include <gtest/gtest.h>
 
 #include "core/GraphMorphism.hpp"
+#include "core/GraphMultiMorphism.hpp"
 
 #include <optional>
 #include <string>
@@ -380,6 +381,131 @@ TEST(GraphMorphism, SharedTargetIsAccepted)
 	EXPECT_TRUE(images.RecordNode(*FindNode(source, "A"), *FindNode(target, "A")));
 	EXPECT_TRUE(images.RecordNode(*FindNode(source, "B"), *FindNode(target, "A")));
 	EXPECT_EQ(images.ImageOf(FindNode(source, "B")), FindNode(target, "A"));
+}
+
+TEST(GraphMorphism, FusesNodesSocketsAndDuplicateEdges)
+{
+	GraphI source;
+	auto* a = source.AddNode("A", 1);
+	auto* b = source.AddNode("B", 2);
+	auto* c = source.AddNode("C", 3);
+	auto* aOut = a->AddOutput("value"); aOut->data = 7;
+	auto* bOut = b->AddOutput("value"); bOut->data = 7;
+	auto* left = c->AddInput("left"); left->data = 9;
+	auto* right = c->AddInput("right"); right->data = 9;
+	a->id = b->id = "AB";
+	c->id = "C";
+	aOut->id = bOut->id = "value";
+	left->id = right->id = "shared";
+	ASSERT_TRUE(source.Connect(aOut, left));
+	ASSERT_TRUE(source.Connect(bOut, right));
+	const auto mapped = Morphism(CopyPolicy()).Map(source);
+	EXPECT_EQ(mapped.target.NodeCount(), 2u);
+	EXPECT_EQ(mapped.target.Connections().size(), 1u);
+	EXPECT_EQ(mapped.images.ImageOf(a), mapped.images.ImageOf(b));
+	EXPECT_EQ(mapped.images.ImageOf(aOut), mapped.images.ImageOf(bOut));
+	EXPECT_EQ(mapped.images.ImageOf(left), mapped.images.ImageOf(right));
+	EXPECT_EQ(mapped.images.MappedConnectionCount(), 2u);
+	EXPECT_EQ(mapped.images.ImageOf(a)->id, "AB");
+	EXPECT_EQ(mapped.images.ImageOf(a)->data, 1);
+	EXPECT_EQ(mapped.images.ImageOf(left)->id, "shared");
+	EXPECT_TRUE(mapped.images.Validate(source).Ok());
+}
+
+TEST(GraphMorphism, ContractsEdgesInternalToAFusion)
+{
+	GraphI source;
+	auto* a = source.AddNode("A");
+	auto* b = source.AddNode("B");
+	a->id = b->id = "AB";
+	ASSERT_TRUE(source.Connect(a->AddOutput("out"), b->AddInput("in")));
+	const auto mapped = Morphism(CopyPolicy()).Map(source);
+	EXPECT_EQ(mapped.target.NodeCount(), 1u);
+	EXPECT_TRUE(mapped.target.Connections().empty());
+	EXPECT_EQ(mapped.images.ContractedConnectionCount(), 1u);
+	EXPECT_TRUE(mapped.images.Validate(source).Ok());
+}
+
+TEST(GraphMorphism, SocketFusionDeduplicatesEdgesWithoutNodeFusion)
+{
+	GraphI source;
+	auto* producer = source.AddNode("Producer");
+	auto* consumer = source.AddNode("Consumer");
+	auto* firstOutput = producer->AddOutput("first");
+	auto* secondOutput = producer->AddOutput("second");
+	auto* firstInput = consumer->AddInput("first");
+	auto* secondInput = consumer->AddInput("second");
+	firstOutput->id = secondOutput->id = "value";
+	firstInput->id = secondInput->id = "value";
+	ASSERT_TRUE(source.Connect(firstOutput, firstInput));
+	ASSERT_TRUE(source.Connect(secondOutput, secondInput));
+	const auto mapped = Morphism(CopyPolicy()).Map(source);
+	EXPECT_EQ(mapped.target.NodeCount(), 2u);
+	EXPECT_EQ(mapped.target.Connections().size(), 1u);
+	EXPECT_EQ(mapped.images.ImageOf(firstOutput), mapped.images.ImageOf(secondOutput));
+	EXPECT_EQ(mapped.images.ImageOf(firstInput), mapped.images.ImageOf(secondInput));
+	EXPECT_EQ(mapped.images.ImageOf(&firstInput->incoming), mapped.images.ImageOf(&secondInput->incoming));
+	EXPECT_TRUE(mapped.images.Validate(source).Ok());
+}
+
+TEST(GraphMorphism, RejectsACycleAfterFusion)
+{
+	GraphI source = MakeChain();
+	FindNode(source, "A")->id = FindNode(source, "C")->id = "AC";
+	FindNode(source, "B")->id = "B";
+	EXPECT_THROW(Morphism(CopyPolicy()).Map(source), std::invalid_argument);
+}
+
+TEST(GraphMorphism, RejectsDifferentProducersAfterSocketFusion)
+{
+	GraphI source;
+	auto* a = source.AddNode("A");
+	auto* b = source.AddNode("B");
+	auto* c = source.AddNode("C");
+	auto* first = c->AddInput("first");
+	auto* second = c->AddInput("second");
+	first->id = second->id = "shared";
+	ASSERT_TRUE(source.Connect(a->AddOutput("out"), first));
+	ASSERT_TRUE(source.Connect(b->AddOutput("out"), second));
+	EXPECT_THROW(Morphism(CopyPolicy()).Map(source), std::invalid_argument);
+}
+
+TEST(GraphMultiMorphism, ExpandedNodeRoutesEachSocketToItsSelectedImage)
+{
+	GraphI source;
+	auto* a = source.AddNode("A");
+	auto* b = source.AddNode("B");
+	auto* c = source.AddNode("C");
+	auto* first = a->AddOutput("a");
+	auto* second = a->AddOutput("b");
+	ASSERT_TRUE(source.Connect(first, b->AddInput("in")));
+	ASSERT_TRUE(source.Connect(second, c->AddInput("in")));
+	using Multi = neurus::GraphMultiMorphism<GraphI, GraphI>;
+	Multi::Policy policy;
+	policy.expandNode = [](const auto& node, auto& target) {
+		if (node.name == "A")
+		{
+			auto* x1 = target.AddNode("X1", node.data);
+			auto* x2 = target.AddNode("X2", node.data);
+			x1->AddOutput("a"); x2->AddOutput("a");
+			return std::vector<GraphI::NodeType*>{x1, x2};
+		}
+		auto* image = target.AddNode(node.name == "B" ? "Y" : "Z", node.data);
+		image->AddInput("in");
+		return std::vector<GraphI::NodeType*>{image};
+	};
+	policy.mapInput = [](const auto&, const auto& images) { return images.front()->inputs.front().get(); };
+	policy.mapOutput = [](const auto& socket, const auto& images) {
+		return images[socket.name == "a" ? 0 : 1]->outputs.front().get();
+	};
+	const auto mapped = Multi(std::move(policy)).Map(source);
+	ASSERT_EQ(mapped.target.NodeCount(), 4u);
+	EXPECT_EQ(mapped.images.ImagesOf(a)->size(), 2u);
+	EXPECT_EQ(mapped.images.ImageOf(first)->owner->name, "X1");
+	EXPECT_EQ(mapped.images.ImageOf(second)->owner->name, "X2");
+	EXPECT_EQ(mapped.images.ImageOf(b->inputs.front().get())->incoming.from->owner->name, "X1");
+	EXPECT_EQ(mapped.images.ImageOf(c->inputs.front().get())->incoming.from->owner->name, "X2");
+	EXPECT_TRUE(mapped.images.Validate(source).Ok());
 }
 
 TEST(GraphMorphism, OnePolicyProducesIndependentResults)

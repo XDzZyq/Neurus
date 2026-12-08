@@ -3,7 +3,6 @@
 
 #include <gtest/gtest.h>
 #include <algorithm>
-#include <nlohmann/json.hpp>
 #include <map>
 #include <set>
 
@@ -119,21 +118,6 @@ void main(){ float named = 0.75; result = x * camera.gain + material.gain + pc.o
 		return node->data.kind == ShaderNodeKind::Constant && node->data.value == "0.75";
 	}));
 
-	auto legacy = nlohmann::json::parse(imported.graph->Serialize());
-	legacy["schema"] = 2;
-	for (auto& node : legacy["nodes"])
-		for (auto& output : node["outputs"])
-		{
-			output["data"].erase("sourceStorage");
-			output["data"].erase("sourceDeclaration");
-		}
-	const auto migrated = ShaderGraphData::Deserialize(legacy.dump());
-	ASSERT_NE(migrated, nullptr);
-	const auto* migratedSource = kind(*migrated, ShaderNodeKind::Input);
-	ASSERT_NE(migratedSource, nullptr);
-	EXPECT_TRUE(std::ranges::any_of(migratedSource->outputs, [](const auto& socket) {
-		return socket->data.semantic == "pc.offset" && socket->data.sourceStorage == "Push Constants";
-	}));
 }
 
 TEST(ShaderGraphTranslatorTest, ReassignmentUsesReachingValueAndSharedTemporary)
@@ -362,60 +346,6 @@ void main(){color=texture(textureSource,vec2(0.0));})");
 	EXPECT_FALSE(ShaderGraphTranslator::CanConnect(*imported.graph, source->data.id, sourceIndex,
 		sample->data.id, 1, &error));
 	EXPECT_FALSE(error.empty());
-}
-
-TEST(ShaderGraphTranslatorTest, HistoricalPerSymbolDocumentMigratesWithItsConnection)
-{
-	const auto ast = ShaderAstBackend::Parse(R"(#version 450
-layout(location=0) in float x; layout(location=1) in float y;
-layout(location=0) out float result;
-void main(){result=y;})");
-	const auto imported = ShaderGraphTranslator::ToGraph(ast, ShaderType::FRAGMENT);
-	ASSERT_TRUE(imported.graph);
-	ShaderGraphData historical;
-	historical.stage = ShaderType::FRAGMENT;
-	historical.sourceTree = ast.tree;
-	historical.functions = imported.graph->functions;
-	historical.declarations = imported.graph->declarations;
-	historical.nextId = 4;
-	for (const auto& name : {"x", "y"})
-	{
-		ShaderComputationNode data;
-		data.id = std::string("n") + (name[0] == 'x' ? "1" : "2");
-		data.function = historical.functions.front().id;
-		data.region = "root"; data.kind = ShaderNodeKind::Input;
-		data.operation = "Input"; data.type = "float"; data.label = name;
-		data.sourcePath = name; data.properties["symbol"] = name;
-		auto* node = historical.AddNode(data.id, data);
-		node->AddOutput("Value")->data = {"value", "float", "value", {}, false};
-	}
-	ShaderComputationNode sinkData;
-	sinkData.id = "n3"; sinkData.function = historical.functions.front().id;
-	sinkData.region = "root"; sinkData.kind = ShaderNodeKind::Output;
-	sinkData.operation = "Stage Output"; sinkData.type = "float";
-	sinkData.properties["symbol"] = "result";
-	auto* sink = historical.AddNode("n3", sinkData);
-	sink->AddInput("result")->data = {"value", "float", "result", {}, false};
-	ASSERT_TRUE(historical.Connect(historical.Find("n2")->outputs.front().get(), sink->inputs.front().get()));
-	auto saved = nlohmann::json::parse(historical.Serialize());
-	saved["schema"] = 1;
-	const auto migrated = ShaderGraphData::Deserialize(saved.dump());
-	ASSERT_NE(migrated, nullptr);
-	const auto* source = kind(*migrated, ShaderNodeKind::Input);
-	const auto* output = kind(*migrated, ShaderNodeKind::Output);
-	ASSERT_NE(source, nullptr); ASSERT_NE(output, nullptr);
-	ASSERT_EQ(source->outputs.size(), 2u);
-	ASSERT_EQ(output->inputs.size(), 1u);
-	EXPECT_EQ(output->inputs.front()->incoming.from->data.semantic, "y");
-	const auto grouped = migrated->Serialize();
-	migrated->GroupTerminals();
-	EXPECT_EQ(migrated->Serialize(), grouped);
-	const auto clone = migrated->Clone();
-	ASSERT_NE(clone, nullptr);
-	EXPECT_EQ(*migrated, *clone);
-	const auto generated = ShaderGraphTranslator::ToAST(*clone);
-	ASSERT_TRUE(generated.Ok()) << (generated.diagnostics.empty() ? generated.ast.error : generated.diagnostics.front());
-	EXPECT_NE(generated.ast.source.find("result = y"), std::string::npos);
 }
 
 TEST(ShaderGraphTranslatorTest, RenamedFieldKeepsItsIdentityWhenOldNameIsDeclaredAgain)

@@ -1,7 +1,6 @@
 #include "shader/ShaderGraphTranslator.hpp"
 #include "shader/ShaderGraphTranslationInternal.hpp"
 #include "shader/ShaderAstBackend.hpp"
-#include "core/GraphMorphism.hpp"
 
 #include <algorithm>
 #include <set>
@@ -10,16 +9,6 @@
 namespace neurus {
 namespace {
 using namespace shader_graph;
-
-template<class From, class To>
-auto mappingPolicy()
-{
-	typename GraphMorphism<From, To>::Policy policy;
-	policy.createNode = [](const auto& node) { return std::optional(node.data); };
-	policy.createInput = [](const auto& socket) { return std::optional(socket.data); };
-	policy.createOutput = [](const auto& socket) { return std::optional(socket.data); };
-	return policy;
-}
 
 bool ancestorRegion(const ShaderGraphData& graph, const std::string& source, std::string target)
 {
@@ -102,7 +91,7 @@ Signature signature(const ShaderGraphData& graph, ShaderNodeKind kind, const std
 		value.inputs = {{"Texture", resource}, {"Coordinate", resource.find("Cube") != std::string::npos ? "vec3" : "vec2"}};
 		if (operation == "textureLod") value.inputs.emplace_back("LOD", "float");
 		if (operation == "texelFetch") { value.inputs[1].second = "ivec2"; value.inputs.emplace_back("LOD", "int"); }
-		std::vector<std::string> arguments; for (const auto& [name, type] : value.inputs) arguments.push_back(type);
+		std::vector<std::string> arguments; for (const auto& [name, argumentType] : value.inputs) arguments.push_back(argumentType);
 		value.result = callType(operation, arguments); value.call = true; return value;
 	}
 	if (kind == ShaderNodeKind::FunctionCall)
@@ -334,11 +323,8 @@ ShaderGraphTranslationResult ShaderGraphTranslator::ToGraph(const ShaderAST& ast
 		auto analyzed = shader_graph::importAST(ast, stage);
 		ShaderFlowGraph flow;
 		flow.nodes = std::move(analyzed->nodes);
-		const GraphMorphism<ShaderFlowGraph, ShaderGraphData> morphism(mappingPolicy<ShaderFlowGraph, ShaderGraphData>());
-		auto mapped = morphism.Map(flow);
-		const auto report = mapped.images.Validate(flow);
-		if (!report.Ok()) throw std::invalid_argument(report.problems.front());
-		analyzed->nodes = std::move(mapped.target.nodes);
+		shader_graph::fuseTerminals(flow, *analyzed);
+		analyzed->CompleteTerminals();
 		result.diagnostics = analyzed->diagnostics;
 		result.graph = std::move(analyzed);
 	}
@@ -353,13 +339,10 @@ ShaderASTTranslationResult ShaderGraphTranslator::ToAST(const ShaderGraphData& g
 	if (!result.diagnostics.empty()) return result;
 	try
 	{
-		const GraphMorphism<ShaderGraphData, ShaderFlowGraph> morphism(mappingPolicy<ShaderGraphData, ShaderFlowGraph>());
-		auto mapped = morphism.Map(graph);
-		const auto report = mapped.images.Validate(graph);
-		if (!report.Ok()) throw std::invalid_argument(report.problems.front());
 		// Lowering receives the validated image while metadata remains owned by its document.
 		auto lower = graph.Clone();
-		lower->nodes = std::move(mapped.target.nodes);
+		auto flow = shader_graph::expandTerminals(graph);
+		lower->nodes = std::move(flow.nodes);
 		ShaderAST tree;
 		tree.tree = shader_graph::lowerGraph(*lower).dump();
 		const auto source = ShaderAstBackend::Generate(tree);
@@ -468,6 +451,7 @@ std::string ShaderGraphTranslator::AddNode(ShaderGraphData& graph, ShaderNodeKin
 			owner->AddOutput(name)->data = {"field:" + name, memberType, name, {}, false};
 	}
 	else owner->AddOutput("Value")->data = {"value", owner->data.type, {}, {}, false};
+	graph.SyncGraphIds();
 	return owner->data.id;
 }
 
@@ -525,6 +509,7 @@ bool ShaderGraphTranslator::SetParameter(ShaderGraphData& graph, const std::stri
 		else throw std::invalid_argument("Unknown editable node parameter");
 		if (!owner->outputs.empty() && owner->data.kind != ShaderNodeKind::BreakStruct)
 			owner->outputs.front()->data.type = owner->data.type;
+		graph.SyncGraphIds();
 		return true;
 	}
 	catch (const std::exception& failure)

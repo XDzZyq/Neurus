@@ -70,6 +70,7 @@ public:
 	using ConnectionT = Connection<SData, NData>;
 
 	std::string  name;
+	std::string  id;                 ///< Stable identity, independent of the display name.
 	SData        data{};               ///< Payload owned by this socket.
 	ConnectionT  incoming{this}; ///< Stable for the lifetime of this input.
 	NodeType*    owner  = nullptr;     ///< Back-pointer to owning Node.
@@ -96,6 +97,7 @@ public:
 	using SocketInT = SocketIn<SData, NData>;
 
 	std::string             name;
+	std::string             id;       ///< Stable identity, independent of the display name.
 	SData                   data{};       ///< Output payload.
 	std::vector<SocketInT*> targets;      ///< Downstream input slots.
 	NodeType*               owner = nullptr;
@@ -125,6 +127,7 @@ public:
 	using SocketOutT = SocketOut<SData, NData>;
 
 	std::string name;
+	std::string id; ///< Stable identity, independent of the display name.
 	NData       data{}; ///< Node-specific payload.
 
 	std::vector<std::unique_ptr<SocketInT>>  inputs;
@@ -209,13 +212,22 @@ public:
 	{
 		auto copy = std::make_unique<Node>();
 		copy->name = name;
+		copy->id = id;
 		copy->data = data;
 		copy->inputs.reserve(inputs.size());
 		copy->outputs.reserve(outputs.size());
 		for (const auto& input : inputs)
-			copy->AddInput(input->name)->data = input->data;
+		{
+			auto* socket = copy->AddInput(input->name);
+			socket->id = input->id;
+			socket->data = input->data;
+		}
 		for (const auto& output : outputs)
-			copy->AddOutput(output->name)->data = output->data;
+		{
+			auto* socket = copy->AddOutput(output->name);
+			socket->id = output->id;
+			socket->data = output->data;
+		}
 		return copy;
 	}
 

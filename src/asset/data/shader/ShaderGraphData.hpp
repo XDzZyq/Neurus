@@ -114,8 +114,10 @@ public:
 	std::string Serialize() const;
 	static std::shared_ptr<ShaderGraphData> Deserialize(const std::string& data);
 	std::shared_ptr<ShaderGraphData> Clone() const;
-	/// Merge legacy per-symbol terminals into one pair per editable function.
-	void GroupTerminals();
+	/// Add missing terminals and order input sockets after graph mapping.
+	void CompleteTerminals();
+	/// Mirror persisted shader identities into the generic graph identities.
+	void SyncGraphIds();
 	NodeType* Find(const std::string& id);
 	const NodeType* Find(const std::string& id) const;
 	std::optional<ShaderGraphNodeValue> NodeValue(const std::string& id) const;

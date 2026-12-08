@@ -75,6 +75,7 @@ std::unique_ptr<NodeType> RestoreNode(const RenderGraphNodeRecord& saved, const 
 {
 	auto node = std::make_unique<NodeType>();
 	node->name = saved.name;
+	node->id = saved.name;
 	node->data.pass = saved.pass;
 	node->data.x = saved.x;
 	node->data.y = saved.y;
@@ -92,9 +93,17 @@ std::unique_ptr<NodeType> RestoreNode(const RenderGraphNodeRecord& saved, const 
 		                            + std::to_string(*saved.shaderUid));
 
 	for (const auto& port : saved.inputs)
-		node->AddInput(port.name)->data = port;
+	{
+		auto* socket = node->AddInput(port.name);
+		socket->id = port.name;
+		socket->data = port;
+	}
 	for (const auto& port : saved.outputs)
-		node->AddOutput(port.name)->data = port;
+	{
+		auto* socket = node->AddOutput(port.name);
+		socket->id = port.name;
+		socket->data = port;
+	}
 	return node;
 }
 

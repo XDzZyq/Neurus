@@ -107,15 +107,20 @@ TEST(RenderGraphDocument, DefaultGraph)
 	std::set<std::pair<float, float>> positions;
 	for (const auto& node : graph.nodes)
 	{
+		EXPECT_EQ(node->id, node->name);
 		EXPECT_TRUE(positions.emplace(node->data.x, node->data.y).second) << node->name;
 		EXPECT_EQ(node->data.shader.get(), nullptr);
 		EXPECT_FALSE(node->data.alias.empty());
 		EXPECT_EQ(node->data.inputAliases.size(), node->inputs.size());
 		EXPECT_EQ(node->data.outputAliases.size(), node->outputs.size());
 		for (const auto& input : node->inputs)
+		{
+			EXPECT_EQ(input->id, input->name);
 			EXPECT_FALSE(node->data.inputAliases.at(input->name).empty());
+		}
 		for (const auto& output : node->outputs)
 		{
+			EXPECT_EQ(output->id, output->name);
 			EXPECT_FALSE(node->data.outputAliases.at(output->name).empty());
 			EXPECT_TRUE(output->data.tag.has_value())
 				<< node->name << "." << output->name;
@@ -223,6 +228,7 @@ TEST(RenderGraphDocument, RoundTripPreservesTopology)
 	for (size_t i = 0; i < copy->nodes.size(); ++i)
 	{
 		EXPECT_EQ(copy->nodes[i]->name, graph.nodes[i]->name);
+		EXPECT_EQ(copy->nodes[i]->id, graph.nodes[i]->id);
 		ASSERT_EQ(copy->nodes[i]->inputs.size(), graph.nodes[i]->inputs.size());
 		ASSERT_EQ(copy->nodes[i]->outputs.size(), graph.nodes[i]->outputs.size());
 		for (size_t p = 0; p < copy->nodes[i]->outputs.size(); ++p)

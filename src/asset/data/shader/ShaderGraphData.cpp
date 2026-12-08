@@ -22,8 +22,8 @@ void from_json(const Json& json, ShaderValueSocket& socket)
 	json.at("semantic").get_to(socket.semantic);
 	json.at("defaultValue").get_to(socket.defaultValue);
 	json.at("effect").get_to(socket.effect);
-	socket.sourceStorage = json.value("sourceStorage", std::string{});
-	socket.sourceDeclaration = json.value("sourceDeclaration", std::string{});
+	json.at("sourceStorage").get_to(socket.sourceStorage);
+	json.at("sourceDeclaration").get_to(socket.sourceDeclaration);
 }
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(ShaderComputationNode, id, function, region, label, kind,
 	operation, type, value, member, sourcePath, syntax, properties, x, y, positioned, editable)
@@ -60,7 +60,7 @@ std::shared_ptr<ShaderGraphData> ShaderGraphData::Deserialize(const std::string&
 	auto graph = std::make_shared<ShaderGraphData>();
 	const auto document = Json::parse(data);
 	const int schema = document.at("schema").get<int>();
-	if (schema != 1 && schema != 2 && schema != 3) throw std::invalid_argument("Unsupported shader graph schema");
+	if (schema != 3) throw std::invalid_argument("Unsupported shader graph schema");
 	document.at("stage").get_to(graph->stage);
 	if (graph->stage < ShaderType::VERTEX || graph->stage > ShaderType::GEOMETRY)
 		throw std::invalid_argument("Invalid shader graph stage");
@@ -110,103 +110,34 @@ std::shared_ptr<ShaderGraphData> ShaderGraphData::Deserialize(const std::string&
 				throw std::invalid_argument("Invalid shader graph connection");
 		}
 	}
-	if (schema == 1) graph->GroupTerminals();
-	if (schema < 3)
-		for (const auto& node : graph->nodes)
-			if (node->data.kind == ShaderNodeKind::Input)
-				for (const auto& output : node->outputs)
-					for (const auto& declaration : graph->declarations)
-						if (output->data.semantic == declaration.name
-							|| output->data.semantic.starts_with(declaration.name + "."))
-						{
-							output->data.sourceStorage = declaration.storage == "Uniform" && !declaration.fields.empty()
-								? "Uniform Buffer" : declaration.storage;
-							output->data.sourceDeclaration = declaration.id;
-							break;
-						}
+	graph->SyncGraphIds();
 	return graph;
 }
 
-void ShaderGraphData::GroupTerminals()
+void ShaderGraphData::SyncGraphIds()
+{
+	for (const auto& node : nodes)
+	{
+		node->id = node->data.id;
+		for (const auto& input : node->inputs) input->id = input->data.id;
+		for (const auto& output : node->outputs) output->id = output->data.id;
+	}
+}
+
+void ShaderGraphData::CompleteTerminals()
 {
 	for (const auto& function : functions)
 	{
 		if (!function.editable) continue;
 		NodeType *source = nullptr, *sink = nullptr;
-		std::vector<NodeType*> redundant;
 		for (const auto& entry : nodes)
 		{
 			auto* current = entry.get();
 			if (current->data.function != function.id) continue;
-			if (current->data.kind == ShaderNodeKind::Output && current->data.operation == "imageStore")
-			{
-				current->data.kind = ShaderNodeKind::Effect;
-				continue;
-			}
-			if (current->data.kind == ShaderNodeKind::Input)
-			{
-				const auto symbol = current->data.properties.find("symbol");
-				if (symbol == current->data.properties.end())
-				{
-					if (!source) source = current;
-					continue; // Already grouped.
-				}
-				for (auto& output : current->outputs)
-				{
-					const auto member = output->data.semantic;
-					const auto path = symbol->second + (member.empty() || member == "value" ? "" : "." + member);
-					output->name = path;
-					output->data.semantic = path;
-					output->data.id = "source:" + current->data.sourcePath + ":" + output->data.id;
-					output->owner = source ? source : current;
-				}
-				if (!source)
-				{
-					source = current;
-					source->name = source->data.label = "Input";
-					source->data.operation = "Input";
-					source->data.type = "void";
-					source->data.properties.clear();
-				}
-				else
-				{
-					for (auto& output : current->outputs) source->outputs.push_back(std::move(output));
-					current->outputs.clear(); redundant.push_back(current);
-				}
-			}
-			else if (current->data.kind == ShaderNodeKind::Output)
-			{
-				const auto symbol = current->data.properties.find("symbol");
-				const auto destination = current->data.operation == "Return" ? "return"
-					: symbol == current->data.properties.end() ? std::string{} : symbol->second;
-				if (destination.empty())
-				{
-					if (!sink) sink = current;
-					continue; // Already grouped.
-				}
-				for (auto& input : current->inputs)
-				{
-					input->name = destination == "return" ? "Return" : destination;
-					input->data.semantic = destination;
-					input->data.id = destination == "return" ? "return" : "target:" + destination;
-					input->owner = sink ? sink : current;
-				}
-				if (!sink)
-				{
-					sink = current;
-					sink->name = sink->data.label = "Output";
-					sink->data.operation = "Output";
-					sink->data.type = "void";
-					sink->data.properties.clear();
-				}
-				else
-				{
-					for (auto& input : current->inputs) sink->inputs.push_back(std::move(input));
-					current->inputs.clear(); redundant.push_back(current);
-				}
-			}
+			if (current->data.kind == ShaderNodeKind::Input && !source) source = current;
+			else if (current->data.kind == ShaderNodeKind::Output
+				&& current->data.operation != "imageStore" && !sink) sink = current;
 		}
-		for (auto* current : redundant) RemoveNode(current);
 		if (!source)
 		{
 			ShaderComputationNode data;
@@ -240,6 +171,7 @@ void ShaderGraphData::GroupTerminals()
 				return group(a) < group(b);
 			});
 	}
+	SyncGraphIds();
 }
 
 std::shared_ptr<ShaderGraphData> ShaderGraphData::Clone() const
@@ -308,6 +240,7 @@ void ShaderGraphData::SetNodeValue(const std::string& id,
 		if (!output || !input || !Connect(output, input))
 			throw std::invalid_argument("Shader graph link is invalid");
 	}
+	SyncGraphIds();
 }
 
 ShaderGraphConnectionValue ShaderGraphData::ConnectionValue(const std::string& nodeId,

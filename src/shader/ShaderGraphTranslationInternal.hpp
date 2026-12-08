@@ -42,6 +42,8 @@ std::string callType(const std::string& name, const std::vector<std::string>& ar
 Json literal(const std::string& type, const std::string& value);
 
 std::shared_ptr<ShaderGraphData> importAST(const ShaderAST& ast, ShaderType stage);
+void fuseTerminals(ShaderFlowGraph& flow, ShaderGraphData& graph);
+ShaderFlowGraph expandTerminals(const ShaderGraphData& graph);
 Json lowerGraph(const ShaderGraphData& graph);
 
 } // namespace neurus::shader_graph

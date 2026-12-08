@@ -384,7 +384,7 @@ void ShaderGraphTranslator::UpdateInterface(ShaderGraphData& graph, const Shader
 	}
 	graph.sourceTree = ast.tree;
 	graph.declarations = next.declarations;
-	graph.GroupTerminals();
+	graph.CompleteTerminals();
 }
 
 } // namespace neurus

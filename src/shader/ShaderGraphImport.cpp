@@ -109,7 +109,6 @@ public:
 		std::stable_sort(m_graph->functions.begin(), m_graph->functions.end(), [](const auto& a, const auto& b) {
 			return std::stoull(a.sourcePath.substr(1)) < std::stoull(b.sourcePath.substr(1));
 		});
-		m_graph->GroupTerminals();
 		std::vector<Node*> inlineLiterals;
 		for (const auto& entry : m_graph->nodes)
 		{

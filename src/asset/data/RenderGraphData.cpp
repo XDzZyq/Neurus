@@ -73,17 +73,22 @@ RenderGraphData::RenderGraphData(const IPortSource& ports)
 		data.x = x;
 		data.y = y;
 		NodeType* node = AddNode(name, data);
+		node->id = name;
 
 		for (auto input : passPorts->Inputs())
 		{
 			input.tag.reset();
-			node->AddInput(input.name)->data = std::move(input);
+			auto* socket = node->AddInput(input.name);
+			socket->id = input.name;
+			socket->data = std::move(input);
 		}
 
 		for (auto output : passPorts->Outputs())
 		{
 			output.tag = BuiltInOutputTag(pass, output.name);
-			node->AddOutput(output.name)->data = std::move(output);
+			auto* socket = node->AddOutput(output.name);
+			socket->id = output.name;
+			socket->data = std::move(output);
 		}
 
 		return node;
@@ -388,7 +393,7 @@ void ReconcilePassPorts(RenderGraphData& graph, RenderGraphData::NodeType& node,
 					for (auto& [key, endpoint] : graph.sceneOutputs)
 						if (endpoint.node == node.name && oldOutputs.at(key).port == socket->name)
 							endpoint.port = port->name;
-				socket->name = port->name;
+				socket->name = socket->id = port->name;
 				socket->data = *port;
 			}
 			aliases = std::move(renamedAliases);
@@ -397,10 +402,18 @@ void ReconcilePassPorts(RenderGraphData& graph, RenderGraphData::NodeType& node,
 		reconcile(node.outputs, node.data.outputAliases);
 		for (const auto& port : ports.Inputs())
 			if (!node.FindInput(port.name))
-				node.AddInput(port.name)->data = port;
+			{
+				auto* socket = node.AddInput(port.name);
+				socket->id = port.name;
+				socket->data = port;
+			}
 		for (const auto& port : ports.Outputs())
 			if (!node.FindOutput(port.name))
-				node.AddOutput(port.name)->data = port;
+			{
+				auto* socket = node.AddOutput(port.name);
+				socket->id = port.name;
+				socket->data = port;
+			}
 		return;
 	}
 	const auto roleFor = [&](const auto& socket) {
@@ -429,7 +442,7 @@ void ReconcilePassPorts(RenderGraphData& graph, RenderGraphData::NodeType& node,
 					if (endpoint.node == node.name && oldOutputs.at(name).port == socket->name)
 						endpoint.port = port->name;
 			}
-			socket->name = socket->data.name = port->name;
+			socket->name = socket->id = socket->data.name = port->name;
 		}
 		aliases = std::move(renamedAliases);
 	};

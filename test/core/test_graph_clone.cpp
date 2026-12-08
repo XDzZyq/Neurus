@@ -106,13 +106,19 @@ GraphI MakeFanOut()
 
 TEST(NodeClone, CopiesPayloadAndSocketsWithoutConnections)
 {
-	const GraphI graph = MakeChain();
-	const auto* original = FindNode(graph, "B");
+	GraphI graph = MakeChain();
+	auto* original = FindNode(graph, "B");
 	ASSERT_NE(original, nullptr);
 	ASSERT_TRUE(original->inputs[0]->IsConnected());
 	ASSERT_EQ(original->outputs[0]->FanOut(), 1u);
+	original->id = "node-b";
+	original->inputs[0]->id = "input-b";
+	original->outputs[0]->id = "output-b";
 
 	auto copy = original->Clone();
+	EXPECT_EQ(copy->id, original->id);
+	EXPECT_EQ(copy->inputs[0]->id, original->inputs[0]->id);
+	EXPECT_EQ(copy->outputs[0]->id, original->outputs[0]->id);
 	ASSERT_NE(copy, nullptr);
 	EXPECT_NE(copy.get(), original);
 	EXPECT_EQ(copy->name, original->name);

@@ -105,13 +105,19 @@ without links; `CloneGraph()` copies the full topology using those node clones.
 identities for fine-grained undo. Generic node and socket name lookups live in
 `Graph<>` and `Node<>`; shader node IDs remain a shader-specific lookup rule.
 
-`ShaderGraphTranslator`, beside `ShaderParser` and `ShaderGenerator`, groups both
-directional `GraphMorphism` policies. Import resolves lexical symbols and reaching
-values, normalizes field access and builds a transient typed flow graph before
-mapping to the authoring graph. Lowering maps the authoring graph back, builds
-structured AST statements and lets glsl-lang emit GLSL. The existing generic
-morphism still checks socket/edge incidence; shader-specific analysis checks types
-and scope. The renderer receives only the existing owned compiled artifacts.
+`ShaderGraphMorphism`, beside `ShaderGraphTranslator`, owns both directional
+mapping policies. Generic graph nodes and sockets carry IDs and names, so mapping
+does not need shader-specific identity or display-name callbacks. Import resolves
+lexical symbols and reaching values; the shader morphism policy normalizes
+terminals before mapping the typed flow graph. Saved graphs require the current
+schema.
+`GraphMorphism` fuses terminal nodes and sockets by stable IDs. Duplicate mapped
+edges collapse when both sockets match; conflicting producers and cycles are
+checked after the complete graph is mapped. `GraphMultiMorphism` expands grouped
+terminals for lowering, with each source socket assigned one expanded socket.
+The existing lowerer builds field access and structured AST statements, then
+lets glsl-lang emit GLSL. Both morphisms check socket/edge incidence; shader-specific analysis
+checks types and scope. The renderer receives only the existing owned compiled artifacts.
 
 The Shader Editor has three views of one stage:
 

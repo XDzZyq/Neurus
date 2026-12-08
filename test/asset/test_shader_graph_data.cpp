@@ -40,6 +40,9 @@ TEST(ShaderGraphDataTest, RoundTripPreservesIdentityLayoutAndIncompleteInputs)
 	const auto* restoredMath = restored->Find("n2");
 	ASSERT_NE(restoredValue, nullptr);
 	ASSERT_NE(restoredMath, nullptr);
+	EXPECT_EQ(restoredValue->id, "n1");
+	EXPECT_EQ(restoredValue->outputs[0]->id, "value-result");
+	EXPECT_EQ(restoredMath->inputs[0]->id, "operand-a");
 	EXPECT_EQ(restoredValue->data.x, 42.0f);
 	EXPECT_EQ(restoredValue->data.y, -16.0f);
 	EXPECT_EQ(restoredMath->inputs[0]->incoming.from, restoredValue->outputs[0].get());
@@ -94,5 +97,16 @@ TEST(ShaderGraphDataTest, RejectsAmbiguousNodeIdentityAndDanglingConnections)
 	record = nlohmann::json::parse(graph.Serialize());
 	record["nodes"][1]["inputs"][0]["source"][1] = "deleted-socket";
 	EXPECT_THROW(ShaderGraphData::Deserialize(record.dump()), std::invalid_argument);
+}
+
+TEST(ShaderGraphDataTest, RejectsOutdatedSchema)
+{
+	ShaderGraphData graph;
+	auto record = nlohmann::json::parse(graph.Serialize());
+	for (const int schema : {1, 2})
+	{
+		record["schema"] = schema;
+		EXPECT_THROW(ShaderGraphData::Deserialize(record.dump()), std::invalid_argument);
+	}
 }
 }

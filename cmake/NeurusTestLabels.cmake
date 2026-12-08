@@ -22,7 +22,7 @@ neurus_test_labels(Command Medium CommandDispatcher CommandJson CommandTypes)
 neurus_test_labels(Core Low LogBufferTest)
 neurus_test_labels(Core Medium PresetTest ResourceNameRegistry ResourceTypeIndex
 	SelectionsTest)
-neurus_test_labels(Core High GraphClone NodeClone GraphMorphism GraphTest ResourceManagerTest UIDTest)
+neurus_test_labels(Core High GraphClone NodeClone GraphMorphism GraphMultiMorphism GraphTest ResourceManagerTest UIDTest)
 neurus_test_labels(Editor Medium CameraControllerTest DebugDrawBuilder DebugDrawList
 	DebugPropertyTest EditorOverlayRedraw EditorViewport EditorViewportTest
 	GizmoDrawBuilderTest GizmoMath InputTest ObjectControllerTest RenderConfigControllerTest

@@ -6,6 +6,7 @@ add_library(neurus_shader STATIC
 	ShaderGraphTranslator.hpp
 	ShaderGraphTranslator.cpp
 	ShaderGraphTranslationInternal.hpp
+	ShaderGraphMorphism.cpp
 	ShaderGraphImport.cpp
 	ShaderGraphLower.cpp
 	ShaderGraphTypes.cpp
