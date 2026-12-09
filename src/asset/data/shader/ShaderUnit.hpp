@@ -14,11 +14,11 @@ struct ShaderUnit
 	std::string code;                ///< Editable GLSL source
 	ShaderStruct parsed;             ///< Editable structure used by CPU graph and metadata consumers
 	std::vector<uint32_t> spv;       ///< Compiled SPIR-V (ShaderLibrary::Compile output)
+	std::shared_ptr<const ShaderGraphData> graph; ///< Owned semantic computation snapshot.
 	int         m_version = 0;       ///< Display revision; bumped on editing, compilation and history replay
 
 	std::string compileError;        ///< Runtime diagnostics for the last explicit compile attempt
 	bool compileDirty = false;        ///< Runtime edit marker; cleared after successful compilation.
-	std::shared_ptr<const ShaderGraphData> graph; ///< Owned semantic computation snapshot.
 	bool graphAuthored = false;      ///< Graph is authoritative; code may be an older generated preview.
 	std::string graphError;          ///< Diagnostic for an incomplete graph draft.
 
