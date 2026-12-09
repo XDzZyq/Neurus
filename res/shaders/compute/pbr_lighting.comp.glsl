@@ -197,7 +197,7 @@ vec3 FresnelSchlick(float cosTheta, vec3 F0)
 }
 
 // ---------------------------------------------------------------------------
-// Main compute entry point
+// Area light LTC helpers
 // ---------------------------------------------------------------------------
 
 // Edge integral approximation from the LTC fit used by OpenGL (Heitz et al.).
@@ -238,6 +238,241 @@ float evaluateLTC(vec3 N, vec3 V, vec3 P, mat3 inverseLTC, vec3 center, vec3 rig
 	uv = uv * (63.0 / 64.0) + vec2(0.5 / 64.0);
 	return magnitude * textureLod(U_LTC2, uv, 0.0).w;
 }
+
+// --- Lighting contributions ---
+
+vec3 PointLightContribution(vec2 uv, vec3 worldPos, vec3 normalWS, vec3 V,
+	float NdotV, vec3 albedo, float metallic, float roughness2, float k, vec3 F0)
+{
+	vec3 Lo = vec3(0.0);
+
+	for (int i = 0; i < lightCount; ++i)
+	{
+		PointLight light = lights[i];
+
+		// Per-light shadow: sample shadow array only if this light casts shadows
+		float shadow = 0.0;
+		if (light.shadowMapIndex >= 0)
+		{
+			shadow = texture(U_ShadowArray, vec3(uv, float(light.shadowMapIndex))).r;
+		}
+
+		vec3 toLight  = light.pos - worldPos;
+		float dist    = length(toLight);
+		vec3 L        = toLight / dist;
+
+		float NdotL = max(dot(normalWS, L), 0.0);
+		if (NdotL <= 0.0)
+		{
+			continue;
+		}
+
+		// --- Attenuation (inverse-square falloff) ---
+		float attenuation = 1.0 / (dist * dist);
+
+		// --- Incident radiance (attenuated by shadow) ---
+		vec3 radiance = light.power * light.color * attenuation * NdotL * (1.0 - shadow);
+
+		// --- Cook-Torrance BRDF ---
+		vec3 H = normalize(L + V);
+		float NdotH = max(dot(normalWS, H), 0.0);
+		float HdotV = max(dot(H, V), 0.0);
+
+		// D: Normal Distribution Function (Trowbridge-Reitz / GGX)
+		float D = DistributionGGX(NdotH, roughness2);
+
+		// G: Geometry function (Smith with Schlick-GGX)
+		float G = GeometrySmith(NdotV, NdotL, k);
+
+		// F: Fresnel (Schlick)
+		vec3 F = FresnelSchlick(HdotV, F0);
+
+		// --- Specular ---
+		vec3 numerator    = D * G * F;
+		float denominator = 4.0 * NdotV * NdotL + 0.0001;
+		vec3 specular     = numerator / denominator;
+
+		// --- Diffuse ---
+		vec3 kD = (vec3(1.0) - F) * (1.0 - metallic);
+
+		// --- Accumulate ---
+		Lo += (kD * albedo / PI + specular) * radiance;
+	}
+	return Lo;
+}
+
+vec3 SunLightContribution(vec2 uv, vec3 normalWS, vec3 V, float NdotV,
+	vec3 albedo, float metallic, float roughness2, float k, vec3 F0)
+{
+	vec3 Lo = vec3(0.0);
+
+	// --- Sun (directional) light loop ---
+	// Directional lights have uniform attenuation (no inverse-square falloff).
+	// Direction is stored as world-space direction FROM the light;
+	// compute L = normalize(-direction) to get the direction TO the light for BRDF.
+	for (int j = 0; j < sunLightCount; ++j)
+	{
+		SunLight sun = sunLights[j];
+
+		vec3 L = normalize(-sun.direction);
+		float NdotL = max(dot(normalWS, L), 0.0);
+		if (NdotL <= 0.0)
+		{
+			continue;
+		}
+
+		// --- Half-vector for specular ---
+		vec3 H = normalize(L + V);
+		float NdotH = max(dot(normalWS, H), 0.0);
+		float HdotV = max(dot(H, V), 0.0);
+
+		// --- Cook-Torrance BRDF (same as point lights) ---
+		float D = DistributionGGX(NdotH, roughness2);
+		float G = GeometrySmith(NdotV, NdotL, k);
+		vec3 F = FresnelSchlick(HdotV, F0);
+
+		vec3 numerator    = D * G * F;
+		float denominator = 4.0 * NdotV * NdotL + 0.0001;
+		vec3 specular     = numerator / denominator;
+
+		vec3 kD = (vec3(1.0) - F) * (1.0 - metallic);
+
+		// --- Radiance: uniform attenuation (no distance falloff) ---
+		vec3 radiance = sun.power * sun.color * NdotL;
+
+		// --- Shadow evaluation from 2D array (same array as point lights) ---
+		float shadow = 0.0;
+		if (sun.shadowMapIndex >= 0)
+		{
+			shadow = texture(U_ShadowArray, vec3(uv, float(sun.shadowMapIndex))).r;
+		}
+		radiance *= (1.0 - shadow);
+
+		// --- Accumulate ---
+		Lo += (kD * albedo / PI + specular) * radiance;
+	}
+	return Lo;
+}
+
+vec3 SpotLightContribution(vec2 uv, vec3 worldPos, vec3 normalWS, vec3 V,
+	float NdotV, vec3 albedo, float metallic, float roughness2, float k, vec3 F0)
+{
+	vec3 Lo = vec3(0.0);
+
+	// --- Spot light loop ---
+	// Spot lights combine point-light distance attenuation with angular falloff:
+	//   spotFactor = smoothstep(outerCutoff, innerCutoff, dot(spot.dir, -L))
+	// where L = direction FROM surface TO light, so (-L) points from light to
+	// surface; taking the dot with the spotlight's facing direction gives the
+	// cosine of the angle between the cone axis and the surface point.
+	// innerCutoff > outerCutoff (both are cosines), so the smoothstep produces
+	// 1.0 inside the inner cone and 0.0 outside the outer cone.
+	for (int s = 0; s < spotLightCount; ++s)
+	{
+		SpotLight spot = spotLights[s];
+
+		vec3 toLight = spot.pos - worldPos;
+		float dist   = length(toLight);
+		vec3 L       = toLight / max(dist, 1e-6);
+
+		// Angular attenuation (cone falloff)
+		float cosTheta   = dot(normalize(spot.dir), -L);
+		float spotFactor = smoothstep(spot.outerCutoff, spot.innerCutoff, cosTheta);
+		if (spotFactor <= 0.0)
+		{
+			continue;
+		}
+
+		float NdotL = max(dot(normalWS, L), 0.0);
+		if (NdotL <= 0.0)
+		{
+			continue;
+		}
+
+		// Per-light shadow (cubemap layer)
+		float shadow = 0.0;
+		if (spot.shadowMapIndex >= 0)
+		{
+			shadow = texture(U_ShadowArray, vec3(uv, float(spot.shadowMapIndex))).r;
+		}
+
+		// Inverse-square distance attenuation (matches PointLight)
+		float attenuation = 1.0 / (dist * dist);
+
+		vec3 radiance = spot.power * spot.color * attenuation * spotFactor
+		              * NdotL * (1.0 - shadow);
+
+		// Cook-Torrance BRDF (same terms as point lights)
+		vec3 H = normalize(L + V);
+		float NdotH = max(dot(normalWS, H), 0.0);
+		float HdotV = max(dot(H, V), 0.0);
+
+		float D = DistributionGGX(NdotH, roughness2);
+		float G = GeometrySmith(NdotV, NdotL, k);
+		vec3 F  = FresnelSchlick(HdotV, F0);
+
+		vec3 numerator    = D * G * F;
+		float denominator = 4.0 * NdotV * NdotL + 0.0001;
+		vec3 specular     = numerator / denominator;
+
+		vec3 kD = (vec3(1.0) - F) * (1.0 - metallic);
+
+		Lo += (kD * albedo / PI + specular) * radiance;
+	}
+	return Lo;
+}
+
+vec3 AreaLightContribution(vec2 uv, vec3 worldPos, vec3 normalWS, vec3 V,
+	float NdotV, vec3 albedo, float metallic, float roughness, vec3 F0)
+{
+	vec3 Lo = vec3(0.0);
+
+	// Integrate each finite rectangle rather than approximating it by a point.
+	vec2 ltcUV = vec2(roughness, sqrt(max(1.0 - NdotV, 0.0))) * (63.0 / 64.0) + vec2(0.5 / 64.0);
+	vec4 matrixFit = textureLod(U_LTC1, ltcUV, 0.0);
+	vec4 amplitudeFit = textureLod(U_LTC2, ltcUV, 0.0);
+	mat3 inverseLTC = mat3(vec3(matrixFit.x, 0.0, matrixFit.y),
+		vec3(0.0, 1.0, 0.0), vec3(matrixFit.z, 0.0, matrixFit.w));
+	for (int a = 0; a < areaLightCount; ++a)
+	{
+		AreaLight light = areaLights[a];
+		float diffuse = evaluateLTC(normalWS, V, worldPos, mat3(1.0), light.pos, light.right, light.up);
+		float specular = evaluateLTC(normalWS, V, worldPos, inverseLTC, light.pos, light.right, light.up);
+		vec3 fresnelAmplitude = F0 * amplitudeFit.x + (vec3(1.0) - F0) * amplitudeFit.y;
+		float visibility = light.shadowMapIndex < 0 ? 1.0
+			: 1.0 - texture(U_ShadowArray, vec3(uv, float(light.shadowMapIndex))).r;
+		Lo += light.color * light.power * visibility
+			* ((1.0 - metallic) * albedo * diffuse + fresnelAmplitude * specular);
+	}
+	return Lo;
+}
+
+vec3 IBLContribution(vec3 normalWS, vec3 V, float NdotV, vec3 albedo,
+	float metallic, float roughness, vec3 F0)
+{
+	// --- IBL (Image-Based Lighting) ---
+	vec3 ibl = vec3(0.0);
+	if (iblEnabled != 0)
+	{
+		// Diffuse IBL: sample irradiance cubemap with surface normal
+		float kD_ibl = (1.0 - metallic);
+		vec3 diffuseIBL = texture(U_Irradiance, normalWS).rgb * albedo * kD_ibl;
+
+		// Specular IBL: sample prefiltered cubemap with reflection vector
+		vec3 R = reflect(-V, normalWS);
+		// Roughness 0..1 maps to mip 0..(numMips-1), where numMips = 8
+		float specularMip = roughness * 7.0;
+		vec3 prefilteredColor = textureLod(U_Prefiltered, R, specularMip).rgb;
+
+		// Simplified Fresnel (no LUT)
+		vec3 F_ibl = F0 + (1.0 - F0) * pow(clamp(1.0 - NdotV, 0.0, 1.0), 5.0);
+
+		ibl = diffuseIBL + prefilteredColor * F_ibl;
+	}
+	return ibl;
+}
+
+// --- Main compute entry point ---
 
 void main()
 {
@@ -300,206 +535,16 @@ void main()
 	float roughness2 = roughness * roughness;
 	float k = (roughness + 1.0) * (roughness + 1.0) / 8.0;
 
-	// --- Accumulate lighting ---
-	vec3 Lo = vec3(0.0);
-
-	for (int i = 0; i < lightCount; ++i)
-	{
-		PointLight light = lights[i];
-
-		// Per-light shadow: sample shadow array only if this light casts shadows
-		float shadow = 0.0;
-		if (light.shadowMapIndex >= 0)
-		{
-			shadow = texture(U_ShadowArray, vec3(uv, float(light.shadowMapIndex))).r;
-		}
-
-		vec3 toLight  = light.pos - worldPos;
-		float dist    = length(toLight);
-		vec3 L        = toLight / dist;
-
-		float NdotL = max(dot(normalWS, L), 0.0);
-		if (NdotL <= 0.0)
-		{
-			continue;
-		}
-
-		// --- Attenuation (inverse-square falloff) ---
-		float attenuation = 1.0 / (dist * dist);
-
-		// --- Incident radiance (attenuated by shadow) ---
-		vec3 radiance = light.power * light.color * attenuation * NdotL * (1.0 - shadow);
-
-		// --- Cook-Torrance BRDF ---
-		vec3 H = normalize(L + V);
-		float NdotH = max(dot(normalWS, H), 0.0);
-		float HdotV = max(dot(H, V), 0.0);
-
-		// D: Normal Distribution Function (Trowbridge-Reitz / GGX)
-		float D = DistributionGGX(NdotH, roughness2);
-
-		// G: Geometry function (Smith with Schlick-GGX)
-		float G = GeometrySmith(NdotV, NdotL, k);
-
-		// F: Fresnel (Schlick)
-		vec3 F = FresnelSchlick(HdotV, F0);
-
-		// --- Specular ---
-		vec3 numerator    = D * G * F;
-		float denominator = 4.0 * NdotV * NdotL + 0.0001;
-		vec3 specular     = numerator / denominator;
-
-		// --- Diffuse ---
-		vec3 kD = (vec3(1.0) - F) * (1.0 - metallic);
-
-		// --- Accumulate ---
-		Lo += (kD * albedo / PI + specular) * radiance;
-	}
-
-	// --- Sun (directional) light loop ---
-	// Directional lights have uniform attenuation (no inverse-square falloff).
-	// Direction is stored as world-space direction FROM the light;
-	// compute L = normalize(-direction) to get the direction TO the light for BRDF.
-	for (int j = 0; j < sunLightCount; ++j)
-	{
-		SunLight sun = sunLights[j];
-
-		vec3 L = normalize(-sun.direction);
-		float NdotL = max(dot(normalWS, L), 0.0);
-		if (NdotL <= 0.0)
-		{
-			continue;
-		}
-
-		// --- Half-vector for specular ---
-		vec3 H = normalize(L + V);
-		float NdotH = max(dot(normalWS, H), 0.0);
-		float HdotV = max(dot(H, V), 0.0);
-
-		// --- Cook-Torrance BRDF (same as point lights) ---
-		float D = DistributionGGX(NdotH, roughness2);
-		float G = GeometrySmith(NdotV, NdotL, k);
-		vec3 F = FresnelSchlick(HdotV, F0);
-
-		vec3 numerator    = D * G * F;
-		float denominator = 4.0 * NdotV * NdotL + 0.0001;
-		vec3 specular     = numerator / denominator;
-
-		vec3 kD = (vec3(1.0) - F) * (1.0 - metallic);
-
-		// --- Radiance: uniform attenuation (no distance falloff) ---
-		vec3 radiance = sun.power * sun.color * NdotL;
-
-		// --- Shadow evaluation from 2D array (same array as point lights) ---
-		float shadow = 0.0;
-		if (sun.shadowMapIndex >= 0)
-		{
-			shadow = texture(U_ShadowArray, vec3(uv, float(sun.shadowMapIndex))).r;
-		}
-		radiance *= (1.0 - shadow);
-
-		// --- Accumulate ---
-		Lo += (kD * albedo / PI + specular) * radiance;
-	}
-
-	// --- Spot light loop ---
-	// Spot lights combine point-light distance attenuation with angular falloff:
-	//   spotFactor = smoothstep(outerCutoff, innerCutoff, dot(spot.dir, -L))
-	// where L = direction FROM surface TO light, so (-L) points from light to
-	// surface; taking the dot with the spotlight's facing direction gives the
-	// cosine of the angle between the cone axis and the surface point.
-	// innerCutoff > outerCutoff (both are cosines), so the smoothstep produces
-	// 1.0 inside the inner cone and 0.0 outside the outer cone.
-	for (int s = 0; s < spotLightCount; ++s)
-	{
-		SpotLight spot = spotLights[s];
-
-		vec3 toLight = spot.pos - worldPos;
-		float dist   = length(toLight);
-		vec3 L       = toLight / max(dist, 1e-6);
-
-		// Angular attenuation (cone falloff)
-		float cosTheta   = dot(normalize(spot.dir), -L);
-		float spotFactor = smoothstep(spot.outerCutoff, spot.innerCutoff, cosTheta);
-		if (spotFactor <= 0.0)
-		{
-			continue;
-		}
-
-		float NdotL = max(dot(normalWS, L), 0.0);
-		if (NdotL <= 0.0)
-		{
-			continue;
-		}
-
-		// Per-light shadow (cubemap layer)
-		float shadow = 0.0;
-		if (spot.shadowMapIndex >= 0)
-		{
-			shadow = texture(U_ShadowArray, vec3(uv, float(spot.shadowMapIndex))).r;
-		}
-
-		// Inverse-square distance attenuation (matches PointLight)
-		float attenuation = 1.0 / (dist * dist);
-
-		vec3 radiance = spot.power * spot.color * attenuation * spotFactor
-		              * NdotL * (1.0 - shadow);
-
-		// Cook-Torrance BRDF (same terms as point lights)
-		vec3 H = normalize(L + V);
-		float NdotH = max(dot(normalWS, H), 0.0);
-		float HdotV = max(dot(H, V), 0.0);
-
-		float D = DistributionGGX(NdotH, roughness2);
-		float G = GeometrySmith(NdotV, NdotL, k);
-		vec3 F  = FresnelSchlick(HdotV, F0);
-
-		vec3 numerator    = D * G * F;
-		float denominator = 4.0 * NdotV * NdotL + 0.0001;
-		vec3 specular     = numerator / denominator;
-
-		vec3 kD = (vec3(1.0) - F) * (1.0 - metallic);
-
-		Lo += (kD * albedo / PI + specular) * radiance;
-	}
-
-	// Integrate each finite rectangle rather than approximating it by a point.
-	vec2 ltcUV = vec2(roughness, sqrt(max(1.0 - NdotV, 0.0))) * (63.0 / 64.0) + vec2(0.5 / 64.0);
-	vec4 matrixFit = textureLod(U_LTC1, ltcUV, 0.0);
-	vec4 amplitudeFit = textureLod(U_LTC2, ltcUV, 0.0);
-	mat3 inverseLTC = mat3(vec3(matrixFit.x, 0.0, matrixFit.y),
-		vec3(0.0, 1.0, 0.0), vec3(matrixFit.z, 0.0, matrixFit.w));
-	for (int a = 0; a < areaLightCount; ++a)
-	{
-		AreaLight light = areaLights[a];
-		float diffuse = evaluateLTC(normalWS, V, worldPos, mat3(1.0), light.pos, light.right, light.up);
-		float specular = evaluateLTC(normalWS, V, worldPos, inverseLTC, light.pos, light.right, light.up);
-		vec3 fresnelAmplitude = F0 * amplitudeFit.x + (vec3(1.0) - F0) * amplitudeFit.y;
-		float visibility = light.shadowMapIndex < 0 ? 1.0
-			: 1.0 - texture(U_ShadowArray, vec3(uv, float(light.shadowMapIndex))).r;
-		Lo += light.color * light.power * visibility
-			* ((1.0 - metallic) * albedo * diffuse + fresnelAmplitude * specular);
-	}
-
-	// --- IBL (Image-Based Lighting) ---
-	vec3 ibl = vec3(0.0);
-	if (iblEnabled != 0)
-	{
-		// Diffuse IBL: sample irradiance cubemap with surface normal
-		float kD_ibl = (1.0 - metallic);
-		vec3 diffuseIBL = texture(U_Irradiance, normalWS).rgb * albedo * kD_ibl;
-
-		// Specular IBL: sample prefiltered cubemap with reflection vector
-		vec3 R = reflect(-V, normalWS);
-		// Roughness 0..1 maps to mip 0..(numMips-1), where numMips = 8
-		float specularMip = roughness * 7.0;
-		vec3 prefilteredColor = textureLod(U_Prefiltered, R, specularMip).rgb;
-
-		// Simplified Fresnel (no LUT)
-		vec3 F_ibl = F0 + (1.0 - F0) * pow(clamp(1.0 - NdotV, 0.0, 1.0), 5.0);
-
-		ibl = diffuseIBL + prefilteredColor * F_ibl;
-	}
+	// --- Lighting contributions ---
+	vec3 Lo = PointLightContribution(uv, worldPos, normalWS, V,
+		NdotV, albedo, metallic, roughness2, k, F0);
+	Lo += SunLightContribution(uv, normalWS, V, NdotV,
+		albedo, metallic, roughness2, k, F0);
+	Lo += SpotLightContribution(uv, worldPos, normalWS, V,
+		NdotV, albedo, metallic, roughness2, k, F0);
+	Lo += AreaLightContribution(uv, worldPos, normalWS, V,
+		NdotV, albedo, metallic, roughness, F0);
+	vec3 ibl = IBLContribution(normalWS, V, NdotV, albedo, metallic, roughness, F0);
 
 	// --- Write output ---
 	float ao = texture(U_AO, uv).r;       // 1.0 = no occlusion, 0.0 = fully occluded

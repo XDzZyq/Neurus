@@ -535,6 +535,11 @@ private:
 		else if (name == "normalize" || name == "dot" || name == "cross" || name == "length"
 			|| name == "reflect" || name == "refract" || name == "distance") kind = ShaderNodeKind::VectorMath;
 		else if (isMatrix(type)) kind = ShaderNodeKind::MatrixMath;
+		if (m_resourceReadFunctions.contains(name))
+		{
+			if (m_wroteResource) throw std::invalid_argument("Resource read after a write requires ordered memory analysis");
+			m_hasResourceEffect = true;
+		}
 		auto* owner = node(kind, name, type, path);
 		owner->data.properties["call"] = "true";
 		for (std::size_t i = 0; i < arguments.size(); ++i) input(owner, arguments[i], "Argument " + std::to_string(i + 1));
@@ -874,7 +879,7 @@ private:
 			if (expression.contains("FunCall") && callee(expression.at("FunCall").at(0)) == "imageStore")
 			{
 				auto* owner = node(ShaderNodeKind::Output, "imageStore", "void", path);
-					schedule(owner->data.id);
+				schedule(owner->data.id);
 				const auto& arguments = expression.at("FunCall").at(1);
 				for (std::size_t i = 0; i < arguments.size(); ++i)
 					input(owner, this->expression(arguments[i], path + "/argument" + std::to_string(i)),
@@ -886,7 +891,8 @@ private:
 				}
 				m_effect = result(owner, "effect", "Then"); m_effect->data.effect = true;
 				m_wroteResource = true;
-					m_hasResourceEffect = true;
+				m_hasResourceEffect = true;
+				m_hasResourceWrite = true;
 				return;
 			}
 			this->expression(expressionNode, path); return;
@@ -1014,7 +1020,7 @@ private:
 			ShaderGraphRegionKind::IfTrue, {}});
 		m_symbols = m_globals; m_sources.clear(); m_region = "root"; m_returned = false;
 		m_effect = nullptr; m_effectOrder = 0; m_wroteResource = false;
-		m_hasResourceEffect = false;
+		m_hasResourceEffect = false; m_hasResourceWrite = false;
 		if (m_graph->stage == ShaderType::VERTEX)
 		{
 			m_symbols["gl_Position"] = {"gl_Position", "vec4", "Output", "gl_Position", {}, nullptr, true, true};
@@ -1057,8 +1063,12 @@ private:
 			if (info.returnType != "void" && !m_returned) throw std::invalid_argument("Function has no graph return value");
 			bool writesOutput = false;
 			for (const auto& [symbolName, symbol] : m_symbols) writesOutput |= symbol.output && symbol.value;
-			if (!m_hasResourceEffect && !writesOutput && name != "main"
-				&& m_functionCounts[name] == 1) m_pureFunctions[name] = info.returnType;
+			if (!m_hasResourceWrite && !writesOutput && name != "main"
+				&& m_functionCounts[name] == 1)
+			{
+				m_pureFunctions[name] = info.returnType;
+				if (m_hasResourceEffect) m_resourceReadFunctions.insert(name);
+			}
 		}
 		catch (const std::exception& error)
 		{
@@ -1080,6 +1090,7 @@ private:
 	std::map<std::string, Node*> m_sources;
 	std::map<std::string, std::vector<std::pair<std::string, std::string>>> m_structs;
 	std::map<std::string, std::string> m_pureFunctions;
+	std::set<std::string> m_resourceReadFunctions;
 	std::map<std::string, int> m_functionCounts;
 	std::string m_function, m_region;
 	std::vector<std::string> m_loopIds;
@@ -1087,7 +1098,7 @@ private:
 	Value* m_effect = nullptr;
 	int m_effectOrder = 0;
 	bool m_wroteResource = false;
-	bool m_hasResourceEffect = false;
+	bool m_hasResourceEffect = false, m_hasResourceWrite = false;
 };
 } // namespace
 

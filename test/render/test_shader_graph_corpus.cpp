@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <string_view>
 
 namespace {
 TEST(ShaderGraphTranslatorTest, ShippedShaderGraphsGenerateCompilableCodeWithUnchangedInterfaces)
@@ -35,7 +36,8 @@ TEST(ShaderGraphTranslatorTest, ShippedShaderGraphsGenerateCompilableCodeWithUnc
 		}
 		if (file.path().filename() == "pbr_lighting.comp.glsl")
 		{
-			for (const auto& name : {"main", "evaluateLTC"})
+			for (const auto& name : {"main", "evaluateLTC", "PointLightContribution",
+				"SunLightContribution", "SpotLightContribution", "AreaLightContribution", "IBLContribution"})
 			{
 				const auto function = std::ranges::find_if(translated.graph->functions, [&](const auto& entry) {
 					return entry.name == name;
@@ -45,7 +47,9 @@ TEST(ShaderGraphTranslatorTest, ShippedShaderGraphsGenerateCompilableCodeWithUnc
 				const auto loopCount = std::ranges::count_if(translated.graph->loops, [&](const auto& loop) {
 					return loop.function == function->id;
 				});
-				EXPECT_GE(loopCount, 2) << name;
+				if (std::string_view(name) == "main" || std::string_view(name) == "IBLContribution")
+					EXPECT_EQ(loopCount, 0) << name;
+				else EXPECT_GE(loopCount, std::string_view(name) == "evaluateLTC" ? 2 : 1) << name;
 				for (const auto& loop : translated.graph->loops)
 				{
 					if (loop.function != function->id) continue;
@@ -57,9 +61,10 @@ TEST(ShaderGraphTranslatorTest, ShippedShaderGraphsGenerateCompilableCodeWithUnc
 					EXPECT_EQ(end->data.kind, ShaderNodeKind::LoopEnd);
 					EXPECT_FALSE(loop.carried.empty()) << name;
 				}
-				EXPECT_TRUE(std::ranges::any_of(translated.graph->nodes, [&](const auto& node) {
-					return node->data.function == function->id && node->data.kind == ShaderNodeKind::Math;
-				})) << name;
+				if (loopCount > 0)
+					EXPECT_TRUE(std::ranges::any_of(translated.graph->nodes, [&](const auto& node) {
+						return node->data.function == function->id && node->data.kind == ShaderNodeKind::Math;
+					})) << name;
 			}
 			const auto hasNode = [&](const std::string& functionName, ShaderNodeKind kind) {
 				const auto function = std::ranges::find_if(translated.graph->functions, [&](const auto& entry) {
@@ -72,14 +77,23 @@ TEST(ShaderGraphTranslatorTest, ShippedShaderGraphsGenerateCompilableCodeWithUnc
 			EXPECT_TRUE(hasNode("evaluateLTC", ShaderNodeKind::ArrayConstruct));
 			EXPECT_TRUE(hasNode("evaluateLTC", ShaderNodeKind::ArrayRead));
 			EXPECT_TRUE(hasNode("evaluateLTC", ShaderNodeKind::ArrayUpdate));
-			EXPECT_TRUE(hasNode("main", ShaderNodeKind::BufferRead));
-			EXPECT_TRUE(hasNode("main", ShaderNodeKind::LoopContinue));
+			EXPECT_TRUE(hasNode("PointLightContribution", ShaderNodeKind::BufferRead));
+			EXPECT_TRUE(hasNode("PointLightContribution", ShaderNodeKind::LoopContinue));
 			const auto main = std::ranges::find_if(translated.graph->functions, [](const auto& function) {
 				return function.name == "main";
 			});
+			for (const auto& name : {"PointLightContribution", "SunLightContribution",
+				"SpotLightContribution", "AreaLightContribution", "IBLContribution"})
+				EXPECT_EQ(std::ranges::count_if(translated.graph->nodes, [&](const auto& node) {
+					return node->data.function == main->id
+						&& node->data.kind == ShaderNodeKind::FunctionCall
+						&& node->data.operation == name;
+				}), 1) << name;
+			const auto area = std::ranges::find_if(translated.graph->functions, [](const auto& function) {
+				return function.name == "AreaLightContribution";
+			});
 			EXPECT_EQ(std::ranges::count_if(translated.graph->nodes, [&](const auto& node) {
-				return node->data.function == main->id
-					&& node->data.kind == ShaderNodeKind::FunctionCall
+				return node->data.function == area->id && node->data.kind == ShaderNodeKind::FunctionCall
 					&& node->data.operation == "evaluateLTC";
 			}), 2);
 		}

@@ -43,6 +43,7 @@
 #include "core/RenderConfig.hpp"
 #include "shader/RenderShader.hpp"
 #include "shader/ShaderParser.hpp"
+#include "shader/ShaderLibrary.hpp"
 #include "shader/ShaderGraphTranslator.hpp"
 #include "asset/data/ShaderData.hpp"
 #include "asset/data/shader/ShaderUnit.hpp"
@@ -54,8 +55,6 @@
 
 #include <algorithm>
 #include <cctype>
-#include <fstream>
-#include <iterator>
 
 using namespace neurus;
 
@@ -693,12 +692,19 @@ void main(){y=x+0.25;}
 	EXPECT_EQ(submitted.value.size() - decimal - 1, 3u);
 }
 
-TEST(ShaderEditorPanelViewTest, LightingLoopZonesKeepFullComputationSeparate)
+TEST(ShaderEditorPanelViewTest, SiblingLoopZonesKeepFullComputationSeparate)
 {
-	std::ifstream source("res/shaders/compute/pbr_lighting.comp.glsl");
-	ASSERT_TRUE(source.is_open());
 	ShaderUnit unit;
-	unit.code = {std::istreambuf_iterator<char>(source), std::istreambuf_iterator<char>()};
+	unit.code = R"glsl(#version 450
+layout(local_size_x = 1) in;
+void main() {
+    int total = 0;
+    for (int a = 0; a < 2; ++a) total += a;
+    for (int b = 0; b < 2; ++b) total += b;
+    for (int c = 0; c < 2; ++c) total += c;
+    for (int d = 0; d < 2; ++d) total += d;
+}
+)glsl";
 	unit.parsed = ShaderParser::ParseShaderCode(unit.code, ShaderType::COMPUTE);
 	ASSERT_TRUE(unit.parsed.ast.error.empty()) << unit.parsed.ast.error;
 	unit.graph = ShaderGraphTranslator::ToGraph(unit.parsed.ast, ShaderType::COMPUTE).graph;
@@ -759,6 +765,35 @@ void main() {
 	if (nestedZones[0].width() * nestedZones[0].height()
 		< nestedZones[1].width() * nestedZones[1].height()) std::swap(nestedZones[0], nestedZones[1]);
 	EXPECT_TRUE(nestedZones[0].contains(nestedZones[1]));
+}
+
+TEST(ShaderEditorPanelViewTest, LightingMainDisplaysFiveFunctionCalls)
+{
+	ShaderUnit unit;
+	unit.parsed = ShaderParser::ParseShaderFile("res/shaders/compute/pbr_lighting.comp.glsl", ShaderType::COMPUTE);
+	ASSERT_TRUE(unit.parsed.ast.error.empty()) << unit.parsed.ast.error;
+	ShaderLibrary::RefreshGraph(unit, ShaderType::COMPUTE);
+	ASSERT_TRUE(unit.graph) << unit.graphError;
+	ShaderEditorPanel panel;
+	UIContext context;
+	context.activeShader.target = {1, 0, 0, "LightingPass", 2};
+	context.activeShader.stages = {{ShaderType::COMPUTE, &unit}};
+	panel.resize(1200, 800);
+	panel.show();
+	panel.Refresh(context);
+	QApplication::processEvents();
+	auto* canvas = panel.findChild<NodeEditor*>("shaderComputationCanvas");
+	ASSERT_NE(canvas, nullptr);
+	auto& model = dynamic_cast<ShaderComputationModel&>(canvas->Scene().graphModel());
+	int calls = 0, code = 0;
+	for (const auto id : model.allNodeIds())
+	{
+		const auto* node = model.GraphNode(id);
+		if (node->kind == ShaderNodeKind::FunctionCall) ++calls;
+		if (node->kind == ShaderNodeKind::Code) ++code;
+	}
+	EXPECT_EQ(calls, 5);
+	EXPECT_EQ(code, 0);
 }
 
 TEST(ShaderEditorPanelViewTest, SwitchingTargetEndsGestureForOriginalShaderAndDoesNotEmitRefreshEdits)

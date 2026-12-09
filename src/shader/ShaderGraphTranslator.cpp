@@ -139,12 +139,15 @@ Signature signature(const ShaderGraphData& graph, ShaderNodeKind kind, const std
 				(node->data.kind != ShaderNodeKind::IfElse
 					&& node->data.kind != ShaderNodeKind::LoopBegin
 					&& node->data.kind != ShaderNodeKind::LoopEnd
+					&& node->data.kind != ShaderNodeKind::BufferRead
+					&& node->data.operation != "imageLoad"
 					&& !(node->data.kind == ShaderNodeKind::Effect && node->data.operation == "return")
 					&& std::ranges::any_of(node->outputs,
 						[](const auto& output) { return output->data.effect; })) ||
 				(node->data.kind == ShaderNodeKind::Output && std::ranges::any_of(node->inputs,
 						[](const auto& input) { return input->data.semantic != "return"; }))))
-				throw std::invalid_argument("Function has effects and cannot be used as a value node");
+				throw std::invalid_argument("Function has effects and cannot be used as a value node: "
+					+ node->data.label);
 		const auto tree = Json::parse(graph.sourceTree);
 		const auto& prototype = content(content(tree.at(Json::json_pointer(found->sourcePath))).at("prototype"));
 		for (const auto& item : prototype.at("parameters"))
