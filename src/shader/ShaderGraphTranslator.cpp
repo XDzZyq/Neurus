@@ -28,7 +28,39 @@ bool regionConnection(const ShaderGraphData& graph, const shader_graph::Node& so
 {
 	if (source.data.function != target.data.function) return false;
 	if (source.data.kind == ShaderNodeKind::Input) return true;
+	if (source.data.kind == ShaderNodeKind::LoopBegin)
+	{
+		const auto loopId = source.data.properties.find("loop");
+		if (loopId == source.data.properties.end()) return false;
+		const auto loop = std::ranges::find(graph.loops, loopId->second, &ShaderGraphLoop::id);
+		if (loop == graph.loops.end()) return false;
+		return ancestorRegion(graph, loop->headerRegion, target.data.region)
+			|| ancestorRegion(graph, loop->bodyRegion, target.data.region)
+			|| ancestorRegion(graph, loop->stepRegion, target.data.region);
+	}
 	if (ancestorRegion(graph, source.data.region, target.data.region)) return true;
+	if (source.data.kind == ShaderNodeKind::LoopEnd)
+	{
+		const auto loop = std::ranges::find(graph.loops, source.data.properties.at("loop"), &ShaderGraphLoop::id);
+		if (loop != graph.loops.end() && ancestorRegion(graph, loop->parent, target.data.region)
+			&& !ancestorRegion(graph, loop->bodyRegion, target.data.region)
+			&& !ancestorRegion(graph, loop->headerRegion, target.data.region)
+			&& !ancestorRegion(graph, loop->stepRegion, target.data.region)) return true;
+	}
+	if (target.data.kind == ShaderNodeKind::LoopEnd)
+	{
+		const auto loop = std::ranges::find(graph.loops, target.data.properties.at("loop"), &ShaderGraphLoop::id);
+		if (loop != graph.loops.end() && input < target.inputs.size())
+		{
+			const auto& socket = target.inputs[input]->data.id;
+			if (socket == "condition") return source.data.region == loop->headerRegion;
+			if (socket == "step") return source.data.region == loop->stepRegion;
+			if (source.data.region == loop->stepRegion
+				&& std::ranges::any_of(loop->carried, [&](const auto& slot) {
+					return slot.endInput == socket && slot.name == target.data.properties.at("stepSymbol");
+				})) return true;
+		}
+	}
 	if (target.data.kind == ShaderNodeKind::Select && target.data.properties.contains("branch") && (input == 1 || input == 2))
 	{
 		const auto region = target.data.properties.at("branch") + (input == 1 ? "/true" : "/false");
@@ -103,8 +135,13 @@ Signature signature(const ShaderGraphData& graph, ShaderNodeKind kind, const std
 			throw std::invalid_argument("Overloaded helper calls require Code mode");
 		for (const auto& node : graph.nodes)
 			if (node->data.function == found->id &&
-				(node->data.kind == ShaderNodeKind::Effect ||
-				std::ranges::any_of(node->outputs, [](const auto& output) { return output->data.effect; }) ||
+				((node->data.kind == ShaderNodeKind::Effect && node->data.operation != "return") ||
+				(node->data.kind != ShaderNodeKind::IfElse
+					&& node->data.kind != ShaderNodeKind::LoopBegin
+					&& node->data.kind != ShaderNodeKind::LoopEnd
+					&& !(node->data.kind == ShaderNodeKind::Effect && node->data.operation == "return")
+					&& std::ranges::any_of(node->outputs,
+						[](const auto& output) { return output->data.effect; })) ||
 				(node->data.kind == ShaderNodeKind::Output && std::ranges::any_of(node->inputs,
 						[](const auto& input) { return input->data.semantic != "return"; }))))
 				throw std::invalid_argument("Function has effects and cannot be used as a value node");
@@ -219,7 +256,11 @@ void checkNode(const ShaderGraphData& graph, const shader_graph::Node& node)
 		const auto& input = node.inputs[i];
 		if (const auto* output = input->incoming.from)
 		{
-			if (!regionConnection(graph, *output->owner, node, i)) throw std::invalid_argument("Connection crosses a function or conditional scope");
+			if (!regionConnection(graph, *output->owner, node, i))
+				throw std::invalid_argument("Connection crosses a function or conditional scope: "
+					+ output->owner->data.id + " [" + output->owner->data.label + "] ("
+					+ output->owner->data.region + ") -> " + node.data.id + " [" + node.data.label
+					+ "] (" + node.data.region + ")." + input->data.id);
 			if (input->data.effect != output->data.effect || !assignable(output->data.type, input->data.type))
 				throw std::invalid_argument("Socket type mismatch on " + input->name);
 			if (!input->data.effect) types.push_back(output->data.type);
@@ -231,6 +272,9 @@ void checkNode(const ShaderGraphData& graph, const shader_graph::Node& node)
 		}
 		else throw std::invalid_argument("Unconnected input " + input->name);
 	}
+	if (node.data.kind == ShaderNodeKind::LoopBegin || node.data.kind == ShaderNodeKind::LoopEnd
+		|| node.data.kind == ShaderNodeKind::LoopContinue || node.data.kind == ShaderNodeKind::LoopBreak)
+		return;
 	std::string resultType = node.data.type;
 	if (node.data.kind == ShaderNodeKind::Constant) literal(node.data.type, node.data.value);
 	else if (node.data.kind == ShaderNodeKind::PickDimension)
@@ -418,6 +462,8 @@ bool ShaderGraphTranslator::Connect(ShaderGraphData& graph, const std::string& s
 std::string ShaderGraphTranslator::AddNode(ShaderGraphData& graph, ShaderNodeKind kind,
 	const std::string& function, const std::string& operation, const std::string& type, const std::string& region)
 {
+	if (kind == ShaderNodeKind::LoopBegin || kind == ShaderNodeKind::LoopEnd)
+		throw std::invalid_argument("Loop boundaries must be created as one zone");
 	const auto found = std::find_if(graph.functions.begin(), graph.functions.end(),
 		[&](const auto& item) { return item.id == function && item.editable; });
 	if (found == graph.functions.end()) throw std::invalid_argument("Select an editable shader function");
@@ -453,6 +499,203 @@ std::string ShaderGraphTranslator::AddNode(ShaderGraphData& graph, ShaderNodeKin
 	else owner->AddOutput("Value")->data = {"value", owner->data.type, {}, {}, false};
 	graph.SyncGraphIds();
 	return owner->data.id;
+}
+
+std::string ShaderGraphTranslator::AddLoopZone(ShaderGraphData& graph, const std::string& function,
+	const std::string& parentRegion, float x, float y, bool withDefaults)
+{
+	const auto found = std::ranges::find(graph.functions, function, &ShaderGraphFunction::id);
+	if (found == graph.functions.end() || !found->editable)
+		throw std::invalid_argument("Select an editable shader function");
+	const auto parent = parentRegion.empty() ? "root" : parentRegion;
+	if (parent != "root" && std::ranges::none_of(graph.regions, [&](const auto& region) {
+		return region.id == parent && region.function == function;
+	})) throw std::invalid_argument("Unknown loop parent region");
+	ShaderGraphLoop loop;
+	loop.id = "loop" + std::to_string(graph.nextId++);
+	loop.function = function;
+	loop.parent = parent;
+	loop.headerRegion = loop.id + "/header";
+	loop.bodyRegion = loop.id + "/body";
+	loop.stepRegion = loop.id + "/step";
+	const auto boundary = [&](ShaderNodeKind kind, const std::string& region, float offset) {
+		ShaderComputationNode data;
+		data.id = "n" + std::to_string(graph.nextId++);
+		data.function = function;
+		data.region = region;
+		data.kind = kind;
+		data.label = ShaderNodeKindName(kind);
+		data.type = "void";
+		data.properties["loop"] = loop.id;
+		data.x = x + offset; data.y = y; data.positioned = true;
+		auto* node = graph.AddNode(data.id, std::move(data));
+		return node->data.id;
+	};
+	loop.beginNode = boundary(ShaderNodeKind::LoopBegin, parent, 0.0f);
+	loop.endNode = boundary(ShaderNodeKind::LoopEnd, loop.bodyRegion, 420.0f);
+	graph.regions.push_back({loop.headerRegion, parent, function, loop.beginNode, true,
+		ShaderGraphRegionKind::LoopHeader, {}});
+	graph.regions.push_back({loop.bodyRegion, parent, function, loop.beginNode, true,
+		ShaderGraphRegionKind::LoopBody, {}});
+	graph.regions.push_back({loop.stepRegion, parent, function, loop.beginNode, true,
+		ShaderGraphRegionKind::LoopStep, {}});
+	const auto id = loop.id;
+	graph.loops.push_back(std::move(loop));
+	if (withDefaults)
+	{
+		const auto slotId = AddLoopSlot(graph, id, "i", "int");
+		const auto& zone = *std::ranges::find(graph.loops, id, &ShaderGraphLoop::id);
+		const auto& counter = *std::ranges::find(zone.carried, slotId, &ShaderGraphLoopSlot::id);
+		auto* begin = graph.Find(zone.beginNode);
+		auto* end = graph.Find(zone.endNode);
+		begin->FindInputIf([&](const auto& socket) { return socket.data.id == counter.beginInput; })
+			->data.defaultValue = "0";
+		end->data.properties["stepSymbol"] = "i";
+		const auto first = ShaderAstBackend::Parse(
+			"#version 450\nvoid main() { for (int i = 0; i < 1; ++i) {} }");
+		if (!first.error.empty()) throw std::invalid_argument(first.error);
+		const auto tree = Json::parse(first.tree);
+		for (const auto& item : tree)
+		{
+			const auto& external = content(item);
+			if (!external.contains("FunctionDefinition")) continue;
+			const auto& definition = content(external.at("FunctionDefinition"));
+			begin->data.syntax = content(definition.at("statement")).at("statement_list").at(0).dump();
+			break;
+		}
+		if (begin->data.syntax.empty()) throw std::invalid_argument("Could not create loop syntax");
+		auto* current = begin->FindOutputIf([&](const auto& socket) {
+			return socket.data.id == counter.beginOutput;
+		});
+		const auto limit = AddNode(graph, ShaderNodeKind::Math, function, "Less", "int", zone.headerRegion);
+		const auto step = AddNode(graph, ShaderNodeKind::Math, function, "Add", "int", zone.stepRegion);
+		auto* predicate = graph.Find(limit);
+		auto* advance = graph.Find(step);
+		predicate->inputs.at(1)->data.defaultValue = "1";
+		advance->inputs.at(1)->data.defaultValue = "1";
+		if (!graph.Connect(current, predicate->inputs.at(0).get())
+			|| !graph.Connect(current, advance->inputs.at(0).get()))
+			throw std::invalid_argument("Could not connect loop counter");
+		auto* condition = end->AddInput("Condition");
+		condition->data = {"condition", "bool", {}, {}, false};
+		if (!graph.Connect(predicate->outputs.front().get(), condition))
+			throw std::invalid_argument("Could not connect loop condition");
+		auto* increment = end->AddInput("Step");
+		increment->data = {"step", "int", "i", {}, false};
+		if (!graph.Connect(advance->outputs.front().get(), increment))
+			throw std::invalid_argument("Could not connect loop step");
+		auto* next = end->FindInputIf([&](const auto& socket) { return socket.data.id == counter.endInput; });
+		if (!graph.Connect(advance->outputs.front().get(), next))
+			throw std::invalid_argument("Could not connect loop carried value");
+		auto parentRegion = std::ranges::find_if(graph.regions, [&](const auto& region) {
+			return region.id == parent && region.function == function;
+		});
+		if (parentRegion == graph.regions.end()) throw std::invalid_argument("Missing parent statement region");
+		parentRegion->statements.push_back(zone.beginNode);
+	}
+	graph.SyncGraphIds();
+	return id;
+}
+
+void ShaderGraphTranslator::RemoveLoopZone(ShaderGraphData& graph, const std::string& loopId)
+{
+	const auto found = std::ranges::find(graph.loops, loopId, &ShaderGraphLoop::id);
+	if (found == graph.loops.end()) throw std::invalid_argument("Unknown shader loop zone");
+	const auto loop = *found;
+	std::set<std::string> contained{loop.headerRegion, loop.bodyRegion, loop.stepRegion};
+	bool changed = true;
+	while (changed)
+	{
+		changed = false;
+		for (const auto& region : graph.regions)
+			if (region.function == loop.function && contained.contains(region.parent))
+				changed |= contained.insert(region.id).second;
+	}
+	std::vector<std::string> children;
+	for (const auto& candidate : graph.loops)
+		if (candidate.id != loopId && candidate.function == loop.function
+			&& contained.contains(candidate.parent)) children.push_back(candidate.id);
+	for (const auto& child : children)
+		if (std::ranges::find(graph.loops, child, &ShaderGraphLoop::id) != graph.loops.end())
+			RemoveLoopZone(graph, child);
+	for (auto it = graph.nodes.begin(); it != graph.nodes.end();)
+	{
+		auto* node = it->get();
+		if (node->data.id == loop.beginNode || node->data.id == loop.endNode
+			|| (node->data.function == loop.function && contained.contains(node->data.region)))
+		{
+			graph.RemoveNode(node);
+			it = graph.nodes.begin();
+		}
+		else ++it;
+	}
+	std::erase_if(graph.regions, [&](const auto& region) {
+		return region.function == loop.function && contained.contains(region.id);
+	});
+	for (auto& region : graph.regions)
+		if (region.function == loop.function)
+			std::erase(region.statements, loop.beginNode);
+	graph.loops.erase(std::ranges::find(graph.loops, loopId, &ShaderGraphLoop::id));
+}
+
+std::string ShaderGraphTranslator::AddLoopSlot(ShaderGraphData& graph, const std::string& loopId,
+	const std::string& name, const std::string& type)
+{
+	auto found = std::ranges::find(graph.loops, loopId, &ShaderGraphLoop::id);
+	if (found == graph.loops.end()) throw std::invalid_argument("Unknown shader loop zone");
+	if (name.empty() || type.empty() || std::ranges::any_of(found->carried,
+		[&](const auto& slot) { return slot.name == name; }))
+		throw std::invalid_argument("Loop slot needs a unique name and type");
+	auto* begin = graph.Find(found->beginNode);
+	auto* end = graph.Find(found->endNode);
+	if (!begin || !end) throw std::invalid_argument("Loop boundary is missing");
+	ShaderGraphLoopSlot slot;
+	slot.id = "slot" + std::to_string(graph.nextId++);
+	slot.name = name; slot.type = type;
+	slot.beginInput = slot.id + ":initial";
+	slot.beginOutput = slot.id + ":current";
+	slot.endInput = slot.id + ":next";
+	slot.endOutput = slot.id + ":final";
+	begin->AddInput(name + " Initial")->data = {slot.beginInput, type, name, {}, false};
+	begin->AddOutput(name)->data = {slot.beginOutput, type, name, {}, false};
+	end->AddInput(name + " Next")->data = {slot.endInput, type, name, {}, false};
+	end->AddOutput(name)->data = {slot.endOutput, type, name, {}, false};
+	const auto id = slot.id;
+	found->carried.push_back(std::move(slot));
+	graph.SyncGraphIds();
+	return id;
+}
+
+void ShaderGraphTranslator::RemoveLoopSlot(ShaderGraphData& graph, const std::string& loopId,
+	const std::string& slotId)
+{
+	auto found = std::ranges::find(graph.loops, loopId, &ShaderGraphLoop::id);
+	if (found == graph.loops.end()) throw std::invalid_argument("Unknown shader loop zone");
+	const auto slot = std::ranges::find(found->carried, slotId, &ShaderGraphLoopSlot::id);
+	if (slot == found->carried.end()) throw std::invalid_argument("Unknown loop slot");
+	auto* begin = graph.Find(found->beginNode);
+	auto* end = graph.Find(found->endNode);
+	if (!begin || !end) throw std::invalid_argument("Loop boundary is missing");
+	const auto removeInput = [&](auto& sockets, const std::string& id) {
+		std::erase_if(sockets, [&](const auto& socket) {
+			if (socket->data.id != id) return false;
+			if (socket->incoming.from) graph.Disconnect(socket->incoming.from, socket.get());
+			return true;
+		});
+	};
+	const auto removeOutput = [&](auto& sockets, const std::string& id) {
+		std::erase_if(sockets, [&](const auto& socket) {
+			if (socket->data.id != id) return false;
+			const auto targets = socket->targets;
+			for (auto* target : targets) graph.Disconnect(socket.get(), target);
+			return true;
+		});
+	};
+	removeInput(begin->inputs, slot->beginInput);
+	removeOutput(begin->outputs, slot->beginOutput);
+	removeInput(end->inputs, slot->endInput);
+	removeOutput(end->outputs, slot->endOutput);
+	found->carried.erase(slot);
 }
 
 bool ShaderGraphTranslator::SetParameter(ShaderGraphData& graph, const std::string& node,

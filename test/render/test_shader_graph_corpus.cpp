@@ -5,6 +5,7 @@
 #include "asset/data/shader/ShaderUnit.hpp"
 
 #include <gtest/gtest.h>
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -32,10 +33,67 @@ TEST(ShaderGraphTranslatorTest, ShippedShaderGraphsGenerateCompilableCodeWithUnc
 			if (file.path().filename() == "gbuffer.vert.glsl" && function.name == "main")
 				EXPECT_TRUE(function.editable) << function.diagnostic;
 		}
+		if (file.path().filename() == "pbr_lighting.comp.glsl")
+		{
+			for (const auto& name : {"main", "evaluateLTC"})
+			{
+				const auto function = std::ranges::find_if(translated.graph->functions, [&](const auto& entry) {
+					return entry.name == name;
+				});
+				ASSERT_NE(function, translated.graph->functions.end()) << name;
+				ASSERT_TRUE(function->editable) << name << ": " << function->diagnostic;
+				const auto loopCount = std::ranges::count_if(translated.graph->loops, [&](const auto& loop) {
+					return loop.function == function->id;
+				});
+				EXPECT_GE(loopCount, 2) << name;
+				for (const auto& loop : translated.graph->loops)
+				{
+					if (loop.function != function->id) continue;
+					const auto* begin = translated.graph->Find(loop.beginNode);
+					const auto* end = translated.graph->Find(loop.endNode);
+					ASSERT_NE(begin, nullptr) << name;
+					ASSERT_NE(end, nullptr) << name;
+					EXPECT_EQ(begin->data.kind, ShaderNodeKind::LoopBegin);
+					EXPECT_EQ(end->data.kind, ShaderNodeKind::LoopEnd);
+					EXPECT_FALSE(loop.carried.empty()) << name;
+				}
+				EXPECT_TRUE(std::ranges::any_of(translated.graph->nodes, [&](const auto& node) {
+					return node->data.function == function->id && node->data.kind == ShaderNodeKind::Math;
+				})) << name;
+			}
+			const auto hasNode = [&](const std::string& functionName, ShaderNodeKind kind) {
+				const auto function = std::ranges::find_if(translated.graph->functions, [&](const auto& entry) {
+					return entry.name == functionName;
+				});
+				return std::ranges::any_of(translated.graph->nodes, [&](const auto& node) {
+					return node->data.function == function->id && node->data.kind == kind;
+				});
+			};
+			EXPECT_TRUE(hasNode("evaluateLTC", ShaderNodeKind::ArrayConstruct));
+			EXPECT_TRUE(hasNode("evaluateLTC", ShaderNodeKind::ArrayRead));
+			EXPECT_TRUE(hasNode("evaluateLTC", ShaderNodeKind::ArrayUpdate));
+			EXPECT_TRUE(hasNode("main", ShaderNodeKind::BufferRead));
+			EXPECT_TRUE(hasNode("main", ShaderNodeKind::LoopContinue));
+			const auto main = std::ranges::find_if(translated.graph->functions, [](const auto& function) {
+				return function.name == "main";
+			});
+			EXPECT_EQ(std::ranges::count_if(translated.graph->nodes, [&](const auto& node) {
+				return node->data.function == main->id
+					&& node->data.kind == ShaderNodeKind::FunctionCall
+					&& node->data.operation == "evaluateLTC";
+			}), 2);
+		}
 		const auto lowered = ShaderGraphTranslator::ToAST(*translated.graph);
 		ASSERT_TRUE(lowered.Ok()) << (lowered.diagnostics.empty() ? lowered.ast.error : lowered.diagnostics.front());
 		ShaderUnit unit;
 		unit.code = ShaderAstBackend::Generate(lowered.ast);
+		if (file.path().filename() == "pbr_lighting.comp.glsl")
+		{
+			EXPECT_NE(unit.code.find("for ("), std::string::npos);
+			EXPECT_NE(unit.code.find("continue;"), std::string::npos);
+			EXPECT_NE(unit.code.find("lights["), std::string::npos);
+			EXPECT_NE(unit.code.find("corners["), std::string::npos);
+		}
 		std::string error;
 		EXPECT_FALSE(ShaderLibrary::Compile(unit, *stage, "SemanticGraphCorpus", &error).empty()) << error;
 		const auto after = ShaderParser::ParseShaderCode(unit.code, *stage);

@@ -33,6 +33,14 @@ public:
 	static std::string AddNode(ShaderGraphData& graph, ShaderNodeKind kind, const std::string& function,
 	                           const std::string& operation = {}, const std::string& type = "float",
 	                           const std::string& region = {});
+	static std::string AddLoopZone(ShaderGraphData& graph, const std::string& function,
+	                               const std::string& parentRegion, float x, float y,
+	                               bool withDefaults = true);
+	static void RemoveLoopZone(ShaderGraphData& graph, const std::string& loopId);
+	static std::string AddLoopSlot(ShaderGraphData& graph, const std::string& loopId,
+	                               const std::string& name, const std::string& type);
+	static void RemoveLoopSlot(ShaderGraphData& graph, const std::string& loopId,
+	                           const std::string& slotId);
 	static bool SetParameter(ShaderGraphData& graph, const std::string& node,
 	                         const std::string& parameter, const std::string& value,
 	                         std::string* error = nullptr);

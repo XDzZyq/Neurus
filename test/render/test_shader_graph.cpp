@@ -1,5 +1,7 @@
 #include "shader/ShaderAstBackend.hpp"
 #include "shader/ShaderGraphTranslator.hpp"
+#include "shader/ShaderLibrary.hpp"
+#include "asset/data/shader/ShaderUnit.hpp"
 
 #include <gtest/gtest.h>
 #include <algorithm>
@@ -156,17 +158,169 @@ void main(){vec3 v=inputColor.rgb;if(inputColor.a>0.5){v=normalize(v);}else{v=v*
 	EXPECT_NE(generated.ast.source.find("bgr"), std::string::npos);
 }
 
-TEST(ShaderGraphTranslatorTest, UnsupportedLoopsPreserveFunction)
+TEST(ShaderGraphTranslatorTest, CountedLoopCarriesItsInductionAndAccumulatorValues)
 {
 	const auto ast = ShaderAstBackend::Parse(R"(#version 450
 layout(location=0) out vec4 color;
 void main(){float x=0.0;for(int i=0;i<3;++i){x+=1.0;}color=vec4(x);})");
+	ASSERT_TRUE(ast.error.empty()) << ast.error;
+	const auto imported = ShaderGraphTranslator::ToGraph(ast, ShaderType::FRAGMENT);
+	ASSERT_TRUE(imported.graph);
+	ASSERT_TRUE(imported.graph->functions.front().editable) << imported.graph->functions.front().diagnostic;
+	ASSERT_EQ(imported.graph->loops.size(), 1u);
+	const auto& loop = imported.graph->loops.front();
+	ASSERT_NE(imported.graph->Find(loop.beginNode), nullptr);
+	ASSERT_NE(imported.graph->Find(loop.endNode), nullptr);
+	EXPECT_EQ(imported.graph->Find(loop.beginNode)->data.kind, ShaderNodeKind::LoopBegin);
+	EXPECT_EQ(imported.graph->Find(loop.endNode)->data.kind, ShaderNodeKind::LoopEnd);
+	EXPECT_NE(loop.beginNode, loop.endNode);
+	std::set<std::string> carried;
+	for (const auto& slot : loop.carried)
+	{
+		carried.insert(slot.name);
+		EXPECT_FALSE(slot.id.empty());
+		EXPECT_FALSE(slot.type.empty());
+		EXPECT_FALSE(slot.beginInput.empty());
+		EXPECT_FALSE(slot.beginOutput.empty());
+		EXPECT_FALSE(slot.endInput.empty());
+		EXPECT_FALSE(slot.endOutput.empty());
+	}
+	EXPECT_EQ(carried, (std::set<std::string>{"i", "x"}));
+	EXPECT_TRUE(std::ranges::any_of(imported.graph->nodes, [&](const auto& node) {
+		return node->data.region == loop.bodyRegion && node->data.kind == ShaderNodeKind::Math;
+	}));
+	const auto restored = ShaderGraphData::Deserialize(imported.graph->Serialize());
+	ASSERT_NE(restored, nullptr);
+	EXPECT_EQ(*restored, *imported.graph);
+	const auto generated = ShaderGraphTranslator::ToAST(*restored);
+	ASSERT_TRUE(generated.Ok()) << (generated.diagnostics.empty() ? generated.ast.error : generated.diagnostics.front());
+	EXPECT_NE(generated.ast.source.find("for ("), std::string::npos);
+	EXPECT_NE(generated.ast.source.find("x + 1."), std::string::npos) << generated.ast.source;
+	EXPECT_NE(generated.ast.source.find("vec4(x)"), std::string::npos) << generated.ast.source;
+	EXPECT_NE(generated.ast.source.find("color = "), std::string::npos) << generated.ast.source;
+	const auto slot = std::ranges::find(loop.carried, "x", &ShaderGraphLoopSlot::name);
+	ASSERT_NE(slot, loop.carried.end());
+	auto edited = restored->Clone();
+	const auto added = ShaderGraphTranslator::AddNode(*edited, ShaderNodeKind::Math,
+		edited->functions.front().id, "Add", "float", loop.bodyRegion);
+	std::string error;
+	ASSERT_TRUE(ShaderGraphTranslator::SetParameter(*edited, added, "default:input1", "5.0", &error)) << error;
+	const auto* begin = edited->Find(loop.beginNode);
+	const auto from = std::ranges::find_if(begin->outputs, [&](const auto& socket) {
+		return socket->data.id == slot->beginOutput;
+	});
+	ASSERT_NE(from, begin->outputs.end());
+	ASSERT_TRUE(ShaderGraphTranslator::Connect(*edited, loop.beginNode,
+		static_cast<std::size_t>(from - begin->outputs.begin()), added, 0, &error)) << error;
+	const auto* end = edited->Find(loop.endNode);
+	const auto to = std::ranges::find_if(end->inputs, [&](const auto& socket) {
+		return socket->data.id == slot->endInput;
+	});
+	ASSERT_NE(to, end->inputs.end());
+	ASSERT_TRUE(ShaderGraphTranslator::Connect(*edited, added, 0, loop.endNode,
+		static_cast<std::size_t>(to - end->inputs.begin()), &error)) << error;
+	const auto changed = ShaderGraphTranslator::ToAST(*edited);
+	ASSERT_TRUE(changed.Ok()) << (changed.diagnostics.empty() ? changed.ast.error : changed.diagnostics.front());
+	EXPECT_NE(changed.ast.source.find("x + 5."), std::string::npos) << changed.ast.source;
+	EXPECT_NE(changed.ast.source, generated.ast.source);
+	ShaderUnit unit;
+	unit.code = changed.ast.source;
+	EXPECT_FALSE(ShaderLibrary::Compile(unit, ShaderType::FRAGMENT, "EditedLoopGraph", &error).empty()) << error;
+}
+
+TEST(ShaderGraphTranslatorTest, NestedLoopZonesKeepSeparateCarriedValues)
+{
+	const auto ast = ShaderAstBackend::Parse(R"(#version 450
+layout(location=0) out vec4 color;
+void main(){float sum=0.0;for(int i=0;i<2;++i){for(int j=0;j<3;++j){sum+=float(i+j);}}color=vec4(sum);})");
+	ASSERT_TRUE(ast.error.empty()) << ast.error;
+	const auto imported = ShaderGraphTranslator::ToGraph(ast, ShaderType::FRAGMENT);
+	ASSERT_TRUE(imported.graph);
+	ASSERT_TRUE(imported.graph->functions.front().editable) << imported.graph->functions.front().diagnostic;
+	ASSERT_EQ(imported.graph->loops.size(), 2u);
+	const auto& outer = imported.graph->loops.front();
+	const auto& inner = imported.graph->loops.back();
+	EXPECT_EQ(inner.parent, outer.bodyRegion);
+	EXPECT_TRUE(std::ranges::any_of(outer.carried, [](const auto& slot) { return slot.name == "sum"; }));
+	EXPECT_TRUE(std::ranges::any_of(inner.carried, [](const auto& slot) { return slot.name == "sum"; }));
+	const auto lowered = ShaderGraphTranslator::ToAST(*imported.graph);
+	ASSERT_TRUE(lowered.Ok()) << (lowered.diagnostics.empty() ? lowered.ast.error : lowered.diagnostics.front());
+	ShaderUnit unit;
+	unit.code = lowered.ast.source;
+	std::string error;
+	EXPECT_FALSE(ShaderLibrary::Compile(unit, ShaderType::FRAGMENT, "NestedLoopGraph", &error).empty()) << error;
+}
+
+TEST(ShaderGraphTranslatorTest, ConditionalLoopHeaderFallsBackToCode)
+{
+	const auto ast = ShaderAstBackend::Parse(R"(#version 450
+layout(location=0) out vec4 color;
+void main(){bool enabled=true;for(int i=0;i<2&&enabled;++i){}color=vec4(1.0);})");
+	ASSERT_TRUE(ast.error.empty()) << ast.error;
 	const auto imported = ShaderGraphTranslator::ToGraph(ast, ShaderType::FRAGMENT);
 	ASSERT_TRUE(imported.graph);
 	ASSERT_FALSE(imported.graph->functions.front().editable);
+	EXPECT_NE(imported.graph->functions.front().diagnostic.find("Loop conditions with conditional expressions"),
+		std::string::npos);
+}
+
+TEST(ShaderGraphTranslatorTest, ContinueAndBreakRemainInsideTheLoopZone)
+{
+	const auto ast = ShaderAstBackend::Parse(R"(#version 450
+layout(location=0) in int limit;
+layout(location=0) out vec4 color;
+void main(){float sum=0.0;for(int i=0;i<limit;++i){if(i==1)continue;if(i==4)break;sum+=float(i);}color=vec4(sum);})");
+	ASSERT_TRUE(ast.error.empty()) << ast.error;
+	const auto imported = ShaderGraphTranslator::ToGraph(ast, ShaderType::FRAGMENT);
+	ASSERT_TRUE(imported.graph);
+	ASSERT_TRUE(imported.graph->functions.front().editable) << imported.graph->functions.front().diagnostic;
+	ASSERT_EQ(imported.graph->loops.size(), 1u);
+	const auto& loop = imported.graph->loops.front();
+	const auto* continuation = kind(*imported.graph, ShaderNodeKind::LoopContinue);
+	const auto* stop = kind(*imported.graph, ShaderNodeKind::LoopBreak);
+	ASSERT_NE(continuation, nullptr);
+	ASSERT_NE(stop, nullptr);
+	EXPECT_EQ(continuation->data.function, loop.function);
+	EXPECT_EQ(stop->data.function, loop.function);
+	EXPECT_NE(continuation->data.region, "root");
+	EXPECT_NE(stop->data.region, "root");
 	const auto generated = ShaderGraphTranslator::ToAST(*imported.graph);
 	ASSERT_TRUE(generated.Ok()) << (generated.diagnostics.empty() ? generated.ast.error : generated.diagnostics.front());
-	EXPECT_EQ(generated.ast.source, ast.source);
+	const auto continueAt = generated.ast.source.find("continue;");
+	const auto breakAt = generated.ast.source.find("break;");
+	const auto outputAt = generated.ast.source.find("color =", breakAt);
+	ASSERT_NE(continueAt, std::string::npos);
+	ASSERT_NE(breakAt, std::string::npos);
+	ASSERT_NE(outputAt, std::string::npos);
+	EXPECT_LT(continueAt, breakAt);
+	EXPECT_LT(breakAt, outputAt);
+}
+
+TEST(ShaderGraphTranslatorTest, AuthoredLoopZoneCompilesAndRemovesNestedZones)
+{
+	const auto ast = ShaderAstBackend::Parse(R"(#version 450
+layout(location=0) out vec4 color;
+void main(){color=vec4(1.0);})");
+	ASSERT_TRUE(ast.error.empty()) << ast.error;
+	const auto imported = ShaderGraphTranslator::ToGraph(ast, ShaderType::FRAGMENT);
+	ASSERT_TRUE(imported.graph);
+	auto graph = imported.graph->Clone();
+	const auto function = graph->functions.front().id;
+	const auto outer = ShaderGraphTranslator::AddLoopZone(*graph, function, "root", 0.0f, 0.0f);
+	ASSERT_EQ(graph->loops.size(), 1u);
+	const auto first = ShaderGraphTranslator::ToAST(*graph);
+	ASSERT_TRUE(first.Ok()) << (first.diagnostics.empty() ? first.ast.error : first.diagnostics.front());
+	EXPECT_NE(first.ast.source.find("for ("), std::string::npos);
+	const auto body = graph->loops.front().bodyRegion;
+	ShaderGraphTranslator::AddLoopZone(*graph, function, body, 100.0f, 100.0f);
+	ASSERT_EQ(graph->loops.size(), 2u);
+	const auto nested = ShaderGraphTranslator::ToAST(*graph);
+	ASSERT_TRUE(nested.Ok()) << (nested.diagnostics.empty() ? nested.ast.error : nested.diagnostics.front());
+	ShaderGraphTranslator::RemoveLoopZone(*graph, outer);
+	EXPECT_TRUE(graph->loops.empty());
+	const auto removed = ShaderGraphTranslator::ToAST(*graph);
+	ASSERT_TRUE(removed.Ok()) << (removed.diagnostics.empty() ? removed.ast.error : removed.diagnostics.front());
+	EXPECT_EQ(removed.ast.source.find("for ("), std::string::npos);
 }
 
 TEST(ShaderGraphTranslatorTest, StructNamedRgbIsNotVectorSwizzleAndWritableMaskPreservesChannels)
@@ -457,6 +611,14 @@ float second(float x){return x*2.0;})");
 	ASSERT_EQ(imported.graph->functions.size(), 3u);
 	EXPECT_EQ(imported.graph->functions.front().name, "main");
 	for (const auto& function : imported.graph->functions) EXPECT_TRUE(function.editable) << function.diagnostic;
+	const auto count = [&](const std::string& function, ShaderNodeKind kind) {
+		return std::ranges::count_if(imported.graph->nodes, [&](const auto& node) {
+			return node->data.function == function && node->data.kind == kind;
+		});
+	};
+	EXPECT_EQ(count(imported.graph->functions.front().id, ShaderNodeKind::FunctionCall), 1);
+	EXPECT_EQ(count(imported.graph->functions.front().id, ShaderNodeKind::Math), 0);
+	EXPECT_EQ(count(imported.graph->functions.back().id, ShaderNodeKind::Math), 1);
 	const auto generated = ShaderGraphTranslator::ToAST(*imported.graph);
 	ASSERT_TRUE(generated.Ok()) << (generated.diagnostics.empty() ? generated.ast.error : generated.diagnostics.front());
 }

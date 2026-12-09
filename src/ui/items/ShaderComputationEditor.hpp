@@ -5,9 +5,12 @@
 
 #include <QWidget>
 
+#include <vector>
+
 class QComboBox;
 class QLabel;
 class QPushButton;
+class QGraphicsItem;
 
 namespace neurus {
 
@@ -42,6 +45,10 @@ private:
 	void Submit(ShaderGraphEdit edit);
 	void AddNode();
 	void ShowAddMenu();
+	void RebuildLoopZones();
+	void AddLoopSlot();
+	void RemoveLoopSlot();
+	const ShaderGraphLoop* SelectedLoop() const;
 	std::shared_ptr<const ShaderGraphData> m_document;
 	ShaderEditorTarget m_target;
 	ShaderType m_stage = ShaderType::VERTEX;
@@ -62,6 +69,10 @@ private:
 	QPushButton* m_add = nullptr;
 	QPushButton* m_remove = nullptr;
 	QPushButton* m_fit = nullptr;
+	QPushButton* m_addSlot = nullptr;
+	QPushButton* m_removeSlot = nullptr;
+	QPushButton* m_removeZone = nullptr;
+	std::vector<QGraphicsItem*> m_loopZones;
 };
 
 } // namespace neurus

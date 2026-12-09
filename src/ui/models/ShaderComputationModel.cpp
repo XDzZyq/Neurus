@@ -7,6 +7,7 @@
 #include <QFontMetricsF>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <functional>
 #include <set>
@@ -71,6 +72,14 @@ QString ShaderNodeCaption(ShaderNodeKind kind)
 	case ShaderNodeKind::Select: return i18n.translate("Select");
 	case ShaderNodeKind::Code: return i18n.translate("Code");
 	case ShaderNodeKind::Effect: return i18n.translate("Effect");
+	case ShaderNodeKind::LoopBegin: return i18n.translate("Iteration Input");
+	case ShaderNodeKind::LoopEnd: return i18n.translate("Iteration Output");
+	case ShaderNodeKind::LoopContinue: return i18n.translate("Continue");
+	case ShaderNodeKind::LoopBreak: return i18n.translate("Break");
+	case ShaderNodeKind::ArrayConstruct: return i18n.translate("Array Construct");
+	case ShaderNodeKind::ArrayRead: return i18n.translate("Array Read");
+	case ShaderNodeKind::ArrayUpdate: return i18n.translate("Array Update");
+	case ShaderNodeKind::BufferRead: return i18n.translate("Buffer Read");
 	}
 	return {};
 }
@@ -88,6 +97,8 @@ QString ShaderNodeTitle(const ShaderComputationNode& node)
 	if (node.kind == ShaderNodeKind::Math || node.kind == ShaderNodeKind::VectorMath
 		|| node.kind == ShaderNodeKind::MatrixMath || node.kind == ShaderNodeKind::FunctionCall)
 		return QString::fromStdString(node.operation);
+	if (node.kind == ShaderNodeKind::LoopBegin || node.kind == ShaderNodeKind::LoopEnd)
+		return ShaderNodeCaption(node.kind);
 	return QString::fromStdString(node.label);
 }
 
@@ -149,30 +160,6 @@ void ShaderComputationModel::Rebuild(const ShaderGraphData* graph, const std::st
 		for (PortIndex port = 0; port < m_nodes[id].inputs.size(); ++port)
 			if (HasInlineSlider(id, port)) m_sliderRanges[{id, port}] = InlineSliderBounds(id, port);
 
-	std::vector<int> ranks(m_nodes.size(), -1);
-	std::set<NodeId> visiting;
-	std::function<int(NodeId)> rank = [&](NodeId id) {
-		if (ranks[id] >= 0) return ranks[id];
-		if (!visiting.insert(id).second) return 0;
-		int value = 0;
-		for (const auto& input : m_nodes[id].inputs)
-		{
-			const auto source = FindNode(input.sourceNode);
-			if (source != InvalidNodeId) value = std::max(value, rank(source) + 1);
-		}
-		visiting.erase(id);
-		return ranks[id] = value;
-	};
-	int lastRank = 0;
-	for (NodeId id = 0; id < m_nodes.size(); ++id) lastRank = std::max(lastRank, rank(id));
-	for (NodeId id = 0; id < m_nodes.size(); ++id)
-		if (m_nodes[id].value.kind == ShaderNodeKind::Output)
-		{
-			const bool consumed = std::ranges::any_of(m_nodes[id].links,
-				[id](const auto& edge) { return edge.outNodeId == id; });
-			if (!consumed) ranks[id] = lastRank + 1;
-		}
-	std::map<int, qreal> widths, columns, rows;
 	for (NodeId id = 0; id < m_nodes.size(); ++id)
 	{
 		geometry.recomputeSize(id);
@@ -183,17 +170,182 @@ void ShaderComputationModel::Rebuild(const ShaderGraphData* graph, const std::st
 				m_nodes[id].size.setHeight(m_nodes[id].size.height()
 					- (geometry.getPortSpacing() - kSourceGroupGap));
 		}
-		widths[ranks[id]] = std::max(widths[ranks[id]], qreal(m_nodes[id].size.width()));
 	}
-	qreal x = 0;
-	for (const auto& [column, width] : widths) { columns[column] = x; x += width + 90; }
-	for (NodeId id = 0; id < m_nodes.size(); ++id)
+	// A loop is one measured item in its parent layout. Its own nodes and nested
+	// loops are laid out first, so sibling columns reserve the full zone width.
+	std::vector<const ShaderGraphLoop*> loops;
+	std::unordered_map<std::string, std::string> regionParents;
+	std::unordered_map<std::string, int> regionLoops;
+	if (graph)
 	{
-		auto& node = m_nodes[id];
-		node.position = node.value.positioned ? QPointF(node.value.x, node.value.y)
-			: QPointF(columns[ranks[id]], rows[ranks[id]]);
-		rows[ranks[id]] += node.size.height() + 42;
+		for (const auto& region : graph->regions)
+			if (region.function == function) regionParents.emplace(region.id, region.parent);
+		for (const auto& loop : graph->loops)
+			if (loop.function == function && FindNode(loop.beginNode) != InvalidNodeId
+				&& FindNode(loop.endNode) != InvalidNodeId)
+			{
+				const int index = static_cast<int>(loops.size());
+				loops.push_back(&loop);
+				regionLoops.emplace(loop.headerRegion, index);
+				regionLoops.emplace(loop.bodyRegion, index);
+				regionLoops.emplace(loop.stepRegion, index);
+			}
 	}
+	const auto enclosingLoop = [&](std::string region) {
+		std::set<std::string> visited;
+		while (!region.empty() && visited.insert(region).second)
+		{
+			if (const auto found = regionLoops.find(region); found != regionLoops.end()) return found->second;
+			const auto parent = regionParents.find(region);
+			if (parent == regionParents.end()) break;
+			region = parent->second;
+		}
+		return -1;
+	};
+	std::vector<int> parents(loops.size()), owners(m_nodes.size()), begins(m_nodes.size(), -1);
+	for (int index = 0; index < static_cast<int>(loops.size()); ++index)
+	{
+		parents[index] = enclosingLoop(loops[index]->parent);
+		begins[FindNode(loops[index]->beginNode)] = index;
+	}
+	for (NodeId id = 0; id < m_nodes.size(); ++id)
+		owners[id] = enclosingLoop(m_nodes[id].value.region);
+	for (int index = 0; index < static_cast<int>(loops.size()); ++index)
+	{
+		owners[FindNode(loops[index]->beginNode)] = index;
+		owners[FindNode(loops[index]->endNode)] = index;
+	}
+	struct LayoutItem
+	{
+		NodeId node = InvalidNodeId;
+		int loop = -1, rank = 0, lane = 0;
+		QSizeF size;
+		QPointF position;
+		std::vector<NodeId> contents;
+	};
+	struct LayoutResult { QSizeF size; std::vector<NodeId> contents; };
+	std::function<LayoutResult(int)> layout = [&](int container) {
+		std::vector<LayoutItem> items;
+		for (NodeId id = 0; id < m_nodes.size(); ++id)
+		{
+			if (begins[id] >= 0 && parents[begins[id]] == container)
+			{
+				auto child = layout(begins[id]);
+				LayoutItem item;
+				item.loop = begins[id]; item.size = child.size; item.contents = std::move(child.contents);
+				items.push_back(std::move(item));
+			}
+			else if (owners[id] == container)
+			{
+				LayoutItem item;
+				item.node = id; item.size = m_nodes[id].size; item.contents = {id};
+				items.push_back(std::move(item));
+			}
+		}
+		std::vector<int> nodeItems(m_nodes.size(), -1), loopItems(loops.size(), -1);
+		for (int index = 0; index < static_cast<int>(items.size()); ++index)
+		{
+			if (items[index].loop >= 0) loopItems[items[index].loop] = index;
+			else nodeItems[items[index].node] = index;
+		}
+		const auto directItem = [&](NodeId id) {
+			int owner = owners[id];
+			if (owner == container) return nodeItems[id];
+			while (owner >= 0 && parents[owner] != container) owner = parents[owner];
+			return owner < 0 ? -1 : loopItems[owner];
+		};
+		std::vector<std::vector<int>> predecessors(items.size());
+		for (NodeId target = 0; target < m_nodes.size(); ++target)
+		{
+			const int to = directItem(target);
+			if (to < 0) continue;
+			for (const auto& input : m_nodes[target].inputs)
+			{
+				const auto source = FindNode(input.sourceNode);
+				if (source == InvalidNodeId) continue;
+				const int from = directItem(source);
+				if (from >= 0 && from != to) predecessors[to].push_back(from);
+			}
+		}
+		std::vector<int> ranks(items.size(), -1);
+		std::vector<bool> visiting(items.size());
+		std::function<int(int)> rank = [&](int index) {
+			if (ranks[index] >= 0) return ranks[index];
+			if (visiting[index]) return 0;
+			visiting[index] = true;
+			int value = 0;
+			for (const int source : predecessors[index]) value = std::max(value, rank(source) + 1);
+			visiting[index] = false;
+			return ranks[index] = value;
+		};
+		int lastRank = 0;
+		for (int index = 0; index < static_cast<int>(items.size()); ++index)
+			lastRank = std::max(lastRank, rank(index));
+		for (int index = 0; index < static_cast<int>(items.size()); ++index)
+		{
+			auto& item = items[index];
+			item.rank = ranks[index];
+			if (item.node != InvalidNodeId && (m_nodes[item.node].value.kind == ShaderNodeKind::LoopEnd
+				|| (container < 0 && m_nodes[item.node].value.kind == ShaderNodeKind::Output)))
+				item.rank = lastRank + 1;
+			if (container < 0) continue;
+			std::string region = item.loop >= 0 ? loops[item.loop]->parent : m_nodes[item.node].value.region;
+			std::set<std::string> visited;
+			while (!region.empty() && visited.insert(region).second)
+			{
+				if (region == loops[container]->headerRegion) { item.lane = 0; break; }
+				if (region == loops[container]->bodyRegion) { item.lane = 1; break; }
+				if (region == loops[container]->stepRegion) { item.lane = 2; break; }
+				const auto parent = regionParents.find(region);
+				if (parent == regionParents.end()) break;
+				region = parent->second;
+			}
+			if (item.node == FindNode(loops[container]->beginNode)) item.lane = 1;
+		}
+		std::map<int, qreal> widths, columns;
+		for (const auto& item : items) widths[item.rank] = std::max(widths[item.rank], item.size.width());
+		qreal x = 0;
+		for (const auto& [column, width] : widths) { columns[column] = x; x += width + 90; }
+		std::map<std::pair<int, int>, qreal> rows;
+		std::array<qreal, 3> laneHeights{};
+		for (auto& item : items)
+		{
+			const auto key = std::pair{item.lane, item.rank};
+			item.position = QPointF(columns[item.rank], rows[key]);
+			rows[key] += item.size.height() + 42;
+			laneHeights[item.lane] = std::max(laneHeights[item.lane], rows[key] - 42);
+		}
+		LayoutResult result;
+		QRectF occupied;
+		bool first = true;
+		for (auto& item : items)
+		{
+			if (container >= 0)
+				for (int lane = 0; lane < item.lane; ++lane)
+					if (laneHeights[lane] > 0) item.position.ry() += laneHeights[lane] + 42;
+			const QRectF rect(item.position, item.size);
+			occupied = first ? rect : occupied.united(rect);
+			first = false;
+			for (const auto id : item.contents)
+			{
+				if (item.node == id) m_nodes[id].position = item.position;
+				else m_nodes[id].position += item.position;
+				result.contents.push_back(id);
+			}
+		}
+		if (container >= 0 && !first)
+		{
+			const QPointF padding(24 - occupied.left(), 52 - occupied.top());
+			for (const auto id : result.contents) m_nodes[id].position += padding;
+			result.size = QSizeF(std::max(qreal(360), occupied.width() + 48),
+				std::max(qreal(180), occupied.height() + 76));
+		}
+		else if (!first) result.size = occupied.size();
+		return result;
+	};
+	layout(-1);
+	for (auto& node : m_nodes)
+		if (node.value.positioned) node.position = QPointF(node.value.x, node.value.y);
 	emit modelReset();
 }
 

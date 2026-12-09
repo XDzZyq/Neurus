@@ -48,13 +48,17 @@ enum class ShaderSection : int
 };
 
 /// Semantic graph changes address stable nodes and sockets within one function.
-enum class ShaderGraphEditKind { Add, Remove, Connect, Disconnect, SetParameter, SetDefault, Move };
+enum class ShaderGraphEditKind {
+	Add, Remove, Connect, Disconnect, SetParameter, SetDefault, Move,
+	AddLoopZone, RemoveLoopZone, AddLoopSlot, RemoveLoopSlot
+};
 
 struct ShaderGraphEdit
 {
 	ShaderGraphEditKind kind = ShaderGraphEditKind::SetParameter;
 	std::string function, node, sourceNode;
 	std::string input, output, parameter, value, nodeKind;
+	std::string region, loopId, slotId, slotName, slotType;
 	float x = 0.0f, y = 0.0f;
 };
 
@@ -151,6 +155,27 @@ struct ShaderGraphConnectionSetRequested
 {
 	int shaderUid; ShaderType stage; std::string node, input;
 	ShaderGraphConnectionValue value;
+	bool authored;
+};
+struct ShaderGraphRegionSetRequested
+{
+	int shaderUid; ShaderType stage; std::string function, region;
+	std::optional<ShaderGraphRegion> value;
+	std::size_t index;
+	bool authored;
+};
+struct ShaderGraphLoopSetRequested
+{
+	int shaderUid; ShaderType stage; std::string loopId;
+	std::optional<ShaderGraphLoop> value;
+	std::size_t index;
+	bool authored;
+};
+struct ShaderGraphLoopSlotSetRequested
+{
+	int shaderUid; ShaderType stage; std::string loopId, slotId;
+	std::optional<ShaderGraphLoopSlot> value;
+	std::size_t index;
 	bool authored;
 };
 struct ShaderFieldRemoveRequested

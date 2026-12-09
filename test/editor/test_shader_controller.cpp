@@ -996,6 +996,73 @@ TEST_F(ShaderControllerTest, SemanticGraphNodeAddRemoveAndSerializedHistoryApply
 	EXPECT_EQ(VertexUnit().graph->nodes.size(), initial + 1);
 }
 
+TEST_F(ShaderControllerTest, LoopZoneHistoryKeepsFunctionRootsDistinct)
+{
+	const std::string source = "#version 450\n"
+		"float helper(float x){return x*2.0;} "
+		"void main(){gl_Position=vec4(helper(1.0));}";
+	m_eventBus.Emit(editor::event::ShaderCodeSetRequested{ShaderUid(), kStage, source});
+	m_operations.Clear();
+	ASSERT_TRUE(VertexUnit().graph);
+	const auto main = std::ranges::find(VertexUnit().graph->functions, "main", &ShaderGraphFunction::name);
+	const auto helper = std::ranges::find(VertexUnit().graph->functions, "helper", &ShaderGraphFunction::name);
+	ASSERT_NE(main, VertexUnit().graph->functions.end());
+	ASSERT_NE(helper, VertexUnit().graph->functions.end());
+	ASSERT_TRUE(main->editable) << main->diagnostic;
+	const auto function = main->id;
+	const auto foundHelperRoot = std::ranges::find_if(VertexUnit().graph->regions, [&](const auto& region) {
+		return region.function == helper->id && region.id == "root";
+	});
+	ASSERT_NE(foundHelperRoot, VertexUnit().graph->regions.end());
+	const auto helperRoot = *foundHelperRoot;
+	const auto original = VertexUnit().graph->Serialize();
+	ShaderGraphEdit add;
+	add.kind = ShaderGraphEditKind::AddLoopZone;
+	add.function = function;
+	add.region = "root";
+	m_eventBus.Emit(editor::event::ShaderGraphEditRequested{ShaderUid(), kStage, VertexUnit().GetVersion(), add});
+	ASSERT_EQ(VertexUnit().graph->loops.size(), 1u);
+	ASSERT_TRUE(VertexUnit().graphError.empty()) << VertexUnit().graphError;
+	ASSERT_EQ(m_operations.GetUndoStack().size(), 1u);
+	ASSERT_NE(dynamic_cast<NamedCompositeOp*>(RoundTrip(m_operations.GetUndoStack().back()).get()), nullptr);
+	const auto authored = VertexUnit().graph->Serialize();
+	const auto code = VertexUnit().code;
+	m_operations.Undo();
+	ASSERT_TRUE(m_operations.CanRedo());
+	EXPECT_EQ(VertexUnit().graph->Serialize(), original);
+	EXPECT_EQ(VertexUnit().code, source);
+	m_operations.Redo();
+	EXPECT_EQ(VertexUnit().graph->Serialize(), authored);
+	EXPECT_EQ(VertexUnit().code, code);
+	const auto root = std::ranges::find_if(VertexUnit().graph->regions, [&](const auto& region) {
+		return region.function == helperRoot.function && region.id == helperRoot.id;
+	});
+	ASSERT_NE(root, VertexUnit().graph->regions.end());
+	EXPECT_EQ(*root, helperRoot);
+	ShaderGraphEdit addSlot;
+	addSlot.kind = ShaderGraphEditKind::AddLoopSlot;
+	addSlot.function = function;
+	addSlot.loopId = VertexUnit().graph->loops.front().id;
+	addSlot.slotName = "accum";
+	addSlot.slotType = "float";
+	m_eventBus.Emit(editor::event::ShaderGraphEditRequested{ShaderUid(), kStage, VertexUnit().GetVersion(), addSlot});
+	ASSERT_EQ(VertexUnit().graph->loops.front().carried.size(), 2u);
+	const auto withSlot = VertexUnit().graph->Serialize();
+	ASSERT_NE(dynamic_cast<NamedCompositeOp*>(RoundTrip(m_operations.GetUndoStack().back()).get()), nullptr);
+	m_operations.Undo();
+	EXPECT_EQ(VertexUnit().graph->Serialize(), authored);
+	m_operations.Redo();
+	EXPECT_EQ(VertexUnit().graph->Serialize(), withSlot);
+	ShaderGraphEdit remove;
+	remove.kind = ShaderGraphEditKind::RemoveLoopZone;
+	remove.function = function;
+	remove.loopId = VertexUnit().graph->loops.front().id;
+	m_eventBus.Emit(editor::event::ShaderGraphEditRequested{ShaderUid(), kStage, VertexUnit().GetVersion(), remove});
+	ASSERT_TRUE(VertexUnit().graph->loops.empty());
+	m_operations.Undo();
+	EXPECT_TRUE(VertexUnit().graph->Serialize() == withSlot);
+}
+
 TEST_F(ShaderControllerTest, StructureEditsPreserveAuthoredGraphSourcesAcrossDeclarationRemovalAndRename)
 {
 	const std::string source = "#version 450\nlayout(binding=0) uniform Unused {float value;} unusedBlock; "

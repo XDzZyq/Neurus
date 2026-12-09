@@ -46,6 +46,21 @@ int layoutValue(const Json& value, const std::string& name)
 	return -1;
 }
 
+std::string arrayType(const std::string& element, const Json& specifier)
+{
+	if (specifier.is_null()) return element;
+	const auto& dimensions = content(specifier).at("dimensions");
+	if (dimensions.size() != 1) throw std::invalid_argument("Only one-dimensional local arrays are graph editable");
+	const auto& dimension = content(dimensions.front());
+	if (!dimension.is_object() || !dimension.contains("ExplicitlySized"))
+		throw std::invalid_argument("Local array needs a fixed extent");
+	const auto& size = content(dimension.at("ExplicitlySized"));
+	const auto count = size.contains("IntConst") ? size.at("IntConst").get<int>()
+		: size.contains("UIntConst") ? static_cast<int>(size.at("UIntConst").get<unsigned>()) : 0;
+	if (count < 1 || count > 1024) throw std::invalid_argument("Unsupported local array extent");
+	return element + "[" + std::to_string(count) + "]";
+}
+
 std::string storage(const Json& qualifier)
 {
 	if (containsWord(qualifier, "push_constant")) return "Push Constants";
@@ -149,6 +164,14 @@ private:
 		auto* output = owner->AddOutput(name);
 		output->data = {"value", type, {}, {}, false};
 		return output;
+	}
+	void schedule(const std::string& id)
+	{
+		auto found = std::find_if(m_graph->regions.begin(), m_graph->regions.end(), [&](const auto& region) {
+			return region.id == m_region && region.function == m_function;
+		});
+		if (found == m_graph->regions.end()) throw std::invalid_argument("Missing shader control region");
+		found->statements.push_back(id);
 	}
 	void input(Node* owner, Value* value, const std::string& name)
 	{
@@ -264,7 +287,7 @@ private:
 		const auto key = symbol.identity;
 		if (m_sources.contains(key)) return m_sources.at(key);
 		if (symbol.output) throw std::invalid_argument("Read of output before assignment: " + symbol.name);
-		if (symbol.storage == "Global" || symbol.storage == "Storage Buffer")
+		if (symbol.storage == "Global")
 			throw std::invalid_argument("Mutable global requires ordered memory analysis: " + symbol.name);
 		auto* owner = node(ShaderNodeKind::Input, symbol.storage, symbol.type, symbol.identity);
 		owner->data.region = "root";
@@ -310,7 +333,10 @@ private:
 		{
 			const auto initializer = symbol.initializer;
 			symbol.initializer = nullptr;
+			const auto previousRegion = m_region;
+			if (symbol.global) m_region = "root";
 			auto* value = expression(content(initializer).at("Simple"), path + "/initializer");
+			m_region = previousRegion;
 			markNamed(value, name);
 			symbol.value = convert(value, symbol.type, path);
 			return symbol.value;
@@ -372,10 +398,16 @@ private:
 				input(branch, a, "Condition");
 				auto* condition = result(branch, "bool");
 				m_region = branch->data.id + "/" + (operation == "And" ? "true" : "false");
-				m_graph->regions.push_back({m_region, parent, m_function, branch->data.id, operation == "And"});
+					m_graph->regions.push_back({m_region, parent, m_function, branch->data.id,
+						operation == "And", operation == "And" ? ShaderGraphRegionKind::IfTrue
+							: ShaderGraphRegionKind::IfFalse, {}});
 				auto* b = this->expression(item.at(2), path + "/right");
 				if (b->data.type != "bool") throw std::invalid_argument("Short-circuit operand must be bool");
 				m_region = parent;
+				m_graph->regions.push_back({branch->data.id + (operation == "And" ? "/false" : "/true"),
+					parent, m_function, branch->data.id, operation != "And",
+					operation == "And" ? ShaderGraphRegionKind::IfFalse
+						: ShaderGraphRegionKind::IfTrue, {}});
 				auto* fixed = node(ShaderNodeKind::Constant, {}, "bool", path);
 				fixed->data.value = operation == "And" ? "false" : "true";
 				auto* other = result(fixed, "bool");
@@ -408,10 +440,12 @@ private:
 			auto* condition = result(branch, "bool");
 			const auto parent = m_region;
 			m_region = branch->data.id + "/true";
-			m_graph->regions.push_back({m_region, parent, m_function, branch->data.id, true});
+			m_graph->regions.push_back({m_region, parent, m_function, branch->data.id, true,
+				ShaderGraphRegionKind::IfTrue, {}});
 			auto* yes = this->expression(item.at(1), path + "/true");
 			m_region = branch->data.id + "/false";
-			m_graph->regions.push_back({m_region, parent, m_function, branch->data.id, false});
+			m_graph->regions.push_back({m_region, parent, m_function, branch->data.id, false,
+				ShaderGraphRegionKind::IfFalse, {}});
 			auto* no = this->expression(item.at(2), path + "/false");
 			m_region = parent;
 			return merge(branch, condition, yes, no, path);
@@ -422,12 +456,28 @@ private:
 			auto* index = this->expression(item.at(1), path + "/index");
 			auto type = base->data.type;
 			if (type.ends_with("[]")) type.resize(type.size() - 2);
+			else if (const auto bracket = type.find('['); bracket != std::string::npos) type.resize(bracket);
 			else if (vectorSize(type) > 1) type = scalarType(type);
 			else if (isMatrix(type)) type = vectorType(type.starts_with('d') ? "double" : "float", type.back() - '0');
 			else throw std::invalid_argument("Indexing requires an array, vector or matrix");
-			auto* owner = node(ShaderNodeKind::ArrayElement, "Array Element", type, path);
+			const bool storageRead = base->data.sourceStorage == "Storage Buffer";
+			auto* owner = node(storageRead ? ShaderNodeKind::BufferRead : ShaderNodeKind::ArrayRead,
+				storageRead ? "Buffer Read" : "Array Read", type, path);
+			owner->data.syntax = expression.dump();
 			input(owner, base, "Array"); input(owner, index, "Index");
-			return result(owner, type);
+			if (storageRead && m_effect)
+			{
+				input(owner, m_effect, "After"); owner->inputs.back()->data.effect = true;
+			}
+			auto* value = result(owner, type);
+			if (storageRead)
+			{
+				schedule(owner->data.id);
+				m_effect = result(owner, "effect", "Then");
+				m_effect->data.id = "effect"; m_effect->data.effect = true;
+				m_hasResourceEffect = true;
+			}
+			return value;
 		}
 		if (kind == "FunCall") return call(item, path);
 		if (kind == "Assignment") throw std::invalid_argument("Assignment inside an expression requires Code mode");
@@ -456,6 +506,20 @@ private:
 			arguments.push_back(argument); types.push_back(argument->data.type);
 		}
 		std::string type;
+		const auto& function = content(item.at(0));
+		if (function.contains("TypeSpecifier"))
+		{
+			const auto& specifier = content(function.at("TypeSpecifier"));
+			if (specifier.contains("array_specifier") && !specifier.at("array_specifier").is_null())
+			{
+				type = arrayType(name, specifier.at("array_specifier"));
+				auto* owner = node(ShaderNodeKind::ArrayConstruct, name, type, path);
+				owner->data.syntax = wrap(Json{{"FunCall", item}}).dump();
+				for (std::size_t i = 0; i < arguments.size(); ++i)
+					input(owner, arguments[i], "Element " + std::to_string(i));
+				return result(owner, type);
+			}
+		}
 		if (m_structs.contains(name)) type = name;
 		else if (m_pureFunctions.contains(name)) type = m_pureFunctions.at(name);
 		else type = callType(name, types);
@@ -475,7 +539,8 @@ private:
 		owner->data.properties["call"] = "true";
 		for (std::size_t i = 0; i < arguments.size(); ++i) input(owner, arguments[i], "Argument " + std::to_string(i + 1));
 		if (name != "imageLoad") return result(owner, type);
-		if (m_region != "root") throw std::invalid_argument("Conditional resource reads require Code mode");
+		schedule(owner->data.id);
+		m_hasResourceEffect = true;
 		if (m_effect)
 		{
 			input(owner, m_effect, "After"); owner->inputs.back()->data.effect = true;
@@ -491,6 +556,7 @@ private:
 		const auto operation = identifier(item.at(1));
 		auto* value = expression(item.at(2), path + "/value");
 		std::string name, mask;
+		Value* indexed = nullptr;
 		if (destination.contains("Variable")) name = identifier(destination.at("Variable"));
 		else if (destination.contains("Dot"))
 		{
@@ -499,7 +565,15 @@ private:
 			if (!root.contains("Variable")) throw std::invalid_argument("Nested writable access requires Code mode");
 			name = identifier(root.at("Variable")); mask = identifier(dot.at(1));
 		}
-		else throw std::invalid_argument("Indexed write requires ordered memory analysis");
+		else if (destination.contains("Bracket"))
+		{
+			const auto& bracket = destination.at("Bracket");
+			const auto& root = content(bracket.at(0));
+			if (!root.contains("Variable")) throw std::invalid_argument("Nested indexed writes require Code mode");
+			name = identifier(root.at("Variable"));
+			indexed = expression(bracket.at(1), path + "/index");
+		}
+		else throw std::invalid_argument("Writable access requires Code mode");
 		if (!m_symbols.contains(name))
 		{
 			if (name == "gl_Position") m_symbols[name] = {name, "vec4", "Output", name, {}, nullptr, true, true};
@@ -509,6 +583,30 @@ private:
 		}
 		auto& symbol = m_symbols.at(name);
 		if (symbol.global && !symbol.output) throw std::invalid_argument("Assignment to shared state requires ordered memory analysis");
+		if (indexed)
+		{
+			if (symbol.type.find('[') == std::string::npos)
+				throw std::invalid_argument("Indexed write needs an array value");
+			const auto elementType = symbol.type.substr(0, symbol.type.find('['));
+			if (!assignable(value->data.type, elementType))
+				throw std::invalid_argument("Indexed write changes array element type");
+			auto* old = read(name, path + "/previous");
+			if (operation != "Equal")
+			{
+				auto* previous = node(ShaderNodeKind::ArrayRead, "Array Read", elementType, path);
+				input(previous, old, "Array"); input(previous, indexed, "Index");
+				const auto op = binaryName(operation);
+				auto* combine = node(vectorSize(elementType) > 1 ? ShaderNodeKind::VectorMath
+					: ShaderNodeKind::Math, op, elementType, path);
+				input(combine, result(previous, elementType), "A"); input(combine, value, "B");
+				value = result(combine, elementType);
+			}
+			auto* update = node(ShaderNodeKind::ArrayUpdate, "Array Update", symbol.type, path);
+			update->data.syntax = wrap(Json{{"Assignment", item}}).dump();
+			input(update, old, "Array"); input(update, indexed, "Index"); input(update, value, "Value");
+			symbol.value = result(update, symbol.type);
+			return symbol.value;
+		}
 		if (operation != "Equal")
 		{
 			const auto name = binaryName(operation == "And" ? "BitAnd" : operation == "Or" ? "BitOr"
@@ -558,18 +656,19 @@ private:
 		if (containsWord(qualifier, "Precise") || containsWord(qualifier, "Precision"))
 			throw std::invalid_argument("Precision-qualified local values require Code mode");
 		const auto add = [&](const std::string& name, const Json& initializer, const Json& array) {
-			if (!array.is_null()) throw std::invalid_argument("Local arrays require Code mode");
+			const auto declaredType = arrayType(type, array);
 			Value* value = nullptr;
 			if (!initializer.is_null())
 			{
 				const auto& init = content(initializer);
 				if (!init.contains("Simple")) throw std::invalid_argument("Aggregate initializer requires Code mode");
 				value = expression(init.at("Simple"), path + "/initializer");
-				if (!assignable(value->data.type, type)) throw std::invalid_argument("Initializer type differs from declaration");
+				if (!assignable(value->data.type, declaredType))
+					throw std::invalid_argument("Initializer type differs from declaration");
 				markNamed(value, name);
-				value = convert(value, type, path);
+				value = convert(value, declaredType, path);
 			}
-			m_symbols[name] = {name, type, "Local", path + ":" + name, {}, value, false, false};
+			m_symbols[name] = {name, declaredType, "Local", path + ":" + name, {}, value, false, false};
 		};
 		add(identifier(head.at("name")), head.value("initializer", Json{}), head.value("array_specifier", Json{}));
 		for (const auto& element : list.at("tail"))
@@ -597,9 +696,170 @@ private:
 			}
 		}
 	}
+	Value* increment(const Json& expression, const std::string& path)
+	{
+		const auto& value = content(expression);
+		std::string operation;
+		Json operand;
+		if (value.contains("PostInc") || value.contains("PreInc"))
+		{
+			operation = "Add";
+			operand = value.contains("PostInc") ? value.at("PostInc") : value.at("PreInc");
+		}
+		else if (value.contains("PostDec") || value.contains("PreDec"))
+		{
+			operation = "Subtract";
+			operand = value.contains("PostDec") ? value.at("PostDec") : value.at("PreDec");
+		}
+		else if (value.contains("Unary"))
+		{
+			const auto& unary = value.at("Unary");
+			const auto op = identifier(unary.at(0));
+			if (op != "Inc" && op != "Dec") throw std::invalid_argument("Unsupported loop step");
+			operation = op == "Inc" ? "Add" : "Subtract";
+			operand = unary.at(1);
+		}
+		else throw std::invalid_argument("Loop step needs an increment or decrement");
+		const auto& target = content(operand);
+		if (!target.contains("Variable")) throw std::invalid_argument("Loop step needs a variable");
+		const auto name = identifier(target.at("Variable"));
+		if (!m_symbols.contains(name) || m_symbols.at(name).global)
+			throw std::invalid_argument("Loop step needs a local variable");
+		auto* previous = read(name, path + "/previous");
+		if (previous->data.type != "int" && previous->data.type != "uint")
+			throw std::invalid_argument("Loop counter needs an integer type");
+		auto* one = node(ShaderNodeKind::Constant, {}, previous->data.type, path + "/one");
+		one->data.value = "1";
+		auto* math = node(ShaderNodeKind::Math, operation, previous->data.type, path);
+		input(math, previous, "A"); input(math, result(one, one->data.type), "B");
+		m_symbols.at(name).value = result(math, math->data.type);
+		return m_symbols.at(name).value;
+	}
+	void iteration(const Json& statement, const Json& item, const std::string& path)
+	{
+		const auto& iteration = content(item);
+		if (!iteration.contains("For")) throw std::invalid_argument("Only for loops have editable zones");
+		const auto& parts = iteration.at("For");
+		const auto before = m_symbols;
+		const auto& init = content(parts.at(0));
+		if (init.contains("Declaration")) localDeclaration(init.at("Declaration"), path + "/init");
+		else if (init.contains("Expression") && !init.at("Expression").is_null())
+			throw std::invalid_argument("Expression-initialized loops require Code mode");
+		const auto& rest = content(parts.at(1));
+		if (rest.at("condition").is_null() || rest.at("post_expr").is_null())
+			throw std::invalid_argument("Loop needs a condition and step");
+		const auto parent = m_region;
+		const auto id = ShaderGraphTranslator::AddLoopZone(*m_graph, m_function, parent, 0.0f, 0.0f, false);
+		auto loop = *std::ranges::find(m_graph->loops, id, &ShaderGraphLoop::id);
+		auto* begin = m_graph->Find(loop.beginNode);
+		auto* end = m_graph->Find(loop.endNode);
+		begin->data.syntax = statement.dump();
+		begin->data.sourcePath = path;
+		begin->data.positioned = end->data.positioned = false;
+		if (m_effect)
+		{
+			input(begin, m_effect, "After"); begin->inputs.back()->data.effect = true;
+		}
+		m_effect = result(begin, "effect", "Then");
+		m_effect->data.id = "effect"; m_effect->data.effect = true;
+		schedule(begin->data.id);
+		std::set<std::string> changed;
+		const auto collect = [&](auto&& self, const Json& value) -> void {
+			const auto& payload = content(value);
+			if (payload.is_object() && payload.contains("Assignment"))
+			{
+				const auto& target = content(payload.at("Assignment").at(0));
+				if (target.contains("Variable")) changed.insert(identifier(target.at("Variable")));
+				else if (target.contains("Bracket"))
+				{
+					const auto& base = content(target.at("Bracket").at(0));
+					if (base.contains("Variable")) changed.insert(identifier(base.at("Variable")));
+				}
+			}
+			if (payload.is_structured()) for (const auto& child : payload) self(self, child);
+		};
+		collect(collect, parts.at(2));
+		const auto& step = content(rest.at("post_expr"));
+		std::string stepSymbol;
+		if (step.contains("PostInc") || step.contains("PreInc") || step.contains("PostDec")
+			|| step.contains("PreDec"))
+		{
+			const auto& operand = step.begin().value();
+			const auto& target = content(operand);
+			if (target.contains("Variable")) stepSymbol = identifier(target.at("Variable"));
+		}
+		else if (step.contains("Unary"))
+		{
+			const auto& target = content(step.at("Unary").at(1));
+			if (target.contains("Variable")) stepSymbol = identifier(target.at("Variable"));
+		}
+		if (stepSymbol.empty()) throw std::invalid_argument("Loop step needs a variable");
+		changed.insert(stepSymbol);
+		for (const auto& name : changed)
+		{
+			if (!m_symbols.contains(name) || m_symbols.at(name).global) continue;
+			const auto type = m_symbols.at(name).type;
+			const auto slotId = ShaderGraphTranslator::AddLoopSlot(*m_graph, id, name, type);
+			loop = *std::ranges::find(m_graph->loops, id, &ShaderGraphLoop::id);
+			const auto& slot = *std::ranges::find(loop.carried, slotId, &ShaderGraphLoopSlot::id);
+			auto* initial = read(name, path + "/initial");
+			auto* socket = begin->FindInputIf([&](const auto& value) { return value.data.id == slot.beginInput; });
+			if (!m_graph->Connect(initial, socket)) throw std::invalid_argument("Invalid loop initial value");
+			auto* current = begin->FindOutputIf([&](const auto& value) { return value.data.id == slot.beginOutput; });
+			m_symbols.at(name).value = current;
+		}
+		loop = *std::ranges::find(m_graph->loops, id, &ShaderGraphLoop::id);
+		m_region = loop.headerRegion;
+		const auto& condition = content(rest.at("condition"));
+		if (!condition.contains("Expr")) throw std::invalid_argument("Loop condition declaration requires Code mode");
+		auto* predicate = expression(condition.at("Expr"), path + "/condition");
+		if (predicate->data.type != "bool") throw std::invalid_argument("Loop condition must be bool");
+		if (std::ranges::any_of(m_graph->nodes, [&](const auto& node) {
+			return node->data.region == loop.headerRegion && node->data.kind == ShaderNodeKind::IfElse;
+		}))
+			throw std::invalid_argument("Loop conditions with conditional expressions require Code mode");
+		auto* conditionInput = end->AddInput("Condition");
+		conditionInput->data = {"condition", "bool", {}, {}, false};
+		if (!m_graph->Connect(predicate, conditionInput)) throw std::invalid_argument("Invalid loop condition");
+		m_region = loop.bodyRegion;
+		m_loopIds.push_back(id);
+		m_returned = false;
+		this->statement(parts.at(2), path + "/body");
+		m_loopIds.pop_back();
+		loop = *std::ranges::find(m_graph->loops, id, &ShaderGraphLoop::id);
+		m_returned = false; // The condition may be false before the first iteration.
+		input(end, m_effect, "After"); end->inputs.back()->data.effect = true;
+		m_effect = result(end, "effect", "Then");
+		m_effect->data.id = "effect"; m_effect->data.effect = true;
+		m_region = loop.stepRegion;
+		auto* stepValue = increment(rest.at("post_expr"), path + "/step");
+		end->data.properties["stepSymbol"] = stepSymbol;
+		auto* stepInput = end->AddInput("Step");
+		stepInput->data = {"step", stepValue->data.type, stepSymbol, {}, false};
+		if (!m_graph->Connect(stepValue, stepInput)) throw std::invalid_argument("Invalid loop step");
+		for (const auto& slot : loop.carried)
+		{
+			auto* next = m_symbols.at(slot.name).value;
+			auto* socket = end->FindInputIf([&](const auto& value) { return value.data.id == slot.endInput; });
+			if (!m_graph->Connect(next, socket)) throw std::invalid_argument("Invalid loop carried value");
+		}
+		m_region = parent;
+		for (const auto& slot : loop.carried)
+			if (before.contains(slot.name))
+			{
+				auto* final = end->FindOutputIf([&](const auto& value) { return value.data.id == slot.endOutput; });
+				m_symbols.at(slot.name).value = final;
+			}
+		for (auto it = m_symbols.begin(); it != m_symbols.end();)
+		{
+			if (!before.contains(it->first)) it = m_symbols.erase(it);
+			else ++it;
+		}
+	}
 	void statement(const Json& statement, const std::string& path)
 	{
 		const auto& value = content(statement);
+		if (value.contains("Iteration")) { iteration(statement, value.at("Iteration"), path); return; }
 		if (value.contains("Compound")) { block(value.at("Compound"), path, true); return; }
 		if (value.contains("Declaration")) { localDeclaration(value.at("Declaration"), path); return; }
 		if (value.contains("Expression"))
@@ -608,10 +868,13 @@ private:
 			if (expressionNode.is_null()) return;
 			const auto& expression = content(expressionNode);
 			if (expression.contains("Assignment")) { assignment(expression.at("Assignment"), path); return; }
+			if (expression.contains("PostInc") || expression.contains("PreInc")
+				|| expression.contains("PostDec") || expression.contains("PreDec"))
+			{ increment(expressionNode, path); return; }
 			if (expression.contains("FunCall") && callee(expression.at("FunCall").at(0)) == "imageStore")
 			{
-				if (m_region != "root") throw std::invalid_argument("Conditional resource writes require Code mode");
 				auto* owner = node(ShaderNodeKind::Output, "imageStore", "void", path);
+					schedule(owner->data.id);
 				const auto& arguments = expression.at("FunCall").at(1);
 				for (std::size_t i = 0; i < arguments.size(); ++i)
 					input(owner, this->expression(arguments[i], path + "/argument" + std::to_string(i)),
@@ -623,6 +886,7 @@ private:
 				}
 				m_effect = result(owner, "effect", "Then"); m_effect->data.effect = true;
 				m_wroteResource = true;
+					m_hasResourceEffect = true;
 				return;
 			}
 			this->expression(expressionNode, path); return;
@@ -633,27 +897,46 @@ private:
 			auto* conditionValue = expression(selection.at("cond"), path + "/condition");
 			if (conditionValue->data.type != "bool") throw std::invalid_argument("If condition must be bool");
 			auto* branch = node(ShaderNodeKind::IfElse, "If / Else", "bool", path);
+			schedule(branch->data.id);
 			input(branch, conditionValue, "Condition"); auto* condition = result(branch, "bool");
+			if (m_effect)
+			{
+				input(branch, m_effect, "After"); branch->inputs.back()->data.effect = true;
+			}
+			auto* continuation = result(branch, "effect", "Then");
+			continuation->data.id = "effect"; continuation->data.effect = true;
 			const auto parent = m_region;
 			const auto before = m_symbols;
+			const bool beforeWrite = m_wroteResource;
 			const auto& rest = content(selection.at("rest"));
 			m_region = branch->data.id + "/true";
-			m_graph->regions.push_back({m_region, parent, m_function, branch->data.id, true});
+			m_graph->regions.push_back({m_region, parent, m_function, branch->data.id, true,
+				ShaderGraphRegionKind::IfTrue, {}});
+			m_effect = continuation;
 			this->statement(rest.contains("Else") ? rest.at("Else").at(0) : rest.at("Statement"), path + "/true");
-			if (m_returned) throw std::invalid_argument("Conditional early return requires Code mode");
+			const bool yesReturned = m_returned, yesWrite = m_wroteResource;
 			const auto yes = m_symbols;
 			m_symbols = before;
 			m_region = branch->data.id + "/false";
-			m_graph->regions.push_back({m_region, parent, m_function, branch->data.id, false});
+			m_graph->regions.push_back({m_region, parent, m_function, branch->data.id, false,
+				ShaderGraphRegionKind::IfFalse, {}});
+			m_effect = continuation; m_wroteResource = beforeWrite; m_returned = false;
 			if (rest.contains("Else")) this->statement(rest.at("Else").at(1), path + "/false");
-			if (m_returned) throw std::invalid_argument("Conditional early return requires Code mode");
+			const bool noReturned = m_returned, noWrite = m_wroteResource;
 			const auto no = m_symbols;
+			// Region statement order keeps effects in their guarded branches. The
+			// continuation token orders subsequent effects after the entire branch.
 			m_symbols = before; m_region = parent;
+			m_effect = continuation;
+			m_wroteResource = beforeWrite || (!yesReturned && yesWrite) || (!noReturned && noWrite);
+			m_returned = yesReturned && noReturned;
 			for (auto& [name, symbol] : m_symbols)
 			{
 				const auto* a = yes.contains(name) ? &yes.at(name) : nullptr;
 				const auto* b = no.contains(name) ? &no.at(name) : nullptr;
-				if (a && b && a->value != b->value) symbol.value = merge(branch, condition, a->value, b->value, path);
+				if (yesReturned && !noReturned && b) symbol.value = b->value;
+				else if (noReturned && !yesReturned && a) symbol.value = a->value;
+				else if (a && b && a->value != b->value) symbol.value = merge(branch, condition, a->value, b->value, path);
 				else if (a) symbol.value = a->value;
 			}
 			return;
@@ -661,8 +944,42 @@ private:
 		if (value.contains("Jump"))
 		{
 			const auto& jump = content(value.at("Jump"));
+			if (jump.is_string() && (jump == "Continue" || jump == "Break"))
+			{
+				if (m_loopIds.empty()) throw std::invalid_argument("Loop exit is outside a loop");
+				const auto& loop = *std::ranges::find(m_graph->loops, m_loopIds.back(), &ShaderGraphLoop::id);
+				auto* exit = node(jump == "Continue" ? ShaderNodeKind::LoopContinue
+					: ShaderNodeKind::LoopBreak, jump.get<std::string>(), "void", path);
+				exit->data.properties["loop"] = loop.id;
+				for (const auto& slot : loop.carried)
+				{
+					input(exit, read(slot.name, path + "/exit"), slot.name);
+					exit->inputs.back()->data.id = slot.id;
+				}
+				if (m_effect)
+				{
+					input(exit, m_effect, "After"); exit->inputs.back()->data.effect = true;
+				}
+				schedule(exit->data.id);
+				m_returned = true;
+				return;
+			}
 			if (jump.is_object() && jump.contains("Return"))
 			{
+				if (m_region != "root" || jump.at("Return").is_null())
+				{
+					auto* owner = node(ShaderNodeKind::Effect, "return", "void", path);
+					schedule(owner->data.id);
+					if (!jump.at("Return").is_null())
+						input(owner, expression(jump.at("Return"), path + "/return"), "Value");
+					if (m_effect)
+					{
+						input(owner, m_effect, "After"); owner->inputs.back()->data.effect = true;
+					}
+					m_effect = result(owner, "effect", "Then");
+					m_effect->data.id = "effect"; m_effect->data.effect = true;
+					m_returned = true; return;
+				}
 				if (!jump.at("Return").is_null())
 				{
 					auto* resultValue = expression(jump.at("Return"), path + "/return");
@@ -690,8 +1007,14 @@ private:
 		m_function += ")";
 		ShaderGraphFunction info{m_function, name, typeName(prototype.at("ty")), path};
 		const auto start = m_graph->nodes.size(), regionStart = m_graph->regions.size();
+		const auto loopStart = m_graph->loops.size();
+		const auto functionIndex = m_graph->functions.size();
+		m_graph->functions.push_back(info);
+		m_graph->regions.push_back({"root", {}, m_function, {}, true,
+			ShaderGraphRegionKind::IfTrue, {}});
 		m_symbols = m_globals; m_sources.clear(); m_region = "root"; m_returned = false;
 		m_effect = nullptr; m_effectOrder = 0; m_wroteResource = false;
+		m_hasResourceEffect = false;
 		if (m_graph->stage == ShaderType::VERTEX)
 		{
 			m_symbols["gl_Position"] = {"gl_Position", "vec4", "Output", "gl_Position", {}, nullptr, true, true};
@@ -734,19 +1057,21 @@ private:
 			if (info.returnType != "void" && !m_returned) throw std::invalid_argument("Function has no graph return value");
 			bool writesOutput = false;
 			for (const auto& [symbolName, symbol] : m_symbols) writesOutput |= symbol.output && symbol.value;
-			if (!m_effect && !writesOutput && name != "main" && m_functionCounts[name] == 1) m_pureFunctions[name] = info.returnType;
+			if (!m_hasResourceEffect && !writesOutput && name != "main"
+				&& m_functionCounts[name] == 1) m_pureFunctions[name] = info.returnType;
 		}
 		catch (const std::exception& error)
 		{
 			while (m_graph->nodes.size() > start) m_graph->RemoveNode(m_graph->nodes.back().get());
 			m_graph->regions.resize(regionStart);
+			m_graph->loops.resize(loopStart);
 			info.editable = false; info.diagnostic = error.what();
 			auto* owner = node(ShaderNodeKind::Code, "Code-only", info.returnType, path);
 			owner->data.label = name; owner->data.editable = false;
 			owner->data.properties["diagnostic"] = info.diagnostic;
 			m_graph->diagnostics.push_back(name + ": " + info.diagnostic);
 		}
-		m_graph->functions.push_back(std::move(info));
+		m_graph->functions[functionIndex] = std::move(info);
 	}
 
 	Json m_tree;
@@ -757,10 +1082,12 @@ private:
 	std::map<std::string, std::string> m_pureFunctions;
 	std::map<std::string, int> m_functionCounts;
 	std::string m_function, m_region;
+	std::vector<std::string> m_loopIds;
 	bool m_returned = false;
 	Value* m_effect = nullptr;
 	int m_effectOrder = 0;
 	bool m_wroteResource = false;
+	bool m_hasResourceEffect = false;
 };
 } // namespace
 

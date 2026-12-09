@@ -14,11 +14,16 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QFormLayout>
+#include <QGraphicsPathItem>
+#include <QGraphicsSimpleTextItem>
 #include <QHBoxLayout>
+#include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMenu>
+#include <QPainterPath>
+#include <QPen>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QShortcut>
@@ -28,6 +33,9 @@
 #include <QWidgetAction>
 
 #include <algorithm>
+#include <functional>
+#include <map>
+#include <set>
 
 namespace neurus {
 namespace {
@@ -79,6 +87,19 @@ const ShaderGraphFunction* firstCallableHelper(const ShaderGraphData& graph, con
 	}
 	return nullptr;
 }
+
+bool belongsToLoop(const ShaderGraphData& graph, const ShaderGraphLoop& loop, std::string region)
+{
+	std::set<std::string> visited;
+	while (!region.empty() && visited.insert(region).second)
+	{
+		if (region == loop.bodyRegion || region == loop.headerRegion || region == loop.stepRegion) return true;
+		const auto found = std::ranges::find(graph.regions, region, &ShaderGraphRegion::id);
+		if (found == graph.regions.end()) break;
+		region = found->parent;
+	}
+	return false;
+}
 }
 
 ShaderComputationEditor::ShaderComputationEditor(QWidget* parent) : QWidget(parent)
@@ -126,6 +147,18 @@ ShaderComputationEditor::ShaderComputationEditor(QWidget* parent) : QWidget(pare
 	inspector->addWidget(m_value, 1);
 	inspector->addWidget(m_apply);
 	layout->addLayout(inspector);
+	auto* loopActions = new QHBoxLayout();
+	m_addSlot = new QPushButton(this);
+	m_addSlot->setObjectName("shaderGraphAddLoopSlot");
+	m_removeSlot = new QPushButton(this);
+	m_removeSlot->setObjectName("shaderGraphRemoveLoopSlot");
+	m_removeZone = new QPushButton(this);
+	m_removeZone->setObjectName("shaderGraphRemoveLoopZone");
+	loopActions->addWidget(m_addSlot);
+	loopActions->addWidget(m_removeSlot);
+	loopActions->addWidget(m_removeZone);
+	loopActions->addStretch();
+	layout->addLayout(loopActions);
 	connect(m_canvas, &NodeEditor::nodeSelected, this, [this](QtNodes::NodeId id) {
 		const auto* node = m_graph->GraphNode(id);
 		SelectNode(node ? node->id : std::string{});
@@ -138,6 +171,7 @@ ShaderComputationEditor::ShaderComputationEditor(QWidget* parent) : QWidget(pare
 		edit.node = node->id;
 		edit.x = static_cast<float>(position.x());
 		edit.y = static_cast<float>(position.y());
+		RebuildLoopZones();
 		Submit(std::move(edit));
 	});
 	connect(m_canvas, &NodeEditor::inlineDefaultRequested, this,
@@ -177,6 +211,16 @@ ShaderComputationEditor::ShaderComputationEditor(QWidget* parent) : QWidget(pare
 	});
 	connect(m_fit, &QPushButton::clicked, m_canvas, &NodeEditor::FitDocument);
 	connect(m_add, &QPushButton::clicked, this, &ShaderComputationEditor::AddNode);
+	connect(m_addSlot, &QPushButton::clicked, this, &ShaderComputationEditor::AddLoopSlot);
+	connect(m_removeSlot, &QPushButton::clicked, this, &ShaderComputationEditor::RemoveLoopSlot);
+	connect(m_removeZone, &QPushButton::clicked, this, [this] {
+		const auto* loop = SelectedLoop();
+		if (!loop) return;
+		ShaderGraphEdit edit;
+		edit.kind = ShaderGraphEditKind::RemoveLoopZone;
+		edit.loopId = loop->id;
+		Submit(std::move(edit));
+	});
 	connect(m_remove, &QPushButton::clicked, this, [this]() {
 		if (!m_remove->isEnabled()) return;
 		ShaderGraphEdit edit;
@@ -232,6 +276,15 @@ void ShaderComputationEditor::ClearDocument()
 const ShaderGraphData::NodeType* ShaderComputationEditor::SelectedNode() const
 {
 	return m_document ? m_document->Find(m_selected) : nullptr;
+}
+
+const ShaderGraphLoop* ShaderComputationEditor::SelectedLoop() const
+{
+	if (!m_document || m_selected.empty()) return nullptr;
+	const auto found = std::ranges::find_if(m_document->loops, [this](const auto& loop) {
+		return loop.beginNode == m_selected || loop.endNode == m_selected;
+	});
+	return found == m_document->loops.end() ? nullptr : &*found;
 }
 
 const ShaderGraphFunction* ShaderComputationEditor::SelectedFunction() const
@@ -316,6 +369,12 @@ void ShaderComputationEditor::RebuildGraph(bool resetLayout)
 {
 	const auto* function = SelectedFunction();
 	m_canvas->CancelActiveGesture();
+	for (auto* item : m_loopZones)
+	{
+		m_canvas->Scene().removeItem(item);
+		delete item;
+	}
+	m_loopZones.clear();
 	m_graph->Rebuild(m_document.get(), function ? function->id : std::string{},
 		!m_readOnly && function && function->editable, m_canvas->Scene().nodeGeometry(), resetLayout);
 	for (const auto id : m_graph->allNodeIds())
@@ -325,7 +384,87 @@ void ShaderComputationEditor::RebuildGraph(bool resetLayout)
 			item->setSelected(node && node->id == m_selected);
 			if (node) item->setToolTip(ShaderNodeTitle(*node) + " : " + QString::fromStdString(node->type));
 		}
+	RebuildLoopZones();
 	Retranslate();
+}
+
+void ShaderComputationEditor::RebuildLoopZones()
+{
+	for (auto* item : m_loopZones)
+	{
+		m_canvas->Scene().removeItem(item);
+		delete item;
+	}
+	m_loopZones.clear();
+	if (!m_document) return;
+	const auto function = m_functions->currentData().toString().toStdString();
+	std::map<std::string, QRectF> zoneBounds;
+	std::function<QRectF(const ShaderGraphLoop&)> boundsFor = [&](const ShaderGraphLoop& loop) {
+		if (const auto cached = zoneBounds.find(loop.id); cached != zoneBounds.end()) return cached->second;
+		QRectF bounds;
+		bool found = false;
+		const auto include = [&](const QRectF& rect) {
+			bounds = found ? bounds.united(rect) : rect;
+			found = true;
+		};
+		for (const auto id : m_graph->allNodeIds())
+		{
+			const auto* node = m_graph->GraphNode(id);
+			if (!node || (node->id != loop.beginNode && node->id != loop.endNode
+				&& !belongsToLoop(*m_document, loop, node->region))) continue;
+			if (const auto* card = m_canvas->Scene().nodeGraphicsObject(id)) include(card->sceneBoundingRect());
+		}
+		for (const auto& child : m_document->loops)
+			if (child.function == function && child.id != loop.id
+				&& belongsToLoop(*m_document, loop, child.parent))
+				include(boundsFor(child));
+		if (!found) return QRectF{};
+		bounds = bounds.adjusted(-24, -52, 24, 24);
+		if (bounds.width() < 360) bounds.setWidth(360);
+		if (bounds.height() < 180) bounds.setHeight(180);
+		zoneBounds.emplace(loop.id, bounds);
+		return bounds;
+	};
+	for (const auto& loop : m_document->loops)
+	{
+		if (loop.function != function) continue;
+		const QRectF bounds = boundsFor(loop);
+		if (bounds.isEmpty()) continue;
+		QPainterPath outline;
+		outline.addRoundedRect(bounds, 12, 12);
+		auto* zone = new QGraphicsPathItem(outline);
+		auto fill = palette().color(QPalette::Highlight);
+		fill.setAlpha(25);
+		auto stroke = fill;
+		stroke.setAlpha(110);
+		zone->setBrush(fill);
+		zone->setPen(QPen(stroke, 1.5, Qt::DashLine));
+		zone->setZValue(-1000);
+		zone->setAcceptedMouseButtons(Qt::NoButton);
+		auto* title = new QGraphicsSimpleTextItem(zone);
+		QString label = I18n::instance().translate("Loop Zone");
+		if (!loop.carried.empty()) label += "  ·  " + QString::fromStdString(loop.carried.front().name);
+		title->setText(label);
+		title->setBrush(palette().color(QPalette::Text));
+		title->setPos(bounds.left() + 14, bounds.top() + 8);
+		QString condition, step;
+		for (const auto& node : m_document->nodes)
+		{
+			if (node->data.region == loop.headerRegion) condition = ShaderNodeTitle(node->data);
+			if (node->data.region == loop.stepRegion) step = ShaderNodeTitle(node->data);
+		}
+		if (!condition.isEmpty() || !step.isEmpty())
+		{
+			auto* header = new QGraphicsSimpleTextItem(zone);
+			header->setText(I18n::instance().translate("Loop Header") + "  "
+				+ condition.left(32) + "  ·  " + step.left(32));
+			header->setBrush(palette().color(QPalette::Text));
+			header->setOpacity(0.7);
+			header->setPos(bounds.left() + 14, bounds.top() + 27);
+		}
+		m_canvas->Scene().addItem(zone);
+		m_loopZones.push_back(zone);
+	}
 }
 
 void ShaderComputationEditor::SelectNode(const std::string& id)
@@ -402,10 +541,57 @@ void ShaderComputationEditor::UpdateActions()
 	m_add->setEnabled(editable);
 	m_remove->setEnabled(editable && node && node->data.editable && node->data.kind != ShaderNodeKind::Input
 		&& node->data.kind != ShaderNodeKind::Output && node->data.kind != ShaderNodeKind::IfElse
-		&& node->data.kind != ShaderNodeKind::Select);
+		&& node->data.kind != ShaderNodeKind::Select && node->data.kind != ShaderNodeKind::LoopBegin
+		&& node->data.kind != ShaderNodeKind::LoopEnd && node->data.kind != ShaderNodeKind::LoopContinue
+		&& node->data.kind != ShaderNodeKind::LoopBreak);
+	const auto* loop = SelectedLoop();
+	m_addSlot->setVisible(loop != nullptr);
+	m_removeSlot->setVisible(loop != nullptr);
+	m_removeZone->setVisible(loop != nullptr);
+	m_addSlot->setEnabled(editable && loop);
+	m_removeSlot->setEnabled(editable && loop && !loop->carried.empty());
+	m_removeZone->setEnabled(editable && loop);
 	m_apply->setEnabled(editable && node && node->data.editable && m_parameter->count() > 0);
 	m_parameter->setEnabled(m_apply->isEnabled());
 	m_value->setEnabled(m_apply->isEnabled());
+}
+
+void ShaderComputationEditor::AddLoopSlot()
+{
+	const auto* loop = SelectedLoop();
+	if (!m_addSlot->isEnabled() || !loop) return;
+	bool accepted = false;
+	const auto name = QInputDialog::getText(this, I18n::instance().translate("Add Carried Value"),
+		I18n::instance().translate("Name"), QLineEdit::Normal, {}, &accepted).trimmed();
+	if (!accepted || name.isEmpty()) return;
+	const auto type = QInputDialog::getItem(this, I18n::instance().translate("Add Carried Value"),
+		I18n::instance().translate("Type"), valueTypes(), 0, true, &accepted).trimmed();
+	if (!accepted || type.isEmpty()) return;
+	ShaderGraphEdit edit;
+	edit.kind = ShaderGraphEditKind::AddLoopSlot;
+	edit.loopId = loop->id;
+	edit.slotName = name.toStdString();
+	edit.slotType = type.toStdString();
+	Submit(std::move(edit));
+}
+
+void ShaderComputationEditor::RemoveLoopSlot()
+{
+	const auto* loop = SelectedLoop();
+	if (!m_removeSlot->isEnabled() || !loop) return;
+	QStringList choices;
+	for (const auto& slot : loop->carried)
+		choices.append(QString::fromStdString(slot.name + " : " + slot.type));
+	bool accepted = false;
+	const auto choice = QInputDialog::getItem(this, I18n::instance().translate("Remove Carried Value"),
+		I18n::instance().translate("Carried value"), choices, 0, false, &accepted);
+	const auto index = choices.indexOf(choice);
+	if (!accepted || index < 0) return;
+	ShaderGraphEdit edit;
+	edit.kind = ShaderGraphEditKind::RemoveLoopSlot;
+	edit.loopId = loop->id;
+	edit.slotId = loop->carried[static_cast<std::size_t>(index)].id;
+	Submit(std::move(edit));
 }
 
 void ShaderComputationEditor::AddNode()
@@ -435,6 +621,8 @@ void ShaderComputationEditor::AddNode()
 		auto* item = new QListWidgetItem(ShaderNodeCaption(kind), list);
 		item->setData(Qt::UserRole, static_cast<int>(kind));
 	}
+	auto* loopItem = new QListWidgetItem(i18n.translate("Loop Zone"), list);
+	loopItem->setData(Qt::UserRole, -1);
 	list->setCurrentRow(0);
 	layout->addWidget(list, 1);
 	auto* form = new QFormLayout();
@@ -455,6 +643,7 @@ void ShaderComputationEditor::AddNode()
 	connect(list, &QListWidget::currentItemChanged, &dialog, [this, operation, type](QListWidgetItem* item) {
 		operation->clear();
 		if (!item) return;
+		if (item->data(Qt::UserRole).toInt() < 0) return;
 		const auto kind = static_cast<ShaderNodeKind>(item->data(Qt::UserRole).toInt());
 		operation->addItems(operationChoices(kind));
 		if (kind == ShaderNodeKind::VectorMath || kind == ShaderNodeKind::Combine) type->setCurrentText("vec3");
@@ -492,7 +681,20 @@ void ShaderComputationEditor::AddNode()
 	if (dialog.exec() != QDialog::Accepted || target != m_target || revision != m_revision
 		|| stage != m_stage || function != m_functions->currentData() || !list->currentItem()) return;
 	ShaderGraphEdit edit;
+	if (list->currentItem()->data(Qt::UserRole).toInt() < 0)
+	{
+		edit.kind = ShaderGraphEditKind::AddLoopZone;
+		if (const auto* loop = SelectedLoop()) edit.region = loop->bodyRegion;
+		else if (const auto* selected = SelectedNode()) edit.region = selected->data.region;
+		const auto center = m_canvas->mapToScene(m_canvas->viewport()->rect().center());
+		edit.x = static_cast<float>(center.x());
+		edit.y = static_cast<float>(center.y());
+		Submit(std::move(edit));
+		return;
+	}
 	edit.kind = ShaderGraphEditKind::Add;
+	if (const auto* loop = SelectedLoop()) edit.region = loop->bodyRegion;
+	else if (const auto* selected = SelectedNode()) edit.region = selected->data.region;
 	edit.nodeKind = ShaderNodeKindName(static_cast<ShaderNodeKind>(list->currentItem()->data(Qt::UserRole).toInt()));
 	edit.parameter = operation->currentText().toStdString();
 	edit.value = type->currentText().toStdString();
@@ -525,11 +727,23 @@ void ShaderComputationEditor::ShowAddMenu()
 	auto* searchAction = new QWidgetAction(menu);
 	searchAction->setDefaultWidget(search);
 	menu->addAction(searchAction);
+	auto* zoneAction = menu->addAction(I18n::instance().translate("Loop Zone"));
+	connect(zoneAction, &QAction::triggered, this, [this, target, stage, revision, function, position] {
+		if (target != m_target || stage != m_stage || revision != m_revision
+			|| function != m_functions->currentData() || !m_add->isEnabled()) return;
+		ShaderGraphEdit edit;
+		edit.kind = ShaderGraphEditKind::AddLoopZone;
+		if (const auto* loop = SelectedLoop()) edit.region = loop->bodyRegion;
+		else if (const auto* selected = SelectedNode()) edit.region = selected->data.region;
+		edit.x = static_cast<float>(position.x());
+		edit.y = static_cast<float>(position.y());
+		Submit(std::move(edit));
+	});
 	const ShaderNodeKind kinds[] = {ShaderNodeKind::Constant, ShaderNodeKind::Math, ShaderNodeKind::VectorMath,
 		ShaderNodeKind::MatrixMath, ShaderNodeKind::PickDimension, ShaderNodeKind::Combine,
 		ShaderNodeKind::ReplaceDimensions, ShaderNodeKind::MakeStruct, ShaderNodeKind::BreakStruct,
 		ShaderNodeKind::ArrayElement, ShaderNodeKind::TextureSample, ShaderNodeKind::FunctionCall};
-	QList<QAction*> choices;
+	QList<QAction*> choices{zoneAction};
 	for (const auto kind : kinds)
 	{
 		auto* action = menu->addAction(ShaderNodeCaption(kind));
@@ -544,6 +758,8 @@ void ShaderComputationEditor::ShowAddMenu()
 				|| function != m_functions->currentData() || !m_add->isEnabled()) return;
 			ShaderGraphEdit edit;
 			edit.kind = ShaderGraphEditKind::Add;
+			if (const auto* loop = SelectedLoop()) edit.region = loop->bodyRegion;
+			else if (const auto* selected = SelectedNode()) edit.region = selected->data.region;
 			edit.nodeKind = ShaderNodeKindName(kind);
 			edit.value = kind == ShaderNodeKind::VectorMath || kind == ShaderNodeKind::Combine ? "vec3"
 				: kind == ShaderNodeKind::MatrixMath ? "mat4"
@@ -583,6 +799,9 @@ void ShaderComputationEditor::Retranslate()
 	m_add->setText(i18n.translate("Add"));
 	m_remove->setText(i18n.translate("Remove"));
 	m_fit->setText(i18n.translate("Fit"));
+	m_addSlot->setText(i18n.translate("Add Carried Value"));
+	m_removeSlot->setText(i18n.translate("Remove Carried Value"));
+	m_removeZone->setText(i18n.translate("Remove Loop Zone"));
 	m_functionLabel->setText(i18n.translate("Function:"));
 	const auto* function = SelectedFunction();
 	if (!m_error.empty()) m_hint->setText(QString::fromStdString(m_error));
@@ -603,6 +822,7 @@ void ShaderComputationEditor::Retranslate()
 void ShaderComputationEditor::Restyle()
 {
 	setStyleSheet(LoadStyleSheet(":/qml/shader_editor.qss", palette()));
+	RebuildLoopZones();
 	m_canvas->resetCachedContent();
 	m_canvas->scene()->update();
 	m_canvas->viewport()->update();

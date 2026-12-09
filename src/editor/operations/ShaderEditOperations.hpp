@@ -52,6 +52,21 @@ template<class Archive> void serialize(Archive& ar, ShaderGraphConnectionValue& 
 {
 	ar(value.sourceNode, value.output, value.inputType, value.nodeType, value.outputType);
 }
+template<class Archive> void serialize(Archive& ar, ShaderGraphRegion& value)
+{
+	ar(value.id, value.parent, value.function, value.conditionNode, value.whenTrue,
+	   value.kind, value.statements);
+}
+template<class Archive> void serialize(Archive& ar, ShaderGraphLoopSlot& value)
+{
+	ar(value.id, value.name, value.type, value.beginInput, value.beginOutput,
+	   value.endInput, value.endOutput);
+}
+template<class Archive> void serialize(Archive& ar, ShaderGraphLoop& value)
+{
+	ar(value.id, value.function, value.parent, value.beginNode, value.endNode,
+	   value.headerRegion, value.bodyRegion, value.stepRegion, value.carried);
+}
 
 /// Replaces only source text; one typing gesture records one operation.
 class SetShaderCodeOp : public Operation
@@ -207,6 +222,123 @@ private:
 	ShaderType m_stage{};
 	std::string m_node, m_input;
 	ShaderGraphConnectionValue m_before, m_after;
+	bool m_beforeAuthored = false, m_afterAuthored = false;
+};
+
+/// Changes one structured region without storing a shader draft.
+class ShaderGraphRegionOp : public Operation
+{
+public:
+	ShaderGraphRegionOp() = default;
+	ShaderGraphRegionOp(int uid, ShaderType stage, std::string function, std::string region,
+	                    std::optional<ShaderGraphRegion> before,
+	                    std::optional<ShaderGraphRegion> after,
+	                    std::size_t beforeIndex, std::size_t afterIndex,
+	                    bool beforeAuthored, bool afterAuthored)
+		: m_uid(uid), m_stage(stage), m_function(std::move(function)), m_region(std::move(region)),
+		  m_before(std::move(before)), m_after(std::move(after)),
+		  m_beforeIndex(beforeIndex), m_afterIndex(afterIndex),
+		  m_beforeAuthored(beforeAuthored), m_afterAuthored(afterAuthored) {}
+	void Apply(OperationContext& ctx) override
+	{
+		ctx.events.Emit(editor::event::ShaderGraphRegionSetRequested{
+			m_uid, m_stage, m_function, m_region, m_after, m_afterIndex, m_afterAuthored});
+	}
+	std::unique_ptr<Operation> Inverse() const override
+	{
+		return std::make_unique<ShaderGraphRegionOp>(m_uid, m_stage, m_function, m_region,
+			m_after, m_before, m_afterIndex, m_beforeIndex, m_afterAuthored, m_beforeAuthored);
+	}
+	std::string Label() const override { return "Edit Shader Graph Region"; }
+	template<class Archive> void serialize(Archive& ar)
+	{
+		ar(m_uid, m_stage, m_function, m_region, m_before, m_after, m_beforeIndex, m_afterIndex,
+		   m_beforeAuthored, m_afterAuthored);
+	}
+private:
+	int m_uid = 0;
+	ShaderType m_stage{};
+	std::string m_function, m_region;
+	std::optional<ShaderGraphRegion> m_before, m_after;
+	std::size_t m_beforeIndex = 0, m_afterIndex = 0;
+	bool m_beforeAuthored = false, m_afterAuthored = false;
+};
+
+/// Adds or removes one paired loop record; carried slots have their own operation.
+class ShaderGraphLoopOp : public Operation
+{
+public:
+	ShaderGraphLoopOp() = default;
+	ShaderGraphLoopOp(int uid, ShaderType stage, std::string loopId,
+	                  std::optional<ShaderGraphLoop> before,
+	                  std::optional<ShaderGraphLoop> after,
+	                  std::size_t beforeIndex, std::size_t afterIndex,
+	                  bool beforeAuthored, bool afterAuthored)
+		: m_uid(uid), m_stage(stage), m_loopId(std::move(loopId)),
+		  m_before(std::move(before)), m_after(std::move(after)),
+		  m_beforeIndex(beforeIndex), m_afterIndex(afterIndex),
+		  m_beforeAuthored(beforeAuthored), m_afterAuthored(afterAuthored) {}
+	void Apply(OperationContext& ctx) override
+	{
+		ctx.events.Emit(editor::event::ShaderGraphLoopSetRequested{
+			m_uid, m_stage, m_loopId, m_after, m_afterIndex, m_afterAuthored});
+	}
+	std::unique_ptr<Operation> Inverse() const override
+	{
+		return std::make_unique<ShaderGraphLoopOp>(m_uid, m_stage, m_loopId,
+			m_after, m_before, m_afterIndex, m_beforeIndex, m_afterAuthored, m_beforeAuthored);
+	}
+	std::string Label() const override { return "Edit Shader Loop Zone"; }
+	template<class Archive> void serialize(Archive& ar)
+	{
+		ar(m_uid, m_stage, m_loopId, m_before, m_after, m_beforeIndex, m_afterIndex,
+		   m_beforeAuthored, m_afterAuthored);
+	}
+private:
+	int m_uid = 0;
+	ShaderType m_stage{};
+	std::string m_loopId;
+	std::optional<ShaderGraphLoop> m_before, m_after;
+	std::size_t m_beforeIndex = 0, m_afterIndex = 0;
+	bool m_beforeAuthored = false, m_afterAuthored = false;
+};
+
+/// Changes one carried value and its stable boundary socket identities.
+class ShaderGraphLoopSlotOp : public Operation
+{
+public:
+	ShaderGraphLoopSlotOp() = default;
+	ShaderGraphLoopSlotOp(int uid, ShaderType stage, std::string loopId, std::string slotId,
+	                      std::optional<ShaderGraphLoopSlot> before,
+	                      std::optional<ShaderGraphLoopSlot> after,
+	                      std::size_t beforeIndex, std::size_t afterIndex,
+	                      bool beforeAuthored, bool afterAuthored)
+		: m_uid(uid), m_stage(stage), m_loopId(std::move(loopId)), m_slotId(std::move(slotId)),
+		  m_before(std::move(before)), m_after(std::move(after)),
+		  m_beforeIndex(beforeIndex), m_afterIndex(afterIndex),
+		  m_beforeAuthored(beforeAuthored), m_afterAuthored(afterAuthored) {}
+	void Apply(OperationContext& ctx) override
+	{
+		ctx.events.Emit(editor::event::ShaderGraphLoopSlotSetRequested{
+			m_uid, m_stage, m_loopId, m_slotId, m_after, m_afterIndex, m_afterAuthored});
+	}
+	std::unique_ptr<Operation> Inverse() const override
+	{
+		return std::make_unique<ShaderGraphLoopSlotOp>(m_uid, m_stage, m_loopId, m_slotId,
+			m_after, m_before, m_afterIndex, m_beforeIndex, m_afterAuthored, m_beforeAuthored);
+	}
+	std::string Label() const override { return "Edit Shader Loop Slot"; }
+	template<class Archive> void serialize(Archive& ar)
+	{
+		ar(m_uid, m_stage, m_loopId, m_slotId, m_before, m_after, m_beforeIndex,
+		   m_afterIndex, m_beforeAuthored, m_afterAuthored);
+	}
+private:
+	int m_uid = 0;
+	ShaderType m_stage{};
+	std::string m_loopId, m_slotId;
+	std::optional<ShaderGraphLoopSlot> m_before, m_after;
+	std::size_t m_beforeIndex = 0, m_afterIndex = 0;
 	bool m_beforeAuthored = false, m_afterAuthored = false;
 };
 

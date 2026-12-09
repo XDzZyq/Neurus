@@ -82,6 +82,9 @@ msgstr "激活相机"
 msgid "Add"
 msgstr "添加"
 
+msgid "Add Carried Value"
+msgstr "添加循环变量"
+
 msgid "Add Shader Node"
 msgstr "添加着色器节点"
 
@@ -115,8 +118,17 @@ msgstr "应用"
 msgid "Area Light"
 msgstr "面光源"
 
+msgid "Array Construct"
+msgstr "构造数组"
+
 msgid "Array Element"
 msgstr "数组元素"
+
+msgid "Array Read"
+msgstr "读取数组"
+
+msgid "Array Update"
+msgstr "更新数组"
 
 msgid "Aspect Ratio"
 msgstr "宽高比"
@@ -139,8 +151,14 @@ msgstr "偏移"
 msgid "Blocked modules"
 msgstr "禁止的模块"
 
+msgid "Break"
+msgstr "跳出循环"
+
 msgid "Break Struct"
 msgstr "拆分结构体"
+
+msgid "Buffer Read"
+msgstr "读取缓冲区"
 
 msgid "Built-in"
 msgstr "内置输入"
@@ -153,6 +171,9 @@ msgstr "摄像机"
 
 msgid "Cancel"
 msgstr "取消"
+
+msgid "Carried value"
+msgstr "循环变量"
 
 msgid "Cast Shadow"
 msgstr "投射阴影"
@@ -198,6 +219,9 @@ msgstr "将输入的类型化值通过计算连接到输出。右键点击连接
 
 msgid "Constant"
 msgstr "常量"
+
+msgid "Continue"
+msgstr "继续循环"
 
 msgid "Control border"
 msgstr "控件边框"
@@ -346,6 +370,12 @@ msgstr "输入"
 msgid "Intensity"
 msgstr "强度"
 
+msgid "Iteration Input"
+msgstr "迭代输入"
+
+msgid "Iteration Output"
+msgstr "迭代输出"
+
 msgid "Kernel Size"
 msgstr "内核大小"
 
@@ -363,6 +393,12 @@ msgstr "光照"
 
 msgid "Look-At Target"
 msgstr "注视目标"
+
+msgid "Loop Header"
+msgstr "循环头部"
+
+msgid "Loop Zone"
+msgstr "循环区"
 
 msgid "MSAA"
 msgstr "MSAA"
@@ -492,6 +528,12 @@ msgstr "减少动画"
 
 msgid "Remove"
 msgstr "移除"
+
+msgid "Remove Carried Value"
+msgstr "删除循环变量"
+
+msgid "Remove Loop Zone"
+msgstr "删除循环区"
 
 msgid "Rename Display Label"
 msgstr "重命名显示标签"

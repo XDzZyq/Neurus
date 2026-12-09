@@ -28,14 +28,19 @@ void from_json(const Json& json, ShaderValueSocket& socket)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(ShaderComputationNode, id, function, region, label, kind,
 	operation, type, value, member, sourcePath, syntax, properties, x, y, positioned, editable)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(ShaderGraphFunction, id, name, returnType, sourcePath, editable, diagnostic)
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(ShaderGraphRegion, id, parent, function, conditionNode, whenTrue)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(ShaderGraphRegion, id, parent, function, conditionNode, whenTrue,
+	kind, statements)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(ShaderGraphLoopSlot, id, name, type, beginInput, beginOutput,
+	endInput, endOutput)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(ShaderGraphLoop, id, function, parent, beginNode, endNode,
+	headerRegion, bodyRegion, stepRegion, carried)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(ShaderGraphDeclaration, id, name, type, storage, instance,
 	set, binding, location, fields)
 
 std::string ShaderGraphData::Serialize() const
 {
-	Json result{{"schema", 3}, {"stage", stage}, {"nextId", nextId}, {"sourceTree", sourceTree},
-		{"functions", functions}, {"regions", regions}, {"declarations", declarations},
+	Json result{{"schema", 4}, {"stage", stage}, {"nextId", nextId}, {"sourceTree", sourceTree},
+		{"functions", functions}, {"regions", regions}, {"loops", loops}, {"declarations", declarations},
 		{"diagnostics", diagnostics}, {"nodes", Json::array()}};
 	for (const auto& node : nodes)
 	{
@@ -60,7 +65,7 @@ std::shared_ptr<ShaderGraphData> ShaderGraphData::Deserialize(const std::string&
 	auto graph = std::make_shared<ShaderGraphData>();
 	const auto document = Json::parse(data);
 	const int schema = document.at("schema").get<int>();
-	if (schema != 3) throw std::invalid_argument("Unsupported shader graph schema");
+	if (schema != 4) throw std::invalid_argument("Unsupported shader graph schema");
 	document.at("stage").get_to(graph->stage);
 	if (graph->stage < ShaderType::VERTEX || graph->stage > ShaderType::GEOMETRY)
 		throw std::invalid_argument("Invalid shader graph stage");
@@ -68,6 +73,7 @@ std::shared_ptr<ShaderGraphData> ShaderGraphData::Deserialize(const std::string&
 	document.at("sourceTree").get_to(graph->sourceTree);
 	document.at("functions").get_to(graph->functions);
 	document.at("regions").get_to(graph->regions);
+	document.at("loops").get_to(graph->loops);
 	document.at("declarations").get_to(graph->declarations);
 	document.at("diagnostics").get_to(graph->diagnostics);
 	for (const auto& item : document.at("nodes"))
@@ -75,7 +81,7 @@ std::shared_ptr<ShaderGraphData> ShaderGraphData::Deserialize(const std::string&
 		auto payload = item.at("data").get<ShaderComputationNode>();
 		if (payload.id.empty() || graph->Find(payload.id))
 			throw std::invalid_argument("Duplicate shader graph node identity");
-		if (payload.kind < ShaderNodeKind::Input || payload.kind > ShaderNodeKind::Effect)
+		if (payload.kind < ShaderNodeKind::Input || payload.kind > ShaderNodeKind::BufferRead)
 			throw std::invalid_argument("Invalid shader graph node kind");
 		auto* node = graph->AddNode(item.at("name"), std::move(payload));
 		std::set<std::string> inputs, outputs;
@@ -182,6 +188,7 @@ std::shared_ptr<ShaderGraphData> ShaderGraphData::Clone() const
 	copy->sourceTree = sourceTree;
 	copy->functions = functions;
 	copy->regions = regions;
+	copy->loops = loops;
 	copy->declarations = declarations;
 	copy->diagnostics = diagnostics;
 	return copy;
@@ -304,6 +311,14 @@ std::string ShaderNodeKindName(ShaderNodeKind kind)
 	case ShaderNodeKind::Select: return "Select";
 	case ShaderNodeKind::Code: return "Code-only";
 	case ShaderNodeKind::Effect: return "Effect";
+	case ShaderNodeKind::LoopBegin: return "Iteration Input";
+	case ShaderNodeKind::LoopEnd: return "Iteration Output";
+	case ShaderNodeKind::LoopContinue: return "Continue";
+	case ShaderNodeKind::LoopBreak: return "Break";
+	case ShaderNodeKind::ArrayConstruct: return "Array Construct";
+	case ShaderNodeKind::ArrayRead: return "Array Read";
+	case ShaderNodeKind::ArrayUpdate: return "Array Update";
+	case ShaderNodeKind::BufferRead: return "Buffer Read";
 	}
 	return "Unknown";
 }

@@ -18,6 +18,7 @@
 #include <QFocusEvent>
 #include <QFontMetricsF>
 #include <QDialog>
+#include <QGraphicsPathItem>
 #include <QLineEdit>
 #include <QMenu>
 #include <QPointer>
@@ -31,6 +32,7 @@
 #include "asset/data/RenderGraphData.hpp"
 #include "ui/items/CodeEditor.hpp"
 #include "ui/items/NodeEditor.hpp"
+#include "ui/items/ShaderComputationEditor.hpp"
 #include "ui/models/ShaderComputationModel.hpp"
 #include "ui/models/ShaderStructModel.hpp"
 #include "editor/controllers/ShaderController.hpp"
@@ -52,6 +54,8 @@
 
 #include <algorithm>
 #include <cctype>
+#include <fstream>
+#include <iterator>
 
 using namespace neurus;
 
@@ -687,6 +691,74 @@ void main(){y=x+0.25;}
 	const auto decimal = submitted.value.find('.');
 	ASSERT_NE(decimal, std::string::npos);
 	EXPECT_EQ(submitted.value.size() - decimal - 1, 3u);
+}
+
+TEST(ShaderEditorPanelViewTest, LightingLoopZonesKeepFullComputationSeparate)
+{
+	std::ifstream source("res/shaders/compute/pbr_lighting.comp.glsl");
+	ASSERT_TRUE(source.is_open());
+	ShaderUnit unit;
+	unit.code = {std::istreambuf_iterator<char>(source), std::istreambuf_iterator<char>()};
+	unit.parsed = ShaderParser::ParseShaderCode(unit.code, ShaderType::COMPUTE);
+	ASSERT_TRUE(unit.parsed.ast.error.empty()) << unit.parsed.ast.error;
+	unit.graph = ShaderGraphTranslator::ToGraph(unit.parsed.ast, ShaderType::COMPUTE).graph;
+	ASSERT_TRUE(unit.graph);
+	ShaderComputationEditor editor;
+	editor.resize(1200, 800);
+	editor.show();
+	editor.SetDocument(unit, {}, ShaderType::COMPUTE, 1, false, true);
+	QApplication::processEvents();
+	auto* canvas = editor.findChild<NodeEditor*>("shaderComputationCanvas");
+	ASSERT_NE(canvas, nullptr);
+	auto& model = dynamic_cast<ShaderComputationModel&>(canvas->Scene().graphModel());
+	const auto zones = [&] {
+		std::vector<QRectF> bounds;
+		for (const auto* item : canvas->Scene().items())
+			if (const auto* path = qgraphicsitem_cast<const QGraphicsPathItem*>(item);
+				path && path->zValue() == -1000)
+				bounds.push_back(path->sceneBoundingRect());
+		return bounds;
+	};
+	const auto first = zones();
+	ASSERT_EQ(first.size(), 4u);
+	for (std::size_t i = 0; i < first.size(); ++i)
+		for (std::size_t j = i + 1; j < first.size(); ++j)
+			EXPECT_FALSE(first[i].intersects(first[j])) << i << " and " << j;
+	for (const auto& loop : unit.graph->loops)
+	{
+		if (loop.function.find("main(") != 0) continue;
+		EXPECT_EQ(loop.parent, "root");
+		const auto begin = model.FindNode(loop.beginNode), end = model.FindNode(loop.endNode);
+		ASSERT_NE(begin, QtNodes::InvalidNodeId);
+		ASSERT_NE(end, QtNodes::InvalidNodeId);
+		const auto left = model.nodeData(begin, QtNodes::NodeRole::Position).toPointF();
+		const auto right = model.nodeData(end, QtNodes::NodeRole::Position).toPointF();
+		EXPECT_LT(left.x(), right.x());
+	}
+	editor.SetDocument(unit, {}, ShaderType::COMPUTE, 1, false, false);
+	QApplication::processEvents();
+	EXPECT_EQ(zones(), first);
+	ShaderUnit nested;
+	nested.code = R"glsl(#version 450
+layout(local_size_x = 1) in;
+void main() {
+    int total = 0;
+    for (int i = 0; i < 2; ++i) {
+        for (int j = 0; j < 2; ++j) total += i + j;
+    }
+}
+)glsl";
+	nested.parsed = ShaderParser::ParseShaderCode(nested.code, ShaderType::COMPUTE);
+	ASSERT_TRUE(nested.parsed.ast.error.empty()) << nested.parsed.ast.error;
+	nested.graph = ShaderGraphTranslator::ToGraph(nested.parsed.ast, ShaderType::COMPUTE).graph;
+	ASSERT_TRUE(nested.graph);
+	editor.SetDocument(nested, {}, ShaderType::COMPUTE, 2, false, true);
+	QApplication::processEvents();
+	auto nestedZones = zones();
+	ASSERT_EQ(nestedZones.size(), 2u);
+	if (nestedZones[0].width() * nestedZones[0].height()
+		< nestedZones[1].width() * nestedZones[1].height()) std::swap(nestedZones[0], nestedZones[1]);
+	EXPECT_TRUE(nestedZones[0].contains(nestedZones[1]));
 }
 
 TEST(ShaderEditorPanelViewTest, SwitchingTargetEndsGestureForOriginalShaderAndDoesNotEmitRefreshEdits)

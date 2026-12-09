@@ -15,7 +15,9 @@ enum class ShaderNodeKind
 {
 	Input, Output, Constant, Math, VectorMath, MatrixMath, PickDimension,
 	Combine, ReplaceDimensions, MakeStruct, BreakStruct, ArrayElement,
-	TextureSample, FunctionCall, IfElse, Select, Code, Effect
+	TextureSample, FunctionCall, IfElse, Select, Code, Effect,
+	LoopBegin, LoopEnd, LoopContinue, LoopBreak,
+	ArrayConstruct, ArrayRead, ArrayUpdate, BufferRead
 };
 
 /// A typed computation socket. Its identity is independent of its display name.
@@ -54,12 +56,29 @@ struct ShaderGraphFunction
 	bool operator==(const ShaderGraphFunction&) const = default;
 };
 
-/// A structured branch region. Child regions retain their conditional evaluation.
+enum class ShaderGraphRegionKind { IfTrue, IfFalse, LoopHeader, LoopBody, LoopStep };
+
+/// A structured control region. Child regions retain conditional execution.
 struct ShaderGraphRegion
 {
 	std::string id, parent, function, conditionNode;
 	bool whenTrue = true;
+	ShaderGraphRegionKind kind = ShaderGraphRegionKind::IfTrue;
+	std::vector<std::string> statements;
 	bool operator==(const ShaderGraphRegion&) const = default;
+};
+
+struct ShaderGraphLoopSlot
+{
+	std::string id, name, type, beginInput, beginOutput, endInput, endOutput;
+	bool operator==(const ShaderGraphLoopSlot&) const = default;
+};
+
+struct ShaderGraphLoop
+{
+	std::string id, function, parent, beginNode, endNode, headerRegion, bodyRegion, stepRegion;
+	std::vector<ShaderGraphLoopSlot> carried;
+	bool operator==(const ShaderGraphLoop&) const = default;
 };
 
 struct ShaderGraphDeclaration
@@ -107,6 +126,7 @@ public:
 	std::string sourceTree; ///< Import baseline for untouched declarations and Code-only functions.
 	std::vector<ShaderGraphFunction> functions;
 	std::vector<ShaderGraphRegion> regions;
+	std::vector<ShaderGraphLoop> loops;
 	std::vector<ShaderGraphDeclaration> declarations;
 	std::vector<std::string> diagnostics;
 
