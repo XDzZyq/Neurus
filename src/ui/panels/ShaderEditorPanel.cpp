@@ -13,6 +13,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
+#include <QShortcut>
 #include <QSizePolicy>
 #include <QStackedWidget>
 #include <QToolButton>
@@ -21,6 +22,11 @@
 #include <algorithm>
 
 namespace neurus {
+namespace {
+constexpr int kCodeMode = 0;
+constexpr int kStructureMode = 1;
+constexpr int kGraphMode = 2;
+}
 
 ShaderEditorPanel::ShaderEditorPanel(QWidget* parent)
 	: UIPanel(kType, "Shader Editor", parent)
@@ -40,7 +46,7 @@ ShaderEditorPanel::ShaderEditorPanel(QWidget* parent)
 	m_modeGroup = new QButtonGroup(this);
 	m_modeGroup->setObjectName("shaderModeButtons");
 	const std::array modeIcons{"shader_editor:code_mode", "shader_editor:struct_mode", "shader_editor:graph_mode"};
-	for (int mode = 0; mode < static_cast<int>(m_modeButtons.size()); ++mode)
+	for (int mode : {kCodeMode, kGraphMode, kStructureMode})
 	{
 		auto* button = new QToolButton(this);
 		button->setCheckable(true);
@@ -51,14 +57,15 @@ ShaderEditorPanel::ShaderEditorPanel(QWidget* parent)
 		m_modeButtons[mode] = button;
 		modeLayout->addWidget(button);
 	}
-	m_modeButtons[0]->setObjectName("shaderCodeModeButton");
-	m_modeButtons[1]->setObjectName("shaderStructureModeButton");
-	m_modeButtons[2]->setObjectName("shaderGraphModeButton");
-	m_modeButtons[2]->setChecked(true);
+	m_modeButtons[kCodeMode]->setObjectName("shaderCodeModeButton");
+	m_modeButtons[kStructureMode]->setObjectName("shaderStructureModeButton");
+	m_modeButtons[kGraphMode]->setObjectName("shaderGraphModeButton");
+	m_modeButtons[kGraphMode]->setChecked(true);
 	modeLayout->addStretch();
 	toolbar->addWidget(modes, 1);
 	m_compileBtn = new QPushButton(this);
 	m_compileBtn->setObjectName("shaderCompileButton");
+	m_compileBtn->setEnabled(false);
 	m_saveBtn = new QPushButton(this);
 	m_saveBtn->setObjectName("shaderSaveButton");
 	auto* actions = new QHBoxLayout();
@@ -116,22 +123,36 @@ ShaderEditorPanel::ShaderEditorPanel(QWidget* parent)
 	m_contentStack->addWidget(m_structureEditor);
 	m_graphEditor = new ShaderComputationEditor(this);
 	m_contentStack->addWidget(m_graphEditor);
-	m_contentStack->setCurrentIndex(2);
+	m_createGraphPage = new QWidget(m_contentStack);
+	auto* createGraphLayout = new QVBoxLayout(m_createGraphPage);
+	createGraphLayout->setContentsMargins(0, 0, 0, 0);
+	createGraphLayout->setSpacing(UiMetrics::SPACING);
+	m_createGraphBtn = new QPushButton(m_createGraphPage);
+	m_createGraphBtn->setObjectName("shaderCreateGraphButton");
+	createGraphLayout->addWidget(m_createGraphBtn);
+	createGraphLayout->addStretch();
+	m_contentStack->addWidget(m_createGraphPage);
+	updateModePage();
 	root->addWidget(m_contentStack, 1);
 	m_blankSpace = new QWidget(this);
 	m_blankSpace->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 	root->addWidget(m_blankSpace, 1);
 	m_contentStack->hide();
 
-	connect(m_modeGroup, &QButtonGroup::idClicked, this, [this](int mode) {
+	connect(m_modeGroup, &QButtonGroup::idClicked, this, [this]() {
 		FinishCodeGesture();
-		m_contentStack->setCurrentIndex(mode);
+		updateModePage();
 	});
 	connect(m_compileBtn, &QPushButton::clicked, this, [this]() {
 		if (m_readOnly || !m_target.shaderUid || m_refreshStage) return;
 		FinishCodeGesture();
-		emit compileRequested({m_target, static_cast<ShaderType>(m_cachedStageType), m_modeGroup->checkedId() == 1});
+		emit compileRequested({m_target, static_cast<ShaderType>(m_cachedStageType),
+			m_modeGroup->checkedId() == kStructureMode});
 	});
+	auto* compileShortcut = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_R), this);
+	compileShortcut->setContext(Qt::WidgetWithChildrenShortcut);
+	compileShortcut->setAutoRepeat(false);
+	connect(compileShortcut, &QShortcut::activated, m_compileBtn, &QPushButton::click);
 	connect(m_codeEditor, &CodeEditor::codeChanged, this, [this](const std::string& code) {
 		if (m_readOnly || !m_target.shaderUid || m_refreshStage) return;
 		BeginCodeGesture();
@@ -161,9 +182,9 @@ ShaderEditorPanel::ShaderEditorPanel(QWidget* parent)
 		emit fieldRemoved(edit);
 	});
 	connect(m_structureEditor, &ShaderStructureEditor::functionRequested, this, [this](const auto& name) {
-		m_modeButtons[2]->setChecked(true);
+		m_modeButtons[kGraphMode]->setChecked(true);
 		FinishCodeGesture();
-		m_contentStack->setCurrentIndex(2);
+		updateModePage();
 		m_graphEditor->SelectFunction(name);
 	});
 	connect(m_structureEditor, &ShaderStructureEditor::declarationSelected,
@@ -171,10 +192,17 @@ ShaderEditorPanel::ShaderEditorPanel(QWidget* parent)
 	connect(m_createBtn, &QPushButton::clicked, this, [this]() {
 		if (m_target.objectUid || m_target.graphUid) emit shaderCreateRequested({m_target});
 	});
+	connect(m_createGraphBtn, &QPushButton::clicked, this, [this]() {
+		if (m_readOnly || !m_target.shaderUid || m_refreshStage || m_hasGraph) return;
+		FinishCodeGesture();
+		emit shaderGraphCreateRequested({m_target});
+	});
 	connect(m_stageGroup, &QButtonGroup::idClicked, this, [this](int stage) {
 		FinishCodeGesture();
 		m_cachedStageType = stage;
 		m_refreshStage = true;
+		m_compileBtn->setEnabled(false);
+		m_createGraphBtn->setEnabled(false);
 		m_codeEditor->setReadOnly(true);
 		m_structureEditor->SetReadOnly(true);
 		m_graphEditor->SetReadOnly(true);
@@ -214,6 +242,7 @@ void ShaderEditorPanel::Retranslate()
 	m_saveBtn->setText(i18n.translate("Save"));
 	m_emptyLabel->setText(i18n.translate("No shader target selected"));
 	m_createBtn->setText(i18n.translate("Create Shader"));
+	m_createGraphBtn->setText(i18n.translate("Create Shader Graph"));
 	m_structureEditor->Retranslate();
 	m_graphEditor->Retranslate();
 }
@@ -288,17 +317,19 @@ void ShaderEditorPanel::Refresh(const UIContext& ctx)
 			error += '\n' + I18n::instance().translate("The graph draft is incomplete. Code shows the last generated source.").toStdString();
 	}
 	m_diagnostics->setText(QString::fromStdString(error));
-	m_diagnostics->setVisible(!error.empty());
+	m_hasGraph = unit && unit->graph;
+	m_createGraphBtn->setEnabled(unit && !m_readOnly);
 	setShowEmptyState(!unit && !view.canCreate);
 	m_contentStack->setVisible(unit != nullptr);
+	updateModePage();
 	m_blankSpace->setVisible(unit == nullptr);
 	for (auto* button : m_stageButtons) button->setEnabled(unit != nullptr);
 	for (auto* button : m_modeButtons) button->setEnabled(unit != nullptr);
-	m_compileBtn->setEnabled(unit && !m_readOnly);
+	m_compileBtn->setEnabled(unit && !m_readOnly && unit->compileDirty);
 	m_saveBtn->setEnabled(false);
 	m_codeEditor->setReadOnly(!unit || m_readOnly);
 	m_structureEditor->SetReadOnly(!unit || m_readOnly);
-	m_graphEditor->SetReadOnly(!unit || m_readOnly);
+	m_graphEditor->SetReadOnly(!unit || m_readOnly || unit->parsed.ast.tree.empty());
 	if (!unit)
 	{
 		{
@@ -327,7 +358,19 @@ void ShaderEditorPanel::populateSections(const ShaderUnit* unit, bool objectChan
 	}
 	m_structureEditor->SetDocument(*unit, m_target, static_cast<ShaderType>(m_cachedStageType), m_readOnly, objectChanged);
 	m_graphEditor->SetDocument(*unit, m_target, static_cast<ShaderType>(m_cachedStageType),
-		unit->GetVersion(), m_readOnly, objectChanged);
+		unit->GetVersion(), m_readOnly || unit->parsed.ast.tree.empty(), objectChanged);
+}
+
+void ShaderEditorPanel::updateModePage()
+{
+	const int mode = m_modeGroup->checkedId();
+	const bool showCreateGraph = mode == kGraphMode && !m_hasGraph;
+	if (showCreateGraph)
+		m_contentStack->setCurrentWidget(m_createGraphPage);
+	else
+		m_contentStack->setCurrentIndex(mode);
+	m_diagnostics->setVisible(!m_diagnostics->text().isEmpty()
+		&& !(showCreateGraph && !m_contentStack->isHidden()));
 }
 
 void ShaderEditorPanel::setShowEmptyState(bool show)

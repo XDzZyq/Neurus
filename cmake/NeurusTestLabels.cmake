@@ -67,7 +67,7 @@ neurus_test_labels(UI Low CodeHighlighterPython I18nTest LogFilterProxyTest LogM
 neurus_test_labels(UI Medium AppearanceTest ThemeTest WidgetThemeTest DebugPropertiesTest DockIdentityTest FloatingWindowTest GraphGestureTest NodeEditorPanelTest
 	PreferencesDialogTest RenderConfigPanelModel RunScriptMenu ScriptConsolePanelTest
 	UIContextSettings UIContextShape UIEventsScript UIEventsTest ViewportTest)
-neurus_test_labels(UI High LayoutRestoreTest ShaderEditorPanelTest ShaderEditorPanelViewTest)
+neurus_test_labels(UI High LayoutRestoreTest ShaderComputationEditorTest ShaderEditorPanelTest ShaderEditorPanelViewTest)
 neurus_test_labels(Editor High ActiveShaderTest)
 
 # Individual contracts whose owning layer or regression impact differs.

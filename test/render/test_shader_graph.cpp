@@ -600,11 +600,11 @@ TEST(ShaderGraphTranslatorTest, ForwardDefinedPureHelpersRemainEditable)
 {
 	const auto ast = ShaderAstBackend::Parse(R"(#version 450
 layout(location=0) out float result;
-float first(float x);
+float first(float, float);
 float second(float x);
-void main(){result=first(1.0);}
-float first(float x){return second(x);}
-float second(float x){return x*2.0;})");
+void main(){result=first(1.0, 2.0);}
+float first(float offset, float inputValue){return second(inputValue) + offset;}
+float second(float x){return abs(x);})");
 	ASSERT_TRUE(ast.error.empty()) << ast.error;
 	const auto imported = ShaderGraphTranslator::ToGraph(ast, ShaderType::FRAGMENT);
 	ASSERT_TRUE(imported.graph);
@@ -619,8 +619,32 @@ float second(float x){return x*2.0;})");
 	EXPECT_EQ(count(imported.graph->functions.front().id, ShaderNodeKind::FunctionCall), 1);
 	EXPECT_EQ(count(imported.graph->functions.front().id, ShaderNodeKind::Math), 0);
 	EXPECT_EQ(count(imported.graph->functions.back().id, ShaderNodeKind::Math), 1);
+	const auto checkCallInputs = [](const ShaderGraphData& graph) {
+		const auto call = std::ranges::find_if(graph.nodes, [](const auto& node) {
+			return node->data.kind == ShaderNodeKind::FunctionCall && node->data.operation == "first";
+		});
+		ASSERT_NE(call, graph.nodes.end());
+		const auto& inputs = (*call)->inputs;
+		ASSERT_EQ(inputs.size(), 2u);
+		EXPECT_EQ(inputs[0]->name, "offset");
+		EXPECT_EQ(inputs[1]->name, "inputValue");
+		EXPECT_EQ(inputs[0]->data.id, "input0");
+		EXPECT_EQ(inputs[1]->data.id, "input1");
+		EXPECT_EQ(inputs[0]->data.defaultValue, "1.0");
+		EXPECT_EQ(inputs[1]->data.defaultValue, "2.0");
+	};
+	checkCallInputs(*imported.graph);
+	const auto builtin = std::ranges::find_if(imported.graph->nodes, [](const auto& node) {
+		return node->data.operation == "abs";
+	});
+	ASSERT_NE(builtin, imported.graph->nodes.end());
+	ASSERT_EQ((*builtin)->inputs.size(), 1u);
+	EXPECT_EQ((*builtin)->inputs.front()->name, "Argument 1");
 	const auto generated = ShaderGraphTranslator::ToAST(*imported.graph);
 	ASSERT_TRUE(generated.Ok()) << (generated.diagnostics.empty() ? generated.ast.error : generated.diagnostics.front());
+	const auto roundTrip = ShaderGraphTranslator::ToGraph(generated.ast, ShaderType::FRAGMENT);
+	ASSERT_TRUE(roundTrip.graph);
+	checkCallInputs(*roundTrip.graph);
 }
 
 TEST(ShaderGraphTranslatorTest, OneSinkCanContainReturnRoleAndOutputNamedReturn)

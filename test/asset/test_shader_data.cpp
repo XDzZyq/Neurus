@@ -188,6 +188,8 @@ TEST(ShaderDataPersistence, ResourceComponentPreservesRenderAndComputeShadersByN
 	auto compute = resources.Load<neurus::ComputeShader>(
 		"Comp", "res/shaders/compute/dummy.comp.glsl");
 	ASSERT_TRUE(compute->ParseAndGenerate());
+	EXPECT_TRUE(compute->GetStage(neurus::ShaderType::COMPUTE).parsed.ast.tree.empty());
+	EXPECT_FALSE(compute->GetStage(neurus::ShaderType::COMPUTE).graph);
 	resources.SetName(compute->GetObjectID(), "Comp");
 	compute->SetName("Comp");
 

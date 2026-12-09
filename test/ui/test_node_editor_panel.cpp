@@ -1,6 +1,7 @@
 #include "ui/panels/ShaderGraphEditor.hpp"
 
 #include "asset/data/RenderGraphData.hpp"
+#include "asset/data/shader/ShaderUnit.hpp"
 #include "editor/Editor.hpp"
 #include "editor/events/GraphEvents.hpp"
 #include "editor/events/SceneEvents.hpp"
@@ -8,12 +9,15 @@
 #include "scene/Mesh.hpp"
 #include "scene/Scene.hpp"
 #include "ui/items/NodeEditor.hpp"
+#include "ui/items/ShaderComputationEditor.hpp"
+#include "ui/models/ShaderComputationModel.hpp"
 
 #include <QtNodes/BasicGraphicsScene>
 #include <QtNodes/internal/ConnectionGraphicsObject.hpp>
 #include <QtNodes/internal/NodeGraphicsObject.hpp>
 
 #include <QApplication>
+#include <QComboBox>
 #include <QContextMenuEvent>
 #include <QGraphicsItem>
 #include <QGraphicsScene>
@@ -788,4 +792,62 @@ TEST(NodeEditorPanelTest, AddPopupBeforeGraphCreationCarriesTheDisplayedTarget)
 	EXPECT_EQ(requests.front().target.revision, 7u);
 	EXPECT_EQ(requests.front().x, 0.0f);
 	EXPECT_EQ(requests.front().y, 0.0f);
+}
+
+TEST(ShaderComputationEditorTest, DoubleClickOpensCalleeSubgraph)
+{
+	using namespace neurus;
+	ShaderUnit unit;
+	auto graph = std::make_shared<ShaderGraphData>();
+	graph->functions = {{"helper()", "helper", "float"}, {"main()", "main", "void"}};
+	const auto addNode = [&](const std::string& id, const std::string& function,
+		ShaderNodeKind kind, const std::string& operation) {
+		ShaderComputationNode node;
+		node.id = id;
+		node.function = function;
+		node.kind = kind;
+		node.operation = operation;
+		node.type = "float";
+		graph->AddNode(id, std::move(node));
+	};
+	addNode("call", "main()", ShaderNodeKind::FunctionCall, "helper");
+	addNode("callerValue", "main()", ShaderNodeKind::Constant, {});
+	addNode("returnValue", "helper()", ShaderNodeKind::Constant, {});
+	unit.graph = graph;
+
+	ShaderComputationEditor editor;
+	editor.resize(900, 560);
+	editor.show();
+	editor.SetDocument(unit, {}, ShaderType::FRAGMENT, 1, true, true);
+	QCoreApplication::processEvents();
+	auto* functions = editor.findChild<QComboBox*>("shaderGraphFunctionCombo");
+	auto* canvas = editor.findChild<NodeEditor*>("shaderComputationCanvas");
+	ASSERT_NE(functions, nullptr);
+	ASSERT_NE(canvas, nullptr);
+	auto& scene = canvas->Scene();
+	auto& model = static_cast<ShaderComputationModel&>(scene.graphModel());
+
+	bool edited = false;
+	QObject::connect(&editor, &ShaderComputationEditor::editRequested, &editor, [&] { edited = true; });
+	const auto doubleClickNode = [&](const std::string& id) {
+		const auto nodeId = model.FindNode(id);
+		auto* card = scene.nodeGraphicsObject(nodeId);
+		ASSERT_NE(card, nullptr);
+		const auto header = QPointF(scene.nodeGeometry().size(nodeId).width() / 2.0, 8);
+		const auto position = canvas->mapFromScene(card->mapToScene(header));
+		ASSERT_TRUE(canvas->viewport()->rect().contains(position));
+		QTest::mouseDClick(canvas->viewport(), Qt::LeftButton, {}, position);
+		QCoreApplication::processEvents();
+	};
+
+	EXPECT_EQ(functions->currentData().toString(), QString("main()"));
+	EXPECT_EQ(model.FindNode("returnValue"), QtNodes::InvalidNodeId);
+	doubleClickNode("callerValue");
+	EXPECT_EQ(functions->currentData().toString(), QString("main()"));
+
+	doubleClickNode("call");
+	EXPECT_EQ(functions->currentData().toString(), QString("helper()"));
+	EXPECT_EQ(model.FindNode("call"), QtNodes::InvalidNodeId);
+	EXPECT_NE(model.FindNode("returnValue"), QtNodes::InvalidNodeId);
+	EXPECT_FALSE(edited);
 }

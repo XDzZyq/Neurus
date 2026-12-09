@@ -585,6 +585,9 @@ TEST_F(RenderGraphPipelineTest, CustomShaderCompilationFailureUndoAndResizeKeepC
 	editAndCompile(graphSource);
 	ASSERT_TRUE(editor.GetActiveShaderView().error.empty()) << editor.GetActiveShaderView().error;
 	ASSERT_NO_FATAL_FAILURE(expectColor(0x3600, 0));
+	EXPECT_FALSE(editor.GetActiveShaderView().stages.front().unit->graph);
+	editor.OnUIEvent(neurus::editor::intent::CreateEditorShaderGraph{target});
+	editor.Edit();
 	const auto graphView = editor.GetActiveShaderView();
 	const auto& unit = *graphView.stages.front().unit;
 	ASSERT_TRUE(unit.graph);

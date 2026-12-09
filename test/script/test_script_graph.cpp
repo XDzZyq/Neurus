@@ -191,7 +191,7 @@ for read in (lambda: old.kind, lambda: old_output.name):
 )PY")) << engine.LastRunMessage();
 }
 
-TEST_F(ScriptGraphTest, PooledShaderEditsAutoCompileAndRejectBadSource)
+TEST_F(ScriptGraphTest, PooledShaderCodeDraftWaitsForExplicitCompile)
 {
 	const auto* editScript = R"PY(
 g.create()
@@ -216,8 +216,8 @@ try:
 except RuntimeError as error:
     compile_error = str(error)
 )PY"));
-	EXPECT_EQ(editor.GetHistory().undo.size(), history);
-	EXPECT_TRUE(Run("assert any(shader_errors) and \"compose\" in compile_error and s.compute.code == red")) << engine.LastRunMessage();
+	EXPECT_EQ(editor.GetHistory().undo.size(), history + 1);
+	EXPECT_TRUE(Run("assert \"compose\" in compile_error and s.compute.code == 'this is invalid GLSL'")) << engine.LastRunMessage();
 }
 
 TEST_F(ScriptGraphTest, CustomComputeNodeUsesExistingGraphShaderAndHistoryContracts)

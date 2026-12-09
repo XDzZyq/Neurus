@@ -5,7 +5,6 @@
 
 #include "shader/ComputeShader.hpp"
 
-#include "shader/ShaderGenerator.hpp"
 #include "shader/ShaderLibrary.hpp"
 #include "shader/ShaderParser.hpp"
 
@@ -36,16 +35,24 @@ bool ComputeShader::ParseAndGenerate()
 	sh_errorMessage.clear();
 
 	auto& unit = sh_stages[ShaderType::COMPUTE];
-	unit.parsed = ShaderParser::ParseShaderFile(unit.path, ShaderType::COMPUTE);
-	if (unit.parsed.IsEmpty())
+	const auto source = ReadSource(unit.path, &sh_errorMessage);
+	if (!source)
+		return false;
+
+	const auto stage = ShaderType::COMPUTE;
+	auto parsed = unit.graph ? ShaderParser::ParseShaderCode(*source, stage)
+		: ShaderParser::ParseShaderStructure(*source);
+	if (!parsed.ast.error.empty() || parsed.IsEmpty())
 	{
 		sh_errorMessage = "Failed to parse compute shader: " + unit.path;
 		NEURUS_ERR("[ComputeShader] " << sh_errorMessage);
 		return false;
 	}
-	unit.code = ShaderGenerator::Generate(unit.parsed);
+	unit.code = *source;
+	unit.parsed = std::move(parsed);
 	unit.graphAuthored = false;
-	ShaderLibrary::RefreshGraph(unit, ShaderType::COMPUTE);
+	if (unit.graph)
+		ShaderLibrary::RefreshGraph(unit, stage);
 
 	NEURUS_LOG("[ComputeShader] '" << sh_name << "' parsed and generated");
 	return true;
@@ -81,10 +88,10 @@ bool ComputeShader::CompileToSpv()
 			return false;
 		}
 	}
-	// Rebuild the derived AST without replacing saved compatibility edits.
+	// Validate source syntax before compiling; retain an AST only for an existing graph.
 	if (unit.parsed.ast.tree.empty() && !unit.code.empty())
-		unit.parsed.ast = ShaderParser::ParseShaderCode(unit.code, ShaderType::COMPUTE).ast;
-	if (!unit.graph) ShaderLibrary::RefreshGraph(unit, ShaderType::COMPUTE);
+		unit.parsed.ast = unit.graph ? ShaderParser::ParseShaderCode(unit.code, ShaderType::COMPUTE).ast
+			: ShaderParser::ParseShaderStructure(unit.code).ast;
 	if (!unit.spv.empty()) return true;
 	if (unit.code.empty())
 	{
@@ -92,7 +99,7 @@ bool ComputeShader::CompileToSpv()
 		return false;
 	}
 
-	if (unit.parsed.ast.tree.empty() || !unit.parsed.ast.error.empty())
+	if (!unit.parsed.ast.error.empty())
 	{
 		unit.compileError = "Cannot rebuild shader interface: " + unit.parsed.ast.error;
 		return false;
@@ -124,18 +131,7 @@ void ComputeShader::GetWorkgroupSize(uint32_t& x, uint32_t& y, uint32_t& z) cons
 
 bool ComputeShader::Recompile()
 {
-	auto& unit = sh_stages[ShaderType::COMPUTE];
-	unit.parsed = ShaderParser::ParseShaderFile(unit.path, ShaderType::COMPUTE);
-	if (unit.parsed.IsEmpty())
-	{
-		sh_errorMessage = "Failed to re-parse: " + unit.path;
-		NEURUS_ERR("[ComputeShader] " << sh_errorMessage);
-		return false;
-	}
-	unit.code = ShaderGenerator::Generate(unit.parsed);
-	unit.graphAuthored = false;
-	ShaderLibrary::RefreshGraph(unit, ShaderType::COMPUTE);
-	return true;
+	return ParseAndGenerate();
 }
 
 // =========================================================================

@@ -95,6 +95,22 @@ std::string ShaderAstBackend::Reflect(const ShaderAST& document)
 	return Request(EditRequest(document, "reflect")).dump();
 }
 
+std::string ShaderAstBackend::ReflectSource(const std::string& source)
+{
+	// The bridge parses GLSL internally without constructing the editable C++ AST view.
+	const auto parsed = Request({{"op", "parse"}, {"source", source}});
+	return Request({{"op", "reflect"}, {"tree", parsed.at("tree").dump()}}).dump();
+}
+
+std::string ShaderAstBackend::MergeSource(const std::string& source, const std::string& before, const std::string& after)
+{
+	if (before == after)
+		return source;
+	const auto parsed = Request({{"op", "parse"}, {"source", source}});
+	return Request({{"op", "merge"}, {"tree", parsed.at("tree").dump()},
+		{"before", before}, {"after", after}}).at("source");
+}
+
 std::string ShaderAstBackend::Replace(const ShaderAST& document, const std::string& nodeId, const std::string& source)
 {
 	auto request = EditRequest(document, "replace");

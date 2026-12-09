@@ -78,6 +78,10 @@ void Editor::InitializeShaderEditing()
 		if (MatchesShaderTarget(e.target))
 			ed_eventBus.Emit(editor::event::ShaderCodeSetRequested{e.target.shaderUid, e.stage, e.code});
 	});
+	ed_eventBus.Subscribe<editor::intent::CreateEditorShaderGraph>([this](const auto& e) {
+		if (e.target.shaderUid && MatchesShaderTarget(e.target))
+			ed_eventBus.Emit(editor::event::ShaderGraphCreateRequested{e.target.shaderUid});
+	});
 	ed_eventBus.Subscribe<editor::intent::EditEditorShaderGraph>([this](const auto& e) {
 		if (e.target.shaderUid && MatchesShaderTarget(e.target))
 			ed_eventBus.Emit(editor::event::ShaderGraphEditRequested{e.target.shaderUid, e.stage,

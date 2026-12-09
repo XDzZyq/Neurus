@@ -29,6 +29,7 @@
 #include <QShortcut>
 #include <QSignalBlocker>
 #include <QTextEdit>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <QWidgetAction>
 
@@ -162,6 +163,14 @@ ShaderComputationEditor::ShaderComputationEditor(QWidget* parent) : QWidget(pare
 	connect(m_canvas, &NodeEditor::nodeSelected, this, [this](QtNodes::NodeId id) {
 		const auto* node = m_graph->GraphNode(id);
 		SelectNode(node ? node->id : std::string{});
+	});
+	connect(m_canvas, &NodeEditor::nodeDoubleClicked, this, [this](QtNodes::NodeId id) {
+		const auto* node = m_graph->GraphNode(id);
+		if (!node || node->kind != ShaderNodeKind::FunctionCall) return;
+		QTimer::singleShot(0, this, [this, document = m_document, caller = node->function, callee = node->operation] {
+			if (document == m_document && m_functions->currentData().toString().toStdString() == caller)
+				SelectFunction(callee);
+		});
 	});
 	connect(m_canvas, &NodeEditor::nodeMoveRequested, this, [this](QtNodes::NodeId id, QPointF position) {
 		const auto* node = m_graph->GraphNode(id);

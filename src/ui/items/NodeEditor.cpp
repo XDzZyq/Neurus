@@ -275,6 +275,21 @@ void NodeEditor::mousePressEvent(QMouseEvent* event)
 	QGraphicsView::mousePressEvent(event);
 }
 
+void NodeEditor::mouseDoubleClickEvent(QMouseEvent* event)
+{
+	if (event->button() == Qt::LeftButton && !HasActiveGesture())
+	{
+		const auto point = event->pos();
+		if (const auto* node = NodeAt(point); node && !SocketAt(point) && !InlineSliderAt(point))
+		{
+			event->accept();
+			emit nodeDoubleClicked(node->nodeId());
+			return;
+		}
+	}
+	QGraphicsView::mouseDoubleClickEvent(event);
+}
+
 void NodeEditor::mouseMoveEvent(QMouseEvent* event)
 {
 	if (m_slider)

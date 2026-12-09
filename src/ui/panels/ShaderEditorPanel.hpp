@@ -45,6 +45,7 @@ public:
 
 signals:
 	void shaderCreateRequested(const editor::intent::CreateEditorShader& e);
+	void shaderGraphCreateRequested(const editor::intent::CreateEditorShaderGraph& e);
 	void compileRequested(const editor::intent::CompileEditorShader& e);
 	void codeEdited(const editor::intent::SetEditorShaderCode& e);
 	void graphEdited(const editor::intent::EditEditorShaderGraph& e);
@@ -59,6 +60,7 @@ private:
 	void FinishCodeGesture();
 	void BeginCodeGesture();
 	void populateSections(const ShaderUnit* shaderUnit, bool objectChanged);
+	void updateModePage();
 
 	/** @brief Shows the "Create Shader" button for objects without a shader. */
 	void setShowCreateButton(bool show);
@@ -85,6 +87,8 @@ private:
 
 	// --- Expression Graph (Page 2) ---
 	ShaderComputationEditor* m_graphEditor = nullptr;
+	QWidget* m_createGraphPage = nullptr;
+	QPushButton* m_createGraphBtn = nullptr;
 
 	// --- Empty state / create button ---
 	QLabel*      m_emptyLabel = nullptr;
@@ -97,6 +101,7 @@ private:
 	ShaderType m_editStage = ShaderType::VERTEX;
 	bool m_codeGesture = false;
 	bool m_readOnly = true;
+	bool m_hasGraph = false;
 	bool m_refreshStage = false;
 	QLabel* m_diagnostics = nullptr;
 	std::vector<ShaderType> m_displayedStages;

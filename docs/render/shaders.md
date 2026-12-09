@@ -122,17 +122,20 @@ checks types and scope. The renderer receives only the existing owned compiled a
 The Shader Editor has three views of one stage:
 
 - **Code** edits GLSL text, including incomplete drafts.
-- **Structure** displays stage inputs/outputs, bindings, uniform/storage blocks,
-  push constants, structs, function signatures, specialization constants and
-  stage settings. It edits semantic fields rather than raw syntax nodes.
 - **Shader Graph** edits computation nodes through typed sockets and parameters.
   Input and parameter sources appear before their consumers; output nodes are
   sinks. Functions can be opened separately.
+- **Structure** displays stage inputs/outputs, bindings, uniform/storage blocks,
+  push constants, structs, function signatures, specialization constants and
+  stage settings. It edits semantic fields rather than raw syntax nodes.
 
 Default shaders compile directly from GLSL to SPIR-V and keep only reflected
 runtime interface metadata. Before **Create Shader**, all three editor views are
-empty. Creating a project shader materializes its editable structure, AST and
-computation graph from the source while retaining the compiled artifact.
+empty. Creating a project pass shader makes its code and structure editable,
+while its graph stays absent. In Graph mode, **Create Shader Graph** materializes
+the editable AST and computation graph on demand. Mesh shaders generate their
+graphs when created. A function call node labels its input sockets with the
+callee's parameter names when the definition is available.
 
 Each editable function has one **Input** node and one **Output** node. Input
 sockets retain full semantic paths such as `pc.model`, `pc.tint` and vertex
@@ -172,17 +175,21 @@ Node addition, removal, connection, defaults, parameters and layout pass through
 revision-checked Editor intents. The UI receives immutable graph snapshots.
 Stable graph identities and layout are saved with the stage, including incomplete
 drafts. Code and graph authoring share undo/redo; code edits rebuild the semantic
-graph, while graph edits preserve its authored identities. A failed graph lowering
-retains the last generated source as a stale preview and blocks compilation.
+graph only when Compile succeeds, while graph edits preserve authored identities.
+Code and graph edits mark the stage dirty without parsing, lowering, or running
+diagnostics. A graph edit keeps the last compiled code preview until Compile;
+failed lowering reports a diagnostic and retains the last working GPU artifact.
 Layout edits do not generate or publish shader code. Scalar defaults accept typed
 literals; vector/matrix defaults accept one scalar or comma-separated components
 (matrix components are column-major; a single matrix scalar initializes its diagonal).
 Interface and control-flow anchors are edited through Structure or Code, while
 ordinary computation nodes can be added and removed directly.
 
-**Compile** publishes only after graph lowering (when graph-authored), GLSL
+**Compile** (also **Ctrl+R**) publishes only after graph lowering (when graph-authored), GLSL
 compilation and current interface extraction succeed. Failure retains the working
-GPU artifact. Structure changes continue to drive CPU render-graph ports before
+GPU artifact and keeps the stage dirty; the toolbar mutes Compile while the
+selected stage is clean. Double-click a function call node to open its callee
+graph in the function selector. Structure changes continue to drive CPU render-graph ports before
 GPU publication. Undo/redo restores authored graph state as well as code; compile
 history restores the corresponding compiled artifact.
 

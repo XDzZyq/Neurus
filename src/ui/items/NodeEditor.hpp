@@ -48,6 +48,7 @@ public:
 signals:
 	void nodeMoveRequested(QtNodes::NodeId id, QPointF position);
 	void nodeSelected(QtNodes::NodeId id);
+	void nodeDoubleClicked(QtNodes::NodeId id);
 	void connectionRequested(QtNodes::ConnectionId link);
 	void disconnectRequested(QtNodes::ConnectionId link);
 	void renameRequested(QtNodes::NodeId id, QtNodes::PortType side, QtNodes::PortIndex index, bool reset);
@@ -59,6 +60,7 @@ protected:
 	bool viewportEvent(QEvent* event) override;
 	void wheelEvent(QWheelEvent* event) override;
 	void mousePressEvent(QMouseEvent* event) override;
+	void mouseDoubleClickEvent(QMouseEvent* event) override;
 	void mouseMoveEvent(QMouseEvent* event) override;
 	void mouseReleaseEvent(QMouseEvent* event) override;
 	void keyPressEvent(QKeyEvent* event) override;

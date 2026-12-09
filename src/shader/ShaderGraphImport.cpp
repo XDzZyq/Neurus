@@ -14,6 +14,12 @@ struct Symbol
 	bool global = false, output = false;
 };
 
+struct PureFunction
+{
+	std::string returnType;
+	std::vector<std::string> parameterNames;
+};
+
 bool containsWord(const Json& value, const std::string& word)
 {
 	if (value.is_string()) return value == word;
@@ -520,8 +526,9 @@ private:
 				return result(owner, type);
 			}
 		}
+		const auto helper = m_pureFunctions.find(name);
 		if (m_structs.contains(name)) type = name;
-		else if (m_pureFunctions.contains(name)) type = m_pureFunctions.at(name);
+		else if (helper != m_pureFunctions.end()) type = helper->second.returnType;
 		else type = callType(name, types);
 		ShaderNodeKind kind = ShaderNodeKind::Math;
 		if (m_structs.contains(name)) kind = ShaderNodeKind::MakeStruct;
@@ -531,7 +538,7 @@ private:
 			if (m_wroteResource) throw std::invalid_argument("Resource read after a write requires ordered memory analysis");
 			kind = ShaderNodeKind::TextureSample;
 		}
-		else if (m_pureFunctions.contains(name)) kind = ShaderNodeKind::FunctionCall;
+		else if (helper != m_pureFunctions.end()) kind = ShaderNodeKind::FunctionCall;
 		else if (name == "normalize" || name == "dot" || name == "cross" || name == "length"
 			|| name == "reflect" || name == "refract" || name == "distance") kind = ShaderNodeKind::VectorMath;
 		else if (isMatrix(type)) kind = ShaderNodeKind::MatrixMath;
@@ -542,7 +549,13 @@ private:
 		}
 		auto* owner = node(kind, name, type, path);
 		owner->data.properties["call"] = "true";
-		for (std::size_t i = 0; i < arguments.size(); ++i) input(owner, arguments[i], "Argument " + std::to_string(i + 1));
+		for (std::size_t i = 0; i < arguments.size(); ++i)
+		{
+			if (kind == ShaderNodeKind::FunctionCall && helper->second.parameterNames.size() == arguments.size())
+				input(owner, arguments[i], helper->second.parameterNames[i]);
+			else
+				input(owner, arguments[i], "Argument " + std::to_string(i + 1));
+		}
 		if (name != "imageLoad") return result(owner, type);
 		schedule(owner->data.id);
 		m_hasResourceEffect = true;
@@ -1030,6 +1043,7 @@ private:
 			m_symbols["gl_FragDepth"] = {"gl_FragDepth", "float", "Output", "gl_FragDepth", {}, nullptr, true, true};
 		try
 		{
+			std::vector<std::string> parameterNames;
 			for (const auto& parameter : prototype.at("parameters"))
 			{
 				const auto& item = content(parameter);
@@ -1044,6 +1058,7 @@ private:
 				const auto& declaration = content(named.at(1));
 				const auto& ident = content(declaration.at("ident"));
 				const auto name = identifier(ident.at("ident"));
+				parameterNames.push_back(name);
 				m_symbols[name] = {name, typeName(declaration.at("ty")), "Function Input", m_function + ":" + name,
 					{}, nullptr, true, false};
 			}
@@ -1066,7 +1081,7 @@ private:
 			if (!m_hasResourceWrite && !writesOutput && name != "main"
 				&& m_functionCounts[name] == 1)
 			{
-				m_pureFunctions[name] = info.returnType;
+				m_pureFunctions[name] = {info.returnType, std::move(parameterNames)};
 				if (m_hasResourceEffect) m_resourceReadFunctions.insert(name);
 			}
 		}
@@ -1089,7 +1104,7 @@ private:
 	std::map<std::string, Symbol> m_globals, m_symbols;
 	std::map<std::string, Node*> m_sources;
 	std::map<std::string, std::vector<std::pair<std::string, std::string>>> m_structs;
-	std::map<std::string, std::string> m_pureFunctions;
+	std::map<std::string, PureFunction> m_pureFunctions;
 	std::set<std::string> m_resourceReadFunctions;
 	std::map<std::string, int> m_functionCounts;
 	std::string m_function, m_region;

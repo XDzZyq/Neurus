@@ -54,14 +54,24 @@ ShaderStruct ShaderParser::ParseShaderFile(const std::string& filepath, ShaderTy
 	return ParseShaderCode(*source, type);
 }
 
-ShaderStruct ShaderParser::ParseShaderCode(const std::string& source, ShaderType /*type*/)
+namespace {
+ShaderStruct ProjectStructure(const std::string& source, bool includeAST)
 {
 	ShaderStruct result;
-	auto document = ShaderAstBackend::Parse(source);
-	if (document.tree.empty()) { result.ast = std::move(document); return result; }
 	try
 	{
-		const auto metadata = Json::parse(ShaderAstBackend::Reflect(document));
+		ShaderAST document;
+		if (includeAST)
+		{
+			document = ShaderAstBackend::Parse(source);
+			if (!document.error.empty())
+			{
+				result.ast = std::move(document);
+				return result;
+			}
+		}
+		const auto metadata = Json::parse(includeAST
+			? ShaderAstBackend::Reflect(document) : ShaderAstBackend::ReflectSource(source));
 		result.version = metadata.value("version", 0);
 		result.extensions = metadata.at("extensions").get<std::vector<std::string>>();
 		const auto& local = metadata.at("local_size");
@@ -142,8 +152,11 @@ ShaderStruct ShaderParser::ParseShaderCode(const std::string& source, ShaderType
 			result.DefFunc(ShaderStruct::ParseType(function.at("type").get<std::string>()), function.at("name"), function.at("body"), args);
 			result.func_list.back().returnTypeName = function.at("type");
 		}
-		document.legacySource = ShaderGenerator::Generate(result);
-		result.ast = std::move(document);
+		if (includeAST)
+		{
+			document.legacySource = ShaderGenerator::Generate(result);
+			result.ast = std::move(document);
+		}
 		result.is_struct_changed = false;
 	}
 	catch (const std::exception& error)
@@ -151,5 +164,16 @@ ShaderStruct ShaderParser::ParseShaderCode(const std::string& source, ShaderType
 		result.Reset(); result.ast.error = error.what();
 	}
 	return result;
+}
+} // namespace
+
+ShaderStruct ShaderParser::ParseShaderCode(const std::string& source, ShaderType /*type*/)
+{
+	return ProjectStructure(source, true);
+}
+
+ShaderStruct ShaderParser::ParseShaderStructure(const std::string& source)
+{
+	return ProjectStructure(source, false);
 }
 } // namespace neurus

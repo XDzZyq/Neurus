@@ -198,7 +198,7 @@ TEST_F(ShaderEditorPanelTest, StructureAndGraphEditsShareUndoAndRefresh)
     EXPECT_EQ(VertexUnit().parsed.AB_list.front().name, "renamed");
 }
 
-TEST_F(ShaderEditorPanelTest, InlineDefaultEditRegeneratesCodeAndUndoes)
+TEST_F(ShaderEditorPanelTest, InlineDefaultEditDefersCodeGenerationAndUndoes)
 {
 	auto* modes = m_panel.findChild<QButtonGroup*>("shaderModeButtons");
 	ASSERT_NE(modes, nullptr);
@@ -228,8 +228,9 @@ TEST_F(ShaderEditorPanelTest, InlineDefaultEditRegeneratesCodeAndUndoes)
 	const auto before = VertexUnit().code;
 	canvas->inlineDefaultRequested(id, 0, "0.5");
 	Frame();
-	EXPECT_NE(VertexUnit().code, before);
-	EXPECT_NE(VertexUnit().code.find("0.5"), std::string::npos);
+	EXPECT_EQ(VertexUnit().code, before);
+	EXPECT_TRUE(VertexUnit().compileDirty);
+	EXPECT_EQ(VertexUnit().graph->Find(outputId)->inputs.front()->data.defaultValue, "0.5");
 	m_operations.Undo();
 	RefreshPanel();
 	EXPECT_EQ(VertexUnit().code, before);
@@ -261,7 +262,9 @@ TEST_F(ShaderEditorPanelTest, HeaderButtonsSwitchModesAndStages)
 	};
 	EXPECT_NEAR(center(modes->button(0)).y(), center(compile).y(), 1);
 	EXPECT_NEAR(center(compile).y(), center(stages->button(0)).y(), 1);
-	EXPECT_LT(center(modes->button(2)).x(), center(compile).x());
+	EXPECT_LT(center(modes->button(0)).x(), center(modes->button(2)).x());
+	EXPECT_LT(center(modes->button(2)).x(), center(modes->button(1)).x());
+	EXPECT_LT(center(modes->button(1)).x(), center(compile).x());
 	EXPECT_LT(center(save).x(), center(stages->button(0)).x());
 	const auto actionCenter = [&] {
 		const auto left = compile->mapTo(&m_panel, QPoint{}).x();
@@ -286,6 +289,88 @@ TEST_F(ShaderEditorPanelTest, HeaderButtonsSwitchModesAndStages)
 	RefreshPanel();
 	EXPECT_EQ(stages->checkedId(), static_cast<int>(ShaderType::FRAGMENT));
 	EXPECT_EQ(m_panel.findChild<CodeEditor*>()->getCode(), fragment.code);
+}
+
+TEST_F(ShaderEditorPanelTest, CompileShortcutUsesTheActiveShaderAndRequiresDirtyState)
+{
+	auto* compile = m_panel.findChild<QPushButton*>("shaderCompileButton");
+	auto* mode = m_panel.findChild<QToolButton*>("shaderStructureModeButton");
+	auto* code = m_panel.findChild<CodeEditor*>();
+	ASSERT_NE(compile, nullptr);
+	ASSERT_NE(mode, nullptr);
+	ASSERT_NE(code, nullptr);
+	m_panel.findChild<QToolButton*>("shaderCodeModeButton")->click();
+	m_panel.activateWindow();
+	code->setFocus();
+	QApplication::processEvents();
+
+	int requests = 0;
+	bool fromStructure = false;
+	QObject::connect(&m_panel, &ShaderEditorPanel::compileRequested, compile,
+		[&](const editor::intent::CompileEditorShader& request) {
+			++requests;
+			EXPECT_EQ(request.target, m_uiContext.activeShader.target);
+			EXPECT_EQ(request.stage, ShaderType::VERTEX);
+			fromStructure = request.fromStructure;
+		});
+	EXPECT_FALSE(compile->isEnabled());
+	QTest::keyClick(code, Qt::Key_R, Qt::ControlModifier);
+	EXPECT_EQ(requests, 0);
+
+	VertexUnit().compileDirty = true;
+	RefreshPanel();
+	EXPECT_TRUE(compile->isEnabled());
+	QTest::keyClick(code, Qt::Key_R, Qt::ControlModifier);
+	EXPECT_EQ(requests, 1);
+	EXPECT_FALSE(fromStructure);
+
+	mode->click();
+	compile->click();
+	EXPECT_EQ(requests, 2);
+	EXPECT_TRUE(fromStructure);
+
+	VertexUnit().compileDirty = false;
+	RefreshPanel();
+	EXPECT_FALSE(compile->isEnabled());
+	compile->click();
+	EXPECT_EQ(requests, 2);
+}
+
+TEST_F(ShaderEditorPanelTest, GraphCreationRequiresAnExplicitRequest)
+{
+	auto* create = m_panel.findChild<QPushButton*>("shaderCreateGraphButton");
+	auto* canvas = m_panel.findChild<NodeEditor*>("shaderComputationCanvas");
+	ASSERT_NE(create, nullptr);
+	ASSERT_NE(canvas, nullptr);
+	EXPECT_FALSE(create->isVisible());
+	EXPECT_TRUE(canvas->isVisible());
+
+	const auto graph = VertexUnit().graph;
+	VertexUnit().graph.reset();
+	VertexUnit().BumpVersion();
+	RefreshPanel();
+	QApplication::processEvents();
+	EXPECT_TRUE(create->isVisible());
+	EXPECT_FALSE(canvas->isVisible());
+	EXPECT_EQ(create->mapTo(&m_panel, QPoint{}).x(), UiMetrics::PANEL_MARGIN);
+	EXPECT_EQ(create->width(), m_panel.width() - 2 * UiMetrics::PANEL_MARGIN);
+	EXPECT_EQ(create->y(), 0);
+
+	int requests = 0;
+	QObject::connect(&m_panel, &ShaderEditorPanel::shaderGraphCreateRequested, create,
+		[&](const editor::intent::CreateEditorShaderGraph& request) {
+			++requests;
+			EXPECT_EQ(request.target, m_uiContext.activeShader.target);
+		});
+	create->click();
+	EXPECT_EQ(requests, 1);
+	EXPECT_FALSE(VertexUnit().graph);
+
+	VertexUnit().graph = graph;
+	VertexUnit().BumpVersion();
+	RefreshPanel();
+	EXPECT_FALSE(create->isVisible());
+	EXPECT_TRUE(canvas->isVisible());
 }
 
 TEST_F(ShaderEditorPanelTest, GraphConnectionChangesValueFlowAndHistoryRestoresIt)
@@ -422,15 +507,20 @@ TEST_F(ShaderEditorPanelTest, InvalidSourceDisablesGraphEditingAndUndoRestoresIt
     ASSERT_NE(diagnostics, nullptr);
     code->setPlainText("#version 450\nvoid main() { float broken = ; }");
     Frame();
-    EXPECT_FALSE(VertexUnit().parsed.ast.error.empty());
-    EXPECT_EQ(functions->count(), 0);
+	EXPECT_TRUE(VertexUnit().parsed.ast.error.empty());
+	EXPECT_TRUE(VertexUnit().parsed.ast.tree.empty());
+	EXPECT_EQ(functions->count(), 2);
     EXPECT_FALSE(add->isEnabled());
     EXPECT_FALSE(code->isReadOnly());
-    EXPECT_FALSE(diagnostics->text().isEmpty());
+	EXPECT_TRUE(diagnostics->text().isEmpty());
+	EXPECT_TRUE(VertexUnit().compileDirty);
     m_operations.Undo();
     RefreshPanel();
     EXPECT_EQ(VertexUnit().code, kPanelSource);
     EXPECT_EQ(functions->count(), 2);
+	EXPECT_FALSE(add->isEnabled());
+	m_bus.Emit(editor::event::ShaderCompileRequested{m_uiContext.activeShader.target.shaderUid, ShaderType::VERTEX, false});
+	RefreshPanel();
     EXPECT_TRUE(add->isEnabled());
 }
 
@@ -867,7 +957,6 @@ TEST(ShaderEditorPanelViewTest, GraphShaderCreateDraftSwitchAndExplicitCompileUs
 	select("compose");
 	panel.resize(700, 500);
 	panel.show();
-	panel.findChild<QStackedWidget*>()->setCurrentIndex(0);
 	QApplication::processEvents();
 	auto* code = panel.findChild<CodeEditor*>();
 	auto* stages = panel.findChild<QButtonGroup*>("shaderStageButtons");
@@ -887,10 +976,12 @@ TEST(ShaderEditorPanelViewTest, GraphShaderCreateDraftSwitchAndExplicitCompileUs
 	QTest::mouseClick(create, Qt::LeftButton);
 	editor.Edit();
 	refresh();
+	panel.findChild<QToolButton*>("shaderCodeModeButton")->click();
 	EXPECT_FALSE(code->isReadOnly());
 	EXPECT_FALSE(create->isVisible());
 	EXPECT_FALSE(stages->button(static_cast<int>(ShaderType::COMPUTE))->isHidden());
 	EXPECT_TRUE(stages->button(static_cast<int>(ShaderType::COMPUTE))->isChecked());
+	EXPECT_FALSE(compile->isEnabled());
 	const auto originalCode = code->getCode();
 	const auto target = editor.GetActiveShaderView().target;
 	auto shader = editor.GetResourceManager().Get<ShaderData>(target.shaderUid);
@@ -905,11 +996,13 @@ TEST(ShaderEditorPanelViewTest, GraphShaderCreateDraftSwitchAndExplicitCompileUs
 	EXPECT_TRUE(create->isVisible());
 	select("compose");
 	EXPECT_EQ(code->getCode(), "#version 450\nvoid main() { invalid; }");
+	ASSERT_TRUE(compile->isEnabled());
 	QTest::mouseClick(compile, Qt::LeftButton);
 	editor.Edit();
 	refresh();
 	EXPECT_TRUE(diagnostics->isVisible());
 	EXPECT_FALSE(diagnostics->text().isEmpty());
+	EXPECT_TRUE(compile->isEnabled());
 	EXPECT_EQ(shader->GetStage(ShaderType::COMPUTE).spv, originalSpv);
 	EXPECT_EQ(shader->GetStage(ShaderType::COMPUTE).code, "#version 450\nvoid main() { invalid; }");
 	std::string tinted = originalCode;
@@ -919,10 +1012,12 @@ TEST(ShaderEditorPanelViewTest, GraphShaderCreateDraftSwitchAndExplicitCompileUs
 	tinted.replace(position, std::string("hdrSample.rgb").size(), "hdrSample.rgb * vec3(1.0, 0.25, 0.25)");
 	code->setPlainText(QString::fromStdString(tinted));
 	editor.Edit();
+	refresh();
 	QTest::mouseClick(compile, Qt::LeftButton);
 	editor.Edit();
 	refresh();
 	EXPECT_FALSE(diagnostics->isVisible()) << diagnostics->text().toStdString();
+	EXPECT_FALSE(compile->isEnabled());
 	EXPECT_NE(shader->GetStage(ShaderType::COMPUTE).spv, originalSpv);
 }
 
@@ -952,7 +1047,7 @@ TEST(ShaderEditorPanelViewTest, TypingAfterGlobalUndoStartsANewCoalescedGesture)
 	};
 	refresh();
 	panel.show();
-	panel.findChild<QStackedWidget*>()->setCurrentIndex(0);
+	panel.findChild<QToolButton*>("shaderCodeModeButton")->click();
 	auto* code = panel.findChild<CodeEditor*>();
 	ASSERT_NE(code, nullptr);
 	code->setFocus();

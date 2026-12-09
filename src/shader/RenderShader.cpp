@@ -84,12 +84,11 @@ bool RenderShader::CompileToSpv(std::string* outError)
 		auto& unit = GetStage(type);
 		if (!unit.spv.empty()) continue; // Keep runtime-only defaults free of authoring data.
 		if (unit.graphAuthored && unit.spv.empty()) continue; // validated in the unpublished candidate above
-		// Rebuild the derived AST without replacing saved compatibility edits.
+		// Validate source syntax before compiling; retain an AST only for an existing graph.
 		if (unit.parsed.ast.tree.empty() && !unit.code.empty())
-			unit.parsed.ast = ShaderParser::ParseShaderCode(unit.code, type).ast;
-		if (!unit.graph) ShaderLibrary::RefreshGraph(unit, type);
-		if (unit.spv.empty() && !unit.code.empty()
-		    && (unit.parsed.ast.tree.empty() || !unit.parsed.ast.error.empty()))
+			unit.parsed.ast = unit.graph ? ShaderParser::ParseShaderCode(unit.code, type).ast
+				: ShaderParser::ParseShaderStructure(unit.code).ast;
+		if (!unit.parsed.ast.error.empty())
 		{
 			unit.compileError = "Cannot rebuild shader interface: " + unit.parsed.ast.error;
 			sh_errorMessage = unit.compileError;

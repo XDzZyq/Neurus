@@ -57,6 +57,8 @@ public:
 		ar(CEREAL_NVP(m_uid), CEREAL_NVP(m_stage), CEREAL_NVP(m_before), CEREAL_NVP(m_after), CEREAL_NVP(m_portsChanged));
 		// Editable source may differ from the artifact; absent bytecode stays uncompiled.
 		archive::Optional(ar, cereal::make_nvp("beforeSpv", m_before.spv), cereal::make_nvp("afterSpv", m_after.spv));
+		ar(cereal::make_nvp("beforeDirty", m_before.compileDirty),
+		   cereal::make_nvp("afterDirty", m_after.compileDirty));
 	}
 
 private:

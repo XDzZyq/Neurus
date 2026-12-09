@@ -119,8 +119,10 @@ TEST(ShaderReflection, BuiltInRuntimeStagesKeepPortsWithoutAuthoringDocuments)
 		{
 			const auto* unit = copy->FindStage(stage);
 			if (!unit) continue;
-			EXPECT_FALSE(unit->parsed.ast.tree.empty());
-			EXPECT_TRUE(unit->graph);
+			EXPECT_EQ(unit->code, source->GetStage(stage).code);
+			EXPECT_GT(unit->parsed.version, 0);
+			EXPECT_TRUE(unit->parsed.ast.tree.empty());
+			EXPECT_FALSE(unit->graph);
 		}
 		EXPECT_NO_THROW(neurus::ValidatePassShader(pass.name, *copy, defaults));
 	}

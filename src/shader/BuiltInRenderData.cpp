@@ -9,7 +9,6 @@
 #include "shader/RenderShader.hpp"
 #include "shader/ShaderLibrary.hpp"
 #include "shader/ShaderParser.hpp"
-#include "shader/ShaderGenerator.hpp"
 
 #include "asset/ResourceManager.hpp"
 #include "asset/data/RenderGraphData.hpp"
@@ -138,11 +137,9 @@ std::shared_ptr<ShaderData> BuiltInRenderData::CreatePassShader(std::string_view
 	{
 		ShaderUnit unit = source->GetStage(stage);
 		unit.path.clear();
-		unit.parsed = ShaderParser::ParseShaderCode(unit.code, stage);
-		if (unit.parsed.ast.tree.empty() || !unit.parsed.ast.error.empty())
+		unit.parsed = ShaderParser::ParseShaderStructure(unit.code);
+		if (!unit.parsed.ast.error.empty())
 			throw std::runtime_error("Cannot prepare shader draft '" + name + "': " + unit.parsed.ast.error);
-		unit.code = ShaderGenerator::Generate(unit.parsed);
-		ShaderLibrary::RefreshGraph(unit, stage);
 		return unit;
 	};
 	if (source->GetType() == ShaderType::COMPUTE)

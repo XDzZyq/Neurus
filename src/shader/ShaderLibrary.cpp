@@ -231,16 +231,21 @@ std::optional<ShaderUnit> ShaderLibrary::LoadStageUnit(const std::string& path, 
 	return unit;
 }
 
+void ShaderLibrary::CreateGraph(ShaderUnit& unit, ShaderType stage)
+{
+	if (unit.graph)
+		return;
+	unit.parsed = ShaderParser::ParseShaderCode(unit.code, stage);
+	RefreshGraph(unit, stage);
+}
+
 void ShaderLibrary::RefreshGraph(ShaderUnit& unit, ShaderType stage)
 {
 	if (unit.graphAuthored)
 		return;
 	unit.graphError.clear();
 	if (unit.parsed.ast.tree.empty() || !unit.parsed.ast.error.empty())
-	{
-		unit.graph.reset();
 		return;
-	}
 	if (unit.graph && unit.graph->sourceTree == unit.parsed.ast.tree)
 		return;
 	auto result = ShaderGraphTranslator::ToGraph(unit.parsed.ast, stage);
@@ -258,7 +263,8 @@ void ShaderLibrary::RefreshGraph(ShaderUnit& unit, ShaderType stage)
 	}
 	if (!result.graph && !result.diagnostics.empty())
 		unit.graphError = result.diagnostics.front();
-	unit.graph = std::move(result.graph);
+	if (result.graph)
+		unit.graph = std::move(result.graph);
 }
 
 std::vector<uint32_t> ShaderLibrary::Compile(
@@ -286,6 +292,19 @@ std::vector<uint32_t> ShaderLibrary::Compile(
 	return spv;
 }
 
+std::string ShaderLibrary::GenerateEditedStructure(const ShaderUnit& unit)
+{
+	auto edited = unit.parsed;
+	if (!edited.ast.tree.empty() || unit.code.empty())
+		return ShaderGenerator::Generate(edited);
+
+	auto before = ShaderParser::ParseShaderStructure(unit.code);
+	const auto previousFields = ShaderGenerator::Generate(before);
+	edited.ast = {};
+	const auto editedFields = ShaderGenerator::Generate(edited);
+	return ShaderAstBackend::MergeSource(unit.code, previousFields, editedFields);
+}
+
 void ShaderLibrary::CompileEditedUnit(ShaderUnit& candidate, ShaderType stage, const std::string& name, bool fromStruct)
 {
 	auto compiled = candidate;
@@ -299,7 +318,7 @@ void ShaderLibrary::CompileEditedUnit(ShaderUnit& candidate, ShaderType stage, c
 		compiled.code = ShaderAstBackend::Generate(result.ast);
 	}
 	else if (fromStruct)
-		compiled.code = ShaderGenerator::Generate(compiled.parsed);
+		compiled.code = GenerateEditedStructure(compiled);
 
 	// Publication needs bytecode and current CPU interface metadata from the same source.
 	// Keep the caller's working artifact and draft untouched if either frontend rejects it.
@@ -307,14 +326,16 @@ void ShaderLibrary::CompileEditedUnit(ShaderUnit& candidate, ShaderType stage, c
 	compiled.spv = Compile(compiled, stage, name, &error);
 	if (compiled.spv.empty())
 		throw std::invalid_argument(name + " " + ShaderData::TypeToString(stage) + ": " + error);
-	auto parsed = ShaderParser::ParseShaderCode(compiled.code, stage);
-	if (parsed.ast.tree.empty() || !parsed.ast.error.empty())
+	auto parsed = compiled.graph ? ShaderParser::ParseShaderCode(compiled.code, stage)
+		: ShaderParser::ParseShaderStructure(compiled.code);
+	if (!parsed.ast.error.empty())
 		throw std::invalid_argument(name + " " + ShaderData::TypeToString(stage)
 		    + ": cannot rebuild shader interface: " + parsed.ast.error);
 	compiled.parsed = std::move(parsed);
 	compiled.compileError.clear();
 	compiled.graphError.clear();
-	if (!compiled.graphAuthored)
+	compiled.compileDirty = false;
+	if (compiled.graph && !compiled.graphAuthored)
 		RefreshGraph(compiled, stage);
 	candidate = std::move(compiled);
 }

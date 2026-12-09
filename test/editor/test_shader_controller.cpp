@@ -87,6 +87,11 @@ protected:
 
 	void Process() { m_eventBus.Process(); }
 
+	void CreateVertexGraph()
+	{
+		m_eventBus.Emit(editor::event::ShaderGraphPresenceSetRequested{ShaderUid(), {kStage}, true});
+	}
+
 	/** @brief The editable pooled vertex stage for assertions. */
 	ShaderUnit& VertexUnit() { return m_mesh->o_shader->GetStage(kStage); }
 	ShaderUnit& LiveVertexUnit() { return m_mesh->o_shader->GetStage(kStage); }
@@ -864,38 +869,53 @@ TEST(PassShaderEditing, RejectsChangedBuiltInPortContract)
 	}
 }
 
-TEST_F(ShaderControllerTest, ScriptCodeEditsRefreshAstWithoutReplacingBytecode)
+TEST_F(ShaderControllerTest, ScriptCodeEditsDeferAstUntilCompile)
 {
 	const std::string before = "#version 450\nlayout(location=0) in vec3 position; void main() { gl_Position = vec4(position, 1.0); }";
 	const std::string after = "#version 450\nlayout(location=1) in vec3 normal; void main() { gl_Position = vec4(normal, 1.0); }";
 	VertexUnit().code = before;
-	VertexUnit().parsed = ShaderParser::ParseShaderCode(before, kStage);
+	VertexUnit().parsed = ShaderParser::ParseShaderStructure(before);
+	CreateVertexGraph();
 	VertexUnit().spv = {0x07230203, 42};
 	const auto bytecode = VertexUnit().spv;
 	m_eventBus.Emit(editor::intent::SetShaderUnitCode{ShaderUid(), kVertex, after});
 	ASSERT_TRUE(VertexUnit().parsed.ast.error.empty()) << VertexUnit().parsed.ast.error;
 	ASSERT_EQ(VertexUnit().parsed.AB_list.size(), 1u);
-	EXPECT_EQ(VertexUnit().parsed.AB_list.front().name, "normal");
-	EXPECT_TRUE(VertexUnit().parsed.ast.graph);
+	EXPECT_EQ(VertexUnit().parsed.AB_list.front().name, "position");
+	EXPECT_TRUE(VertexUnit().parsed.ast.tree.empty());
+	EXPECT_TRUE(VertexUnit().compileDirty);
 	EXPECT_EQ(VertexUnit().spv, bytecode);
 	m_operations.Undo();
 	EXPECT_EQ(VertexUnit().code, before);
 	ASSERT_EQ(VertexUnit().parsed.AB_list.size(), 1u);
 	EXPECT_EQ(VertexUnit().parsed.AB_list.front().name, "position");
 	m_operations.Redo();
-	EXPECT_EQ(VertexUnit().parsed.AB_list.front().name, "normal");
+	EXPECT_EQ(VertexUnit().parsed.AB_list.front().name, "position");
 	m_eventBus.Emit(editor::intent::SetShaderUnitCode{ShaderUid(), kVertex, "void main( incomplete"});
-	EXPECT_FALSE(VertexUnit().parsed.ast.error.empty());
+	EXPECT_TRUE(VertexUnit().parsed.ast.error.empty());
 	EXPECT_TRUE(VertexUnit().parsed.ast.tree.empty());
-	EXPECT_EQ(VertexUnit().parsed.AB_list.front().name, "normal");
+	EXPECT_EQ(VertexUnit().parsed.AB_list.front().name, "position");
 	EXPECT_EQ(VertexUnit().spv, bytecode);
+	ShaderCompileResult failed;
+	m_eventBus.Emit(editor::intent::CompileShaderUnit{ShaderUid(), kVertex, 0, &failed});
+	EXPECT_FALSE(failed.ok);
+	EXPECT_TRUE(VertexUnit().compileDirty);
+	EXPECT_EQ(VertexUnit().spv, bytecode);
+	m_eventBus.Emit(editor::intent::SetShaderUnitCode{ShaderUid(), kVertex, after});
+	ShaderCompileResult result;
+	m_eventBus.Emit(editor::intent::CompileShaderUnit{ShaderUid(), kVertex, 0, &result});
+	EXPECT_TRUE(result.ok) << result.error;
+	EXPECT_FALSE(VertexUnit().compileDirty);
+	ASSERT_EQ(VertexUnit().parsed.AB_list.size(), 1u);
+	EXPECT_EQ(VertexUnit().parsed.AB_list.front().name, "normal");
 }
 
-TEST_F(ShaderControllerTest, SemanticGraphDraftPersistsAndCodeUndoReparsesDerivedGraph)
+TEST_F(ShaderControllerTest, SemanticGraphDraftDefersAnalysisUntilCompile)
 {
 	const std::string source = "#version 450\nlayout(location=0) in float x; "
 		"layout(location=0) out float y; void main(){ y=x*2.0; gl_Position=vec4(0.0); }";
 	m_eventBus.Emit(editor::event::ShaderCodeSetRequested{ShaderUid(), kStage, source});
+	CreateVertexGraph();
 	m_operations.Clear();
 	ASSERT_TRUE(VertexUnit().graph);
 	const auto constant = std::ranges::find_if(VertexUnit().graph->nodes, [](const auto& node) {
@@ -931,11 +951,19 @@ TEST_F(ShaderControllerTest, SemanticGraphDraftPersistsAndCodeUndoReparsesDerive
 	EXPECT_EQ(VertexUnit().graph->Serialize(), authored);
 	m_eventBus.Emit(editor::event::ShaderCodeSetRequested{ShaderUid(), kStage, "unfinished code"});
 	EXPECT_FALSE(VertexUnit().graphAuthored);
-	EXPECT_FALSE(VertexUnit().graph);
+	EXPECT_TRUE(VertexUnit().graph);
+	EXPECT_TRUE(VertexUnit().parsed.ast.error.empty());
+	EXPECT_TRUE(VertexUnit().parsed.ast.tree.empty());
+	EXPECT_TRUE(VertexUnit().compileDirty);
 	m_operations.Undo();
 	ASSERT_TRUE(VertexUnit().graph);
 	EXPECT_FALSE(VertexUnit().graphAuthored);
 	EXPECT_EQ(VertexUnit().code, generated);
+	EXPECT_TRUE(VertexUnit().parsed.ast.tree.empty());
+	ShaderCompileResult rebuilt;
+	m_eventBus.Emit(editor::intent::CompileShaderUnit{ShaderUid(), static_cast<int>(kStage), 0, &rebuilt});
+	ASSERT_TRUE(rebuilt.ok) << rebuilt.error;
+	EXPECT_FALSE(VertexUnit().compileDirty);
 	const auto reparsed = VertexUnit().graph->Serialize();
 
 	const auto math = std::ranges::find_if(VertexUnit().graph->nodes, [](const auto& node) {
@@ -946,9 +974,15 @@ TEST_F(ShaderControllerTest, SemanticGraphDraftPersistsAndCodeUndoReparsesDerive
 	disconnect.kind = ShaderGraphEditKind::Disconnect; disconnect.function = function;
 	disconnect.node = (*math)->data.id; disconnect.input = (*math)->inputs.front()->data.id;
 	m_eventBus.Emit(editor::event::ShaderGraphEditRequested{ShaderUid(), kStage, VertexUnit().GetVersion(), disconnect});
-	ASSERT_FALSE(VertexUnit().graphError.empty());
+	ASSERT_TRUE(VertexUnit().graphError.empty());
+	EXPECT_TRUE(VertexUnit().compileDirty);
 	EXPECT_EQ(VertexUnit().code, generated);
 	ASSERT_NE(dynamic_cast<ShaderGraphConnectionOp*>(RoundTrip(m_operations.GetUndoStack().back()).get()), nullptr);
+	ShaderCompileResult failed;
+	m_eventBus.Emit(editor::intent::CompileShaderUnit{ShaderUid(), static_cast<int>(kStage), 0, &failed});
+	EXPECT_FALSE(failed.ok);
+	EXPECT_FALSE(failed.error.empty());
+	EXPECT_TRUE(VertexUnit().compileDirty);
 	std::stringstream stream;
 	{ cereal::JSONOutputArchive output(stream); output(VertexUnit()); }
 	ShaderUnit restored;
@@ -967,6 +1001,7 @@ TEST_F(ShaderControllerTest, SemanticGraphNodeAddRemoveAndSerializedHistoryApply
 {
 	const std::string source = "#version 450\nvoid main(){gl_Position=vec4(0.0);}";
 	m_eventBus.Emit(editor::event::ShaderCodeSetRequested{ShaderUid(), kStage, source});
+	CreateVertexGraph();
 	m_operations.Clear();
 	ASSERT_TRUE(VertexUnit().graph);
 	const auto initial = VertexUnit().graph->nodes.size();
@@ -1002,6 +1037,7 @@ TEST_F(ShaderControllerTest, LoopZoneHistoryKeepsFunctionRootsDistinct)
 		"float helper(float x){return x*2.0;} "
 		"void main(){gl_Position=vec4(helper(1.0));}";
 	m_eventBus.Emit(editor::event::ShaderCodeSetRequested{ShaderUid(), kStage, source});
+	CreateVertexGraph();
 	m_operations.Clear();
 	ASSERT_TRUE(VertexUnit().graph);
 	const auto main = std::ranges::find(VertexUnit().graph->functions, "main", &ShaderGraphFunction::name);
@@ -1069,6 +1105,7 @@ TEST_F(ShaderControllerTest, StructureEditsPreserveAuthoredGraphSourcesAcrossDec
 		"layout(push_constant) uniform Params {float scale;} pc; "
 		"void main(){gl_Position=vec4(pc.scale*2.0);}";
 	m_eventBus.Emit(editor::event::ShaderCodeSetRequested{ShaderUid(), kStage, source});
+	CreateVertexGraph();
 	m_operations.Clear();
 	ASSERT_TRUE(VertexUnit().graph);
 	const auto constant = std::ranges::find_if(VertexUnit().graph->nodes, [](const auto& node) {
@@ -1122,6 +1159,7 @@ TEST_F(ShaderControllerTest, StructureAddedBindingBecomesAnAuthoredGraphSource)
 {
 	m_eventBus.Emit(editor::event::ShaderCodeSetRequested{ShaderUid(), kStage,
 		"#version 450\nvoid main(){gl_Position=vec4(2.0*3.0);}"});
+	CreateVertexGraph();
 	ASSERT_TRUE(VertexUnit().graph);
 	const auto constant = std::ranges::find_if(VertexUnit().graph->nodes, [](const auto& node) {
 		return node->data.kind == ShaderNodeKind::Math && std::ranges::any_of(node->inputs,
@@ -1172,7 +1210,8 @@ TEST_F(ShaderControllerTest, StructureAddedBindingBecomesAnAuthoredGraphSource)
 	connect.sourceNode = (*source)->data.id; connect.output = (*field)->data.id;
 	m_eventBus.Emit(editor::event::ShaderGraphEditRequested{ShaderUid(), kStage, VertexUnit().GetVersion(), connect});
 	ASSERT_TRUE(VertexUnit().graphError.empty()) << VertexUnit().graphError;
-	EXPECT_NE(VertexUnit().code.find("extra.gain"), std::string::npos);
+	EXPECT_EQ(VertexUnit().code.find("extra.gain"), std::string::npos);
+	EXPECT_TRUE(VertexUnit().compileDirty);
 	EXPECT_TRUE(VertexUnit().graphAuthored);
 }
 
@@ -1180,7 +1219,8 @@ TEST_F(ShaderControllerTest, LegacyFieldUndoRetainsLosslessAstAfterRejectedGener
 {
 	const std::string code = "#version 450\nlayout(location=0) in vec3 position; void main() { for (int i=0; i<2; ++i) { gl_Position = vec4(position, 1.0); } }";
 	VertexUnit().code = code;
-	VertexUnit().parsed = ShaderParser::ParseShaderCode(code, kStage);
+	VertexUnit().parsed = ShaderParser::ParseShaderStructure(code);
+	CreateVertexGraph();
 	ASSERT_TRUE(VertexUnit().parsed.ast.error.empty()) << VertexUnit().parsed.ast.error;
 	VertexUnit().parsed.AB_list.front().typeName.clear();
 	m_eventBus.Emit(editor::event::ShaderFieldSetRequested{

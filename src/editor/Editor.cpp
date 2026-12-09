@@ -168,7 +168,9 @@ std::optional<neurus::ShaderUnit> ResolveShaderStage(neurus::ResourceManager& re
 			        neurus::ShaderData::TypeToString(type) + " stage";
 			return std::nullopt;
 		}
-		return *unit;
+		auto stage = *unit;
+		neurus::ShaderLibrary::CreateGraph(stage, type);
+		return stage;
 	}
 
 	return neurus::ShaderLibrary::LoadStageUnit(path.empty() ? defaultPath : path, type,

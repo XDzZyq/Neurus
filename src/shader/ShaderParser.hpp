@@ -48,6 +48,9 @@ public:
 	 */
 	static ShaderStruct ParseShaderCode(const std::string& source, ShaderType type);
 
+	/// Project editable fields without retaining an AST or graph.
+	static ShaderStruct ParseShaderStructure(const std::string& source);
+
 	// -- DEPRECATED compatibility overloads --
 
 	/** @deprecated Use ParseShaderFile(path, type) which returns ShaderStruct by value. */
