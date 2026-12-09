@@ -29,6 +29,12 @@ void main(){ vec4 p = pc.model * vec4(position,1.0); world = p.xyz * pc.tint.rgb
 	const auto translated = ShaderGraphTranslator::ToGraph(ast, ShaderType::VERTEX);
 	ASSERT_TRUE(translated.graph);
 	ASSERT_TRUE(translated.graph->functions.front().editable) << translated.graph->functions.front().diagnostic;
+	const auto* graphInput = kind(*translated.graph, ShaderNodeKind::Input);
+	const auto* graphOutput = kind(*translated.graph, ShaderNodeKind::Output);
+	ASSERT_NE(graphInput, nullptr);
+	ASSERT_NE(graphOutput, nullptr);
+	EXPECT_LT(graphInput->data.x, graphOutput->data.x);
+	for (const auto& node : translated.graph->nodes) EXPECT_TRUE(node->data.positioned);
 	int blocks = 0, selections = 0;
 	for (const auto& node : translated.graph->nodes)
 	{

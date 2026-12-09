@@ -36,6 +36,8 @@ add_library(neurus_asset_data STATIC
 	data/shader/ShaderAST.hpp
 	data/shader/ShaderGraphData.hpp
 	data/shader/ShaderGraphData.cpp
+	data/shader/ShaderGraphLayout.hpp
+	data/shader/ShaderGraphLayout.cpp
 	data/shader/ShaderInterface.hpp
 	data/shader/ShaderInterface.cpp
 	data/shader/ShaderStruct.hpp

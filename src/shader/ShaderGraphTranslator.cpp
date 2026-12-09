@@ -1,4 +1,5 @@
 #include "shader/ShaderGraphTranslator.hpp"
+#include "asset/data/shader/ShaderGraphLayout.hpp"
 #include "shader/ShaderGraphTranslationInternal.hpp"
 #include "shader/ShaderAstBackend.hpp"
 
@@ -372,6 +373,7 @@ ShaderGraphTranslationResult ShaderGraphTranslator::ToGraph(const ShaderAST& ast
 		flow.nodes = std::move(analyzed->nodes);
 		shader_graph::fuseTerminals(flow, *analyzed);
 		analyzed->CompleteTerminals();
+		InitializeShaderGraphLayout(*analyzed);
 		result.diagnostics = analyzed->diagnostics;
 		result.graph = std::move(analyzed);
 	}

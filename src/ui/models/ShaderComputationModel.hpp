@@ -32,7 +32,7 @@ class ShaderComputationModel final : public QtNodes::AbstractGraphModel
 public:
 	static constexpr int kSourceGroupGap = 4;
 	void Rebuild(const ShaderGraphData* graph, const std::string& function, bool editable,
-	             QtNodes::AbstractNodeGeometry& geometry, bool resetLayout);
+	             QtNodes::AbstractNodeGeometry& geometry);
 	const ShaderComputationNode* GraphNode(NodeId id) const;
 	const ShaderValueSocket* Socket(NodeId id, PortType side, PortIndex port) const;
 	std::string SourceGroupKey(NodeId id, PortIndex port) const;

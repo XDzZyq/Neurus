@@ -11,6 +11,7 @@
 #include "ui/items/NodeEditor.hpp"
 #include "ui/items/ShaderComputationEditor.hpp"
 #include "ui/models/ShaderComputationModel.hpp"
+#include "asset/data/shader/ShaderGraphLayout.hpp"
 
 #include <QtNodes/BasicGraphicsScene>
 #include <QtNodes/internal/ConnectionGraphicsObject.hpp>
@@ -868,6 +869,7 @@ TEST(ShaderComputationEditorTest, DoubleClickOpensCalleeSubgraph)
 	addNode("call", "main()", ShaderNodeKind::FunctionCall, "helper");
 	addNode("callerValue", "main()", ShaderNodeKind::Constant, {});
 	addNode("returnValue", "helper()", ShaderNodeKind::Constant, {});
+	InitializeShaderGraphLayout(*graph);
 	unit.graph = graph;
 
 	ShaderComputationEditor editor;
@@ -921,7 +923,17 @@ TEST(ShaderComputationEditorTest, WidthEdgeChangesOnlyWidthAndSubmitsOneLayoutEd
 	value.value = "1.0";
 	value.variableTag = "gain";
 	auto* node = graph->AddNode("gain", value);
-	node->AddOutput("Value")->data = {"value", "float", {}, {}, false};
+	auto* source = node->AddOutput("Value");
+	source->data = {"value", "float", {}, {}, false};
+	value.id = "sum";
+	value.kind = ShaderNodeKind::Math;
+	value.operation = "Add";
+	value.variableTag.clear();
+	auto* sum = graph->AddNode("sum", value);
+	auto* input = sum->AddInput("A");
+	input->data = {"a", "float", {}, {}, false};
+	ASSERT_TRUE(graph->Connect(source, input));
+	InitializeShaderGraphLayout(*graph);
 	unit.graph = graph;
 	ShaderComputationEditor editor;
 	editor.resize(900, 560);
@@ -934,6 +946,10 @@ TEST(ShaderComputationEditorTest, WidthEdgeChangesOnlyWidthAndSubmitsOneLayoutEd
 	auto& model = static_cast<ShaderComputationModel&>(scene.graphModel());
 	const auto id = model.FindNode("gain");
 	ASSERT_NE(id, QtNodes::InvalidNodeId);
+	const auto sumId = model.FindNode("sum");
+	ASSERT_NE(sumId, QtNodes::InvalidNodeId);
+	const auto sumPosition = model.nodeData(sumId, QtNodes::NodeRole::Position).toPointF();
+	EXPECT_GT(sumPosition.x(), model.nodeData(id, QtNodes::NodeRole::Position).toPointF().x());
 	auto* card = scene.nodeGraphicsObject(id);
 	ASSERT_NE(card, nullptr);
 	EXPECT_EQ(model.nodeData(id, QtNodes::NodeRole::Label).toString(), QString("Constant"));
@@ -962,4 +978,16 @@ TEST(ShaderComputationEditorTest, WidthEdgeChangesOnlyWidthAndSubmitsOneLayoutEd
 	editor.SetDocument(unit, {}, ShaderType::FRAGMENT, 2, false, false);
 	EXPECT_EQ(model.NodeWidth(model.FindNode("gain")), static_cast<int>(edits.front().edit.width));
 	EXPECT_EQ(scene.nodeGeometry().size(model.FindNode("gain")).height(), height);
+	EXPECT_EQ(model.nodeData(model.FindNode("sum"), QtNodes::NodeRole::Position).toPointF(), sumPosition);
+	graph->Find("gain")->data.x = 40.0f;
+	graph->Find("gain")->data.y = 30.0f;
+	graph->Find("gain")->data.positioned = true;
+	editor.SetDocument(unit, {}, ShaderType::FRAGMENT, 3, false, false);
+	EXPECT_EQ(model.nodeData(model.FindNode("sum"), QtNodes::NodeRole::Position).toPointF(), sumPosition);
+	ShaderComputationEditor reopened;
+	reopened.SetDocument(unit, {}, ShaderType::FRAGMENT, 3, false, true);
+	auto* reopenedCanvas = reopened.findChild<NodeEditor*>("shaderComputationCanvas");
+	ASSERT_NE(reopenedCanvas, nullptr);
+	auto& reopenedModel = static_cast<ShaderComputationModel&>(reopenedCanvas->Scene().graphModel());
+	EXPECT_EQ(reopenedModel.nodeData(reopenedModel.FindNode("sum"), QtNodes::NodeRole::Position).toPointF(), sumPosition);
 }

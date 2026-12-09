@@ -39,7 +39,7 @@ private:
 	const ShaderGraphData::NodeType* SelectedNode() const;
 	const ShaderGraphFunction* SelectedFunction() const;
 	void SelectNode(const std::string& id);
-	void RebuildGraph(bool resetLayout);
+	void RebuildGraph();
 	void UpdateActions();
 	void PopulateValue();
 	void Submit(ShaderGraphEdit edit);

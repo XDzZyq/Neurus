@@ -229,7 +229,7 @@ ShaderComputationEditor::ShaderComputationEditor(QWidget* parent) : QWidget(pare
 	});
 	connect(m_functions, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this]() {
 		SelectNode({});
-		RebuildGraph(false);
+		RebuildGraph();
 		m_canvas->FitDocument();
 	});
 	connect(m_fit, &QPushButton::clicked, m_canvas, &NodeEditor::FitDocument);
@@ -292,7 +292,7 @@ void ShaderComputationEditor::ClearDocument()
 		QSignalBlocker block(m_functions);
 		m_functions->clear();
 	}
-	RebuildGraph(true);
+	RebuildGraph();
 	SelectNode({});
 }
 
@@ -346,7 +346,7 @@ void ShaderComputationEditor::SetDocument(const ShaderUnit& unit, const ShaderEd
 		if (index < 0) index = m_functions->findData("main", Qt::UserRole + 1);
 		m_functions->setCurrentIndex(index < 0 ? 0 : index);
 	}
-	RebuildGraph(reset);
+	RebuildGraph();
 	SelectNode(m_selected);
 	if (reset) m_canvas->FitDocument();
 }
@@ -388,7 +388,7 @@ void ShaderComputationEditor::SelectDeclaration(const std::string& identity)
 	SelectNode(selected->data.id);
 }
 
-void ShaderComputationEditor::RebuildGraph(bool resetLayout)
+void ShaderComputationEditor::RebuildGraph()
 {
 	const auto* function = SelectedFunction();
 	m_canvas->CancelActiveGesture();
@@ -399,7 +399,7 @@ void ShaderComputationEditor::RebuildGraph(bool resetLayout)
 	}
 	m_loopZones.clear();
 	m_graph->Rebuild(m_document.get(), function ? function->id : std::string{},
-		!m_readOnly && function && function->editable, m_canvas->Scene().nodeGeometry(), resetLayout);
+		!m_readOnly && function && function->editable, m_canvas->Scene().nodeGeometry());
 	for (const auto id : m_graph->allNodeIds())
 		if (auto* item = m_canvas->Scene().nodeGraphicsObject(id))
 		{

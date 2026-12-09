@@ -876,11 +876,17 @@ TEST(ShaderEditorPanelViewTest, LightingMainDisplaysFiveFunctionCalls)
 	ASSERT_NE(canvas, nullptr);
 	auto& model = dynamic_cast<ShaderComputationModel&>(canvas->Scene().graphModel());
 	int calls = 0, code = 0;
+	std::vector<QRectF> cards;
 	for (const auto id : model.allNodeIds())
 	{
 		const auto* node = model.GraphNode(id);
 		if (node->kind == ShaderNodeKind::FunctionCall) ++calls;
 		if (node->kind == ShaderNodeKind::Code) ++code;
+		const auto position = model.nodeData(id, QtNodes::NodeRole::Position).toPointF();
+		const auto size = model.nodeData(id, QtNodes::NodeRole::Size).toSizeF();
+		const QRectF card(position, size);
+		for (const auto& previous : cards) EXPECT_FALSE(card.intersects(previous));
+		cards.push_back(card);
 	}
 	EXPECT_EQ(calls, 5);
 	EXPECT_EQ(code, 0);
