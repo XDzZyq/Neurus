@@ -158,6 +158,17 @@ are consumed afterward. A vector swizzle such as `.rgb` becomes **Pick Dimension
 a writable swizzle becomes **Replace Dimensions**. Local assignment updates the reaching
 value instead of introducing a disconnected variable source. Shared computations
 fan out and lower to temporary values rather than copied expression subtrees.
+Single-definition local variables retain their source names as tabs attached
+above their producing nodes. Select a node and edit **Variable** in the inspector to
+rename or clear its tag; the edit participates in shader graph undo. The tag
+does not change the node title or graph identity. Values created without a
+source name receive `temp*` names when code is generated. Variables with
+multiple writes or loop-carried values are left untagged until the graph has
+an explicit store representation for them.
+Hover over either side of a node and drag to set its width. Dragging the left
+side keeps the right side fixed. Socket hit areas keep their connection gesture.
+Height follows the sockets and labels. Width is saved with the graph and
+undoable as a layout edit; it does not mark shader code dirty.
 
 Straight-line expressions and structured if/else value regions are editable.
 Conditional evaluation remains inside its region. Functions whose control flow,

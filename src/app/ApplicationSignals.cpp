@@ -465,6 +465,7 @@ void Application::PanelSignals(neurus::UIEvents& uiEvents)
 		ConnectUIEvent(graphPanel, &neurus::ShaderGraphEditor::createRequested);
 		ConnectUIEvent(graphPanel, &neurus::ShaderGraphEditor::nodeAddRequested);
 		ConnectUIEvent(graphPanel, &neurus::ShaderGraphEditor::nodeMoveRequested);
+		ConnectUIEvent(graphPanel, &neurus::ShaderGraphEditor::nodeResizeRequested);
 		ConnectUIEvent(graphPanel, &neurus::ShaderGraphEditor::selectionRequested);
 		ConnectUIEvent(graphPanel, &neurus::ShaderGraphEditor::aliasRequested);
 		ConnectUIEvent(graphPanel, &neurus::ShaderGraphEditor::connectionRequested);

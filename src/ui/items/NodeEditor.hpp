@@ -5,6 +5,7 @@
 
 #include <memory>
 #include <optional>
+#include <utility>
 
 namespace QtNodes { class AbstractGraphModel; class BasicGraphicsScene; class NodeGraphicsObject; }
 
@@ -41,12 +42,13 @@ public:
 	~NodeEditor() override;
 	QtNodes::BasicGraphicsScene& Scene() { return *m_scene; }
 	void FitDocument();
-	bool HasActiveGesture() const { return m_wire.has_value() || m_slider.has_value() || m_moving || m_panning; }
+	bool HasActiveGesture() const { return m_wire.has_value() || m_slider.has_value() || m_moving || m_resizing || m_panning; }
 	void CancelActiveGesture() { CancelGesture(); }
 	void SetLabelEditingEnabled(bool enabled) { m_labelEditing = enabled; }
 
 signals:
 	void nodeMoveRequested(QtNodes::NodeId id, QPointF position);
+	void nodeResizeRequested(QtNodes::NodeId id, int width, QPointF position, bool fromLeft);
 	void nodeSelected(QtNodes::NodeId id);
 	void nodeDoubleClicked(QtNodes::NodeId id);
 	void connectionRequested(QtNodes::ConnectionId link);
@@ -80,6 +82,8 @@ private:
 	QtNodes::NodeGraphicsObject* NodeAt(QPoint pos) const;
 	std::optional<Socket> SocketAt(QPoint pos) const;
 	std::optional<Socket> InlineSliderAt(QPoint pos) const;
+	std::optional<std::pair<QtNodes::NodeGraphicsObject*, bool>> WidthEdgeAt(QPoint pos) const;
+	int PreviewWidth(QtNodes::NodeGraphicsObject* node, int width);
 	QString InlineSliderValue(QPoint pos) const;
 	QString SocketCaption(Socket socket) const;
 	QPointF SocketPosition(Socket socket) const;
@@ -96,6 +100,11 @@ private:
 	bool m_panning = false;
 	QPoint m_lastPanPosition;
 	QPointer<QtNodes::NodeGraphicsObject> m_moving;
+	QPointer<QtNodes::NodeGraphicsObject> m_resizing;
+	int m_resizeOriginWidth = 0;
+	qreal m_resizePressSceneX = 0.0;
+	QPointF m_resizeOriginPosition;
+	bool m_resizeFromLeft = false;
 	QPoint m_pressPosition;
 	QPointF m_moveOrigin;
 	QPointF m_nodeGrip;

@@ -10,7 +10,7 @@ normal loading rules. Present malformed display metadata is rejected.
 
 The CPU document, `RenderGraphData`, derives from `UID` and `Graph<CPUPort, CPUNode>`. The editor keeps the authored graph in the resource pool. The built-in default and published snapshots use the same type and stay outside the pool.
 
-- a node payload, `CPUNode`, holds the pass kind, a `PassShaderRef` and the graph-editor position. `Graph::Node::name` is the document id.
+- a node payload, `CPUNode`, holds the pass kind, a `PassShaderRef` and the graph-editor position and width. `Graph::Node::name` is the document id. Hover over either card side and drag to change its width; the layout edit is undoable and does not compile the graph.
 - a socket payload, `CPUPort`, mirrors one shader port (name, direction, GLSL type, binding, location), and an output additionally carries a `GraphOutputTag`;
 - an edge is an ordinary `Graph` connection, so there is no string reference between nodes. The saved form keys each edge by node name and port.
 

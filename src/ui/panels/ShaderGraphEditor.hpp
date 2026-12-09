@@ -29,6 +29,7 @@ signals:
 	void createRequested(const neurus::editor::intent::CreateGraphDocument& request);
 	void nodeAddRequested(const neurus::editor::intent::AddGraphDocumentNode& request);
 	void nodeMoveRequested(const neurus::editor::intent::MoveGraphDocumentNode& request);
+	void nodeResizeRequested(const neurus::editor::intent::ResizeGraphDocumentNode& request);
 	void connectionRequested(const neurus::editor::intent::SetGraphDocumentConnection& request);
 	void aliasRequested(const neurus::editor::intent::SetGraphDocumentAlias& request);
 	void selectionRequested(const neurus::editor::intent::SelectGraphDocumentNode& request);

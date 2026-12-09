@@ -183,6 +183,20 @@ ShaderComputationEditor::ShaderComputationEditor(QWidget* parent) : QWidget(pare
 		RebuildLoopZones();
 		Submit(std::move(edit));
 	});
+	connect(m_canvas, &NodeEditor::nodeResizeRequested, this,
+		[this](QtNodes::NodeId id, int width, QPointF position, bool fromLeft) {
+		const auto* node = m_graph->GraphNode(id);
+		if (!node) return;
+		ShaderGraphEdit edit;
+		edit.kind = ShaderGraphEditKind::Resize;
+		edit.node = node->id;
+		edit.width = static_cast<float>(width);
+		edit.moveLeft = fromLeft;
+		edit.x = static_cast<float>(position.x());
+		edit.y = static_cast<float>(position.y());
+		RebuildLoopZones();
+		Submit(std::move(edit));
+	});
 	connect(m_canvas, &NodeEditor::inlineDefaultRequested, this,
 		[this](QtNodes::NodeId id, QtNodes::PortIndex port, const QString& value) {
 			const auto* node = m_graph->GraphNode(id);
@@ -495,6 +509,12 @@ void ShaderComputationEditor::SelectNode(const std::string& id)
 			m_parameter->addItem(i18n.translate("Value"), "value");
 			m_parameter->addItem(i18n.translate("Type"), "type");
 		}
+		if (node->outputs.size() == 1 && !node->outputs.front()->data.effect
+			&& node->data.region == "root" && kind != ShaderNodeKind::Input
+			&& kind != ShaderNodeKind::Output && kind != ShaderNodeKind::Select
+			&& kind != ShaderNodeKind::IfElse && kind != ShaderNodeKind::LoopBegin
+			&& kind != ShaderNodeKind::LoopEnd)
+			m_parameter->addItem(i18n.translate("Variable"), "variableTag");
 		if (kind == ShaderNodeKind::Math || kind == ShaderNodeKind::VectorMath || kind == ShaderNodeKind::MatrixMath)
 			m_parameter->addItem(i18n.translate("Operation"), "operation");
 		if (kind == ShaderNodeKind::PickDimension || kind == ShaderNodeKind::ReplaceDimensions)
@@ -527,6 +547,7 @@ void ShaderComputationEditor::PopulateValue()
 	else if (key == "type") { m_value->addItems(valueTypes()); value = node->data.type; }
 	else if (key == "member") { m_value->addItems({"x", "y", "z", "w", "xy", "xyz", "rgb", "rgba", "bgra"}); value = node->data.member; }
 	else if (key == "value") value = node->data.value;
+	else if (key == "variableTag") value = node->data.variableTag;
 	else if (key.startsWith("default:"))
 		for (const auto& input : node->inputs)
 			if (input->data.id == key.mid(8).toStdString()) value = input->data.defaultValue;

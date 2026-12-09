@@ -781,6 +781,9 @@ msgstr "VSSM"
 msgid "Value"
 msgstr "数值"
 
+msgid "Variable"
+msgstr "变量"
+
 msgid "Vector Math"
 msgstr "向量运算"
 

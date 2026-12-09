@@ -57,6 +57,32 @@ private:
 	float m_oldX = 0, m_oldY = 0, m_x = 0, m_y = 0;
 };
 
+class SetGraphNodeWidthOp : public Operation
+{
+public:
+	SetGraphNodeWidthOp() = default;
+	SetGraphNodeWidthOp(int uid, std::string node, float oldWidth, float oldX, float width, float x)
+		: m_uid(uid), m_node(std::move(node)), m_oldWidth(oldWidth), m_oldX(oldX), m_width(width), m_x(x) {}
+	void Apply(OperationContext& ctx) override
+	{
+		ctx.events.Emit(editor::event::GraphNodeWidthSetRequested{m_uid, m_node, m_width, m_x});
+	}
+	std::unique_ptr<Operation> Inverse() const override
+	{
+		return std::make_unique<SetGraphNodeWidthOp>(m_uid, m_node, m_width, m_x, m_oldWidth, m_oldX);
+	}
+	std::string Label() const override { return "Resize Graph Node"; }
+	template<class Archive> void serialize(Archive& ar)
+	{
+		ar(CEREAL_NVP(m_uid), CEREAL_NVP(m_node), CEREAL_NVP(m_oldWidth),
+		   CEREAL_NVP(m_oldX), CEREAL_NVP(m_width), CEREAL_NVP(m_x));
+	}
+private:
+	int m_uid = 0;
+	std::string m_node;
+	float m_oldWidth = 0, m_oldX = 0, m_width = 0, m_x = 0;
+};
+
 /// Adds or removes a disconnected node at its original position in the document.
 class GraphNodeOp : public GraphOperation
 {

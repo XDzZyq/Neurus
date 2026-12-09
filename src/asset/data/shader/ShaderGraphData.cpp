@@ -26,7 +26,7 @@ void from_json(const Json& json, ShaderValueSocket& socket)
 	json.at("sourceDeclaration").get_to(socket.sourceDeclaration);
 }
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(ShaderComputationNode, id, function, region, label, kind,
-	operation, type, value, member, sourcePath, syntax, properties, x, y, positioned, editable)
+	operation, type, value, member, variableTag, sourcePath, syntax, properties, x, y, width, positioned, editable)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(ShaderGraphFunction, id, name, returnType, sourcePath, editable, diagnostic)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(ShaderGraphRegion, id, parent, function, conditionNode, whenTrue,
 	kind, statements)
@@ -39,7 +39,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(ShaderGraphDeclaration, id, name, type, stora
 
 std::string ShaderGraphData::Serialize() const
 {
-	Json result{{"schema", 4}, {"stage", stage}, {"nextId", nextId}, {"sourceTree", sourceTree},
+	Json result{{"schema", 6}, {"stage", stage}, {"nextId", nextId}, {"sourceTree", sourceTree},
 		{"functions", functions}, {"regions", regions}, {"loops", loops}, {"declarations", declarations},
 		{"diagnostics", diagnostics}, {"nodes", Json::array()}};
 	for (const auto& node : nodes)
@@ -65,7 +65,7 @@ std::shared_ptr<ShaderGraphData> ShaderGraphData::Deserialize(const std::string&
 	auto graph = std::make_shared<ShaderGraphData>();
 	const auto document = Json::parse(data);
 	const int schema = document.at("schema").get<int>();
-	if (schema != 4) throw std::invalid_argument("Unsupported shader graph schema");
+	if (schema != 6) throw std::invalid_argument("Unsupported shader graph schema");
 	document.at("stage").get_to(graph->stage);
 	if (graph->stage < ShaderType::VERTEX || graph->stage > ShaderType::GEOMETRY)
 		throw std::invalid_argument("Invalid shader graph stage");

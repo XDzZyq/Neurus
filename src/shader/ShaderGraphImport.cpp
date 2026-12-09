@@ -134,7 +134,8 @@ public:
 		for (const auto& entry : m_graph->nodes)
 		{
 			auto* constant = entry.get();
-			if (constant->data.kind != ShaderNodeKind::Constant || constant->data.properties.contains("named")) continue;
+			if (constant->data.kind != ShaderNodeKind::Constant || !constant->data.variableTag.empty()
+				|| m_sourceConstants.contains(constant)) continue;
 			for (const auto& output : constant->outputs)
 			{
 				const auto targets = output->targets;
@@ -197,8 +198,10 @@ private:
 	}
 	void markNamed(Value* value, const std::string& name)
 	{
+		if (!value || name.empty()) return;
+		m_namedValues[name].push_back(value);
 		if (value->owner->data.kind == ShaderNodeKind::Constant)
-			value->owner->data.properties["named"] = name;
+			m_sourceConstants.insert(value->owner);
 	}
 	void fields(const Json& list, const std::string& name)
 	{
@@ -343,7 +346,7 @@ private:
 			if (symbol.global) m_region = "root";
 			auto* value = expression(content(initializer).at("Simple"), path + "/initializer");
 			m_region = previousRegion;
-			markNamed(value, name);
+			if (!symbol.global) markNamed(value, name);
 			symbol.value = convert(value, symbol.type, path);
 			return symbol.value;
 		}
@@ -603,6 +606,7 @@ private:
 		if (symbol.global && !symbol.output) throw std::invalid_argument("Assignment to shared state requires ordered memory analysis");
 		if (indexed)
 		{
+			m_mutatedNames.insert(name);
 			if (symbol.type.find('[') == std::string::npos)
 				throw std::invalid_argument("Indexed write needs an array value");
 			const auto elementType = symbol.type.substr(0, symbol.type.find('['));
@@ -636,6 +640,7 @@ private:
 		}
 		if (!mask.empty())
 		{
+			m_mutatedNames.insert(name);
 			auto* old = read(name, path);
 			const auto selected = swizzleType(old->data.type, mask, true);
 			if (!assignable(value->data.type, selected)) throw std::invalid_argument("Writable dimensions have incompatible types");
@@ -644,8 +649,8 @@ private:
 			input(owner, old, "Vector"); input(owner, value, "Replacement"); value = result(owner, old->data.type);
 		}
 		if (!assignable(value->data.type, symbol.type)) throw std::invalid_argument("Assignment changes declared type of " + name);
-		if (!symbol.global && mask.empty()) markNamed(value, name);
 		symbol.value = convert(value, symbol.type, path);
+		if (!symbol.global && mask.empty()) markNamed(symbol.value, name);
 		return symbol.value;
 	}
 	Value* merge(Node* branch, Value* condition, Value* yes, Value* no, const std::string& path)
@@ -683,8 +688,8 @@ private:
 				value = expression(init.at("Simple"), path + "/initializer");
 				if (!assignable(value->data.type, declaredType))
 					throw std::invalid_argument("Initializer type differs from declaration");
-				markNamed(value, name);
 				value = convert(value, declaredType, path);
+				markNamed(value, name);
 			}
 			m_symbols[name] = {name, declaredType, "Local", path + ":" + name, {}, value, false, false};
 		};
@@ -743,6 +748,7 @@ private:
 		const auto name = identifier(target.at("Variable"));
 		if (!m_symbols.contains(name) || m_symbols.at(name).global)
 			throw std::invalid_argument("Loop step needs a local variable");
+		m_mutatedNames.insert(name);
 		auto* previous = read(name, path + "/previous");
 		if (previous->data.type != "int" && previous->data.type != "uint")
 			throw std::invalid_argument("Loop counter needs an integer type");
@@ -815,6 +821,7 @@ private:
 		changed.insert(stepSymbol);
 		for (const auto& name : changed)
 		{
+			m_mutatedNames.insert(name);
 			if (!m_symbols.contains(name) || m_symbols.at(name).global) continue;
 			const auto type = m_symbols.at(name).type;
 			const auto slotId = ShaderGraphTranslator::AddLoopSlot(*m_graph, id, name, type);
@@ -1032,6 +1039,7 @@ private:
 		m_graph->regions.push_back({"root", {}, m_function, {}, true,
 			ShaderGraphRegionKind::IfTrue, {}});
 		m_symbols = m_globals; m_sources.clear(); m_region = "root"; m_returned = false;
+		m_namedValues.clear(); m_mutatedNames.clear();
 		m_effect = nullptr; m_effectOrder = 0; m_wroteResource = false;
 		m_hasResourceEffect = false; m_hasResourceWrite = false;
 		if (m_graph->stage == ShaderType::VERTEX)
@@ -1067,6 +1075,20 @@ private:
 				if (!symbol.output && symbol.initializer.is_null() && symbol.storage != "Global"
 					&& symbol.storage != "Storage Buffer") source(symbol);
 			block(body.at("statement"), path + "/statement", false);
+			// A tag belongs to one producer and one source definition. Mutable or
+			// region-carried symbols need an explicit store model before they can be tagged.
+			for (const auto& [variableName, values] : m_namedValues)
+			{
+				if (values.size() != 1 || m_mutatedNames.contains(variableName)) continue;
+				auto* value = values.front();
+				auto* owner = value->owner;
+				if (owner->data.region != "root" || owner->outputs.size() != 1
+					|| owner->outputs.front().get() != value || !owner->data.variableTag.empty()) continue;
+				if (owner->data.kind == ShaderNodeKind::Input || owner->data.kind == ShaderNodeKind::Select
+					|| owner->data.kind == ShaderNodeKind::LoopBegin || owner->data.kind == ShaderNodeKind::LoopEnd)
+					continue;
+				owner->data.variableTag = variableName;
+			}
 			for (const auto& [name, symbol] : m_symbols)
 				if (symbol.output && symbol.value)
 				{
@@ -1087,7 +1109,11 @@ private:
 		}
 		catch (const std::exception& error)
 		{
-			while (m_graph->nodes.size() > start) m_graph->RemoveNode(m_graph->nodes.back().get());
+			while (m_graph->nodes.size() > start)
+			{
+				m_sourceConstants.erase(m_graph->nodes.back().get());
+				m_graph->RemoveNode(m_graph->nodes.back().get());
+			}
 			m_graph->regions.resize(regionStart);
 			m_graph->loops.resize(loopStart);
 			info.editable = false; info.diagnostic = error.what();
@@ -1103,6 +1129,9 @@ private:
 	std::shared_ptr<ShaderGraphData> m_graph;
 	std::map<std::string, Symbol> m_globals, m_symbols;
 	std::map<std::string, Node*> m_sources;
+	std::map<std::string, std::vector<Value*>> m_namedValues;
+	std::set<std::string> m_mutatedNames;
+	std::set<Node*> m_sourceConstants;
 	std::map<std::string, std::vector<std::pair<std::string, std::string>>> m_structs;
 	std::map<std::string, PureFunction> m_pureFunctions;
 	std::set<std::string> m_resourceReadFunctions;

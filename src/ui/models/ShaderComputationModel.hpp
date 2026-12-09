@@ -44,6 +44,7 @@ public:
 		const QFontMetricsF& font) const;
 	std::pair<double, double> InlineSliderBounds(NodeId id, PortIndex port) const;
 	void PreviewInlineSlider(NodeId id, PortIndex port, const std::string& value);
+	int NodeWidth(NodeId id) const;
 	NodeId FindNode(const std::string& id) const;
 	void MoveNode(NodeId id, QPointF position);
 	void SetEditable(bool editable) { m_editable = editable; }
@@ -79,6 +80,7 @@ private:
 		std::vector<Port> inputs, outputs;
 		QPointF position;
 		QSize size;
+		int minimumWidth = 0;
 		std::unordered_set<ConnectionId> links;
 	};
 	std::vector<Node> m_nodes;

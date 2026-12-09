@@ -20,8 +20,8 @@ template<class Archive> void serialize(Archive& ar, ShaderValueSocket& value)
 template<class Archive> void serialize(Archive& ar, ShaderComputationNode& value)
 {
 	ar(value.id, value.function, value.region, value.label, value.kind,
-	   value.operation, value.type, value.value, value.member, value.sourcePath,
-	   value.syntax, value.properties, value.x, value.y, value.positioned, value.editable);
+	   value.operation, value.type, value.value, value.member, value.variableTag, value.sourcePath,
+	   value.syntax, value.properties, value.x, value.y, value.width, value.positioned, value.editable);
 }
 
 template<class Archive> void serialize(Archive& ar, ShaderGraphSocketValue& value)
@@ -193,6 +193,41 @@ private:
 	int m_uid = 0;
 	ShaderType m_stage{};
 	std::string m_node;
+	float m_oldX = 0, m_oldY = 0, m_x = 0, m_y = 0;
+	bool m_oldPositioned = false, m_positioned = false;
+};
+
+class SetShaderGraphNodeWidthOp : public Operation
+{
+public:
+	SetShaderGraphNodeWidthOp() = default;
+	SetShaderGraphNodeWidthOp(int uid, ShaderType stage, std::string node,
+		float before, float oldX, float oldY, bool oldPositioned,
+		float after, float x, float y, bool positioned)
+		: m_uid(uid), m_stage(stage), m_node(std::move(node)), m_before(before), m_after(after),
+		  m_oldX(oldX), m_oldY(oldY), m_x(x), m_y(y),
+		  m_oldPositioned(oldPositioned), m_positioned(positioned) {}
+	void Apply(OperationContext& ctx) override
+	{
+		ctx.events.Emit(editor::event::ShaderGraphNodeWidthSetRequested{
+			m_uid, m_stage, m_node, m_after, m_x, m_y, m_positioned});
+	}
+	std::unique_ptr<Operation> Inverse() const override
+	{
+		return std::make_unique<SetShaderGraphNodeWidthOp>(m_uid, m_stage, m_node,
+			m_after, m_x, m_y, m_positioned, m_before, m_oldX, m_oldY, m_oldPositioned);
+	}
+	std::string Label() const override { return "Resize Shader Graph Node"; }
+	template<class Archive> void serialize(Archive& ar)
+	{
+		ar(m_uid, m_stage, m_node, m_before, m_oldX, m_oldY, m_oldPositioned,
+		   m_after, m_x, m_y, m_positioned);
+	}
+private:
+	int m_uid = 0;
+	ShaderType m_stage{};
+	std::string m_node;
+	float m_before = 0.0f, m_after = 0.0f;
 	float m_oldX = 0, m_oldY = 0, m_x = 0, m_y = 0;
 	bool m_oldPositioned = false, m_positioned = false;
 };

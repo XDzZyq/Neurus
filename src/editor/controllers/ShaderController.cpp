@@ -957,6 +957,18 @@ void ShaderController::Init(ControllerContext& ctx)
 		unit->BumpVersion();
 		ctx.events.Emit(editor::event::SceneModified{});
 	});
+	ctx.events.Subscribe<editor::event::ShaderGraphNodeWidthSetRequested>([ctx](const auto& e) {
+		auto* unit = FindUnit(ctx, e.shaderUid, static_cast<int>(e.stage));
+		if (!unit || !unit->graph) return;
+		auto graph = unit->graph->Clone();
+		auto* node = graph->Find(e.node);
+		if (!node) return;
+		node->data.width = e.width;
+		node->data.x = e.x; node->data.y = e.y; node->data.positioned = e.positioned;
+		unit->graph = std::move(graph);
+		unit->BumpVersion();
+		ctx.events.Emit(editor::event::SceneModified{});
+	});
 	ctx.events.Subscribe<editor::event::ShaderGraphPresenceSetRequested>(
 		[ctx](const auto& e) { SetShaderGraphPresence(ctx, e); });
 	ctx.events.Subscribe<editor::event::ShaderGraphCreateRequested>([this, ctx](const auto& e) {
@@ -1111,10 +1123,21 @@ void ShaderController::Init(ControllerContext& ctx)
 					throw std::invalid_argument("Shader graph position is not finite");
 				node->data.x = edit.x; node->data.y = edit.y; node->data.positioned = true;
 				break;
+			case ShaderGraphEditKind::Resize:
+				if (!std::isfinite(edit.width) || edit.width < 80.0f || edit.width > 1200.0f)
+					throw std::invalid_argument("Shader graph width is outside the editable range");
+				node->data.width = edit.width;
+				if (edit.moveLeft)
+				{
+					if (!std::isfinite(edit.x) || !std::isfinite(edit.y))
+						throw std::invalid_argument("Shader graph position is not finite");
+					node->data.x = edit.x; node->data.y = edit.y; node->data.positioned = true;
+				}
+				break;
 			}
 			if (*graph == *unit->graph) return;
 			auto draft = *unit;
-			if (edit.kind != ShaderGraphEditKind::Move)
+			if (edit.kind != ShaderGraphEditKind::Move && edit.kind != ShaderGraphEditKind::Resize)
 				markGraphEdited(draft, true);
 			draft.graph = std::move(graph);
 			draft.BumpVersion();
@@ -1134,6 +1157,13 @@ void ShaderController::Init(ControllerContext& ctx)
 				operation = std::make_unique<SetShaderGraphNodePositionOp>(e.shaderUid, e.stage,
 					affected, old->data.x, old->data.y, old->data.positioned,
 					node->data.x, node->data.y, node->data.positioned);
+			}
+			else if (edit.kind == ShaderGraphEditKind::Resize)
+			{
+				const auto* old = beforeGraph->Find(affected);
+				operation = std::make_unique<SetShaderGraphNodeWidthOp>(e.shaderUid, e.stage,
+					affected, old->data.width, old->data.x, old->data.y, old->data.positioned,
+					node->data.width, node->data.x, node->data.y, node->data.positioned);
 			}
 			else if (edit.kind == ShaderGraphEditKind::Connect || edit.kind == ShaderGraphEditKind::Disconnect)
 				operation = std::make_unique<ShaderGraphConnectionOp>(e.shaderUid, e.stage,

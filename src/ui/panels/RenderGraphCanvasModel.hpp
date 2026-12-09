@@ -74,6 +74,8 @@ private:
 		std::vector<Port> inputs, outputs;
 		QPointF position;
 		QSize size;
+		int minimumWidth = 0;
+		float savedWidth = 0.0f;
 		std::unordered_set<ConnectionId> links;
 		bool active = true;
 	};

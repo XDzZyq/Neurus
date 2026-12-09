@@ -87,6 +87,22 @@ void MoveNode(const ControllerContext& ctx, const editor::event::GraphNodePositi
 	ctx.events.Emit(editor::event::SceneModified{});
 }
 
+void ResizeNode(const ControllerContext& ctx, const editor::event::GraphNodeWidthSetRequested& change)
+{
+	auto& node = FindNode(Document(ctx, change.graphUid), change.node);
+	CheckPosition(change.x, node.data.y);
+	if (!std::isfinite(change.width) || change.width < 80.0f || change.width > 1200.0f)
+		throw std::invalid_argument("Graph node width is outside the editable range");
+	if (node.data.width == change.width && node.data.x == change.x) return;
+	auto op = std::make_unique<SetGraphNodeWidthOp>(change.graphUid, change.node,
+		node.data.width, node.data.x, change.width, change.x);
+	node.data.width = change.width;
+	node.data.x = change.x;
+	ctx.ops.Submit(std::move(op));
+	ctx.render->InvalidateGraphLayout();
+	ctx.events.Emit(editor::event::SceneModified{});
+}
+
 void CheckNewName(const RenderGraphData& graph, const std::string& name)
 {
 	if (name.empty() || name.find('/') != std::string::npos)
@@ -403,6 +419,7 @@ void RenderGraphController::Init(ControllerContext& ctx)
 {
 	// Live requests and history replay share these document mutation handlers.
 	ctx.events.Subscribe<editor::event::GraphNodePositionSetRequested>([&ctx](const auto& e) { MoveNode(ctx, e); });
+	ctx.events.Subscribe<editor::event::GraphNodeWidthSetRequested>([&ctx](const auto& e) { ResizeNode(ctx, e); });
 	ctx.events.Subscribe<editor::event::GraphAliasSetRequested>([&ctx](const auto& e) { SetAlias(ctx, e); });
 	ctx.events.Subscribe<editor::event::GraphProducerSetRequested>([&ctx](const auto& e) { ChangeProducer(ctx, e); });
 	ctx.events.Subscribe<editor::event::GraphNodeMembershipSetRequested>([&ctx](const auto& e) { ChangeNodeMembership(ctx, e); });

@@ -90,7 +90,7 @@ void main(){ float named = 0.75; result = x * camera.gain + material.gain + pc.o
 		if (node->data.kind == ShaderNodeKind::Constant)
 		{
 			EXPECT_NE(node->data.value, "0.25");
-			if (node->data.value == "0.75") named = node->data.properties.contains("named");
+			if (node->data.value == "0.75") named = node->data.variableTag == "named";
 		}
 		for (const auto& input : node->inputs)
 			if (input->data.defaultValue == "0.25")
@@ -137,6 +137,48 @@ void main(){float a=x*2.0;float b=a+1.0;a=b*3.0;color=vec4(a,a,a,1.0);})");
 	EXPECT_EQ(combined->inputs[1]->incoming.from, combined->inputs[2]->incoming.from);
 	const auto generated = ShaderGraphTranslator::ToAST(*imported.graph);
 	ASSERT_TRUE(generated.Ok()) << (generated.diagnostics.empty() ? generated.ast.error : generated.diagnostics.front());
+	EXPECT_FALSE(std::ranges::any_of(imported.graph->nodes, [](const auto& node) {
+		return node->data.variableTag == "a";
+	}));
+	EXPECT_NE(generated.ast.source.find("float b"), std::string::npos);
+}
+
+TEST(ShaderGraphTranslatorTest, VariableTagsRoundTripAndGeneratedValuesUseTempNames)
+{
+	const auto ast = ShaderAstBackend::Parse(R"(#version 450
+layout(location=0) in float x; layout(location=0) out float color;
+void main(){const float gain=0.75;float weighted=x*gain;color=weighted+1.0;})");
+	ASSERT_TRUE(ast.error.empty()) << ast.error;
+	auto imported = ShaderGraphTranslator::ToGraph(ast, ShaderType::FRAGMENT);
+	ASSERT_TRUE(imported.graph);
+	ASSERT_TRUE(imported.graph->functions.front().editable) << imported.graph->functions.front().diagnostic;
+	std::string weightedNode;
+	for (const auto& node : imported.graph->nodes)
+	{
+		if (node->data.variableTag == "weighted") weightedNode = node->data.id;
+		if (node->data.kind == ShaderNodeKind::Constant && node->data.value == "0.75")
+			EXPECT_EQ(node->data.variableTag, "gain");
+	}
+	ASSERT_FALSE(weightedNode.empty());
+	const auto restored = ShaderGraphData::Deserialize(imported.graph->Serialize());
+	ASSERT_EQ(restored->Find(weightedNode)->data.variableTag, "weighted");
+	std::string error;
+	EXPECT_FALSE(ShaderGraphTranslator::SetParameter(*restored, weightedNode, "variableTag", "gain", &error));
+	EXPECT_EQ(restored->Find(weightedNode)->data.variableTag, "weighted");
+	EXPECT_FALSE(ShaderGraphTranslator::SetParameter(*restored, weightedNode, "variableTag", "x", &error));
+	EXPECT_EQ(restored->Find(weightedNode)->data.variableTag, "weighted");
+	ASSERT_TRUE(ShaderGraphTranslator::SetParameter(*restored, weightedNode, "variableTag", "adjusted", &error)) << error;
+	const auto generated = ShaderGraphTranslator::ToAST(*restored);
+	ASSERT_TRUE(generated.Ok()) << (generated.diagnostics.empty() ? generated.ast.error : generated.diagnostics.front());
+	EXPECT_NE(generated.ast.source.find("gain"), std::string::npos);
+	EXPECT_NE(generated.ast.source.find("adjusted"), std::string::npos);
+	EXPECT_NE(generated.ast.source.find("temp"), std::string::npos);
+	EXPECT_EQ(generated.ast.source.find("neurusValue"), std::string::npos);
+	const auto reimported = ShaderGraphTranslator::ToGraph(generated.ast, ShaderType::FRAGMENT);
+	ASSERT_TRUE(reimported.graph);
+	EXPECT_TRUE(std::ranges::any_of(reimported.graph->nodes, [](const auto& node) {
+		return node->data.variableTag == "adjusted";
+	}));
 }
 
 TEST(ShaderGraphTranslatorTest, IfElseKeepsBranchEvaluationAndCanEditDimensions)

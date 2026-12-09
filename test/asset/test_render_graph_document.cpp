@@ -278,12 +278,13 @@ TEST(RenderGraphDocument, MissingPresentationFieldsKeepTheirSiblings)
 	node.pass = "CustomComputePass";
 	node.shaderUid = 42;
 	node.alias = "Custom pass";
+	node.width = 320.0f;
 	node.inputAliases["inputImage"] = "Source";
 	node.outputAliases["outputImage"] = "Result";
 	original.nodes.push_back(node);
 	original.selectedNodes = {node.name};
 	original.activeNode = node.name;
-	for (const std::string field : {"alias", "inputAliases", "outputAliases", "selectedNodes", "activeNode"})
+	for (const std::string field : {"width", "alias", "inputAliases", "outputAliases", "selectedNodes", "activeNode"})
 	{
 		SCOPED_TRACE(field);
 		auto document = nlohmann::ordered_json::parse(Serialize(original));
@@ -293,6 +294,7 @@ TEST(RenderGraphDocument, MissingPresentationFieldsKeepTheirSiblings)
 		else
 			document["graph"]["nodes"][0].erase(field);
 		if (field == "alias") expected.nodes[0].alias.clear();
+		if (field == "width") expected.nodes[0].width = 0.0f;
 		if (field == "inputAliases") expected.nodes[0].inputAliases.clear();
 		if (field == "outputAliases") expected.nodes[0].outputAliases.clear();
 		if (field == "selectedNodes") expected.selectedNodes.clear();

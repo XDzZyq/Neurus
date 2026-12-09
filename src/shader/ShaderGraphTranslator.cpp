@@ -709,7 +709,51 @@ bool ShaderGraphTranslator::SetParameter(ShaderGraphData& graph, const std::stri
 	const auto previous = owner->data;
 	try
 	{
-		if (parameter == "value" && owner->data.kind == ShaderNodeKind::Constant)
+		if (parameter == "variableTag")
+		{
+			const auto first = [](char ch) { return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_'; };
+			const auto rest = [&](char ch) { return first(ch) || (ch >= '0' && ch <= '9'); };
+			static const std::set<std::string> keywords{"attribute", "break", "buffer", "case", "const", "continue",
+				"default", "discard", "do", "else", "false", "for", "if", "in", "inout", "layout", "out",
+				"return", "struct", "switch", "true", "uniform", "void", "while"};
+			if (value.empty()) owner->data.variableTag.clear();
+			else
+			{
+				if (owner->outputs.size() != 1 || owner->outputs.front()->data.effect
+					|| owner->data.kind == ShaderNodeKind::Input || owner->data.kind == ShaderNodeKind::Output
+					|| owner->data.kind == ShaderNodeKind::Select || owner->data.kind == ShaderNodeKind::IfElse
+					|| owner->data.kind == ShaderNodeKind::LoopBegin || owner->data.kind == ShaderNodeKind::LoopEnd
+					|| owner->data.region != "root")
+					throw std::invalid_argument("This node cannot carry a variable tag");
+				if (!first(value.front()) || !std::ranges::all_of(value, rest) || value.starts_with("gl_")
+					|| value.find("__") != std::string::npos || keywords.contains(value)
+					|| value == "float" || value == "double" || value == "int" || value == "uint"
+					|| value == "bool" || vectorSize(value) > 1 || isMatrix(value)
+					|| value.starts_with("sampler") || value.starts_with("image"))
+					throw std::invalid_argument("Variable tag must be an available GLSL identifier");
+				if (std::ranges::any_of(graph.declarations, [&](const auto& declaration) {
+					return declaration.name == value;
+				}) || std::ranges::any_of(graph.functions, [&](const auto& function) {
+					return function.name == value;
+				}) || std::ranges::any_of(graph.loops, [&](const auto& loop) {
+					return loop.function == owner->data.function && std::ranges::any_of(loop.carried,
+						[&](const auto& slot) { return slot.name == value; });
+				}))
+					throw std::invalid_argument("Variable name is already used by the shader interface");
+				for (const auto& other : graph.nodes)
+				{
+					if (other.get() != owner && other->data.function == owner->data.function
+						&& other->data.variableTag == value)
+						throw std::invalid_argument("Variable tag already belongs to another node");
+					if (other->data.kind == ShaderNodeKind::Input && other->data.function == owner->data.function)
+						for (const auto& socket : other->outputs)
+							if (socket->data.semantic == value || socket->data.semantic.starts_with(value + "."))
+								throw std::invalid_argument("Variable name is already used by an input");
+				}
+				owner->data.variableTag = value;
+			}
+		}
+		else if (parameter == "value" && owner->data.kind == ShaderNodeKind::Constant)
 		{
 			literal(owner->data.type, value); owner->data.value = value;
 		}

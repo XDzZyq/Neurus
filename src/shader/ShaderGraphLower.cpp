@@ -44,6 +44,8 @@ public:
 	explicit Lowerer(const ShaderGraphData& graph) : m_graph(graph), m_tree(Json::parse(graph.sourceTree))
 	{
 		collectNames(m_tree);
+		for (const auto& node : m_graph.nodes)
+			if (!node->data.variableTag.empty()) m_names.insert(node->data.variableTag);
 	}
 	Json Run()
 	{
@@ -119,8 +121,12 @@ private:
 	std::string temporary()
 	{
 		std::string name;
-		do { name = "neurusValue" + std::to_string(m_counter++); } while (m_names.contains(name));
+		do { name = "temp" + std::to_string(m_counter++); } while (m_names.contains(name));
 		m_names.insert(name); return name;
+	}
+	std::string valueName(const Node& node)
+	{
+		return node.data.variableTag.empty() ? temporary() : node.data.variableTag;
 	}
 	Json call(const std::string& name, const Json& arguments)
 	{
@@ -213,9 +219,9 @@ private:
 		else if (node.data.kind == ShaderNodeKind::Constant)
 		{
 			expression = literal(node.data.type, node.data.value);
-			if (node.data.properties.contains("named") && !m_inlineValues)
+			if (!node.data.variableTag.empty() && !m_inlineValues)
 			{
-				const auto name = temporary();
+				const auto name = valueName(node);
 				m_blocks[node.data.region].push_back(declaration(node.data.type, name, expression));
 				expression = variable(name);
 			}
@@ -246,7 +252,7 @@ private:
 			}
 			else if (node.data.kind == ShaderNodeKind::ArrayUpdate)
 			{
-				const auto name = temporary();
+				const auto name = valueName(node);
 				m_blocks[node.data.region].push_back(arrayDeclaration(output.data.type, name, input(node, 0)));
 				m_blocks[node.data.region].push_back(assignment(
 					wrap(Json{{"Bracket", Json::array({variable(name), input(node, 1)})}}), input(node, 2)));
@@ -255,7 +261,7 @@ private:
 			else if (node.data.kind == ShaderNodeKind::ReplaceDimensions)
 			{
 				const auto base = input(node, 0), replacement = input(node, 1);
-				const auto name = temporary();
+				const auto name = valueName(node);
 				m_blocks[node.data.region].push_back(declaration(node.data.type, name, base));
 				m_blocks[node.data.region].push_back(assignment(dot(variable(name), node.data.member), replacement));
 				expression = variable(name);
@@ -280,7 +286,7 @@ private:
 			if (node.data.kind != ShaderNodeKind::ReplaceDimensions && node.data.kind != ShaderNodeKind::ArrayUpdate
 				&& !m_inlineValues)
 			{
-				const auto name = temporary();
+				const auto name = valueName(node);
 				m_blocks[node.data.region].push_back(output.data.type.find('[') == std::string::npos
 					? declaration(output.data.type, name, expression) : arrayDeclaration(output.data.type, name, expression));
 				expression = variable(name);

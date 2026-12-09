@@ -345,6 +345,19 @@ void Editor::Initialize()
 			ed_renderManager->SetGraphEditError(failure.what());
 		}
 	});
+	ed_eventBus.Subscribe<editor::intent::ResizeGraphDocumentNode>([this, matchesGraph](const auto& request) {
+		if (!matchesGraph(request.target)) return;
+		try
+		{
+			ed_eventBus.Emit(editor::event::GraphNodeWidthSetRequested{
+				request.target.graphUid, request.node, request.width, request.x});
+			ed_renderManager->SetGraphEditError({});
+		}
+		catch (const std::exception& failure)
+		{
+			ed_renderManager->SetGraphEditError(failure.what());
+		}
+	});
 	ed_eventBus.Subscribe<editor::intent::SelectGraphDocumentNode>([this, matchesGraph](const auto& request) {
 		if (matchesGraph(request.target))
 			ed_eventBus.Emit(editor::event::GraphNodeSelectionRequested{request.target.graphUid, request.node});

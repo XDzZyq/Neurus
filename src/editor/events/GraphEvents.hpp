@@ -72,6 +72,13 @@ struct MoveGraphDocumentNode
 	float x, y;
 };
 
+struct ResizeGraphDocumentNode
+{
+	GraphDocumentTarget target;
+	std::string node;
+	float width, x;
+};
+
 } // namespace editor::intent
 
 /// No direction addresses the node caption; otherwise port names a socket.
@@ -222,6 +229,13 @@ struct GraphNodePositionSetRequested
 	int graphUid;
 	std::string node;
 	float x, y;
+};
+
+struct GraphNodeWidthSetRequested
+{
+	int graphUid;
+	std::string node;
+	float width, x;
 };
 
 struct GraphNodeMembershipSetRequested

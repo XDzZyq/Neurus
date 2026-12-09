@@ -49,7 +49,7 @@ enum class ShaderSection : int
 
 /// Semantic graph changes address stable nodes and sockets within one function.
 enum class ShaderGraphEditKind {
-	Add, Remove, Connect, Disconnect, SetParameter, SetDefault, Move,
+	Add, Remove, Connect, Disconnect, SetParameter, SetDefault, Move, Resize,
 	AddLoopZone, RemoveLoopZone, AddLoopSlot, RemoveLoopSlot
 };
 
@@ -60,6 +60,8 @@ struct ShaderGraphEdit
 	std::string input, output, parameter, value, nodeKind;
 	std::string region, loopId, slotId, slotName, slotType;
 	float x = 0.0f, y = 0.0f;
+	float width = 0.0f;
+	bool moveLeft = false;
 };
 
 namespace editor::intent {
@@ -157,6 +159,13 @@ struct ShaderGraphNodePositionSetRequested
 {
 	int shaderUid; ShaderType stage; std::string node;
 	float x, y; bool positioned;
+};
+struct ShaderGraphNodeWidthSetRequested
+{
+	int shaderUid; ShaderType stage; std::string node;
+	float width;
+	float x, y;
+	bool positioned;
 };
 struct ShaderGraphConnectionSetRequested
 {

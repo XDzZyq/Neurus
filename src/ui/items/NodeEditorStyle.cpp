@@ -105,6 +105,23 @@ public:
 				drawHeading(*painter, row, model.nodeData(id, NodeRole::Label).toString(), false, headingMuted);
 			}
 		}
+		if (shader)
+		{
+			const auto* node = shader->GraphNode(id);
+			if (node && !node->variableTag.empty())
+			{
+				const auto tag = QString::fromStdString(node->variableTag);
+				const qreal width = std::min<qreal>(body.width() - 2 * spacing,
+					QFontMetricsF(painter->font()).horizontalAdvance(tag) + 16);
+				const QRectF tab(spacing, -17, width, 19);
+				QPainterPath shape;
+				shape.addRoundedRect(tab, 4, 4);
+				painter->fillPath(shape, item.isSelected() ? accent : themeColor(m_theme, "nodeHeader"));
+				painter->setPen(QPen(item.isSelected() ? accent : themeColor(m_theme, "gridColor"), 1));
+				painter->drawPath(shape);
+				drawHeading(*painter, tab.adjusted(8, 0, -8, 0), tag, false, headingInk);
+			}
+		}
 		if (shader && shader->GraphNode(id)->kind == ShaderNodeKind::Input)
 		{
 			const auto count = model.nodeData(id, NodeRole::OutPortCount).toUInt();

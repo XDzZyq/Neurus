@@ -87,11 +87,7 @@ QString ShaderNodeCaption(ShaderNodeKind kind)
 QString ShaderNodeTitle(const ShaderComputationNode& node)
 {
 	if (node.kind == ShaderNodeKind::Constant)
-	{
-		const auto named = node.properties.find("named");
-		return QString::fromStdString((named == node.properties.end() ? std::string{} : named->second + " = ")
-			+ node.value);
-	}
+		return QString::fromStdString(node.value);
 	if (node.kind == ShaderNodeKind::PickDimension || node.kind == ShaderNodeKind::ReplaceDimensions)
 		return ShaderNodeCaption(node.kind) + ": " + QString::fromStdString(node.member);
 	if (node.kind == ShaderNodeKind::Math || node.kind == ShaderNodeKind::VectorMath
@@ -165,7 +161,6 @@ void ShaderComputationModel::Rebuild(const ShaderGraphData* graph, const std::st
 		geometry.recomputeSize(id);
 		if (m_nodes[id].value.kind == ShaderNodeKind::Input)
 		{
-			m_nodes[id].size.setWidth(std::max(m_nodes[id].size.width(), 180));
 			if (!m_nodes[id].outputs.empty())
 				m_nodes[id].size.setHeight(m_nodes[id].size.height()
 					- (geometry.getPortSpacing() - kSourceGroupGap));
@@ -433,6 +428,11 @@ void ShaderComputationModel::PreviewInlineSlider(NodeId id, PortIndex port, cons
 	if (nodeExists(id) && port < m_nodes[id].inputs.size()) m_nodes[id].inputs[port].value.defaultValue = value;
 }
 
+int ShaderComputationModel::NodeWidth(NodeId id) const
+{
+	return nodeExists(id) ? m_nodes[id].size.width() : 0;
+}
+
 NodeId ShaderComputationModel::FindNode(const std::string& id) const
 {
 	const auto found = m_nodeIds.find(id);
@@ -557,7 +557,19 @@ QVariant ShaderComputationModel::portData(NodeId id, PortType side, PortIndex in
 bool ShaderComputationModel::setNodeData(NodeId id, NodeRole role, QVariant value)
 {
 	if (!nodeExists(id) || role != NodeRole::Size) return false;
-	m_nodes[id].size = value.toSize();
+	auto& node = m_nodes[id];
+	if (value.metaType() == QMetaType::fromType<QSizeF>())
+	{
+		node.size = value.toSizeF().toSize();
+		node.size.setWidth(std::clamp(node.size.width(), node.minimumWidth,
+			std::max(1200, node.minimumWidth)));
+	}
+	else
+	{
+		node.size = value.toSize();
+		node.minimumWidth = std::max(node.size.width(), node.value.kind == ShaderNodeKind::Input ? 180 : 80);
+		node.size.setWidth(std::max(node.minimumWidth, static_cast<int>(node.value.width)));
+	}
 	return true;
 }
 

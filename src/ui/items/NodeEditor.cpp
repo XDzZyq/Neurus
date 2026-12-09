@@ -181,6 +181,36 @@ std::optional<NodeEditor::Socket> NodeEditor::InlineSliderAt(QPoint viewportPos)
 	return {};
 }
 
+std::optional<std::pair<NodeGraphicsObject*, bool>> NodeEditor::WidthEdgeAt(QPoint viewportPos) const
+{
+	const auto* shader = dynamic_cast<const ShaderComputationModel*>(m_model.get());
+	auto* node = NodeAt(viewportPos);
+	if (!node || (shader && !shader->Editable())
+	    || m_model->nodeFlags(node->nodeId()).testFlag(NodeFlag::Locked)
+	    || SocketAt(viewportPos) || InlineSliderAt(viewportPos)) return {};
+	const auto local = node->mapFromScene(mapToScene(viewportPos));
+	const auto size = m_model->nodeData(node->nodeId(), NodeRole::Size).toSize();
+	if (local.y() < 4 || local.y() > size.height() - 4) return {};
+	constexpr qreal edge = 6;
+	if (local.x() >= 0 && local.x() <= edge) return std::pair{node, true};
+	if (local.x() >= size.width() - edge && local.x() <= size.width()) return std::pair{node, false};
+	return {};
+}
+
+int NodeEditor::PreviewWidth(NodeGraphicsObject* node, int width)
+{
+	if (!node) return 0;
+	node->setGeometryChanged();
+	auto size = m_model->nodeData(node->nodeId(), NodeRole::Size).toSize();
+	size.setWidth(std::clamp(width, 80, 1200));
+	// QSizeF distinguishes a gesture preview from QtNodes' QSize measurement.
+	if (!m_model->setNodeData(node->nodeId(), NodeRole::Size, QVariant::fromValue(QSizeF(size)))) return 0;
+	const int actual = m_model->nodeData(node->nodeId(), NodeRole::Size).toSize().width();
+	node->moveConnections();
+	node->update();
+	return actual;
+}
+
 QString NodeEditor::InlineSliderValue(QPoint viewportPos) const
 {
 	const auto* shader = dynamic_cast<const ShaderComputationModel*>(m_model.get());
@@ -217,7 +247,7 @@ std::optional<ConnectionId> NodeEditor::DropConnection(QPoint pos) const
 
 void NodeEditor::mousePressEvent(QMouseEvent* event)
 {
-	if (m_moving || m_wire || m_slider || m_panning)
+	if (HasActiveGesture())
 	{
 		event->accept();
 		return;
@@ -233,6 +263,22 @@ void NodeEditor::mousePressEvent(QMouseEvent* event)
 	}
 	if (event->button() == Qt::LeftButton)
 	{
+		if (const auto edge = WidthEdgeAt(event->pos()))
+		{
+			auto* node = edge->first;
+			m_resizing = node;
+			m_resizeFromLeft = edge->second;
+			m_resizeOriginWidth = m_model->nodeData(node->nodeId(), NodeRole::Size).toSize().width();
+			m_resizePressSceneX = mapToScene(event->pos()).x();
+			m_resizeOriginPosition = node->pos();
+			m_scene->clearSelection();
+			node->setSelected(true);
+			emit nodeSelected(node->nodeId());
+			viewport()->setCursor(Qt::SizeHorCursor);
+			CapturePointer();
+			event->accept();
+			return;
+		}
 		if (const auto slider = InlineSliderAt(event->pos()))
 		{
 			m_slider = slider;
@@ -280,7 +326,8 @@ void NodeEditor::mouseDoubleClickEvent(QMouseEvent* event)
 	if (event->button() == Qt::LeftButton && !HasActiveGesture())
 	{
 		const auto point = event->pos();
-		if (const auto* node = NodeAt(point); node && !SocketAt(point) && !InlineSliderAt(point))
+		if (const auto* node = NodeAt(point); node && !SocketAt(point)
+			&& !InlineSliderAt(point) && !WidthEdgeAt(point))
 		{
 			event->accept();
 			emit nodeDoubleClicked(node->nodeId());
@@ -292,7 +339,14 @@ void NodeEditor::mouseDoubleClickEvent(QMouseEvent* event)
 
 void NodeEditor::mouseMoveEvent(QMouseEvent* event)
 {
-	if (m_slider)
+	if (m_resizing)
+	{
+		const auto delta = mapToScene(event->pos()).x() - m_resizePressSceneX;
+		const int desired = m_resizeOriginWidth + static_cast<int>(std::lround(m_resizeFromLeft ? -delta : delta));
+		const int actual = PreviewWidth(m_resizing, desired);
+		if (m_resizeFromLeft) m_resizing->setPos(m_resizeOriginPosition + QPointF(m_resizeOriginWidth - actual, 0));
+	}
+	else if (m_slider)
 	{
 		m_sliderPreview = InlineSliderValue(event->pos());
 		dynamic_cast<ShaderComputationModel*>(m_model.get())->PreviewInlineSlider(
@@ -319,6 +373,7 @@ void NodeEditor::mouseMoveEvent(QMouseEvent* event)
 	else
 	{
 		QGraphicsView::mouseMoveEvent(event);
+		viewport()->setCursor(WidthEdgeAt(event->pos()) ? Qt::SizeHorCursor : Qt::ArrowCursor);
 		return;
 	}
 	event->accept();
@@ -326,7 +381,17 @@ void NodeEditor::mouseMoveEvent(QMouseEvent* event)
 
 void NodeEditor::mouseReleaseEvent(QMouseEvent* event)
 {
-	if (event->button() == Qt::LeftButton && m_slider)
+	if (event->button() == Qt::LeftButton && m_resizing)
+	{
+		const auto id = m_resizing->nodeId();
+		const auto width = m_model->nodeData(id, NodeRole::Size).toSize().width();
+		const auto position = m_resizing->pos();
+		const auto original = m_resizeOriginWidth;
+		const bool fromLeft = m_resizeFromLeft;
+		EndGesture();
+		if (width != original) emit nodeResizeRequested(id, width, position, fromLeft);
+	}
+	else if (event->button() == Qt::LeftButton && m_slider)
 	{
 		const auto slider = *m_slider;
 		const auto original = m_sliderOriginal;
@@ -383,6 +448,11 @@ void NodeEditor::CancelGesture()
 {
 	if (m_moving)
 		m_moving->setPos(m_moveOrigin);
+	if (m_resizing)
+	{
+		PreviewWidth(m_resizing, m_resizeOriginWidth);
+		m_resizing->setPos(m_resizeOriginPosition);
+	}
 	if (m_slider)
 	{
 		dynamic_cast<ShaderComputationModel*>(m_model.get())->PreviewInlineSlider(
@@ -395,6 +465,8 @@ void NodeEditor::CancelGesture()
 void NodeEditor::EndGesture()
 {
 	m_moving.clear();
+	m_resizing.clear();
+	m_resizeFromLeft = false;
 	m_wire.reset();
 	m_slider.reset();
 	m_sliderOriginal.clear();
@@ -408,7 +480,7 @@ void NodeEditor::EndGesture()
 
 void NodeEditor::keyPressEvent(QKeyEvent* event)
 {
-	if (event->key() == Qt::Key_Escape && (m_wire || m_slider || m_moving || m_panning))
+	if (event->key() == Qt::Key_Escape && HasActiveGesture())
 	{
 		CancelGesture();
 		event->accept();
@@ -427,7 +499,7 @@ bool NodeEditor::viewportEvent(QEvent* event)
 {
 	// Crossing the canvas boundary retains capture. A real grab loss (such as
 	// another window taking the pointer) ends a gesture that can no longer finish.
-	if (event->type() == QEvent::UngrabMouse && (m_moving || m_wire || m_slider || m_panning))
+	if (event->type() == QEvent::UngrabMouse && HasActiveGesture())
 		CancelGesture();
 	return GraphicsView::viewportEvent(event);
 }

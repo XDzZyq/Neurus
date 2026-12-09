@@ -39,10 +39,12 @@ struct ShaderComputationNode
 	std::string id, function, region, label;
 	ShaderNodeKind kind = ShaderNodeKind::Constant;
 	std::string operation, type, value, member;
+	std::string variableTag; ///< Optional source variable represented by this computed value.
 	std::string sourcePath;
 	std::string syntax; ///< Owned AST payload for preserved declarations and source access.
 	std::map<std::string, std::string> properties;
 	float x = 0.0f, y = 0.0f;
+	float width = 0.0f; ///< Zero uses the width required by the node contents.
 	bool positioned = false;
 	bool editable = true;
 	bool operator==(const ShaderComputationNode&) const = default;

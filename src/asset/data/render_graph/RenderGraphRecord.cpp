@@ -29,6 +29,7 @@ RenderGraphNodeRecord ToRecord(const NodeType& node)
 	saved.shaderUid = node.data.shader.identity();
 	saved.x         = node.data.x;
 	saved.y         = node.data.y;
+	saved.width     = node.data.width;
 	saved.alias = node.data.alias;
 	saved.inputAliases = node.data.inputAliases;
 	saved.outputAliases = node.data.outputAliases;
@@ -79,6 +80,7 @@ std::unique_ptr<NodeType> RestoreNode(const RenderGraphNodeRecord& saved, const 
 	node->data.pass = saved.pass;
 	node->data.x = saved.x;
 	node->data.y = saved.y;
+	node->data.width = saved.width;
 	node->data.alias = saved.alias;
 	node->data.inputAliases = saved.inputAliases;
 	node->data.outputAliases = saved.outputAliases;
