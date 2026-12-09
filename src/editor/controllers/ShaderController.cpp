@@ -26,6 +26,8 @@
 #include "shader/ShaderLibrary.hpp"
 #include "shader/ShaderGenerator.hpp"
 #include "shader/ShaderParser.hpp"
+#include "shader/ShaderAstBackend.hpp"
+#include "shader/ShaderGraphTranslator.hpp"
 
 #include "core/Log.hpp"
 
@@ -34,6 +36,10 @@
 #include <string>
 #include <variant>
 #include <type_traits>
+#include <charconv>
+#include <cmath>
+#include <map>
+#include <set>
 
 namespace {
 // The same container addressing is used for initial edits and history replay.
@@ -42,10 +48,12 @@ bool visitShaderList(neurus::ShaderStruct& parsed, neurus::ShaderSection section
 {
 	if (parentIndex >= 0)
 	{
-		if (section != neurus::ShaderSection::StructDefs
-		    || parentIndex >= static_cast<int>(parsed.struct_def_list.size()))
+		auto* blocks = section == neurus::ShaderSection::StructDefs ? &parsed.struct_def_list
+			: section == neurus::ShaderSection::UniformBuffers ? &parsed.ubuffer_list
+			: section == neurus::ShaderSection::StorageBuffers ? &parsed.SB_list : nullptr;
+		if (!blocks || parentIndex >= static_cast<int>(blocks->size()))
 			return false;
-		return fn(parsed.struct_def_list[parentIndex].fields);
+		return fn((*blocks)[parentIndex].fields);
 	}
 	switch (section)
 	{
@@ -57,6 +65,10 @@ bool visitShaderList(neurus::ShaderStruct& parsed, neurus::ShaderSection section
 	case neurus::ShaderSection::Functions:     return fn(parsed.func_list);
 	case neurus::ShaderSection::PushConstants: return fn(parsed.push_constants);
 	case neurus::ShaderSection::StructDefs:    return fn(parsed.struct_def_list);
+	case neurus::ShaderSection::UniformBuffers: return fn(parsed.ubuffer_list);
+	case neurus::ShaderSection::StorageBuffers: return fn(parsed.SB_list);
+	case neurus::ShaderSection::SpecializationConstants: return fn(parsed.spec_constants);
+	case neurus::ShaderSection::StageSettings: return false;
 	}
 	return false;
 }
@@ -65,7 +77,16 @@ template<class Fn>
 bool visitShaderProperty(neurus::ShaderStruct& parsed, neurus::ShaderSection section,
                         int index, int subIndex, const std::string& field, Fn&& fn)
 {
-	const bool member = section == neurus::ShaderSection::StructDefs && subIndex >= 0;
+	if (section == neurus::ShaderSection::StageSettings)
+	{
+		if (field == "version") return fn(parsed.version);
+		if (field == "local_size_x") return fn(parsed.local_size_x);
+		if (field == "local_size_y") return fn(parsed.local_size_y);
+		if (field == "local_size_z") return fn(parsed.local_size_z);
+		return false;
+	}
+	const bool member = subIndex >= 0 && (section == neurus::ShaderSection::StructDefs
+		|| section == neurus::ShaderSection::UniformBuffers || section == neurus::ShaderSection::StorageBuffers);
 	return visitShaderList(parsed, section, member ? index : -1, [&](auto& list) {
 		const int elementIndex = member ? subIndex : index;
 		if (elementIndex < 0 || elementIndex >= static_cast<int>(list.size()))
@@ -74,6 +95,20 @@ bool visitShaderProperty(neurus::ShaderStruct& parsed, neurus::ShaderSection sec
 		using T = std::decay_t<decltype(element)>;
 		if (field == "name")
 			return fn(element.name);
+		if constexpr (requires { element.location; })
+			if (field == "location") return fn(element.location);
+		if constexpr (requires { element.binding; })
+			if (field == "binding") return fn(element.binding);
+		if constexpr (requires { element.count; })
+			if (field == "count") return fn(element.count);
+		if constexpr (requires { element.offset; })
+			if (field == "offset") return fn(element.offset);
+		if constexpr (requires { element.defaultVal; })
+			if (field == "default") return fn(element.defaultVal);
+		if constexpr (requires { element.varName; })
+			if (field == "varName") return fn(element.varName);
+		if constexpr (requires { element.body; })
+			if (field == "body") return fn(element.body);
 		if (field != "type")
 			return false;
 		if constexpr (std::is_same_v<T, neurus::S_IO> || std::is_same_v<T, neurus::S_Uniform>)
@@ -89,8 +124,16 @@ bool visitShaderProperty(neurus::ShaderStruct& parsed, neurus::ShaderSection sec
 			spelling = std::move(value.second);
 			return true;
 		}
-		else if constexpr (std::is_same_v<T, neurus::S_Func>) return fn(element.returnType);
+		else if constexpr (std::is_same_v<T, neurus::S_Func>)
+		{
+			auto value = std::pair{element.returnType, element.returnTypeName};
+			if (!fn(value)) return false;
+			element.returnType = value.first;
+			element.returnTypeName = std::move(value.second);
+			return true;
+		}
 		else if constexpr (std::is_same_v<T, neurus::S_PushConstant>) return fn(element.typeName);
+		else if constexpr (std::is_same_v<T, neurus::S_SpecConstant>) return fn(element.type);
 		else return fn(element.varName);
 	});
 }
@@ -133,6 +176,8 @@ T makeShaderElement(neurus::ShaderSection section, const std::vector<T>& list)
 		return {neurus::ParaType::FLOAT, UniqueName("new_func", names), "", {}};
 	else if constexpr (std::is_same_v<T, neurus::S_PushConstant>)
 		return {UniqueName("new_pc", names), 0, 0, "float"};
+	else if constexpr (std::is_same_v<T, neurus::S_SpecConstant>)
+		return {static_cast<uint32_t>(list.size()), UniqueName("new_constant", names), neurus::ParaType::FLOAT, 0.0f};
 	else
 		return {0, UniqueName("NewStruct", names), {}, ""};
 }
@@ -200,14 +245,8 @@ void OnUnitCodeSet(const neurus::editor::intent::SetShaderUnitCode& e, const neu
 {
 	auto* unit = FindUnit(ctx, e.shaderUid, e.stage, e.error);
 	if (!unit || unit->code == e.code) return;
-	if (EditPassStage(ctx, e.shaderUid, e.stage, *unit, PassShaderEditSource::Code,
-	                  [&](auto& stage) { stage.code = e.code; }, e.error))
-		return;
-
-	std::string before = unit->code;
-	ctx.events.Emit(neurus::editor::event::ShaderUnitCodeSetRequested{e.shaderUid, e.stage, e.code});
-	ctx.ops.Submit(std::make_unique<neurus::SetShaderUnitCodeOp>(
-		e.shaderUid, e.stage, std::move(before), e.code));
+	ctx.events.Emit(neurus::editor::event::ShaderCodeSetRequested{
+		e.shaderUid, static_cast<neurus::ShaderType>(e.stage), e.code});
 }
 
 /**
@@ -218,13 +257,24 @@ void OnUnitStructSet(const neurus::editor::intent::SetShaderUnitStruct& e, const
 	auto* unit = FindUnit(ctx, e.shaderUid, e.stage, e.error);
 	if (!unit) return;
 	if (EditPassStage(ctx, e.shaderUid, e.stage, *unit, PassShaderEditSource::Structure,
-	                  [&](auto& stage) { stage.parsed = e.parsed; }, e.error))
+	                  [&](auto& stage) {
+			const bool bodyChanged = stage.parsed.Main != e.parsed.Main || stage.parsed.func_list != e.parsed.func_list;
+			auto previousAST = stage.parsed.ast;
+			stage.parsed = e.parsed;
+			if (stage.parsed.ast.tree.empty()) stage.parsed.ast = std::move(previousAST);
+			if (bodyChanged) { stage.graphAuthored = false; stage.graphError.clear(); }
+			if (stage.graphAuthored && stage.graph)
+			{
+				const auto source = neurus::ShaderGenerator::Generate(stage.parsed);
+				auto ast = neurus::ShaderParser::ParseShaderCode(source, static_cast<neurus::ShaderType>(e.stage)).ast;
+				auto graph = stage.graph->Clone();
+				neurus::ShaderGraphTranslator::UpdateInterface(*graph, ast);
+				stage.graph = std::move(graph);
+			}
+		}, e.error))
 		return;
 
-	neurus::ShaderStruct before = unit->parsed;
 	ctx.events.Emit(neurus::editor::event::ShaderUnitStructSetRequested{e.shaderUid, e.stage, e.parsed});
-	ctx.ops.Submit(std::make_unique<neurus::SetShaderUnitStructOp>(
-		e.shaderUid, e.stage, std::move(before), e.parsed));
 }
 
 /**
@@ -267,6 +317,7 @@ void OnUnitCompile(const neurus::editor::intent::CompileShaderUnit& e,
 		neurus::ShaderLibrary::CompileEditedUnit(compiled, type, shader->GetName(), e.unitType != 0);
 		*unit = std::move(compiled);
 		unit->compileError.clear();
+		unit->compileDirty = false;
 
 		unit->BumpVersion();
 		neurus::notify::Mutated(ctx.events);
@@ -285,44 +336,193 @@ void OnUnitCompile(const neurus::editor::intent::CompileShaderUnit& e,
 	}
 }
 
-// A pooled stage can acquire a graph consumer after a mesh-only edit was recorded.
-template<class Write>
-void applyUnitEdit(const neurus::ControllerContext& ctx, int uid, int stage, PassShaderEditSource source, Write write)
-{
-	auto* live = FindUnit(ctx, uid, stage);
-	if (!live)
-		return;
-	if (!ctx.render || !ctx.render->ReferencesShader(uid))
-	{
-		write(*live);
-		live->BumpVersion();
-		neurus::notify::Mutated(ctx.events);
-		return;
-	}
-
-	const auto before = *live;
-	const auto type = static_cast<neurus::ShaderType>(stage);
-	const neurus::ShaderUnit* changed = nullptr;
-	bool portsChanged = false;
-	try
-	{
-		write(*live);
-		ctx.events.Emit(neurus::editor::event::PassShaderDraftCompileRequested{uid, type, source, before, changed, portsChanged});
-		if (changed)
-			ctx.events.Emit(neurus::editor::event::GraphCommitRequested{portsChanged, {uid}});
-	}
-	catch (...)
-	{
-		ctx.events.Emit(neurus::editor::event::PassShaderStageSetRequested{uid, type, before, portsChanged});
-		throw;
-	}
-}
-
 } // anonymous namespace
 
 namespace neurus {
 
 namespace {
+
+void recordCode(const ControllerContext& ctx, int uid, ShaderType stage,
+	            std::string before, const ShaderUnit& after)
+{
+	if (before == after.code) return;
+	ctx.ops.Submit(std::make_unique<SetShaderCodeOp>(uid, stage, std::move(before), after.code));
+}
+
+void markGraphEdited(ShaderUnit& unit, bool authored)
+{
+	unit.graphAuthored = authored;
+	unit.graphError.clear();
+	unit.compileError.clear();
+	unit.compileDirty = true;
+}
+
+bool SameNodeFields(const ShaderGraphData::NodeType* a, const ShaderGraphData::NodeType* b)
+{
+	if (!a || !b) return a == b;
+	if (a->name != b->name || a->data != b->data
+	    || a->inputs.size() != b->inputs.size() || a->outputs.size() != b->outputs.size()) return false;
+	for (std::size_t i = 0; i < a->inputs.size(); ++i)
+		if (a->inputs[i]->name != b->inputs[i]->name || a->inputs[i]->data != b->inputs[i]->data) return false;
+	for (std::size_t i = 0; i < a->outputs.size(); ++i)
+		if (a->outputs[i]->name != b->outputs[i]->name || a->outputs[i]->data != b->outputs[i]->data) return false;
+	return true;
+}
+
+using GraphLinkKey = std::pair<std::string, std::string>;
+using GraphLinks = std::map<GraphLinkKey, ShaderGraphConnectionValue>;
+
+GraphLinks ConnectedInputs(const ShaderGraphData& graph)
+{
+	GraphLinks links;
+	for (const auto& node : graph.nodes)
+		for (const auto& input : node->inputs)
+			if (input->incoming.from)
+				links.emplace(GraphLinkKey{node->data.id, input->data.id},
+				              graph.ConnectionValue(node->data.id, input->data.id));
+	return links;
+}
+
+/// Build replayable deltas from the controller's two CPU snapshots, with links detached
+/// before boundary sockets change and reconnected after both boundaries exist.
+std::vector<std::unique_ptr<Operation>> LoopZoneOperations(
+	int uid, ShaderType stage, const ShaderGraphData& before, const ShaderGraphData& after,
+	bool beforeAuthored, bool afterAuthored)
+{
+	std::vector<std::unique_ptr<Operation>> disconnects, nodes, metadata, connects;
+	std::set<std::string> nodeIds, changedNodes;
+	std::map<std::string, std::size_t> beforePositions, afterPositions;
+	for (std::size_t i = 0; i < before.nodes.size(); ++i)
+	{
+		const auto& id = before.nodes[i]->data.id;
+		nodeIds.insert(id); beforePositions.emplace(id, i);
+	}
+	for (std::size_t i = 0; i < after.nodes.size(); ++i)
+	{
+		const auto& id = after.nodes[i]->data.id;
+		nodeIds.insert(id); afterPositions.emplace(id, i);
+	}
+	std::vector<std::string> orderedNodeIds(nodeIds.begin(), nodeIds.end());
+	// A composite undo reverses its children: remove in descending old order so
+	// undo restores ascending old order, and add in ascending new order for redo.
+	std::ranges::sort(orderedNodeIds, [&](const auto& a, const auto& b) {
+		const auto order = [&](const auto& id) {
+			const auto old = beforePositions.find(id), now = afterPositions.find(id);
+			if (now == afterPositions.end()) return std::pair{0, before.nodes.size() - old->second};
+			if (old != beforePositions.end()) return std::pair{1, old->second};
+			return std::pair{2, now->second};
+		};
+		return order(a) < order(b);
+	});
+	for (const auto& id : orderedNodeIds)
+	{
+		if (SameNodeFields(before.Find(id), after.Find(id))) continue;
+		changedNodes.insert(id);
+		auto oldValue = before.NodeValue(id), newValue = after.NodeValue(id);
+		if (oldValue) oldValue->links.clear();
+		if (newValue) newValue->links.clear();
+		nodes.push_back(std::make_unique<ShaderGraphNodeOp>(uid, stage, id,
+			std::move(oldValue), std::move(newValue), before.nextId, after.nextId,
+			beforeAuthored, afterAuthored));
+	}
+	const auto oldLinks = ConnectedInputs(before), newLinks = ConnectedInputs(after);
+	std::set<GraphLinkKey> linkKeys;
+	for (const auto& [key, value] : oldLinks) linkKeys.insert(key);
+	for (const auto& [key, value] : newLinks) linkKeys.insert(key);
+	for (const auto& key : linkKeys)
+	{
+		const auto old = oldLinks.find(key), now = newLinks.find(key);
+		const bool oldExists = old != oldLinks.end(), newExists = now != newLinks.end();
+		const bool touched = changedNodes.contains(key.first)
+			|| (oldExists && changedNodes.contains(old->second.sourceNode))
+			|| (newExists && changedNodes.contains(now->second.sourceNode));
+		if (oldExists && newExists && !touched
+		    && old->second.sourceNode == now->second.sourceNode
+		    && old->second.output == now->second.output
+		    && old->second.inputType == now->second.inputType
+		    && old->second.nodeType == now->second.nodeType
+		    && old->second.outputType == now->second.outputType) continue;
+		if (oldExists)
+		{
+			auto blank = old->second;
+			blank.sourceNode.clear(); blank.output.clear();
+			disconnects.push_back(std::make_unique<ShaderGraphConnectionOp>(uid, stage,
+				key.first, key.second, old->second, blank, beforeAuthored, afterAuthored));
+		}
+		if (newExists)
+		{
+			auto blank = now->second;
+			blank.sourceNode.clear(); blank.output.clear();
+			connects.push_back(std::make_unique<ShaderGraphConnectionOp>(uid, stage,
+				key.first, key.second, blank, now->second, beforeAuthored, afterAuthored));
+		}
+	}
+	using RegionKey = std::pair<std::string, std::string>;
+	std::set<RegionKey> regionIds;
+	for (const auto& region : before.regions) regionIds.emplace(region.function, region.id);
+	for (const auto& region : after.regions) regionIds.emplace(region.function, region.id);
+	for (const auto& [function, id] : regionIds)
+	{
+		const auto old = std::ranges::find_if(before.regions, [&](const auto& region) {
+			return region.function == function && region.id == id;
+		});
+		const auto now = std::ranges::find_if(after.regions, [&](const auto& region) {
+			return region.function == function && region.id == id;
+		});
+		if (old != before.regions.end() && now != after.regions.end() && *old == *now) continue;
+		metadata.push_back(std::make_unique<ShaderGraphRegionOp>(uid, stage, function, id,
+			old == before.regions.end() ? std::nullopt : std::optional<ShaderGraphRegion>{*old},
+			now == after.regions.end() ? std::nullopt : std::optional<ShaderGraphRegion>{*now},
+			old == before.regions.end() ? 0 : static_cast<std::size_t>(old - before.regions.begin()),
+			now == after.regions.end() ? 0 : static_cast<std::size_t>(now - after.regions.begin()),
+			beforeAuthored, afterAuthored));
+	}
+	std::set<std::string> loopIds;
+	for (const auto& loop : before.loops) loopIds.insert(loop.id);
+	for (const auto& loop : after.loops) loopIds.insert(loop.id);
+	for (const auto& id : loopIds)
+	{
+		const auto old = std::ranges::find(before.loops, id, &ShaderGraphLoop::id);
+		const auto now = std::ranges::find(after.loops, id, &ShaderGraphLoop::id);
+		if (old != before.loops.end() && now != after.loops.end() && *old == *now) continue;
+		if (old != before.loops.end() && now != after.loops.end())
+		{
+			auto oldBase = *old, newBase = *now;
+			oldBase.carried.clear(); newBase.carried.clear();
+			if (oldBase == newBase)
+			{
+				std::set<std::string> slotIds;
+				for (const auto& slot : old->carried) slotIds.insert(slot.id);
+				for (const auto& slot : now->carried) slotIds.insert(slot.id);
+				for (const auto& slotId : slotIds)
+				{
+					const auto oldSlot = std::ranges::find(old->carried, slotId, &ShaderGraphLoopSlot::id);
+					const auto newSlot = std::ranges::find(now->carried, slotId, &ShaderGraphLoopSlot::id);
+					if (oldSlot != old->carried.end() && newSlot != now->carried.end() && *oldSlot == *newSlot) continue;
+					metadata.push_back(std::make_unique<ShaderGraphLoopSlotOp>(uid, stage, id, slotId,
+						oldSlot == old->carried.end() ? std::nullopt : std::optional<ShaderGraphLoopSlot>{*oldSlot},
+						newSlot == now->carried.end() ? std::nullopt : std::optional<ShaderGraphLoopSlot>{*newSlot},
+						oldSlot == old->carried.end() ? 0 : static_cast<std::size_t>(oldSlot - old->carried.begin()),
+						newSlot == now->carried.end() ? 0 : static_cast<std::size_t>(newSlot - now->carried.begin()),
+						beforeAuthored, afterAuthored));
+				}
+				continue;
+			}
+		}
+		metadata.push_back(std::make_unique<ShaderGraphLoopOp>(uid, stage, id,
+			old == before.loops.end() ? std::nullopt : std::optional<ShaderGraphLoop>{*old},
+			now == after.loops.end() ? std::nullopt : std::optional<ShaderGraphLoop>{*now},
+			old == before.loops.end() ? 0 : static_cast<std::size_t>(old - before.loops.begin()),
+			now == after.loops.end() ? 0 : static_cast<std::size_t>(now - after.loops.begin()),
+			beforeAuthored, afterAuthored));
+	}
+	std::vector<std::unique_ptr<Operation>> edits;
+	auto append = [&](auto& source) {
+		for (auto& op : source) edits.push_back(std::move(op));
+	};
+	append(disconnects); append(nodes); append(metadata); append(connects);
+	return edits;
+}
 
 void compileEditorShader(const ControllerContext& ctx, int shaderUid, ShaderType stage, bool fromStructure)
 {
@@ -336,6 +536,7 @@ void compileEditorShader(const ControllerContext& ctx, int shaderUid, ShaderType
 		ctx.ops.Submit(std::make_unique<SetPassShaderStageOp>(shaderUid, stage, before, before,
 			fromStructure ? PassShaderEditSource::Structure : PassShaderEditSource::CompileCode));
 		unit->compileError.clear();
+		unit->compileDirty = false;
 	}
 	catch (const std::exception& failure)
 	{
@@ -419,6 +620,109 @@ void refreshShaderStructure(const ControllerContext& ctx, int shaderUid)
 	}
 }
 
+// A code draft keeps its last compiled interface until explicit compilation.
+void markCodeEdited(ShaderUnit& unit)
+{
+	unit.graphAuthored = false;
+	unit.compileError.clear();
+	unit.graphError.clear();
+	unit.parsed.ast = {};
+	unit.compileDirty = true;
+}
+
+// Legacy field operations remain replayable; their edits also become visible in
+// the code and AST views without compiling or replacing the last working SPIR-V.
+void generateEditedStructure(ShaderUnit& unit, ShaderType stage,
+	const std::map<std::string, std::string>& symbolRenames = {},
+	const std::map<std::string, std::string>& memberRenames = {},
+	const std::optional<std::string>& replaySource = std::nullopt)
+{
+	unit.compileDirty = true;
+	try
+	{
+		// History replays the exact source produced by a field edit. The bridge's
+		// emitter canonicalizes GLSL, so an inverse field value alone loses formatting.
+		const auto code = replaySource ? *replaySource : ShaderLibrary::GenerateEditedStructure(unit);
+		if (replaySource)
+			unit.code = code;
+		auto parsed = unit.graph ? ShaderParser::ParseShaderCode(code, stage)
+			: ShaderParser::ParseShaderStructure(code);
+		if (!parsed.ast.error.empty())
+			throw std::invalid_argument(parsed.ast.error);
+		// Fine-grained field history owns exact spellings and list ordering.
+		// Refresh the AST without normalizing those editable legacy values.
+		if (unit.graph)
+		{
+			auto projection = unit.parsed;
+			projection.ast = {};
+			parsed.ast.legacySource = ShaderGenerator::Generate(projection);
+		}
+		unit.code = code;
+		unit.parsed.ast = std::move(parsed.ast);
+		unit.compileError.clear();
+		if (unit.graphAuthored && unit.graph)
+		{
+			auto graph = unit.graph->Clone();
+			ShaderGraphTranslator::UpdateInterface(*graph, unit.parsed.ast, symbolRenames, memberRenames);
+			unit.graph = std::move(graph);
+			const auto lowered = ShaderGraphTranslator::ToAST(*unit.graph);
+			unit.graphError = lowered.Ok() ? std::string{} : lowered.diagnostics.empty()
+				? lowered.ast.error : lowered.diagnostics.front();
+			if (lowered.Ok())
+			{
+				unit.code = ShaderAstBackend::Generate(lowered.ast);
+				unit.parsed.ast = ShaderParser::ParseShaderCode(unit.code, stage).ast;
+			}
+		}
+		else if (unit.graph)
+			ShaderLibrary::RefreshGraph(unit, stage);
+	}
+	catch (const std::exception& failure)
+	{
+		// Keep the last lossless tree so correcting or undoing the field edit
+		// can patch it again without regenerating unsupported declarations.
+		unit.parsed.ast.error = failure.what();
+	}
+}
+
+// A pooled stage can acquire a graph consumer after a mesh-only edit was recorded.
+template<class Write>
+void applyUnitEdit(const neurus::ControllerContext& ctx, int uid, int stage, PassShaderEditSource source, Write write)
+{
+	auto* live = FindUnit(ctx, uid, stage);
+	if (!live)
+		return;
+	if (!ctx.render || !ctx.render->ReferencesShader(uid))
+	{
+		write(*live);
+		if (source == PassShaderEditSource::Code)
+			markCodeEdited(*live);
+		else
+			generateEditedStructure(*live, static_cast<ShaderType>(stage));
+		live->BumpVersion();
+		neurus::notify::Mutated(ctx.events);
+		return;
+	}
+
+	const auto before = *live;
+	const auto type = static_cast<neurus::ShaderType>(stage);
+	const neurus::ShaderUnit* changed = nullptr;
+	bool portsChanged = false;
+	try
+	{
+		write(*live);
+		ctx.events.Emit(neurus::editor::event::PassShaderDraftCompileRequested{uid, type, source, before, changed, portsChanged});
+		if (changed)
+			ctx.events.Emit(neurus::editor::event::GraphCommitRequested{portsChanged, {uid}});
+	}
+	catch (...)
+	{
+		ctx.events.Emit(neurus::editor::event::PassShaderStageSetRequested{uid, type, before, portsChanged});
+		throw;
+	}
+}
+
+
 void CompileDraft(const ControllerContext& ctx, const editor::event::PassShaderDraftCompileRequested& e)
 {
 	e.changed = nullptr;
@@ -443,6 +747,7 @@ void CompileDraft(const ControllerContext& ctx, const editor::event::PassShaderD
 		}
 
 		compiled.m_version = e.before.m_version + 1;
+		compiled.compileDirty = false;
 		std::swap(live, compiled);
 		try
 		{
@@ -471,12 +776,48 @@ void CompileDraft(const ControllerContext& ctx, const editor::event::PassShaderD
 	}
 }
 
+void SetShaderGraphPresence(const ControllerContext& ctx,
+	const editor::event::ShaderGraphPresenceSetRequested& e)
+{
+	std::vector<std::pair<ShaderUnit*, ShaderUnit>> stages;
+	for (const auto stage : e.stages)
+	{
+		auto& live = RequireShader(ctx, e.shaderUid, stage).GetStage(stage);
+		if (static_cast<bool>(live.graph) == e.present)
+			continue;
+		auto draft = live;
+		draft.graphError.clear();
+		if (e.present)
+		{
+			ShaderLibrary::CreateGraph(draft, stage);
+			if (!draft.graph)
+			{
+				live.graphError = !draft.parsed.ast.error.empty()
+					? draft.parsed.ast.error : draft.graphError;
+				live.BumpVersion();
+				throw std::invalid_argument(live.graphError);
+			}
+		}
+		else
+		{
+			draft.graph.reset();
+			draft.graphAuthored = false;
+			draft.parsed.ast = {};
+		}
+		draft.BumpVersion();
+		stages.emplace_back(&live, std::move(draft));
+	}
+	for (auto& [live, draft] : stages)
+		*live = std::move(draft);
+	if (!stages.empty())
+		ctx.events.Emit(editor::event::SceneModified{});
+}
+
 void SetPassShaderStage(const ControllerContext& ctx, const editor::event::PassShaderStageSetRequested& event)
 {
 	auto& shader = RequireShader(ctx, event.shaderUid, event.stage);
 	auto& live = shader.GetStage(event.stage);
 	auto target = event.unit;
-
 	target.m_version = live.m_version + 1;
 	std::swap(live, target);
 	if (event.portsChanged)
@@ -507,9 +848,8 @@ void ShaderController::FinishEditing(const ControllerContext& ctx)
 	auto gesture = std::move(*m_gesture);
 	m_gesture.reset();
 	const auto* unit = FindUnit(ctx, gesture.shaderUid, static_cast<int>(gesture.stage));
-	if (unit && gesture.before != unit->code)
-		ctx.ops.Submit(std::make_unique<SetShaderCodeOp>(
-			gesture.shaderUid, gesture.stage, std::move(gesture.before), unit->code));
+	if (unit)
+		recordCode(ctx, gesture.shaderUid, gesture.stage, std::move(gesture.before), *unit);
 }
 
 // ---------------------------------------------------------------------------
@@ -540,10 +880,306 @@ void ShaderController::Init(ControllerContext& ctx)
 				return;
 			auto before = unit->code;
 			unit->code = e.code;
+			markCodeEdited(*unit);
 			unit->BumpVersion();
 			ctx.events.Emit(editor::event::SceneModified{});
 			if (!IsEditing(e.shaderUid, e.stage))
-				ctx.ops.Submit(std::make_unique<SetShaderCodeOp>(e.shaderUid, e.stage, std::move(before), e.code));
+				recordCode(ctx, e.shaderUid, e.stage, std::move(before), *unit);
+		}
+	});
+	ctx.events.Subscribe<editor::event::ShaderGraphNodeSetRequested>([ctx](const auto& e) {
+		auto* unit = FindUnit(ctx, e.shaderUid, static_cast<int>(e.stage));
+		if (!unit || !unit->graph) return;
+		auto graph = unit->graph->Clone();
+		graph->SetNodeValue(e.node, e.value);
+		graph->nextId = e.nextId;
+		unit->graph = std::move(graph);
+		markGraphEdited(*unit, e.authored);
+		unit->BumpVersion();
+		ctx.events.Emit(editor::event::SceneModified{});
+	});
+	ctx.events.Subscribe<editor::event::ShaderGraphConnectionSetRequested>([ctx](const auto& e) {
+		auto* unit = FindUnit(ctx, e.shaderUid, static_cast<int>(e.stage));
+		if (!unit || !unit->graph) return;
+		auto graph = unit->graph->Clone();
+		graph->SetConnectionValue(e.node, e.input, e.value);
+		unit->graph = std::move(graph);
+		markGraphEdited(*unit, e.authored);
+		unit->BumpVersion();
+		ctx.events.Emit(editor::event::SceneModified{});
+	});
+	ctx.events.Subscribe<editor::event::ShaderGraphRegionSetRequested>([ctx](const auto& e) {
+		auto* unit = FindUnit(ctx, e.shaderUid, static_cast<int>(e.stage));
+		if (!unit || !unit->graph) return;
+		auto graph = unit->graph->Clone();
+		std::erase_if(graph->regions, [&](const auto& region) {
+			return region.function == e.function && region.id == e.region;
+		});
+		if (e.value) graph->regions.insert(graph->regions.begin() + std::min(e.index, graph->regions.size()), *e.value);
+		unit->graph = std::move(graph);
+		markGraphEdited(*unit, e.authored);
+		unit->BumpVersion();
+		ctx.events.Emit(editor::event::SceneModified{});
+	});
+	ctx.events.Subscribe<editor::event::ShaderGraphLoopSetRequested>([ctx](const auto& e) {
+		auto* unit = FindUnit(ctx, e.shaderUid, static_cast<int>(e.stage));
+		if (!unit || !unit->graph) return;
+		auto graph = unit->graph->Clone();
+		std::erase_if(graph->loops, [&](const auto& loop) { return loop.id == e.loopId; });
+		if (e.value) graph->loops.insert(graph->loops.begin() + std::min(e.index, graph->loops.size()), *e.value);
+		unit->graph = std::move(graph);
+		markGraphEdited(*unit, e.authored);
+		unit->BumpVersion();
+		ctx.events.Emit(editor::event::SceneModified{});
+	});
+	ctx.events.Subscribe<editor::event::ShaderGraphLoopSlotSetRequested>([ctx](const auto& e) {
+		auto* unit = FindUnit(ctx, e.shaderUid, static_cast<int>(e.stage));
+		if (!unit || !unit->graph) return;
+		auto graph = unit->graph->Clone();
+		auto loop = std::ranges::find(graph->loops, e.loopId, &ShaderGraphLoop::id);
+		if (loop == graph->loops.end()) return;
+		std::erase_if(loop->carried, [&](const auto& slot) { return slot.id == e.slotId; });
+		if (e.value)
+			loop->carried.insert(loop->carried.begin() + std::min(e.index, loop->carried.size()), *e.value);
+		unit->graph = std::move(graph);
+		markGraphEdited(*unit, e.authored);
+		unit->BumpVersion();
+		ctx.events.Emit(editor::event::SceneModified{});
+	});
+	ctx.events.Subscribe<editor::event::ShaderGraphNodePositionSetRequested>([ctx](const auto& e) {
+		auto* unit = FindUnit(ctx, e.shaderUid, static_cast<int>(e.stage));
+		if (!unit || !unit->graph) return;
+		auto graph = unit->graph->Clone();
+		auto* node = graph->Find(e.node);
+		if (!node) return;
+		node->data.x = e.x; node->data.y = e.y; node->data.positioned = e.positioned;
+		unit->graph = std::move(graph);
+		unit->BumpVersion();
+		ctx.events.Emit(editor::event::SceneModified{});
+	});
+	ctx.events.Subscribe<editor::event::ShaderGraphNodeWidthSetRequested>([ctx](const auto& e) {
+		auto* unit = FindUnit(ctx, e.shaderUid, static_cast<int>(e.stage));
+		if (!unit || !unit->graph) return;
+		auto graph = unit->graph->Clone();
+		auto* node = graph->Find(e.node);
+		if (!node) return;
+		node->data.width = e.width;
+		node->data.x = e.x; node->data.y = e.y; node->data.positioned = e.positioned;
+		unit->graph = std::move(graph);
+		unit->BumpVersion();
+		ctx.events.Emit(editor::event::SceneModified{});
+	});
+	ctx.events.Subscribe<editor::event::ShaderGraphPresenceSetRequested>(
+		[ctx](const auto& e) { SetShaderGraphPresence(ctx, e); });
+	ctx.events.Subscribe<editor::event::ShaderGraphCreateRequested>([this, ctx](const auto& e) {
+		FinishEditing(ctx);
+		auto* shader = ResolveShaderData(ctx, e.shaderUid);
+		if (!shader)
+			return;
+		std::vector<ShaderType> stages;
+		for (const auto stage : {ShaderType::VERTEX, ShaderType::FRAGMENT, ShaderType::COMPUTE, ShaderType::GEOMETRY})
+			if (const auto* live = shader->FindStage(stage); live && !live->graph)
+				stages.push_back(stage);
+		if (stages.empty())
+			return;
+		try
+		{
+			SetShaderGraphPresence(ctx, {e.shaderUid, stages, true});
+			ctx.ops.Submit(std::make_unique<SetShaderGraphPresenceOp>(e.shaderUid, std::move(stages), true));
+		}
+		catch (const std::exception& failure)
+		{
+			ctx.events.Emit(editor::event::OperationRejected{failure.what()});
+		}
+	});
+	ctx.events.Subscribe<editor::event::ShaderGraphEditRequested>([this, ctx](const auto& e) {
+		auto* unit = FindUnit(ctx, e.shaderUid, static_cast<int>(e.stage));
+		if (!unit || unit->GetVersion() != e.revision || !unit->graph
+			|| unit->parsed.ast.tree.empty()
+			|| !unit->parsed.ast.error.empty() || (!unit->graphAuthored && !unit->graphError.empty()))
+			return;
+		FinishEditing(ctx);
+		try
+		{
+			const auto beforeGraph = unit->graph;
+			const bool beforeAuthored = unit->graphAuthored;
+			auto graph = unit->graph->Clone();
+			const auto& edit = e.edit;
+			const bool zoneEdit = edit.kind == ShaderGraphEditKind::AddLoopZone
+				|| edit.kind == ShaderGraphEditKind::RemoveLoopZone
+				|| edit.kind == ShaderGraphEditKind::AddLoopSlot
+				|| edit.kind == ShaderGraphEditKind::RemoveLoopSlot;
+			std::string affected = edit.node;
+			const auto function = std::ranges::find(graph->functions, edit.function, &ShaderGraphFunction::id);
+			if (function == graph->functions.end() || !function->editable)
+				throw std::invalid_argument("This shader function is not graph-editable");
+			auto* node = graph->Find(edit.node);
+			if (edit.kind != ShaderGraphEditKind::Add && !zoneEdit
+			    && (!node || node->data.function != edit.function))
+				throw std::invalid_argument("Shader graph node is stale");
+			auto inputIndex = [&]() {
+				for (std::size_t i = 0; i < node->inputs.size(); ++i)
+					if (node->inputs[i]->data.id == edit.input) return i;
+				throw std::invalid_argument("Shader graph input is stale");
+			};
+			std::string error;
+			switch (edit.kind)
+			{
+			case ShaderGraphEditKind::AddLoopZone:
+				if (!std::isfinite(edit.x) || !std::isfinite(edit.y))
+					throw std::invalid_argument("Shader graph position is not finite");
+				if (!edit.region.empty() && edit.region != "root")
+				{
+					const auto parent = std::ranges::find(graph->regions, edit.region, &ShaderGraphRegion::id);
+					if (parent == graph->regions.end() || parent->function != edit.function)
+						throw std::invalid_argument("Shader graph region is stale");
+				}
+				ShaderGraphTranslator::AddLoopZone(*graph, edit.function, edit.region, edit.x, edit.y);
+				break;
+			case ShaderGraphEditKind::RemoveLoopZone:
+			case ShaderGraphEditKind::AddLoopSlot:
+			case ShaderGraphEditKind::RemoveLoopSlot:
+			{
+				const auto loop = std::ranges::find(graph->loops, edit.loopId, &ShaderGraphLoop::id);
+				if (loop == graph->loops.end() || loop->function != edit.function)
+					throw std::invalid_argument("Shader loop zone is stale");
+				if (edit.kind == ShaderGraphEditKind::RemoveLoopZone)
+					ShaderGraphTranslator::RemoveLoopZone(*graph, edit.loopId);
+				else if (edit.kind == ShaderGraphEditKind::AddLoopSlot)
+					ShaderGraphTranslator::AddLoopSlot(*graph, edit.loopId, edit.slotName, edit.slotType);
+				else
+				{
+					if (std::ranges::find(loop->carried, edit.slotId, &ShaderGraphLoopSlot::id) == loop->carried.end())
+						throw std::invalid_argument("Shader loop slot is stale");
+					ShaderGraphTranslator::RemoveLoopSlot(*graph, edit.loopId, edit.slotId);
+				}
+				break;
+			}
+			case ShaderGraphEditKind::Add:
+			{
+				if (!edit.region.empty() && edit.region != "root")
+				{
+					const auto region = std::ranges::find_if(graph->regions, [&](const auto& item) {
+						return item.id == edit.region && item.function == edit.function;
+					});
+					if (region == graph->regions.end()) throw std::invalid_argument("Shader graph region is stale");
+				}
+				bool found = false;
+				for (int value = static_cast<int>(ShaderNodeKind::Input); value <= static_cast<int>(ShaderNodeKind::Code); ++value)
+				{
+					const auto kind = static_cast<ShaderNodeKind>(value);
+					if (ShaderNodeKindName(kind) != edit.nodeKind) continue;
+					const auto id = ShaderGraphTranslator::AddNode(*graph, kind, edit.function,
+						edit.parameter, edit.value.empty() ? "float" : edit.value, edit.region);
+					node = graph->Find(id);
+					if (!node) throw std::invalid_argument("Shader graph node could not be created");
+					node->data.x = edit.x; node->data.y = edit.y; node->data.positioned = true;
+					affected = node->data.id;
+					found = true;
+					break;
+				}
+				if (!found) throw std::invalid_argument("Unknown shader graph node kind");
+				break;
+			}
+			case ShaderGraphEditKind::Connect:
+			{
+				const auto* source = graph->Find(edit.sourceNode);
+				if (!source || source->data.function != edit.function)
+					throw std::invalid_argument("Shader graph source is stale");
+				std::size_t output = 0;
+				for (; output < source->outputs.size(); ++output)
+					if (source->outputs[output]->data.id == edit.output) break;
+				if (!ShaderGraphTranslator::Connect(*graph, edit.sourceNode, output, edit.node, inputIndex(), &error))
+					throw std::invalid_argument(error);
+				break;
+			}
+			case ShaderGraphEditKind::Remove:
+				if (!node->data.editable) throw std::invalid_argument("Shader graph node is read-only");
+				if (node->data.kind == ShaderNodeKind::Input || node->data.kind == ShaderNodeKind::Output
+					|| node->data.kind == ShaderNodeKind::IfElse
+					|| node->data.kind == ShaderNodeKind::LoopBegin || node->data.kind == ShaderNodeKind::LoopEnd
+					|| node->data.kind == ShaderNodeKind::LoopContinue || node->data.kind == ShaderNodeKind::LoopBreak
+					|| (node->data.kind == ShaderNodeKind::Select && node->data.properties.contains("branch")))
+					throw std::invalid_argument("Shader interface and control nodes must be edited through Structure or Code");
+				graph->RemoveNode(node);
+				break;
+			case ShaderGraphEditKind::Disconnect:
+			{
+				auto* input = node->inputs[inputIndex()].get();
+				if (input->incoming.from) graph->Disconnect(input->incoming.from, input);
+				break;
+			}
+			case ShaderGraphEditKind::SetParameter:
+				if (!ShaderGraphTranslator::SetParameter(*graph, edit.node, edit.parameter, edit.value, &error))
+					throw std::invalid_argument(error);
+				break;
+			case ShaderGraphEditKind::SetDefault:
+				if (!ShaderGraphTranslator::SetParameter(*graph, edit.node,
+					"default:" + std::to_string(inputIndex()), edit.value, &error))
+					throw std::invalid_argument(error);
+				break;
+			case ShaderGraphEditKind::Move:
+				if (!std::isfinite(edit.x) || !std::isfinite(edit.y))
+					throw std::invalid_argument("Shader graph position is not finite");
+				node->data.x = edit.x; node->data.y = edit.y; node->data.positioned = true;
+				break;
+			case ShaderGraphEditKind::Resize:
+				if (!std::isfinite(edit.width) || edit.width < 80.0f || edit.width > 1200.0f)
+					throw std::invalid_argument("Shader graph width is outside the editable range");
+				node->data.width = edit.width;
+				if (edit.moveLeft)
+				{
+					if (!std::isfinite(edit.x) || !std::isfinite(edit.y))
+						throw std::invalid_argument("Shader graph position is not finite");
+					node->data.x = edit.x; node->data.y = edit.y; node->data.positioned = true;
+				}
+				break;
+			}
+			if (*graph == *unit->graph) return;
+			auto draft = *unit;
+			if (edit.kind != ShaderGraphEditKind::Move && edit.kind != ShaderGraphEditKind::Resize)
+				markGraphEdited(draft, true);
+			draft.graph = std::move(graph);
+			draft.BumpVersion();
+			*unit = std::move(draft);
+			ctx.events.Emit(editor::event::SceneModified{});
+			std::unique_ptr<Operation> operation;
+			if (zoneEdit)
+			{
+				auto edits = LoopZoneOperations(e.shaderUid, e.stage, *beforeGraph, *unit->graph,
+					beforeAuthored, unit->graphAuthored);
+				ctx.ops.Submit(std::make_unique<NamedCompositeOp>(std::move(edits), "Edit Shader Loop Zone"));
+				return;
+			}
+			if (edit.kind == ShaderGraphEditKind::Move)
+			{
+				const auto* old = beforeGraph->Find(affected);
+				operation = std::make_unique<SetShaderGraphNodePositionOp>(e.shaderUid, e.stage,
+					affected, old->data.x, old->data.y, old->data.positioned,
+					node->data.x, node->data.y, node->data.positioned);
+			}
+			else if (edit.kind == ShaderGraphEditKind::Resize)
+			{
+				const auto* old = beforeGraph->Find(affected);
+				operation = std::make_unique<SetShaderGraphNodeWidthOp>(e.shaderUid, e.stage,
+					affected, old->data.width, old->data.x, old->data.y, old->data.positioned,
+					node->data.width, node->data.x, node->data.y, node->data.positioned);
+			}
+			else if (edit.kind == ShaderGraphEditKind::Connect || edit.kind == ShaderGraphEditKind::Disconnect)
+				operation = std::make_unique<ShaderGraphConnectionOp>(e.shaderUid, e.stage,
+					affected, edit.input, beforeGraph->ConnectionValue(affected, edit.input),
+					unit->graph->ConnectionValue(affected, edit.input),
+					beforeAuthored, unit->graphAuthored);
+			else
+				operation = std::make_unique<ShaderGraphNodeOp>(e.shaderUid, e.stage, affected,
+					beforeGraph->NodeValue(affected), unit->graph->NodeValue(affected),
+					beforeGraph->nextId, unit->graph->nextId,
+					beforeAuthored, unit->graphAuthored);
+			ctx.ops.Submit(std::move(operation));
+		}
+		catch (const std::exception& failure)
+		{
+			unit->compileError = failure.what();
 		}
 	});
 	ctx.events.Subscribe<editor::event::ShaderFieldSetRequested>([this, ctx](const auto& e) {
@@ -562,7 +1198,15 @@ void ShaderController::Init(ControllerContext& ctx)
 					const auto* spelling = std::get_if<std::string>(&e.value);
 					if (!spelling) return false;
 					if constexpr (std::is_same_v<T, ParaType>) next = ShaderStruct::ParseType(*spelling);
-					else next = {ShaderStruct::ParseType(*spelling), *spelling};
+					else if constexpr (std::is_same_v<T, std::pair<ParaType, std::string>>)
+						next = {ShaderStruct::ParseType(*spelling), *spelling};
+					else
+					{
+						const auto [end, ec] = std::from_chars(spelling->data(), spelling->data() + spelling->size(), next);
+						if (ec != std::errc{} || end != spelling->data() + spelling->size()) return false;
+						if constexpr (std::is_floating_point_v<T>)
+							if (!std::isfinite(next)) return false;
+					}
 				}
 				else return false;
 				if (value == next) return false;
@@ -573,21 +1217,67 @@ void ShaderController::Init(ControllerContext& ctx)
 			});
 			if (changed)
 			{
+				std::map<std::string, std::string> symbolRenames, memberRenames;
+				const auto* oldName = std::get_if<std::string>(&before);
+				const auto* newName = std::get_if<std::string>(&after);
+				if (oldName && newName)
+				{
+					if (e.field == "varName" || (e.field == "name" && e.subFieldIndex < 0
+						&& (e.section == ShaderSection::Attributes || e.section == ShaderSection::PassOutputs
+							|| e.section == ShaderSection::Inputs || e.section == ShaderSection::Outputs
+							|| e.section == ShaderSection::Uniforms)))
+						symbolRenames[*oldName] = *newName;
+					if (e.field == "name")
+					{
+						std::string instance;
+						if (e.section == ShaderSection::PushConstants) instance = unit->parsed.push_constants_var;
+						if (e.subFieldIndex >= 0 && e.section == ShaderSection::UniformBuffers)
+							instance = unit->parsed.ubuffer_list.at(e.fieldIndex).varName;
+						if (e.subFieldIndex >= 0 && e.section == ShaderSection::StorageBuffers)
+							instance = unit->parsed.SB_list.at(e.fieldIndex).varName;
+						if (!instance.empty()) memberRenames[instance + "." + *oldName] = instance + "." + *newName;
+					}
+				}
+				auto beforeSource = unit->graph ? std::nullopt : std::optional{unit->code};
+				generateEditedStructure(*unit, e.stage, symbolRenames, memberRenames, e.source);
+				std::optional<std::string> afterSource;
+				if (beforeSource && *beforeSource != unit->code)
+					afterSource = unit->code;
+				else
+					beforeSource.reset();
 				unit->BumpVersion();
 				refreshShaderStructure(ctx, e.shaderUid);
 				ctx.events.Emit(editor::event::SceneModified{});
 				ctx.ops.Submit(std::make_unique<SetShaderFieldOp>(e.shaderUid, e.stage,
-					e.section, e.fieldIndex, e.subFieldIndex, e.field, std::move(before), std::move(after)));
+					e.section, e.fieldIndex, e.subFieldIndex, e.field, std::move(before), std::move(after),
+					std::move(beforeSource), std::move(afterSource)));
 			}
 		}
 	});
 	ctx.events.Subscribe<editor::event::ShaderFieldAddRequested>([ctx](const auto& e) {
 		if (auto* unit = FindUnit(ctx, e.shaderUid, static_cast<int>(e.stage)))
 		{
-			const int parentIndex = e.section == ShaderSection::StructDefs ? e.subFieldIndex : -1;
+			const bool block = e.section == ShaderSection::StructDefs || e.section == ShaderSection::UniformBuffers
+				|| e.section == ShaderSection::StorageBuffers;
+			const int parentIndex = block ? e.subFieldIndex : -1;
 			visitShaderList(unit->parsed, e.section, parentIndex, [&](auto& list) {
 				ctx.events.Emit(editor::event::ShaderElementSetRequested{e.shaderUid, e.stage, e.section, parentIndex,
 					static_cast<int>(list.size()), makeShaderElement(e.section, list), true});
+				return true;
+			});
+		}
+	});
+	ctx.events.Subscribe<editor::event::ShaderFieldRemoveRequested>([ctx](const auto& e) {
+		if (auto* unit = FindUnit(ctx, e.shaderUid, static_cast<int>(e.stage)))
+		{
+			const bool member = e.subFieldIndex >= 0 && (e.section == ShaderSection::StructDefs
+				|| e.section == ShaderSection::UniformBuffers || e.section == ShaderSection::StorageBuffers);
+			const int parent = member ? e.fieldIndex : -1;
+			const int index = member ? e.subFieldIndex : e.fieldIndex;
+			visitShaderList(unit->parsed, e.section, parent, [&](auto& list) {
+				if (index < 0 || index >= static_cast<int>(list.size())) return false;
+				ctx.events.Emit(editor::event::ShaderElementSetRequested{e.shaderUid, e.stage, e.section,
+					parent, index, list[index], false});
 				return true;
 			});
 		}
@@ -617,11 +1307,19 @@ void ShaderController::Init(ControllerContext& ctx)
 					changedElement = list[e.index];
 					list.erase(list.begin() + e.index);
 				}
+				auto beforeSource = unit->graph ? std::nullopt : std::optional{unit->code};
+				generateEditedStructure(*unit, e.stage, {}, {}, e.source);
+				std::optional<std::string> afterSource;
+				if (beforeSource && *beforeSource != unit->code)
+					afterSource = unit->code;
+				else
+					beforeSource.reset();
 				unit->BumpVersion();
 				refreshShaderStructure(ctx, e.shaderUid);
 				ctx.events.Emit(editor::event::SceneModified{});
 				ctx.ops.Submit(std::make_unique<InsertShaderElementOp>(e.shaderUid, e.stage,
-					e.section, e.parentIndex, e.index, std::move(changedElement), e.insert));
+					e.section, e.parentIndex, e.index, std::move(changedElement), e.insert,
+					std::move(beforeSource), std::move(afterSource)));
 				return true;
 			});
 		}
@@ -629,18 +1327,33 @@ void ShaderController::Init(ControllerContext& ctx)
 
 	// A pooled shader can be shared by meshes and graph passes.
 	ctx.events.Subscribe<editor::intent::SetShaderUnitCode>(
-		[ctx](const editor::intent::SetShaderUnitCode& e) { OnUnitCodeSet(e, ctx); });
+		[this, ctx](const editor::intent::SetShaderUnitCode& e) { FinishEditing(ctx); OnUnitCodeSet(e, ctx); });
 	ctx.events.Subscribe<editor::intent::SetShaderUnitStruct>(
-		[ctx](const editor::intent::SetShaderUnitStruct& e) { OnUnitStructSet(e, ctx); });
+		[this, ctx](const editor::intent::SetShaderUnitStruct& e) { FinishEditing(ctx); OnUnitStructSet(e, ctx); });
 	ctx.events.Subscribe<editor::intent::CompileShaderUnit>(
-		[ctx](const editor::intent::CompileShaderUnit& e) { OnUnitCompile(e, ctx); });
+		[this, ctx](const editor::intent::CompileShaderUnit& e) { FinishEditing(ctx); OnUnitCompile(e, ctx); });
 	ctx.events.Subscribe<editor::event::ShaderUnitCodeSetRequested>(
 		[ctx](const editor::event::ShaderUnitCodeSetRequested& e) {
 			applyUnitEdit(ctx, e.shaderUid, e.stage, PassShaderEditSource::Code, [&](auto& live) { live.code = e.code; });
 		});
 	ctx.events.Subscribe<editor::event::ShaderUnitStructSetRequested>(
 		[ctx](const editor::event::ShaderUnitStructSetRequested& e) {
-			applyUnitEdit(ctx, e.shaderUid, e.stage, PassShaderEditSource::Structure, [&](auto& live) { live.parsed = e.parsed; });
+			auto* unit = FindUnit(ctx, e.shaderUid, e.stage);
+			if (!unit) return;
+			const auto before = unit->parsed;
+			applyUnitEdit(ctx, e.shaderUid, e.stage, PassShaderEditSource::Structure, [&](auto& live) {
+				if (live.parsed.Main != e.parsed.Main || live.parsed.func_list != e.parsed.func_list)
+				{
+					live.graphAuthored = false;
+					live.graphError.clear();
+				}
+				auto previousAst = std::move(live.parsed.ast);
+				live.parsed = e.parsed;
+				if (live.parsed.ast.tree.empty())
+					live.parsed.ast = std::move(previousAst);
+			});
+			ctx.ops.Submit(std::make_unique<SetShaderUnitStructOp>(
+				e.shaderUid, e.stage, before, unit->parsed));
 		});
 
 	ctx.events.Subscribe<editor::event::PassShaderDraftCompileRequested>(

@@ -64,8 +64,8 @@ TEST_F(I18nTest, ChineseCatalogResolvesKeysByContextAndFallsBackForMisses)
 	EXPECT_EQ(i18n.translate("Viewport"), QStringLiteral("Viewport"));
 
 	// Tooltip vs. default context.
-	EXPECT_EQ(i18n.translateCtx("Remove entry", "Tooltip"),
-	          QStringLiteral("移除条目"));
+	EXPECT_EQ(i18n.translateCtx("Render visibility", "Tooltip"),
+	          QStringLiteral("渲染可见性"));
 
 	// Dialog context.
 	EXPECT_EQ(i18n.translateCtx("Save Log", "Dialog"),

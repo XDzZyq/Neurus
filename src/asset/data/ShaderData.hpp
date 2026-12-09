@@ -85,6 +85,8 @@ public:
 
 	/** @brief True when every required stage has compiled bytecode; editable source may be unfinished. */
 	bool IsValid() const;
+	/// True for an owned semantic graph draft, even when it cannot yet produce SPIR-V.
+	bool HasGraphDraft() const;
 
 	/** @brief Returns true if the bundle has the given stage. */
 	bool HasStage(ShaderType type) const;

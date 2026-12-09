@@ -35,6 +35,7 @@
 #include "editor/operations/OperationManager.hpp"
 #include "editor/operations/SceneOperations.hpp"
 #include "editor/operations/ScriptOperations.hpp"
+#include "editor/operations/ShaderEditOperations.hpp"
 #include "editor/operations/ShaderOperations.hpp"
 #include "editor/operations/registrations/OperationRegistration.hpp"
 #include "asset/ResourceManager.hpp"
@@ -235,6 +236,27 @@ TEST_F(OperationSerializationTest, ShaderLinkOp_RoundTrip)
 	restored->Inverse()->Apply(ctx);
 	EXPECT_FALSE(m_mesh->o_shader);
 	EXPECT_EQ(m_mesh->o_shader.id(), 0);        // uid + flag survived
+}
+
+TEST_F(OperationSerializationTest, ShaderGraphPresenceOp_RoundTrip)
+{
+	std::unique_ptr<Operation> op = std::make_unique<SetShaderGraphPresenceOp>(
+		17, std::vector{ShaderType::VERTEX, ShaderType::FRAGMENT}, true);
+	auto restored = RoundTrip(op);
+	ASSERT_NE(dynamic_cast<SetShaderGraphPresenceOp*>(restored.get()), nullptr);
+
+	std::vector<editor::event::ShaderGraphPresenceSetRequested> requests;
+	m_eventBus.Subscribe<editor::event::ShaderGraphPresenceSetRequested>(
+		[&](const auto& request) { requests.push_back(request); });
+	auto ctx = OperationTestAccess::Context(m_eventBus);
+	restored->Apply(ctx);
+	ASSERT_EQ(requests.size(), 1u);
+	EXPECT_EQ(requests.back().shaderUid, 17);
+	EXPECT_EQ(requests.back().stages, (std::vector{ShaderType::VERTEX, ShaderType::FRAGMENT}));
+	EXPECT_TRUE(requests.back().present);
+	restored->Inverse()->Apply(ctx);
+	ASSERT_EQ(requests.size(), 2u);
+	EXPECT_FALSE(requests.back().present);
 }
 
 TEST_F(OperationSerializationTest, CompositeOp_RoundTrip)

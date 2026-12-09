@@ -82,6 +82,12 @@ msgstr "激活相机"
 msgid "Add"
 msgstr "添加"
 
+msgid "Add Carried Value"
+msgstr "添加循环变量"
+
+msgid "Add Shader Node"
+msgstr "添加着色器节点"
+
 msgid "Algorithm"
 msgstr "算法"
 
@@ -106,8 +112,23 @@ msgstr "抗锯齿"
 msgid "Appearance"
 msgstr "外观"
 
+msgid "Apply"
+msgstr "应用"
+
 msgid "Area Light"
 msgstr "面光源"
+
+msgid "Array Construct"
+msgstr "构造数组"
+
+msgid "Array Element"
+msgstr "数组元素"
+
+msgid "Array Read"
+msgstr "读取数组"
+
+msgid "Array Update"
+msgstr "更新数组"
 
 msgid "Aspect Ratio"
 msgstr "宽高比"
@@ -130,17 +151,38 @@ msgstr "偏移"
 msgid "Blocked modules"
 msgstr "禁止的模块"
 
+msgid "Break"
+msgstr "跳出循环"
+
+msgid "Break Struct"
+msgstr "拆分结构体"
+
+msgid "Buffer Read"
+msgstr "读取缓冲区"
+
+msgid "Built-in"
+msgstr "内置输入"
+
 msgid "CPU (ms)"
 msgstr "CPU (毫秒)"
 
 msgid "Camera"
 msgstr "摄像机"
 
+msgid "Cancel"
+msgstr "取消"
+
+msgid "Carried value"
+msgstr "循环变量"
+
 msgid "Cast Shadow"
 msgstr "投射阴影"
 
 msgid "Changes are applied immediately."
 msgstr "更改会立即应用。"
+
+msgid "Channels"
+msgstr "分量"
 
 msgid "Circle"
 msgstr "圆形"
@@ -160,11 +202,26 @@ msgstr "颜色"
 msgid "Colors apply when this palette is active."
 msgstr "启用此调色板时应用这些颜色。"
 
+msgid "Combine"
+msgstr "组合"
+
 msgid "Common"
 msgstr "通用"
 
 msgid "Compile"
 msgstr "编译"
+
+msgid "Connect struct, array and resource inputs from other nodes."
+msgstr "结构体、数组和资源输入需要连接其他节点。"
+
+msgid "Connect typed values from inputs through computations to outputs. Right-click a connection to disconnect."
+msgstr "将输入的类型化值通过计算连接到输出。右键点击连接可断开。"
+
+msgid "Constant"
+msgstr "常量"
+
+msgid "Continue"
+msgstr "继续循环"
 
 msgid "Control border"
 msgstr "控件边框"
@@ -175,14 +232,23 @@ msgstr "创建渲染图"
 msgid "Create Shader"
 msgstr "创建着色器"
 
+msgid "Create Shader Graph"
+msgstr "创建着色器图"
+
 msgid "Cube"
 msgstr "立方体"
 
 msgid "Debug"
 msgstr "调试"
 
+msgid "Default"
+msgstr "默认值"
+
 msgid "Deferred"
 msgstr "延迟"
+
+msgid "Details"
+msgstr "详情"
 
 msgid "Disconnect"
 msgstr "断开连接"
@@ -201,6 +267,9 @@ msgstr "退出(&X)"
 
 msgid "Edit palette"
 msgstr "编辑调色板"
+
+msgid "Effect"
+msgstr "效果"
 
 msgid "Empty Pass"
 msgstr "空通道"
@@ -235,6 +304,15 @@ msgstr "FXAA 最小边缘"
 msgid "FXAA Subpix"
 msgstr "FXAA 亚像素"
 
+msgid "Fit"
+msgstr "适应视图"
+
+msgid "Fix GLSL syntax in Code mode to edit the shader graph."
+msgstr "请先在代码模式中修正 GLSL 语法，再编辑着色器图。"
+
+msgid "Fix GLSL syntax in Code mode to inspect the current shader structure."
+msgstr "请先在代码模式中修正 GLSL 语法，再查看当前着色器结构。"
+
 msgid "Fixed EMA (1/8)"
 msgstr "固定 EMA (1/8)"
 
@@ -246,6 +324,12 @@ msgstr "前向"
 
 msgid "Frame"
 msgstr "帧"
+
+msgid "Function Call"
+msgstr "函数调用"
+
+msgid "Function:"
+msgstr "函数："
 
 msgid "Functions"
 msgstr "函数"
@@ -268,11 +352,17 @@ msgstr "IBL"
 msgid "INFO %1 · ERROR %2"
 msgstr "信息 %1 · 错误 %2"
 
+msgid "If / Else"
+msgstr "条件分支"
+
 msgid "Info"
 msgstr "信息"
 
 msgid "Inner Cone"
 msgstr "内锥角"
+
+msgid "Input"
+msgstr "输入"
 
 msgid "Input background"
 msgstr "输入背景"
@@ -283,11 +373,20 @@ msgstr "输入"
 msgid "Intensity"
 msgstr "强度"
 
+msgid "Iteration Input"
+msgstr "迭代输入"
+
+msgid "Iteration Output"
+msgstr "迭代输出"
+
 msgid "Kernel Size"
 msgstr "内核大小"
 
 msgid "Language"
 msgstr "语言"
+
+msgid "Layout / Value"
+msgstr "布局 / 数值"
 
 msgid "Light"
 msgstr "灯光"
@@ -298,20 +397,32 @@ msgstr "光照"
 msgid "Look-At Target"
 msgstr "注视目标"
 
+msgid "Loop Header"
+msgstr "循环头部"
+
+msgid "Loop Zone"
+msgstr "循环区"
+
 msgid "MSAA"
 msgstr "MSAA"
 
+msgid "Make Struct"
+msgstr "构造结构体"
+
 msgid "Map"
 msgstr "贴图"
+
+msgid "Math"
+msgstr "数学运算"
+
+msgid "Matrix Math"
+msgstr "矩阵运算"
 
 msgid "Memory limit (MB)"
 msgstr "内存限制 (MB)"
 
 msgid "Mesh"
 msgstr "网格"
-
-msgid "Mode:"
-msgstr "模式："
 
 msgid "Moving Average"
 msgstr "移动平均"
@@ -337,11 +448,20 @@ msgstr "无"
 msgid "Opacity"
 msgstr "不透明度"
 
+msgid "Open Graph"
+msgstr "打开节点图"
+
 msgid "Open Render Graph Editor"
 msgstr "打开渲染图编辑器"
 
+msgid "Operation"
+msgstr "运算"
+
 msgid "Outer Cone"
 msgstr "外锥角"
+
+msgid "Output"
+msgstr "输出"
 
 msgid "Outputs"
 msgstr "输出"
@@ -363,6 +483,9 @@ msgstr "路径"
 
 msgid "Pause"
 msgstr "暂停"
+
+msgid "Pick Dimension"
+msgstr "选取分量"
 
 msgid "Pipeline"
 msgstr "管线"
@@ -409,11 +532,20 @@ msgstr "减少动画"
 msgid "Remove"
 msgstr "移除"
 
+msgid "Remove Carried Value"
+msgstr "删除循环变量"
+
+msgid "Remove Loop Zone"
+msgstr "删除循环区"
+
 msgid "Rename Display Label"
 msgstr "重命名显示标签"
 
 msgid "Rename…"
 msgstr "重命名…"
+
+msgid "Replace Dimensions"
+msgstr "替换分量"
 
 msgid "Reset Name"
 msgstr "重置名称"
@@ -478,6 +610,9 @@ msgstr "保存"
 msgid "Save &As..."
 msgstr "另存为(&A)…"
 
+msgid "Scalar or comma-separated components"
+msgstr "标量或用逗号分隔的分量"
+
 msgid "Scale"
 msgstr "缩放"
 
@@ -505,11 +640,26 @@ msgstr "脚本输出将显示在此处"
 msgid "Scripting"
 msgstr "脚本"
 
+msgid "Search nodes"
+msgstr "搜索节点"
+
 msgid "Secondary text"
 msgstr "次要文本"
 
+msgid "Select"
+msgstr "选择"
+
+msgid "Select a shader node to edit"
+msgstr "选择要编辑的着色器节点"
+
 msgid "Selection"
 msgstr "选中"
+
+msgid "Shader Graph"
+msgstr "着色器节点图"
+
+msgid "Shader interfaces, resource bindings, data types and function signatures."
+msgstr "着色器接口、资源绑定、数据类型和函数签名。"
 
 msgid "Shadow Mapping"
 msgstr "阴影映射"
@@ -535,6 +685,9 @@ msgstr "软 PCF 64"
 msgid "Source"
 msgstr "来源"
 
+msgid "Specialization Constants"
+msgstr "特化常量"
+
 msgid "Spo&t Light"
 msgstr "聚光灯(&T)"
 
@@ -544,11 +697,14 @@ msgstr "聚光灯"
 msgid "Square"
 msgstr "方形"
 
-msgid "Stage:"
-msgstr "阶段："
+msgid "Stage Settings"
+msgstr "阶段设置"
 
 msgid "Stipple"
 msgstr "点画"
+
+msgid "Storage Buffers"
+msgstr "存储缓冲区"
 
 msgid "Struct Definitions"
 msgstr "结构体定义"
@@ -574,11 +730,20 @@ msgstr "目标帧率"
 msgid "Text"
 msgstr "文本"
 
+msgid "Texture Sample"
+msgstr "纹理采样"
+
+msgid "The graph draft is incomplete. Code shows the last generated source."
+msgstr "节点图草稿尚未完成。代码模式显示的是上次生成的源代码。"
+
 msgid "The scene is empty"
 msgstr "场景为空"
 
 msgid "Theme"
 msgstr "主题"
+
+msgid "This function is preserved in Code mode."
+msgstr "此函数保留在代码模式中。"
 
 msgid "Time limit (s)"
 msgstr "时间限制 (秒)"
@@ -591,6 +756,9 @@ msgstr "透明背景"
 
 msgid "Type"
 msgstr "类型"
+
+msgid "Uniform Buffers"
+msgstr "统一变量缓冲区"
 
 msgid "Uniforms"
 msgstr "统一变量"
@@ -609,6 +777,15 @@ msgstr "请输入六位十六进制颜色：#RRGGBB。"
 
 msgid "VSSM"
 msgstr "VSSM"
+
+msgid "Value"
+msgstr "数值"
+
+msgid "Variable"
+msgstr "变量"
+
+msgid "Vector Math"
+msgstr "向量运算"
 
 msgid "Width"
 msgstr "宽度"
@@ -762,10 +939,6 @@ msgid "Frames accumulated before rendering stops."
 msgstr "累积多少帧后停止渲染。"
 
 msgctxt "Tooltip"
-msgid "Remove entry"
-msgstr "移除条目"
-
-msgctxt "Tooltip"
 msgid "Render visibility"
 msgstr "渲染可见性"
 
@@ -784,3 +957,43 @@ msgstr "视口可见性"
 #~ msgctxt "Dock"
 #~ msgid "Texture Viewer"
 #~ msgstr "纹理查看器"
+
+#~ msgctxt "Tooltip"
+#~ msgid "Remove entry"
+#~ msgstr "移除条目"
+
+#~ msgid "Add shader node"
+#~ msgstr "添加着色器节点"
+
+#~ msgid "Append a statement to the selected block"
+#~ msgstr "在所选代码块末尾添加语句"
+
+#~ msgid "Drag an expression output to replace an operand. Control-flow blocks retain statement order."
+#~ msgstr "拖动表达式输出以替换操作数。控制流代码块保留语句顺序。"
+
+#~ msgid "Fix GLSL syntax in Code mode to edit the shader structure and graph."
+#~ msgstr "请先在代码模式中修正 GLSL 语法，再编辑着色器结构和节点图。"
+
+#~ msgid "Kind"
+#~ msgstr "类别"
+
+#~ msgid "New shader declaration"
+#~ msgstr "新建着色器声明"
+
+#~ msgid "Select a declaration, statement or expression, edit its GLSL, then Apply."
+#~ msgstr "选择声明、语句或表达式，编辑其 GLSL 代码后点击应用。"
+
+#~ msgid "Shader structure"
+#~ msgstr "着色器结构"
+
+#~ msgid "This shader has no function bodies to display."
+#~ msgstr "此着色器没有可显示的函数体。"
+
+#~ msgid "Mode:"
+#~ msgstr "模式："
+
+#~ msgid "Stage:"
+#~ msgstr "阶段："
+
+#~ msgid "Function Input"
+#~ msgstr "函数输入"

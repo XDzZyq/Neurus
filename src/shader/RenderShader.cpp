@@ -55,6 +55,48 @@ bool RenderShader::CompileToSpv(std::string* outError)
 {
 	sh_errorMessage.clear();
 	if (outError != nullptr) outError->clear();
+	std::vector<std::pair<ShaderType, ShaderUnit>> graphStages;
+	for (auto type : {ShaderType::VERTEX, ShaderType::FRAGMENT})
+	{
+		if (!HasStage(type)) continue;
+		auto& unit = GetStage(type);
+		if (!unit.graphAuthored || !unit.spv.empty()) continue;
+		try
+		{
+			auto compiled = unit;
+			ShaderLibrary::CompileEditedUnit(compiled, type, sh_name, false);
+			compiled.BumpVersion();
+			graphStages.emplace_back(type, std::move(compiled));
+		}
+		catch (const std::exception& failure)
+		{
+			unit.compileError = failure.what();
+			unit.graphError = failure.what();
+			sh_errorMessage = failure.what();
+			if (outError) *outError = sh_errorMessage;
+			return false;
+		}
+	}
+	// Validate every uncompiled stage before changing either runtime artifact.
+	for (auto type : {ShaderType::VERTEX, ShaderType::FRAGMENT})
+	{
+		if (!HasStage(type)) continue;
+		auto& unit = GetStage(type);
+		if (!unit.spv.empty()) continue; // Keep runtime-only defaults free of authoring data.
+		if (unit.graphAuthored && unit.spv.empty()) continue; // validated in the unpublished candidate above
+		// Validate source syntax before compiling; retain an AST only for an existing graph.
+		if (unit.parsed.ast.tree.empty() && !unit.code.empty())
+			unit.parsed.ast = unit.graph ? ShaderParser::ParseShaderCode(unit.code, type).ast
+				: ShaderParser::ParseShaderStructure(unit.code).ast;
+		if (!unit.parsed.ast.error.empty())
+		{
+			unit.compileError = "Cannot rebuild shader interface: " + unit.parsed.ast.error;
+			sh_errorMessage = unit.compileError;
+			if (outError != nullptr) *outError = sh_errorMessage;
+			return false;
+		}
+	}
+	for (auto& [type, unit] : graphStages) GetStage(type) = std::move(unit);
 	bool allOk = true;
 	for (auto type : {ShaderType::VERTEX, ShaderType::FRAGMENT})
 	{
@@ -119,6 +161,8 @@ bool RenderShader::ParseAndGenerate()
 			return false;
 		}
 		vertUnit.code = ShaderGenerator::Generate(vertUnit.parsed);
+		vertUnit.graphAuthored = false;
+		ShaderLibrary::RefreshGraph(vertUnit, ShaderType::VERTEX);
 	}
 
 	// -- Parse fragment --
@@ -132,6 +176,8 @@ bool RenderShader::ParseAndGenerate()
 			return false;
 		}
 		fragUnit.code = ShaderGenerator::Generate(fragUnit.parsed);
+		fragUnit.graphAuthored = false;
+		ShaderLibrary::RefreshGraph(fragUnit, ShaderType::FRAGMENT);
 	}
 
 	NEURUS_LOG("[RenderShader] '" << sh_name << "' parsed and generated");
@@ -166,6 +212,8 @@ bool RenderShader::Recompile(ShaderType type)
 		return false;
 	}
 	unit.code = ShaderGenerator::Generate(unit.parsed);
+	unit.graphAuthored = false;
+	ShaderLibrary::RefreshGraph(unit, type);
 	NEURUS_LOG("[RenderShader] Recompiled '" << sh_name << "' stage " << TypeToString(type));
 	return true;
 }

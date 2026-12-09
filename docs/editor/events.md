@@ -512,14 +512,25 @@ the pooled CPU shader identified by shader UID and stage. Editor validates each 
 intention's project epoch and owner assignment before emitting the concrete change. The controller receives only
 shader UID, stage and edit values, independently of scene or graph ownership. Editor also
 routes creation to the existing mesh or graph creation request.
+Creating a pass shader exposes source and structure without an editable AST or
+computation graph. `CreateEditorShaderGraph` requests graph creation for the
+selected shader; the controller derives missing stage graphs from source and
+records their presence for undo and redo. Mesh shader creation builds its graphs
+immediately.
 
 A bounded code gesture records one `SetShaderCodeOp`. Property changes record
 `SetShaderFieldOp`, preserving only the addressed value (including paired type metadata).
 Additions record `InsertShaderElementOp`, preserving the exact element and insertion index;
 `parentIndex` is -1 for a top-level list or the struct index for a member list. Forward editing
-and history use the same concrete mutation handlers without compiling. Structure edits
-refresh CPU graph feedback immediately: compatible socket renames retain connections, while
-unsupported interfaces appear as diagnostics. Ports and metadata read the current CPU
+and history use the same concrete mutation handlers without compiling. Shader Graph edits
+use addressed node, connection and position operations. Their replay events carry only
+the targeted graph value. Code edits record only source text. Code and graph edits
+mark the stage dirty; Compile performs AST analysis, graph lowering, diagnostics and
+source generation. An existing graph is read-only while a code draft awaits Compile.
+Code edits do not create a pass graph. Structure
+edits refresh CPU graph feedback immediately when a graph exists:
+compatible socket renames retain connections, while unsupported interfaces appear as
+diagnostics. Ports and metadata read the current CPU
 structure even after a failed compile. Only the operation system distinguishes replay to
 suppress duplicate history. Explicit Compile uses the
 existing transactional stage operation, publishing only on success and preserving the last

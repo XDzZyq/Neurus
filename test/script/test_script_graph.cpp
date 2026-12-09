@@ -191,20 +191,22 @@ for read in (lambda: old.kind, lambda: old_output.name):
 )PY")) << engine.LastRunMessage();
 }
 
-TEST_F(ScriptGraphTest, PooledShaderEditsAutoCompileAndRejectBadSource)
+TEST_F(ScriptGraphTest, PooledShaderCodeDraftWaitsForExplicitCompile)
 {
-	ASSERT_TRUE(Run(R"PY(
+	const auto* editScript = R"PY(
 g.create()
 compose = g.nodes["compose"]
 s = compose.create_shader()
 assert s.uid == compose.create_shader().uid
 original = s.compute.code
-target = "vec4(composed, 1.0)"
-assert target in original
-red = original.replace(target, "vec4(composed * vec3(1.0, 0.05, 0.05), 1.0)")
+import re
+red, count = re.subn(r"vec4\s*\(\s*composed\s*,\s*1(?:\.0*)?\s*\)",
+                     "vec4(composed * vec3(1.0, 0.05, 0.05), 1.0)", original)
+assert count == 1
 neurus.data.shaders[s.uid].compute.code = red
 assert s.compute.code == red
-)PY")) << engine.LastRunMessage();
+)PY";
+	ASSERT_TRUE(Run(editScript)) << engine.LastRunMessage();
 	const auto history = editor.GetHistory().undo.size();
 	EXPECT_FALSE(Run(R"PY(
 g.nodes['compose'].shader.compute.code = 'this is invalid GLSL'
@@ -214,8 +216,8 @@ try:
 except RuntimeError as error:
     compile_error = str(error)
 )PY"));
-	EXPECT_EQ(editor.GetHistory().undo.size(), history);
-	EXPECT_TRUE(Run("assert any(shader_errors) and \"compose\" in compile_error and s.compute.code == red")) << engine.LastRunMessage();
+	EXPECT_EQ(editor.GetHistory().undo.size(), history + 1);
+	EXPECT_TRUE(Run("assert \"compose\" in compile_error and s.compute.code == 'this is invalid GLSL'")) << engine.LastRunMessage();
 }
 
 TEST_F(ScriptGraphTest, CustomComputeNodeUsesExistingGraphShaderAndHistoryContracts)

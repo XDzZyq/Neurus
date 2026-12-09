@@ -58,17 +58,12 @@ RenderGraphData& Document(const ControllerContext& ctx, int uid)
 	return graph;
 }
 
-auto NodePosition(const RenderGraphData& graph, const std::string& name)
-{
-	return std::ranges::find_if(graph.nodes, [&](const auto& node) { return node->name == name; });
-}
-
 NodeType& FindNode(const RenderGraphData& graph, const std::string& name)
 {
-	const auto found = NodePosition(graph, name);
-	if (found == graph.nodes.end())
+	const auto* found = graph.FindNode(name);
+	if (!found)
 		throw std::invalid_argument("Unknown graph node '" + name + "'");
-	return **found;
+	return *const_cast<NodeType*>(found);
 }
 
 void CheckPosition(float x, float y)
@@ -92,31 +87,44 @@ void MoveNode(const ControllerContext& ctx, const editor::event::GraphNodePositi
 	ctx.events.Emit(editor::event::SceneModified{});
 }
 
+void ResizeNode(const ControllerContext& ctx, const editor::event::GraphNodeWidthSetRequested& change)
+{
+	auto& node = FindNode(Document(ctx, change.graphUid), change.node);
+	CheckPosition(change.x, node.data.y);
+	if (!std::isfinite(change.width) || change.width < 80.0f || change.width > 1200.0f)
+		throw std::invalid_argument("Graph node width is outside the editable range");
+	if (node.data.width == change.width && node.data.x == change.x) return;
+	auto op = std::make_unique<SetGraphNodeWidthOp>(change.graphUid, change.node,
+		node.data.width, node.data.x, change.width, change.x);
+	node.data.width = change.width;
+	node.data.x = change.x;
+	ctx.ops.Submit(std::move(op));
+	ctx.render->InvalidateGraphLayout();
+	ctx.events.Emit(editor::event::SceneModified{});
+}
+
 void CheckNewName(const RenderGraphData& graph, const std::string& name)
 {
 	if (name.empty() || name.find('/') != std::string::npos)
 		throw std::invalid_argument("A graph node name must be nonempty and cannot contain '/'");
-	if (NodePosition(graph, name) != graph.nodes.end())
+	if (graph.FindNode(name))
 		throw std::invalid_argument("Duplicate graph node '" + name + "'");
-}
-
-template<class Sockets>
-auto& FindSocket(const Sockets& sockets, const GraphEndpoint& endpoint)
-{
-	for (const auto& socket : sockets)
-		if (socket->name == endpoint.port)
-			return *socket;
-	throw std::invalid_argument("Unknown graph socket '" + endpoint.node + "." + endpoint.port + "'");
 }
 
 auto& Output(const RenderGraphData& graph, const GraphEndpoint& endpoint)
 {
-	return FindSocket(FindNode(graph, endpoint.node).outputs, endpoint);
+	auto* socket = FindNode(graph, endpoint.node).FindOutput(endpoint.port);
+	if (!socket)
+		throw std::invalid_argument("Unknown graph socket '" + endpoint.node + "." + endpoint.port + "'");
+	return *socket;
 }
 
 auto& Input(const RenderGraphData& graph, const GraphEndpoint& endpoint)
 {
-	return FindSocket(FindNode(graph, endpoint.node).inputs, endpoint);
+	auto* socket = FindNode(graph, endpoint.node).FindInput(endpoint.port);
+	if (!socket)
+		throw std::invalid_argument("Unknown graph socket '" + endpoint.node + "." + endpoint.port + "'");
+	return *socket;
 }
 
 void SetAlias(const ControllerContext& ctx, const editor::event::GraphAliasSetRequested& change)
@@ -128,9 +136,9 @@ void SetAlias(const ControllerContext& ctx, const editor::event::GraphAliasSetRe
 	{
 		const GraphEndpoint endpoint{change.item.node, change.item.port};
 		if (*change.item.direction == PortDirection::Input)
-			FindSocket(node.inputs, endpoint);
+			Input(Document(ctx, change.graphUid), endpoint);
 		else if (*change.item.direction == PortDirection::Output)
-			FindSocket(node.outputs, endpoint);
+			Output(Document(ctx, change.graphUid), endpoint);
 		else
 			throw std::invalid_argument("Invalid graph socket direction");
 		aliases = *change.item.direction == PortDirection::Input ? &node.data.inputAliases : &node.data.outputAliases;
@@ -343,7 +351,7 @@ void RemoveNode(const ControllerContext& ctx, const std::string& name)
 		if (source.node == name)
 			ops.push_back(std::make_unique<GraphConnectionOp>(uid, source, GraphEndpoint{{}, output}, false));
 
-	const auto index = static_cast<size_t>(NodePosition(graph, name) - graph.nodes.begin());
+	const auto index = graph.NodeIndex(&node);
 	const auto record = project::ToRecord(node);
 	ops.push_back(std::make_unique<GraphNodeOp>(uid, record, index, false,
 	                                            graph.selections.IsSelected(name), graph.selections.IsActive(name)));
@@ -411,6 +419,7 @@ void RenderGraphController::Init(ControllerContext& ctx)
 {
 	// Live requests and history replay share these document mutation handlers.
 	ctx.events.Subscribe<editor::event::GraphNodePositionSetRequested>([&ctx](const auto& e) { MoveNode(ctx, e); });
+	ctx.events.Subscribe<editor::event::GraphNodeWidthSetRequested>([&ctx](const auto& e) { ResizeNode(ctx, e); });
 	ctx.events.Subscribe<editor::event::GraphAliasSetRequested>([&ctx](const auto& e) { SetAlias(ctx, e); });
 	ctx.events.Subscribe<editor::event::GraphProducerSetRequested>([&ctx](const auto& e) { ChangeProducer(ctx, e); });
 	ctx.events.Subscribe<editor::event::GraphNodeMembershipSetRequested>([&ctx](const auto& e) { ChangeNodeMembership(ctx, e); });
@@ -468,7 +477,7 @@ void RenderGraphController::Init(ControllerContext& ctx)
 		if (id.empty())
 		{
 			id = node.name;
-			for (int i = 2; NodePosition(graph, id) != graph.nodes.end(); ++i)
+			for (int i = 2; graph.FindNode(id); ++i)
 				id = node.name + "_" + std::to_string(i);
 		}
 		node.name = id;

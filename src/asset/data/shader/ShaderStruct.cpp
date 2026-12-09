@@ -322,6 +322,7 @@ void ShaderStruct::AddDefine(const std::string& directive)
 
 void ShaderStruct::Reset()
 {
+	ast = {};
 	AB_list.clear();
 	pass_list.clear();
 	SB_list.clear();

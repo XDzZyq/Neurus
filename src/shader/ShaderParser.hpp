@@ -1,11 +1,6 @@
 /**
  * @file ShaderParser.hpp
- * @brief Vulkan-aware GLSL parser - reads GLSL source line-by-line, classifies
- *        by keyword, and populates a ShaderStruct IR.
- *
- * Ported from OpenGL project's RenderShader::ParseShaderStream(), adapted for
- * Vulkan constructs (set/binding, push_constant, local_size, GLSL extensions,
- * multiview detection).
+ * @brief glsl-lang AST parser and Vulkan shader structure projection.
  *
  * Architecture:
  * - Static-only class - ParseShaderCode() / ParseShaderFile() are the entry points.
@@ -53,6 +48,9 @@ public:
 	 */
 	static ShaderStruct ParseShaderCode(const std::string& source, ShaderType type);
 
+	/// Project editable fields without retaining an AST or graph.
+	static ShaderStruct ParseShaderStructure(const std::string& source);
+
 	// -- DEPRECATED compatibility overloads --
 
 	/** @deprecated Use ParseShaderFile(path, type) which returns ShaderStruct by value. */
@@ -69,32 +67,6 @@ public:
 		return !out.IsEmpty();
 	}
 
-private:
-	// -- Internal helpers (defined in .cpp) --
-
-	/** @brief Strips single-line and block comments from a line of GLSL source. */
-	static std::string StripComments(const std::string& line, bool& inBlockComment);
-
-	/** @brief Trims leading and trailing whitespace. */
-	static std::string TrimWhitespace(const std::string& s);
-
-	/**
-	 * @brief Extracts an integer value for a key from a layout(...) qualifier substring.
-	 * @param layoutStr Content between "layout(" and ")" (e.g. "set = 0, binding = 5").
-	 * @param key       Key to search for (e.g. "binding", "set", "location").
-	 * @return The integer value, or -1 if not found.
-	 */
-	static int ExtractIntFromLayout(const std::string& layoutStr, const std::string& key);
-
-	/** @brief Returns true if `layoutStr` contains the given keyword. */
-	static bool HasLayoutKeyword(const std::string& layoutStr, const std::string& keyword);
-
-	/**
-	 * @brief Returns {size, alignment} for std140 layout of a GLSL type.
-	 * @param typeName GLSL type string (e.g. "vec4", "mat4", "float").
-	 * @return {sizeInBytes, alignmentInBytes}.  Returns {0, 0} for unknown types.
-	 */
-	static std::pair<uint32_t, uint32_t> GetStd140Layout(const std::string& typeName);
 };
 
 } // namespace neurus

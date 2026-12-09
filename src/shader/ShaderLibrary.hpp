@@ -54,6 +54,12 @@ public:
 		const std::string& name,
 		const std::string& compPath);
 
+	/// Built-in runtime path: compile source GLSL without constructing editable AST or graph drafts.
+	static std::unique_ptr<RenderShader> LoadBuiltInRenderShader(
+		const std::string& name, const std::string& vertPath, const std::string& fragPath);
+	static std::unique_ptr<ComputeShader> LoadBuiltInComputeShader(
+		const std::string& name, const std::string& compPath);
+
 	/**
 	 * @brief Parses and generates one shader stage from a source file.
 	 *
@@ -68,12 +74,21 @@ public:
 	static std::optional<ShaderUnit> LoadStageUnit(const std::string& path, ShaderType type,
 	                                               std::string* outError = nullptr);
 
+	/// Imports the semantic view of code-authored stages; authored graph drafts stay intact.
+	static void RefreshGraph(ShaderUnit& unit, ShaderType stage);
+
+	/// Builds authoring data for a stage copied from a code-only shader.
+	static void CreateGraph(ShaderUnit& unit, ShaderType stage);
+
 	// --- Compile (GLSL -> SPIR-V) ---
 	static std::vector<uint32_t> Compile(
 		const ShaderUnit& stage,
 		ShaderType type,
 		const std::string& debugName,
 		std::string* outError = nullptr);
+
+	/// Applies structure edits against the original GLSL without retaining a new AST.
+	static std::string GenerateEditedStructure(const ShaderUnit& unit);
 
 	/// Compile edited GLSL or regenerate an edited IR. On failure the caller discards its candidate.
 	static void CompileEditedUnit(ShaderUnit& candidate, ShaderType stage, const std::string& name, bool fromStruct);

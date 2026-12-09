@@ -103,7 +103,8 @@ public:
 		{
 			const bool hasContent =
 				!sh_stages[ShaderType::VERTEX].code.empty() ||
-				!sh_stages[ShaderType::FRAGMENT].code.empty();
+				!sh_stages[ShaderType::FRAGMENT].code.empty() ||
+				sh_stages[ShaderType::VERTEX].graphAuthored || sh_stages[ShaderType::FRAGMENT].graphAuthored;
 			if (!hasContent)
 			{
 				ReloadContent();

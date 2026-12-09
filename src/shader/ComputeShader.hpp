@@ -153,7 +153,7 @@ public:
 		   cereal::make_nvp("stages", sh_stages));
 		if constexpr (Archive::is_loading::value)
 		{
-			if (sh_stages[ShaderType::COMPUTE].code.empty())
+			if (sh_stages[ShaderType::COMPUTE].code.empty() && !sh_stages[ShaderType::COMPUTE].graphAuthored)
 			{
 				ReloadContent();
 			}

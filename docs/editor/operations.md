@@ -46,7 +46,7 @@ exit path; `ScriptController` forwards both to `BeginScriptScope()` and
   and enters `Phase::Script`. A refused call is not harmless: every later `Submit`
   keeps buffering into the still-open scope, so the next successful
   `EndScriptScope` commits two runs as a single undo step.
-- For graph and pass-shader edits, the operation manager uses its buffer to request compilation of the affected stages before a graph read or at scope completion. It requests validation of the final graph before publication. If a request or final validation fails, the operation system replays the inverse graph edits in reverse order. The caller receives the failure even if the script caught an earlier request error.
+- For render-graph and pass structure edits, the operation manager uses its buffer to request compilation of affected stages before a graph read or at scope completion. Code and computation-graph drafts wait for explicit Compile. The operation manager validates the final render graph before publication. If a request or final validation fails, it replays inverse graph edits in reverse order. The caller receives the failure even if the script caught an earlier request error.
 - After validation, `EndScriptScope` wraps the remaining operations in a
   `ScriptRunOp` and records it as one undo entry. The history name, redo handling,
   and undo-depth cap follow the same rules as a standalone edit.
@@ -202,12 +202,23 @@ Only controller handlers submit shader operations through `IOperationSink`.
   including an empty spelling, without capturing the enclosing declaration or structure.
 - `InsertShaderElementOp` stores a container address, insertion index and exact element.
   Its inverse removes that element; redo reinserts the saved value without generating defaults.
+  For structure edits without a graph, these addressed operations also preserve
+  the exact before and after GLSL text so undo restores comments and formatting.
+- `SetShaderGraphPresenceOp` stores the shader UID, affected stages and presence flag.
+  The controller builds each graph from source when the operation creates it.
+- `ShaderGraphNodeOp` stores one addressed computation node, its sockets and incident
+  links for membership or parameter edits. `ShaderGraphConnectionOp` stores one input
+  edge and its inferred types. `SetShaderGraphNodePositionOp` stores one node position.
+  Replay changes only the addressed graph value. Compile lowers the authored graph,
+  reports diagnostics and updates generated source after successful validation.
 
 `editor::event::ShaderCodeSetRequested`, `editor::event::ShaderFieldSetRequested` and `editor::event::ShaderElementSetRequested`
 apply both forward edits and history through the same controller handlers without compiling
 or publishing. `OperationManager` suppresses history recording during replay; the controller
 does not distinguish undo/redo from a forward change. Unchanged edits and invalid field
 addresses produce no operation.
+Code replay leaves the previous AST and graph unavailable for editing until Compile
+rebuilds them; graph topology is not captured in a code operation.
 Discrete structure edits record immediately and refresh CPU graph feedback, including during
 undo/redo. Compatible socket renames retain connections; invalid interfaces remain visible as
 diagnostics. Source and structure are persisted as part of
@@ -215,7 +226,7 @@ the pooled shader, including uncompiled or invalid edits. Explicit Compile submi
 `SetPassShaderStageOp` through the existing transactional stage compilation path. Failure
 leaves CPU edits available for correction and keeps the existing GPU shader unchanged.
 Successful compile is undoable: the operation preserves exact before/after SPIR-V and
-editable stage content in serialized history. CPU metadata always comes from the restored
+the precompile dirty marker alongside editable stage content in serialized history. CPU metadata always comes from the restored
 editable structure; history stores no parallel interface snapshot.
 Recompiling the precompile source would be incorrect because it may be invalid or may differ
 from the bytecode that was rendering. Replay restores the recorded artifact and advances the

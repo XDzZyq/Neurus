@@ -1042,7 +1042,7 @@ TEST(EditorRenderGraph, IndependentPassShadersCanBeSharedAndCleared)
 	EXPECT_EQ(editor.GetRenderGraph().nodes.back()->data.shader, editor.GetRenderGraph().nodes[5]->data.shader);
 }
 
-TEST(EditorRenderGraph, StageWritesCompileTogetherAndAnInvalidBatchPreservesLastGoodShader)
+TEST(EditorRenderGraph, StageCodeDraftsWaitForExplicitCompile)
 {
 	RecordingSink sink;
 	neurus::Editor editor(&sink);
@@ -1062,7 +1062,7 @@ TEST(EditorRenderGraph, StageWritesCompileTogetherAndAnInvalidBatchPreservesLast
 	sink.posted.clear();
 	editor.ClearDirty();
 
-	// Intermediate draft source may be incomplete. Reverting before commit is a no-op.
+	// Intermediate source may be incomplete; neither write compiles the stage.
 	bus.Emit(neurus::editor::event::ScriptRunStarted{"Draft"});
 	bus.Emit(neurus::editor::intent::SetShaderUnitCode{uid, stage, "broken intermediate edit"});
 	bus.Emit(neurus::editor::intent::SetShaderUnitCode{uid, stage, original});
@@ -1070,18 +1070,23 @@ TEST(EditorRenderGraph, StageWritesCompileTogetherAndAnInvalidBatchPreservesLast
 	bus.Emit(neurus::editor::event::ScriptRunFinished{true, &error});
 	ASSERT_TRUE(error.empty()) << error;
 	EXPECT_EQ(shader->GetVersion(), version);
-	EXPECT_EQ(editor.GetHistory().undo.size(), initialHistory);
+	EXPECT_GE(editor.GetHistory().undo.size(), initialHistory);
 	EXPECT_TRUE(sink.posted.empty());
+	EXPECT_TRUE(unit.compileDirty);
 
 	bus.Emit(neurus::editor::event::ScriptRunStarted{"Invalid"});
 	bus.Emit(neurus::editor::intent::SetShaderUnitCode{uid, stage, "#version 450\ninvalid GLSL"});
 	bus.Emit(neurus::editor::event::ScriptRunFinished{true, &error});
-	EXPECT_NE(error.find("compose"), std::string::npos);
-	EXPECT_EQ(unit.code, original);
+	EXPECT_TRUE(error.empty()) << error;
+	EXPECT_EQ(unit.code, "#version 450\ninvalid GLSL");
 	EXPECT_EQ(shader->GetVersion(), version);
-	EXPECT_EQ(editor.GetHistory().undo.size(), initialHistory);
+	EXPECT_GT(editor.GetHistory().undo.size(), initialHistory);
 	EXPECT_TRUE(sink.posted.empty());
-	EXPECT_FALSE(editor.IsDirty());
+	EXPECT_TRUE(editor.IsDirty());
+	bus.Emit(neurus::editor::event::ShaderCompileRequested{uid, neurus::ShaderType::COMPUTE, false});
+	EXPECT_FALSE(unit.compileError.empty());
+	EXPECT_TRUE(unit.compileDirty);
+	EXPECT_TRUE(sink.posted.empty());
 }
 
 TEST(EditorRenderGraph, SavedRedoRecreatesGraphAndEditedShaderWithOriginalIdentities)
@@ -1158,6 +1163,9 @@ TEST(EditorRenderGraph, ReplaysAShaderPortRenameBeforeConnectionsUsingTheNewName
 	events.Emit(neurus::editor::event::ScriptRunStarted{"Rename and route compose output"});
 	events.Emit(neurus::editor::intent::SetShaderUnitCode{shaderUid, static_cast<int>(stage), renamedCode, &error});
 	EXPECT_TRUE(error.empty()) << error;
+	neurus::ShaderCompileResult compiled;
+	events.Emit(neurus::editor::intent::CompileShaderUnit{shaderUid, static_cast<int>(stage), 0, &compiled});
+	ASSERT_TRUE(compiled.ok) << compiled.error;
 	const neurus::GraphEndpoint renamed{"compose", newPort};
 	events.Emit(neurus::editor::intent::ConnectRenderGraph{renamed, {"", "color"}, &error});
 	EXPECT_TRUE(error.empty()) << error;
@@ -1444,13 +1452,14 @@ TEST(EditorRenderGraph, AddCustomNodeMaterializesPositionsAndSelectsInOneUndoSte
 	const auto shaderView = editor.GetActiveShaderView();
 	EXPECT_TRUE(shaderView.canCreate);
 	EXPECT_TRUE(shaderView.readOnly);
-	ASSERT_EQ(shaderView.stages.size(), 1u);
-	EXPECT_EQ(shaderView.stages.front().stage, neurus::ShaderType::COMPUTE);
+	EXPECT_TRUE(shaderView.stages.empty());
 
 	editor.OnUIEvent(neurus::editor::intent::CreateEditorShader{shaderView.target});
 	editor.Edit();
 	EXPECT_GT(editor.GetActiveShaderView().target.shaderUid, 0);
 	EXPECT_FALSE(editor.GetActiveShaderView().readOnly);
+	ASSERT_EQ(editor.GetActiveShaderView().stages.size(), 1u);
+	EXPECT_EQ(editor.GetActiveShaderView().stages.front().stage, neurus::ShaderType::COMPUTE);
 	EXPECT_EQ(editor.GetOperations().GetUndoStack().size(), 2u);
 	editor.GetOperations().Undo();
 	EXPECT_TRUE(editor.GetActiveShaderView().canCreate);
@@ -1501,6 +1510,7 @@ int CreateCustomDraftPass(neurus::Editor& editor, bool extraInput)
 			->GetStage(neurus::ShaderType::COMPUTE).code;
 		source.insert(source.find("void main"), "layout(binding = 2) uniform sampler2D extraInput;\n\n");
 		events.Emit(neurus::editor::intent::SetShaderUnitCode{shaderUid, static_cast<int>(neurus::ShaderType::COMPUTE), source});
+		events.Emit(neurus::editor::event::ShaderCompileRequested{shaderUid, neurus::ShaderType::COMPUTE, false});
 	}
 	return shaderUid;
 }
@@ -1615,6 +1625,7 @@ TEST(EditorRenderGraph, CustomShaderCompileUndoRetainsTemporarilyRemovedSocketAl
 	const auto before = neurus::project::ToRecord(node);
 	const auto original = editor.GetRenderManager().Defaults().ShaderFor("custom_compute")->GetStage(stage).code;
 	events.Emit(neurus::editor::intent::SetShaderUnitCode{uid, static_cast<int>(stage), original});
+	events.Emit(neurus::editor::event::ShaderCompileRequested{uid, stage, false});
 	ASSERT_EQ(node.inputs.size(), 1u);
 	EXPECT_EQ(node.data.inputAliases.at("extraInput"), "Second color");
 	editor.GetOperations().Undo();

@@ -9,6 +9,8 @@
 
 namespace neurus {
 
+class ShaderGraphData;
+
 /**
  * @brief Tree model for ShaderStruct IR.
  *
@@ -31,7 +33,9 @@ public:
 		RoleNodeType = Qt::UserRole,
 		RoleSection,
 		RoleFieldIndex,
-		RoleSubFieldIndex
+		RoleSubFieldIndex,
+		RoleFunctionIdentity,
+		RoleDeclarationIdentity
 	};
 
 	enum NodeType
@@ -53,7 +57,7 @@ public:
 	QVariant headerData(int section, Qt::Orientation orientation, int role = Qt::DisplayRole) const override;
 
 	/** @brief Rebuilds the entire tree from a ShaderStruct. */
-	void setShaderStruct(const ShaderStruct* shaderStruct);
+	void setShaderStruct(const ShaderStruct* shaderStruct, const ShaderGraphData* graph = nullptr);
 
 	/**
 	 * @brief Re-emits the model's text after a language switch.
@@ -85,9 +89,13 @@ private:
 	void addSection(ShaderSection section, int count);
 	QString nodeString(const Node* node, int column) const;
 	const S_Uniform& getUniform(int sectionIndex, int fieldIndex) const;
+	const S_StructDef& getStruct(int sectionIndex, int fieldIndex) const;
+	QString detailString(const Node* node, int column) const;
+	QString editField(const Node* node, int column) const;
 	QString sectionTitle(int sectionIndex) const;
 
 	const ShaderStruct* m_struct = nullptr;
+	const ShaderGraphData* m_graph = nullptr;
 	std::unique_ptr<Node> m_root;
 };
 

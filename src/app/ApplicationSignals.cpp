@@ -465,6 +465,7 @@ void Application::PanelSignals(neurus::UIEvents& uiEvents)
 		ConnectUIEvent(graphPanel, &neurus::ShaderGraphEditor::createRequested);
 		ConnectUIEvent(graphPanel, &neurus::ShaderGraphEditor::nodeAddRequested);
 		ConnectUIEvent(graphPanel, &neurus::ShaderGraphEditor::nodeMoveRequested);
+		ConnectUIEvent(graphPanel, &neurus::ShaderGraphEditor::nodeResizeRequested);
 		ConnectUIEvent(graphPanel, &neurus::ShaderGraphEditor::selectionRequested);
 		ConnectUIEvent(graphPanel, &neurus::ShaderGraphEditor::aliasRequested);
 		ConnectUIEvent(graphPanel, &neurus::ShaderGraphEditor::connectionRequested);
@@ -482,10 +483,13 @@ void Application::PanelSignals(neurus::UIEvents& uiEvents)
 	if (auto* shaderPanel = app_mainWindow->GetPanel<neurus::ShaderEditorPanel>())
 	{
 		ConnectUIEvent(shaderPanel, &neurus::ShaderEditorPanel::shaderCreateRequested);
+		ConnectUIEvent(shaderPanel, &neurus::ShaderEditorPanel::shaderGraphCreateRequested);
 		ConnectUIEvent(shaderPanel, &neurus::ShaderEditorPanel::compileRequested);
 		ConnectUIEvent(shaderPanel, &neurus::ShaderEditorPanel::codeEdited);
+		ConnectUIEvent(shaderPanel, &neurus::ShaderEditorPanel::graphEdited);
 		ConnectUIEvent(shaderPanel, &neurus::ShaderEditorPanel::structEdited);
 		ConnectUIEvent(shaderPanel, &neurus::ShaderEditorPanel::fieldAdded);
+		ConnectUIEvent(shaderPanel, &neurus::ShaderEditorPanel::fieldRemoved);
 		ConnectUIEvent(shaderPanel, &neurus::ShaderEditorPanel::editBegin);
 		ConnectUIEvent(shaderPanel, &neurus::ShaderEditorPanel::editEnd);
 	}

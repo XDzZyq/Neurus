@@ -1,9 +1,6 @@
 /**
  * @file ShaderEditorPanel.hpp
- * @brief Shader Editor dock panel -- Struct mode + Code mode.
- *
- * Provides a tree-based Struct Editor for editing mesh and render-graph GLSL shaders.
- * A QStackedWidget switches between Code Editor and Struct Editor views.
+ * @brief Code, semantic declarations and computation graph views of one shader stage.
  */
 #pragma once
 
@@ -11,17 +8,18 @@
 #include "editor/events/SceneEvents.hpp"
 #include "editor/events/ShaderEvents.hpp"
 
+#include <array>
 #include <string>
+#include <vector>
 
-class QComboBox;
+class QButtonGroup;
 class QLabel;
-class QModelIndex;
 class QPushButton;
 class QStackedWidget;
-class QTreeView;
+class QToolButton;
 class QWidget;
 
-namespace neurus { class CodeEditor; class ObjectID; class ShaderFieldDelegate; class ShaderStructModel; struct ShaderUnit; }
+namespace neurus { class CodeEditor; class ShaderStructureEditor; class ShaderComputationEditor; struct ShaderUnit; }
 
 namespace neurus
 {
@@ -47,10 +45,13 @@ public:
 
 signals:
 	void shaderCreateRequested(const editor::intent::CreateEditorShader& e);
+	void shaderGraphCreateRequested(const editor::intent::CreateEditorShaderGraph& e);
 	void compileRequested(const editor::intent::CompileEditorShader& e);
 	void codeEdited(const editor::intent::SetEditorShaderCode& e);
+	void graphEdited(const editor::intent::EditEditorShaderGraph& e);
 	void structEdited(const editor::intent::SetEditorShaderField& e);
 	void fieldAdded(const editor::intent::AddEditorShaderField& e);
+	void fieldRemoved(const editor::intent::RemoveEditorShaderField& e);
 	void editBegin(const editor::intent::BeginEditorShaderEdit& e);
 	void editEnd(const editor::intent::EndEditorShaderEdit& e);
 
@@ -59,9 +60,7 @@ private:
 	void FinishCodeGesture();
 	void BeginCodeGesture();
 	void populateSections(const ShaderUnit* shaderUnit, bool objectChanged);
-
-	/** @brief Emits fieldAdded for the section/struct-def row whose "+" was clicked. */
-	void handleAddClick(const QModelIndex& index);
+	void updateModePage();
 
 	/** @brief Shows the "Create Shader" button for objects without a shader. */
 	void setShowCreateButton(bool show);
@@ -70,10 +69,10 @@ private:
 	void setShowEmptyState(bool show);
 
 	// --- Top toolbar ---
-	QLabel*       m_modeLabel    = nullptr;  // "Mode:"
-	QComboBox*    m_modeCombo    = nullptr;  // "Code" | "Structure"
-	QLabel*       m_stageLabel   = nullptr;  // "Stage:"
-	QComboBox*    m_stageCombo   = nullptr;  // VERTEX | FRAGMENT
+	QButtonGroup* m_modeGroup   = nullptr;
+	QButtonGroup* m_stageGroup  = nullptr;
+	std::array<QToolButton*, 3> m_modeButtons{};
+	std::array<QToolButton*, 4> m_stageButtons{};
 	QPushButton*  m_compileBtn   = nullptr;
 	QPushButton*  m_saveBtn      = nullptr;
 
@@ -84,14 +83,17 @@ private:
 	CodeEditor* m_codeEditor = nullptr;
 
 	// --- Struct Editor (Page 1) ---
-	QTreeView* m_treeView = nullptr;
-	ShaderStructModel* m_model = nullptr;
-	ShaderFieldDelegate* m_delegate = nullptr;
-	QPushButton* m_removeBtn = nullptr;
+	ShaderStructureEditor* m_structureEditor = nullptr;
+
+	// --- Expression Graph (Page 2) ---
+	ShaderComputationEditor* m_graphEditor = nullptr;
+	QWidget* m_createGraphPage = nullptr;
+	QPushButton* m_createGraphBtn = nullptr;
 
 	// --- Empty state / create button ---
 	QLabel*      m_emptyLabel = nullptr;
 	QPushButton* m_createBtn  = nullptr;
+	QWidget*     m_blankSpace = nullptr;
 
 	// --- State ---
 	ShaderEditorTarget m_target;
@@ -99,9 +101,10 @@ private:
 	ShaderType m_editStage = ShaderType::VERTEX;
 	bool m_codeGesture = false;
 	bool m_readOnly = true;
+	bool m_hasGraph = false;
 	bool m_refreshStage = false;
-	QLabel* m_targetLabel = nullptr;
 	QLabel* m_diagnostics = nullptr;
+	std::vector<ShaderType> m_displayedStages;
 	int  m_cachedStageType      = 0;   // 0=VERTEX, 1=FRAGMENT
 	int  m_cachedShaderVersion  = -1;  // ShaderUnit::m_version; -1 = no shader
 	bool m_showingCreateButton  = false;

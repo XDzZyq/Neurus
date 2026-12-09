@@ -340,7 +340,7 @@ std::string Screenshot::ExportShadowDepthEquirect(RenderCache& renderCache,
 
 	// --- 4. Load compute shader via ShaderLibrary ---
 	auto c2eShader =
-		ShaderLibrary::LoadComputeShader("c2e_export",
+		ShaderLibrary::LoadBuiltInComputeShader("c2e_export",
 		                                  "res/shaders/convert/c2e.comp.glsl");
 	if (!c2eShader)
 	{

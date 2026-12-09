@@ -1,6 +1,7 @@
 #include "ui/panels/ShaderGraphEditor.hpp"
 
 #include "asset/data/RenderGraphData.hpp"
+#include "asset/data/shader/ShaderUnit.hpp"
 #include "editor/Editor.hpp"
 #include "editor/events/GraphEvents.hpp"
 #include "editor/events/SceneEvents.hpp"
@@ -8,12 +9,16 @@
 #include "scene/Mesh.hpp"
 #include "scene/Scene.hpp"
 #include "ui/items/NodeEditor.hpp"
+#include "ui/items/ShaderComputationEditor.hpp"
+#include "ui/models/ShaderComputationModel.hpp"
+#include "asset/data/shader/ShaderGraphLayout.hpp"
 
 #include <QtNodes/BasicGraphicsScene>
 #include <QtNodes/internal/ConnectionGraphicsObject.hpp>
 #include <QtNodes/internal/NodeGraphicsObject.hpp>
 
 #include <QApplication>
+#include <QComboBox>
 #include <QContextMenuEvent>
 #include <QGraphicsItem>
 #include <QGraphicsScene>
@@ -70,6 +75,8 @@ protected:
 		editor.NewScene();
 		editor.GetEventQueue().Emit(neurus::editor::intent::CreateRenderGraph{});
 		QObject::connect(&panel, &neurus::ShaderGraphEditor::nodeMoveRequested,
+		                 [&](const auto& request) { editor.OnUIEvent(request); });
+		QObject::connect(&panel, &neurus::ShaderGraphEditor::nodeResizeRequested,
 		                 [&](const auto& request) { editor.OnUIEvent(request); });
 		QObject::connect(&panel, &neurus::ShaderGraphEditor::nodeAddRequested,
 		                 [&](const auto& request) { editor.OnUIEvent(request); });
@@ -391,6 +398,59 @@ TEST_F(GraphGestureTest, GridDotsKeepTwoPixelDiameterAcrossZoomAndDpi)
 			EXPECT_NEAR(coverage / (dpr * dpr), 3.14159, 0.6);
 		}
 	}
+}
+
+TEST_F(GraphGestureTest, ResizePassFromBothEdgesPersistsAndUndoes)
+{
+	Select("compose");
+	auto* card = Node("compose");
+	ASSERT_NE(card, nullptr);
+	const auto id = card->nodeId();
+	const auto original = view->Scene().nodeGeometry().size(id);
+	const auto start = card->pos();
+	const auto history = editor.GetHistory().undo.size();
+	auto* viewport = view->viewport();
+	const auto right = view->mapFromScene(card->mapToScene(QPointF(original.width() - 2, 10)));
+	const auto wider = right + QPoint(60, 0);
+	ASSERT_TRUE(viewport->rect().contains(right));
+	ASSERT_TRUE(viewport->rect().contains(wider));
+	QMouseEvent hover(QEvent::MouseMove, right, viewport->mapToGlobal(right),
+		Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+	QApplication::sendEvent(viewport, &hover);
+	EXPECT_EQ(viewport->cursor().shape(), Qt::SizeHorCursor);
+	QTest::mousePress(viewport, Qt::LeftButton, {}, right);
+	QTest::mouseMove(viewport, wider);
+	EXPECT_EQ(view->Scene().nodeGeometry().size(id).height(), original.height());
+	QTest::mouseRelease(viewport, Qt::LeftButton, {}, wider);
+	editor.Edit();
+	Refresh();
+	ASSERT_EQ(editor.GetHistory().undo.size(), history + 1);
+	const int grown = view->Scene().nodeGeometry().size(id).width();
+	EXPECT_GT(grown, original.width());
+	EXPECT_EQ(card->pos(), start);
+	const auto left = view->mapFromScene(card->mapToScene(QPointF(2, 10)));
+	const auto fartherLeft = left - QPoint(35, 0);
+	ASSERT_TRUE(viewport->rect().contains(fartherLeft));
+	QTest::mousePress(viewport, Qt::LeftButton, {}, left);
+	QTest::mouseMove(viewport, fartherLeft);
+	QTest::mouseRelease(viewport, Qt::LeftButton, {}, fartherLeft);
+	editor.Edit();
+	Refresh();
+	ASSERT_EQ(editor.GetHistory().undo.size(), history + 2);
+	const int expanded = view->Scene().nodeGeometry().size(id).width();
+	EXPECT_GT(expanded, grown);
+	EXPECT_NEAR(card->pos().x() + expanded, start.x() + grown, 1.0);
+	EXPECT_EQ(view->Scene().nodeGeometry().size(id).height(), original.height());
+	auto& data = *editor.GetRenderGraph().FindNode("compose");
+	EXPECT_FLOAT_EQ(data.data.width, expanded);
+	editor.GetOperations().Undo();
+	Refresh();
+	EXPECT_EQ(view->Scene().nodeGeometry().size(id).width(), grown);
+	EXPECT_EQ(card->pos(), start);
+	editor.GetOperations().Redo();
+	Refresh();
+	EXPECT_EQ(view->Scene().nodeGeometry().size(id).width(), expanded);
+	EXPECT_NEAR(card->pos().x() + expanded, start.x() + grown, 1.0);
 }
 
 TEST_F(GraphGestureTest, DragPassOutsideKeepsPreviewAndWiresThroughReleaseAndCommit)
@@ -788,4 +848,146 @@ TEST(NodeEditorPanelTest, AddPopupBeforeGraphCreationCarriesTheDisplayedTarget)
 	EXPECT_EQ(requests.front().target.revision, 7u);
 	EXPECT_EQ(requests.front().x, 0.0f);
 	EXPECT_EQ(requests.front().y, 0.0f);
+}
+
+TEST(ShaderComputationEditorTest, DoubleClickOpensCalleeSubgraph)
+{
+	using namespace neurus;
+	ShaderUnit unit;
+	auto graph = std::make_shared<ShaderGraphData>();
+	graph->functions = {{"helper()", "helper", "float"}, {"main()", "main", "void"}};
+	const auto addNode = [&](const std::string& id, const std::string& function,
+		ShaderNodeKind kind, const std::string& operation) {
+		ShaderComputationNode node;
+		node.id = id;
+		node.function = function;
+		node.kind = kind;
+		node.operation = operation;
+		node.type = "float";
+		graph->AddNode(id, std::move(node));
+	};
+	addNode("call", "main()", ShaderNodeKind::FunctionCall, "helper");
+	addNode("callerValue", "main()", ShaderNodeKind::Constant, {});
+	addNode("returnValue", "helper()", ShaderNodeKind::Constant, {});
+	InitializeShaderGraphLayout(*graph);
+	unit.graph = graph;
+
+	ShaderComputationEditor editor;
+	editor.resize(900, 560);
+	editor.show();
+	editor.SetDocument(unit, {}, ShaderType::FRAGMENT, 1, true, true);
+	QCoreApplication::processEvents();
+	auto* functions = editor.findChild<QComboBox*>("shaderGraphFunctionCombo");
+	auto* canvas = editor.findChild<NodeEditor*>("shaderComputationCanvas");
+	ASSERT_NE(functions, nullptr);
+	ASSERT_NE(canvas, nullptr);
+	auto& scene = canvas->Scene();
+	auto& model = static_cast<ShaderComputationModel&>(scene.graphModel());
+
+	bool edited = false;
+	QObject::connect(&editor, &ShaderComputationEditor::editRequested, &editor, [&] { edited = true; });
+	const auto doubleClickNode = [&](const std::string& id) {
+		const auto nodeId = model.FindNode(id);
+		auto* card = scene.nodeGraphicsObject(nodeId);
+		ASSERT_NE(card, nullptr);
+		const auto header = QPointF(scene.nodeGeometry().size(nodeId).width() / 2.0, 8);
+		const auto position = canvas->mapFromScene(card->mapToScene(header));
+		ASSERT_TRUE(canvas->viewport()->rect().contains(position));
+		QTest::mouseDClick(canvas->viewport(), Qt::LeftButton, {}, position);
+		QCoreApplication::processEvents();
+	};
+
+	EXPECT_EQ(functions->currentData().toString(), QString("main()"));
+	EXPECT_EQ(model.FindNode("returnValue"), QtNodes::InvalidNodeId);
+	doubleClickNode("callerValue");
+	EXPECT_EQ(functions->currentData().toString(), QString("main()"));
+
+	doubleClickNode("call");
+	EXPECT_EQ(functions->currentData().toString(), QString("helper()"));
+	EXPECT_EQ(model.FindNode("call"), QtNodes::InvalidNodeId);
+	EXPECT_NE(model.FindNode("returnValue"), QtNodes::InvalidNodeId);
+	EXPECT_FALSE(edited);
+}
+
+TEST(ShaderComputationEditorTest, WidthEdgeChangesOnlyWidthAndSubmitsOneLayoutEdit)
+{
+	using namespace neurus;
+	ShaderUnit unit;
+	auto graph = std::make_shared<ShaderGraphData>();
+	graph->functions = {{"main()", "main", "void"}};
+	ShaderComputationNode value;
+	value.id = "gain";
+	value.function = "main()";
+	value.kind = ShaderNodeKind::Constant;
+	value.type = "float";
+	value.value = "1.0";
+	value.variableTag = "gain";
+	auto* node = graph->AddNode("gain", value);
+	auto* source = node->AddOutput("Value");
+	source->data = {"value", "float", {}, {}, false};
+	value.id = "sum";
+	value.kind = ShaderNodeKind::Math;
+	value.operation = "Add";
+	value.variableTag.clear();
+	auto* sum = graph->AddNode("sum", value);
+	auto* input = sum->AddInput("A");
+	input->data = {"a", "float", {}, {}, false};
+	ASSERT_TRUE(graph->Connect(source, input));
+	InitializeShaderGraphLayout(*graph);
+	unit.graph = graph;
+	ShaderComputationEditor editor;
+	editor.resize(900, 560);
+	editor.show();
+	editor.SetDocument(unit, {}, ShaderType::FRAGMENT, 1, false, true);
+	QCoreApplication::processEvents();
+	auto* canvas = editor.findChild<NodeEditor*>("shaderComputationCanvas");
+	ASSERT_NE(canvas, nullptr);
+	auto& scene = canvas->Scene();
+	auto& model = static_cast<ShaderComputationModel&>(scene.graphModel());
+	const auto id = model.FindNode("gain");
+	ASSERT_NE(id, QtNodes::InvalidNodeId);
+	const auto sumId = model.FindNode("sum");
+	ASSERT_NE(sumId, QtNodes::InvalidNodeId);
+	const auto sumPosition = model.nodeData(sumId, QtNodes::NodeRole::Position).toPointF();
+	EXPECT_GT(sumPosition.x(), model.nodeData(id, QtNodes::NodeRole::Position).toPointF().x());
+	auto* card = scene.nodeGraphicsObject(id);
+	ASSERT_NE(card, nullptr);
+	EXPECT_EQ(model.nodeData(id, QtNodes::NodeRole::Label).toString(), QString("Constant"));
+	const int width = model.NodeWidth(id);
+	const int height = scene.nodeGeometry().size(id).height();
+	std::vector<editor::intent::EditEditorShaderGraph> edits;
+	QObject::connect(&editor, &ShaderComputationEditor::editRequested, &editor,
+		[&](const auto& edit) { edits.push_back(edit); });
+	const QPoint edge = canvas->mapFromScene(card->mapToScene(QPointF(width - 2, 10)));
+	ASSERT_TRUE(canvas->viewport()->rect().contains(edge));
+	const QPoint drop = edge + QPoint(70, 0);
+	ASSERT_TRUE(canvas->viewport()->rect().contains(drop));
+	QMouseEvent hover(QEvent::MouseMove, edge, canvas->viewport()->mapToGlobal(edge),
+		Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+	QApplication::sendEvent(canvas->viewport(), &hover);
+	EXPECT_EQ(canvas->viewport()->cursor().shape(), Qt::SizeHorCursor);
+	QTest::mousePress(canvas->viewport(), Qt::LeftButton, {}, edge);
+	QTest::mouseMove(canvas->viewport(), drop);
+	EXPECT_EQ(scene.nodeGeometry().size(id).height(), height);
+	QTest::mouseRelease(canvas->viewport(), Qt::LeftButton, {}, drop);
+	ASSERT_EQ(edits.size(), 1u);
+	EXPECT_EQ(edits.front().edit.kind, ShaderGraphEditKind::Resize);
+	EXPECT_EQ(edits.front().edit.node, "gain");
+	EXPECT_GT(edits.front().edit.width, width);
+	graph->Find("gain")->data.width = edits.front().edit.width;
+	editor.SetDocument(unit, {}, ShaderType::FRAGMENT, 2, false, false);
+	EXPECT_EQ(model.NodeWidth(model.FindNode("gain")), static_cast<int>(edits.front().edit.width));
+	EXPECT_EQ(scene.nodeGeometry().size(model.FindNode("gain")).height(), height);
+	EXPECT_EQ(model.nodeData(model.FindNode("sum"), QtNodes::NodeRole::Position).toPointF(), sumPosition);
+	graph->Find("gain")->data.x = 40.0f;
+	graph->Find("gain")->data.y = 30.0f;
+	graph->Find("gain")->data.positioned = true;
+	editor.SetDocument(unit, {}, ShaderType::FRAGMENT, 3, false, false);
+	EXPECT_EQ(model.nodeData(model.FindNode("sum"), QtNodes::NodeRole::Position).toPointF(), sumPosition);
+	ShaderComputationEditor reopened;
+	reopened.SetDocument(unit, {}, ShaderType::FRAGMENT, 3, false, true);
+	auto* reopenedCanvas = reopened.findChild<NodeEditor*>("shaderComputationCanvas");
+	ASSERT_NE(reopenedCanvas, nullptr);
+	auto& reopenedModel = static_cast<ShaderComputationModel&>(reopenedCanvas->Scene().graphModel());
+	EXPECT_EQ(reopenedModel.nodeData(reopenedModel.FindNode("sum"), QtNodes::NodeRole::Position).toPointF(), sumPosition);
 }

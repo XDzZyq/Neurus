@@ -103,7 +103,9 @@ The shadow depth pass renders per-light depth into `RenderCache` via `GetShadowM
 ## Lighting pass
 
 `LightingPass` is one full-screen compute dispatch that turns the G-Buffer into
-`HDRColor`:
+`HDRColor`. The shader keeps point, sun, spot, area and IBL contributions in five
+functions. In Shader Graph mode, `main()` shows five call nodes; select a function
+to inspect or edit its lighting computation and loops.
 
 - **Bindings**: 0-3 are the G-Buffer (`Position`, `Normal`, `Albedo`,
   `MetallicRoughness`), 4 is the `HDRColor` storage image, 7 is `SSAO`, 10 is the

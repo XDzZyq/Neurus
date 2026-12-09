@@ -1,5 +1,6 @@
 #include "ui/items/NodeEditor.hpp"
 #include "ui/items/NodeEditorStyle.hpp"
+#include "ui/models/ShaderComputationModel.hpp"
 #include "ui/utils/I18n.hpp"
 #include "ui/utils/Theme.hpp"
 
@@ -9,6 +10,7 @@
 
 #include <QApplication>
 #include <QContextMenuEvent>
+#include <QFontMetricsF>
 #include <QImage>
 #include <QMenu>
 #include <QMouseEvent>
@@ -142,14 +144,19 @@ std::optional<NodeEditor::Socket> NodeEditor::SocketAt(QPoint viewportPos) const
 	const auto id = node->nodeId();
 	const auto pos = node->mapFromScene(mapToScene(viewportPos));
 	const auto& geometry = m_scene->nodeGeometry();
+	const auto* shader = dynamic_cast<const ShaderComputationModel*>(m_model.get());
 	for (auto side : {PortType::In, PortType::Out})
 	{
 		const auto count = m_model->nodeData(id, side == PortType::In ? NodeRole::InPortCount : NodeRole::OutPortCount);
 		const auto hit = geometry.checkPortHit(id, side, pos);
 		if (hit != InvalidPortIndex)
+		{
+			if (shader && side == PortType::Out && shader->IsGroupHeaderSocket(id, hit)) return {};
 			return Socket{id, side, hit};
+		}
 		for (PortIndex i = 0; i < count.toUInt(); ++i)
 		{
+			if (shader && side == PortType::Out && shader->IsGroupHeaderSocket(id, i)) continue;
 			const Socket socket{id, side, i};
 			const auto bounds = fontMetrics().boundingRect(SocketCaption(socket))
 			                        .translated(geometry.portTextPosition(id, side, i).toPoint());
@@ -158,6 +165,65 @@ std::optional<NodeEditor::Socket> NodeEditor::SocketAt(QPoint viewportPos) const
 		}
 	}
 	return {};
+}
+
+std::optional<NodeEditor::Socket> NodeEditor::InlineSliderAt(QPoint viewportPos) const
+{
+	const auto* shader = dynamic_cast<const ShaderComputationModel*>(m_model.get());
+	const auto* node = NodeAt(viewportPos);
+	if (!shader || !shader->Editable() || !node) return {};
+	const auto id = node->nodeId();
+	const auto local = node->mapFromScene(mapToScene(viewportPos));
+	for (PortIndex index = 0; index < m_model->nodeData(id, NodeRole::InPortCount).toUInt(); ++index)
+		if (shader->InlineSliderRect(id, index, m_scene->nodeGeometry(), QFontMetricsF(font()))
+			.adjusted(-3, -5, 3, 5).contains(local))
+			return Socket{id, PortType::In, index};
+	return {};
+}
+
+std::optional<std::pair<NodeGraphicsObject*, bool>> NodeEditor::WidthEdgeAt(QPoint viewportPos) const
+{
+	const auto* shader = dynamic_cast<const ShaderComputationModel*>(m_model.get());
+	auto* node = NodeAt(viewportPos);
+	if (!node || (shader && !shader->Editable())
+	    || m_model->nodeFlags(node->nodeId()).testFlag(NodeFlag::Locked)
+	    || SocketAt(viewportPos) || InlineSliderAt(viewportPos)) return {};
+	const auto local = node->mapFromScene(mapToScene(viewportPos));
+	const auto size = m_model->nodeData(node->nodeId(), NodeRole::Size).toSize();
+	if (local.y() < 4 || local.y() > size.height() - 4) return {};
+	constexpr qreal edge = 6;
+	if (local.x() >= 0 && local.x() <= edge) return std::pair{node, true};
+	if (local.x() >= size.width() - edge && local.x() <= size.width()) return std::pair{node, false};
+	return {};
+}
+
+int NodeEditor::PreviewWidth(NodeGraphicsObject* node, int width)
+{
+	if (!node) return 0;
+	node->setGeometryChanged();
+	auto size = m_model->nodeData(node->nodeId(), NodeRole::Size).toSize();
+	size.setWidth(std::clamp(width, 80, 1200));
+	// QSizeF distinguishes a gesture preview from QtNodes' QSize measurement.
+	if (!m_model->setNodeData(node->nodeId(), NodeRole::Size, QVariant::fromValue(QSizeF(size)))) return 0;
+	const int actual = m_model->nodeData(node->nodeId(), NodeRole::Size).toSize().width();
+	node->moveConnections();
+	node->update();
+	return actual;
+}
+
+QString NodeEditor::InlineSliderValue(QPoint viewportPos) const
+{
+	const auto* shader = dynamic_cast<const ShaderComputationModel*>(m_model.get());
+	const auto* node = m_scene->nodeGraphicsObject(m_slider->node);
+	const auto local = node->mapFromScene(mapToScene(viewportPos));
+	const auto track = shader->InlineSliderRect(m_slider->node, m_slider->index,
+		m_scene->nodeGeometry(), QFontMetricsF(font()));
+	const auto [minimum, maximum] = shader->InlineSliderBounds(m_slider->node, m_slider->index);
+	const double fraction = std::clamp((local.x() - track.left()) / track.width(), 0.0, 1.0);
+	const double value = minimum + (maximum - minimum) * fraction;
+	const auto* socket = shader->Socket(m_slider->node, PortType::In, m_slider->index);
+	if (socket->type == "int" || socket->type == "uint") return QString::number(std::llround(value));
+	return QString::number(value, 'f', 3);
 }
 
 QPointF NodeEditor::SocketPosition(Socket s) const
@@ -181,7 +247,7 @@ std::optional<ConnectionId> NodeEditor::DropConnection(QPoint pos) const
 
 void NodeEditor::mousePressEvent(QMouseEvent* event)
 {
-	if (m_moving || m_wire || m_panning)
+	if (HasActiveGesture())
 	{
 		event->accept();
 		return;
@@ -197,6 +263,38 @@ void NodeEditor::mousePressEvent(QMouseEvent* event)
 	}
 	if (event->button() == Qt::LeftButton)
 	{
+		if (const auto edge = WidthEdgeAt(event->pos()))
+		{
+			auto* node = edge->first;
+			m_resizing = node;
+			m_resizeFromLeft = edge->second;
+			m_resizeOriginWidth = m_model->nodeData(node->nodeId(), NodeRole::Size).toSize().width();
+			m_resizePressSceneX = mapToScene(event->pos()).x();
+			m_resizeOriginPosition = node->pos();
+			m_scene->clearSelection();
+			node->setSelected(true);
+			emit nodeSelected(node->nodeId());
+			viewport()->setCursor(Qt::SizeHorCursor);
+			CapturePointer();
+			event->accept();
+			return;
+		}
+		if (const auto slider = InlineSliderAt(event->pos()))
+		{
+			m_slider = slider;
+			auto* shader = dynamic_cast<ShaderComputationModel*>(m_model.get());
+			m_sliderOriginal = shader->Socket(slider->node, PortType::In, slider->index)->defaultValue;
+			m_sliderPreview = QString::fromStdString(m_sliderOriginal);
+			if (auto* item = m_scene->nodeGraphicsObject(slider->node))
+			{
+				m_scene->clearSelection();
+				item->setSelected(true);
+				emit nodeSelected(slider->node);
+			}
+			CapturePointer();
+			event->accept();
+			return;
+		}
 		m_pressPosition = event->pos();
 		m_scene->clearSelection();
 		if (auto* node = NodeAt(event->pos()))
@@ -223,9 +321,39 @@ void NodeEditor::mousePressEvent(QMouseEvent* event)
 	QGraphicsView::mousePressEvent(event);
 }
 
+void NodeEditor::mouseDoubleClickEvent(QMouseEvent* event)
+{
+	if (event->button() == Qt::LeftButton && !HasActiveGesture())
+	{
+		const auto point = event->pos();
+		if (const auto* node = NodeAt(point); node && !SocketAt(point)
+			&& !InlineSliderAt(point) && !WidthEdgeAt(point))
+		{
+			event->accept();
+			emit nodeDoubleClicked(node->nodeId());
+			return;
+		}
+	}
+	QGraphicsView::mouseDoubleClickEvent(event);
+}
+
 void NodeEditor::mouseMoveEvent(QMouseEvent* event)
 {
-	if (m_panning)
+	if (m_resizing)
+	{
+		const auto delta = mapToScene(event->pos()).x() - m_resizePressSceneX;
+		const int desired = m_resizeOriginWidth + static_cast<int>(std::lround(m_resizeFromLeft ? -delta : delta));
+		const int actual = PreviewWidth(m_resizing, desired);
+		if (m_resizeFromLeft) m_resizing->setPos(m_resizeOriginPosition + QPointF(m_resizeOriginWidth - actual, 0));
+	}
+	else if (m_slider)
+	{
+		m_sliderPreview = InlineSliderValue(event->pos());
+		dynamic_cast<ShaderComputationModel*>(m_model.get())->PreviewInlineSlider(
+			m_slider->node, m_slider->index, m_sliderPreview.toStdString());
+		if (auto* item = m_scene->nodeGraphicsObject(m_slider->node)) item->update();
+	}
+	else if (m_panning)
 	{
 		const QPoint delta = event->pos() - m_lastPanPosition;
 		m_lastPanPosition = event->pos();
@@ -245,6 +373,7 @@ void NodeEditor::mouseMoveEvent(QMouseEvent* event)
 	else
 	{
 		QGraphicsView::mouseMoveEvent(event);
+		viewport()->setCursor(WidthEdgeAt(event->pos()) ? Qt::SizeHorCursor : Qt::ArrowCursor);
 		return;
 	}
 	event->accept();
@@ -252,7 +381,28 @@ void NodeEditor::mouseMoveEvent(QMouseEvent* event)
 
 void NodeEditor::mouseReleaseEvent(QMouseEvent* event)
 {
-	if (event->button() == Qt::MiddleButton && m_panning)
+	if (event->button() == Qt::LeftButton && m_resizing)
+	{
+		const auto id = m_resizing->nodeId();
+		const auto width = m_model->nodeData(id, NodeRole::Size).toSize().width();
+		const auto position = m_resizing->pos();
+		const auto original = m_resizeOriginWidth;
+		const bool fromLeft = m_resizeFromLeft;
+		EndGesture();
+		if (width != original) emit nodeResizeRequested(id, width, position, fromLeft);
+	}
+	else if (event->button() == Qt::LeftButton && m_slider)
+	{
+		const auto slider = *m_slider;
+		const auto original = m_sliderOriginal;
+		const auto value = InlineSliderValue(event->pos());
+		dynamic_cast<ShaderComputationModel*>(m_model.get())->PreviewInlineSlider(
+			slider.node, slider.index, original);
+		if (auto* item = m_scene->nodeGraphicsObject(slider.node)) item->update();
+		EndGesture();
+		if (value.toStdString() != original) emit inlineDefaultRequested(slider.node, slider.index, value);
+	}
+	else if (event->button() == Qt::MiddleButton && m_panning)
 	{
 		EndGesture();
 	}
@@ -298,13 +448,29 @@ void NodeEditor::CancelGesture()
 {
 	if (m_moving)
 		m_moving->setPos(m_moveOrigin);
+	if (m_resizing)
+	{
+		PreviewWidth(m_resizing, m_resizeOriginWidth);
+		m_resizing->setPos(m_resizeOriginPosition);
+	}
+	if (m_slider)
+	{
+		dynamic_cast<ShaderComputationModel*>(m_model.get())->PreviewInlineSlider(
+			m_slider->node, m_slider->index, m_sliderOriginal);
+		if (auto* item = m_scene->nodeGraphicsObject(m_slider->node)) item->update();
+	}
 	EndGesture();
 }
 
 void NodeEditor::EndGesture()
 {
 	m_moving.clear();
+	m_resizing.clear();
+	m_resizeFromLeft = false;
 	m_wire.reset();
+	m_slider.reset();
+	m_sliderOriginal.clear();
+	m_sliderPreview.clear();
 	m_panning = false;
 	viewport()->setCursor(Qt::ArrowCursor);
 	if (QWidget::mouseGrabber() == viewport())
@@ -314,7 +480,7 @@ void NodeEditor::EndGesture()
 
 void NodeEditor::keyPressEvent(QKeyEvent* event)
 {
-	if (event->key() == Qt::Key_Escape && (m_wire || m_moving || m_panning))
+	if (event->key() == Qt::Key_Escape && HasActiveGesture())
 	{
 		CancelGesture();
 		event->accept();
@@ -333,7 +499,7 @@ bool NodeEditor::viewportEvent(QEvent* event)
 {
 	// Crossing the canvas boundary retains capture. A real grab loss (such as
 	// another window taking the pointer) ends a gesture that can no longer finish.
-	if (event->type() == QEvent::UngrabMouse && (m_moving || m_wire || m_panning))
+	if (event->type() == QEvent::UngrabMouse && HasActiveGesture())
 		CancelGesture();
 	return GraphicsView::viewportEvent(event);
 }
@@ -413,7 +579,7 @@ void NodeEditor::contextMenuEvent(QContextMenuEvent* event)
 			info += "  (" + type.name + ")";
 	}
 	menu->addSection(info);
-	if (!m_model->nodeFlags(id).testFlag(NodeFlag::Locked))
+	if (m_labelEditing && !m_model->nodeFlags(id).testFlag(NodeFlag::Locked))
 	{
 		const auto side = socket ? socket->side : PortType::None;
 		const auto index = socket ? socket->index : InvalidPortIndex;

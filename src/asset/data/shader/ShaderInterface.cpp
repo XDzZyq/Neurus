@@ -79,6 +79,27 @@ public:
 			const auto args = words.subspan(offset + 1, count - 1);
 			switch (op)
 			{
+			case spv::Op::OpName:
+			case spv::Op::OpMemberName:
+				if (args.size() >= 2)
+				{
+					const size_t nameStart = op == spv::Op::OpMemberName ? 2 : 1;
+					std::string name;
+					bool terminated = false;
+					for (const auto word : args.subspan(nameStart))
+					{
+						for (unsigned shift = 0; shift < 32; shift += 8)
+						{
+							const char letter = static_cast<char>((word >> shift) & 0xffu);
+							if (!letter) { terminated = true; break; }
+							name.push_back(letter);
+						}
+						if (terminated) break;
+					}
+					if (op == spv::Op::OpName) m_names.emplace(args[0], std::move(name));
+					else m_memberNames.emplace(std::pair{args[0], args[1]}, std::move(name));
+				}
+				break;
 			case spv::Op::OpEntryPoint:
 				if (args.size() >= 3 && args[0] == static_cast<uint32_t>(model))
 				{
@@ -146,6 +167,124 @@ public:
 			for (auto& dimension : size)
 				dimension = m_constants.at(dimension);
 		return size;
+	}
+
+	ShaderStruct BuiltInMetadata(spv::ExecutionModel model) const
+	{
+		ShaderStruct metadata;
+		if (model == spv::ExecutionModel::GLCompute)
+		{
+			const auto size = WorkgroupSize();
+			metadata.local_size_x = size[0];
+			metadata.local_size_y = size[1];
+			metadata.local_size_z = size[2];
+		}
+		for (const auto& [id, variable] : m_variables)
+		{
+			const auto [pointer, storage] = variable;
+			const auto& decoration = Decorations(id);
+			if (storage == spv::StorageClass::UniformConstant && decoration.binding)
+			{
+				auto typeId = m_types.at(pointer).operands.at(1);
+				int count = 1;
+				if (m_types.at(typeId).op == spv::Op::OpTypeArray)
+				{
+					count = static_cast<int>(m_constants.at(m_types.at(typeId).operands.at(1)));
+					typeId = m_types.at(typeId).operands.at(0);
+				}
+				const auto& type = m_types.at(typeId);
+				const bool sampler = type.op == spv::Op::OpTypeSampledImage;
+				const auto& image = sampler ? m_types.at(type.operands.at(0)) : type;
+				if (image.op != spv::Op::OpTypeImage)
+					throw std::runtime_error("unsupported built-in uniform descriptor type");
+				const auto dimension = static_cast<spv::Dim>(image.operands.at(1));
+				std::string typeName = sampler ? "sampler" : "image";
+				if (dimension == spv::Dim::Dim2D) typeName += "2D";
+				else if (dimension == spv::Dim::Cube) typeName += "Cube";
+				else throw std::runtime_error("unsupported built-in image dimension");
+				if (image.operands.at(3)) typeName += "Array";
+				const auto& sampledType = m_types.at(image.operands.at(0));
+				if (sampledType.op == spv::Op::OpTypeInt)
+					typeName.insert(0, sampledType.operands.at(1) ? "i" : "u");
+				else if (sampledType.op != spv::Op::OpTypeFloat)
+					throw std::runtime_error("unsupported built-in image scalar type");
+				const auto name = m_names.find(id);
+				if (name == m_names.end() || name->second.empty())
+					throw std::runtime_error("built-in descriptor has no SPIR-V name");
+				S_Uniform uniform{};
+				uniform.name = name->second;
+				uniform.type = ShaderStruct::ParseType(typeName);
+				uniform.actualType = typeName;
+				uniform.count = count;
+				uniform.binding = static_cast<int>(*decoration.binding);
+				if (decoration.nonReadable) uniform.qualifiers = "writeonly";
+				else if (decoration.nonWritable) uniform.qualifiers = "readonly";
+				if (!sampler)
+				{
+					const auto format = static_cast<spv::ImageFormat>(image.operands.at(6));
+					if (format == spv::ImageFormat::Rgba16f) uniform.imageFormat = "rgba16f";
+					else if (format == spv::ImageFormat::Rgba8) uniform.imageFormat = "rgba8";
+					else if (format == spv::ImageFormat::R8) uniform.imageFormat = "r8";
+					else if (format == spv::ImageFormat::Rgba32f) uniform.imageFormat = "rgba32f";
+					else if (format != spv::ImageFormat::Unknown)
+						throw std::runtime_error("unsupported built-in storage image format");
+				}
+				metadata.uniform_list.push_back(std::move(uniform));
+			}
+			else if (decoration.binding && (storage == spv::StorageClass::Uniform
+			                               || storage == spv::StorageClass::StorageBuffer))
+			{
+				const auto typeId = m_types.at(pointer).operands.at(1);
+				if (m_types.at(typeId).op != spv::Op::OpTypeStruct)
+					throw std::runtime_error("built-in buffer descriptor is not a struct");
+				const auto blockName = m_names.find(typeId);
+				const auto variableName = m_names.find(id);
+				S_StructDef block{static_cast<int>(*decoration.binding),
+					blockName == m_names.end() ? std::string{} : blockName->second,
+					{}, variableName == m_names.end() ? std::string{} : variableName->second};
+				if (storage == spv::StorageClass::Uniform) metadata.ubuffer_list.push_back(std::move(block));
+				else metadata.SB_list.push_back(std::move(block));
+			}
+			else if (storage == spv::StorageClass::PushConstant)
+			{
+				const auto typeId = m_types.at(pointer).operands.at(1);
+				const auto& block = m_types.at(typeId);
+				if (block.op != spv::Op::OpTypeStruct)
+					throw std::runtime_error("built-in push constant is not a struct");
+				for (uint32_t member = 0; member < block.operands.size(); ++member)
+				{
+					const auto decoration = m_members.find({typeId, member});
+					if (decoration == m_members.end())
+						throw std::runtime_error("built-in push constant member has no offset");
+					const auto name = m_memberNames.find({typeId, member});
+					const auto type = block.operands[member];
+					metadata.push_constants.push_back({name == m_memberNames.end() ? std::string{} : name->second,
+						decoration->second.offset, TypeSize(type, decoration->second), TypeName(type)});
+				}
+			}
+			else if (model == spv::ExecutionModel::Fragment && storage == spv::StorageClass::Output
+			         && decoration.location && !decoration.builtin)
+			{
+				const auto& type = m_types.at(m_types.at(pointer).operands.at(1));
+				std::string typeName;
+				if (type.op == spv::Op::OpTypeVector)
+				{
+					const auto& scalar = m_types.at(type.operands.at(0));
+					typeName = scalar.op == spv::Op::OpTypeFloat ? "vec" :
+					           scalar.op == spv::Op::OpTypeInt && scalar.operands.at(1) ? "ivec" : "uvec";
+					typeName += std::to_string(type.operands.at(1));
+				}
+				else if (type.op == spv::Op::OpTypeFloat) typeName = "float";
+				else if (type.op == spv::Op::OpTypeInt) typeName = type.operands.at(1) ? "int" : "uint";
+				else throw std::runtime_error("unsupported built-in fragment output type");
+				const auto name = m_names.find(id);
+				if (name == m_names.end() || name->second.empty())
+					throw std::runtime_error("built-in output has no SPIR-V name");
+				metadata.pass_list.push_back({static_cast<int>(*decoration.location), name->second,
+				                              ShaderStruct::ParseType(typeName), typeName});
+			}
+		}
+		return metadata;
 	}
 
 	Interface Read(spv::StorageClass storage) const
@@ -233,6 +372,54 @@ public:
 	}
 
 private:
+	std::string TypeName(uint32_t id) const
+	{
+		const auto& type = m_types.at(id);
+		if (type.op == spv::Op::OpTypeFloat) return type.operands.at(0) == 64 ? "double" : "float";
+		if (type.op == spv::Op::OpTypeInt) return type.operands.at(1) ? "int" : "uint";
+		if (type.op == spv::Op::OpTypeBool) return "bool";
+		if (type.op == spv::Op::OpTypeVector)
+		{
+			const auto base = TypeName(type.operands.at(0));
+			return (base == "float" ? "vec" : base == "int" ? "ivec" : "uvec")
+				+ std::to_string(type.operands.at(1));
+		}
+		if (type.op == spv::Op::OpTypeMatrix)
+		{
+			const auto columns = type.operands.at(1);
+			const auto rows = m_types.at(type.operands.at(0)).operands.at(1);
+			return "mat" + std::to_string(columns)
+				+ (rows == columns ? std::string{} : "x" + std::to_string(rows));
+		}
+		throw std::runtime_error("unsupported built-in push constant member type");
+	}
+
+	uint32_t TypeSize(uint32_t id, const Decoration& decoration) const
+	{
+		const auto& type = m_types.at(id);
+		if (type.op == spv::Op::OpTypeBool) return 4;
+		if (type.op == spv::Op::OpTypeFloat || type.op == spv::Op::OpTypeInt)
+			return type.operands.at(0) / 8;
+		if (type.op == spv::Op::OpTypeVector)
+			return TypeSize(type.operands.at(0), {}) * type.operands.at(1);
+		if (type.op == spv::Op::OpTypeMatrix)
+			return (decoration.matrixStride ? decoration.matrixStride : TypeSize(type.operands.at(0), {}))
+				* (decoration.rowMajor ? m_types.at(type.operands.at(0)).operands.at(1) : type.operands.at(1));
+		if (type.op == spv::Op::OpTypeArray)
+			return Decorations(id).arrayStride * m_constants.at(type.operands.at(1));
+		if (type.op == spv::Op::OpTypeStruct)
+		{
+			uint32_t size = 0;
+			for (uint32_t member = 0; member < type.operands.size(); ++member)
+			{
+				const auto& layout = m_members.at({id, member});
+				size = std::max(size, layout.offset + TypeSize(type.operands[member], layout));
+			}
+			return size;
+		}
+		throw std::runtime_error("unsupported built-in push constant member size");
+	}
+
 	const Decoration& Decorations(uint32_t id) const
 	{
 		static const Decoration empty;
@@ -346,6 +533,8 @@ private:
 	}
 
 	std::map<uint32_t, Type> m_types;
+	std::map<uint32_t, std::string> m_names;
+	std::map<std::pair<uint32_t, uint32_t>, std::string> m_memberNames;
 	std::map<uint32_t, uint32_t> m_constants;
 	std::map<uint32_t, std::pair<uint32_t, spv::StorageClass>> m_variables;
 	std::map<uint32_t, Decoration> m_decorations;
@@ -357,6 +546,13 @@ private:
 };
 
 } // namespace
+
+ShaderStruct ReflectBuiltInShaderInterface(std::span<const uint32_t> words, ShaderType stage)
+{
+	const auto model = stage == ShaderType::COMPUTE ? spv::ExecutionModel::GLCompute :
+	                   stage == ShaderType::VERTEX ? spv::ExecutionModel::Vertex : spv::ExecutionModel::Fragment;
+	return StageInterface(words, model).BuiltInMetadata(model);
+}
 
 std::string CustomComputeShaderInterfaceProblem(const ShaderUnit& stage)
 {
@@ -389,9 +585,9 @@ std::string PassShaderInterfaceProblem(const ShaderStruct& a, std::span<const ui
 		       std::tie(y.binding, y.type, y.actualType, y.count, y.imageFormat, y.qualifiers);
 	};
 	if (!std::is_permutation(a.uniform_list.begin(), a.uniform_list.end(), b.uniform_list.begin(), b.uniform_list.end(), sameUniform) ||
-	    a.ubuffer_list != b.ubuffer_list || a.SB_list != b.SB_list)
+	    (!a.ast.tree.empty() && (a.ubuffer_list != b.ubuffer_list || a.SB_list != b.SB_list)))
 		return "descriptor contract differs from the pass";
-	if (a.push_constants != b.push_constants)
+	if (!a.ast.tree.empty() && a.push_constants != b.push_constants)
 		return "push-constant contract differs from the pass";
 
 	const auto model = stage == ShaderType::COMPUTE ? spv::ExecutionModel::GLCompute :

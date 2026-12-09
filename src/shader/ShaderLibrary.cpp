@@ -6,9 +6,13 @@
 #include "shader/ComputeShader.hpp"
 #include "shader/ShaderGenerator.hpp"
 #include "shader/ShaderParser.hpp"
+#include "shader/ShaderAstBackend.hpp"
+#include "shader/ShaderGraphTranslator.hpp"
+#include "asset/data/shader/ShaderInterface.hpp"
 
 #include "core/Log.hpp"
 
+#include <glslang/SPIRV/spirv.hpp11>
 #include <shaderc/shaderc.hpp>
 #include <stdexcept>
 
@@ -23,6 +27,58 @@ static ShaderCompiler& GetCompiler()
 	static thread_local ShaderCompiler s_compiler;
 	return s_compiler;
 }
+
+namespace {
+
+void stripBuiltInSourceDebug(std::vector<uint32_t>& words)
+{
+	if (words.size() < 5 || words[0] != spv::MagicNumber)
+		throw std::runtime_error("Cannot strip malformed built-in SPIR-V");
+	std::vector<uint32_t> runtime(words.begin(), words.begin() + 5);
+	for (size_t offset = 5; offset < words.size();)
+	{
+		const uint32_t count = words[offset] >> spv::WordCountShift;
+		if (!count || count > words.size() - offset)
+			throw std::runtime_error("Cannot strip malformed built-in SPIR-V");
+		const auto op = static_cast<spv::Op>(words[offset] & spv::OpCodeMask);
+		switch (op)
+		{
+			case spv::Op::OpSourceContinued:
+			case spv::Op::OpSource:
+			case spv::Op::OpSourceExtension:
+			case spv::Op::OpLine:
+			case spv::Op::OpNoLine:
+			case spv::Op::OpModuleProcessed:
+				break;
+			default:
+				runtime.insert(runtime.end(), words.begin() + offset, words.begin() + offset + count);
+				break;
+		}
+		offset += count;
+	}
+	words = std::move(runtime);
+}
+
+ShaderUnit loadBuiltInStage(const std::string& path, ShaderType stage, const std::string& name)
+{
+	ShaderUnit unit;
+	unit.path = path;
+	std::string error;
+	const auto source = ShaderData::ReadSource(path, &error);
+	if (!source) throw std::runtime_error(error);
+	unit.code = *source;
+	// Keep source names for CPU graph sockets while preserving the build's optimization policy.
+	auto& compiler = GetCompiler();
+	const auto kind = stage == ShaderType::VERTEX ? shaderc_glsl_vertex_shader :
+	                  stage == ShaderType::FRAGMENT ? shaderc_glsl_fragment_shader : shaderc_glsl_compute_shader;
+	unit.spv = compiler.CompileGlslToSpv(unit.code, kind, "main", name, true);
+	if (unit.spv.empty()) throw std::runtime_error(name + ": " + compiler.GetErrorMessage());
+	unit.parsed = ReflectBuiltInShaderInterface(unit.spv, stage);
+	stripBuiltInSourceDebug(unit.spv);
+	return unit;
+}
+
+} // namespace
 
 // =========================================================================
 // Build-in constants (ported from OpenGL ShaderBuildIn.cpp)
@@ -130,6 +186,25 @@ std::unique_ptr<ComputeShader> ShaderLibrary::LoadComputeShader(
 	return shader;
 }
 
+std::unique_ptr<RenderShader> ShaderLibrary::LoadBuiltInRenderShader(
+	const std::string& name, const std::string& vertPath, const std::string& fragPath)
+{
+	auto vert = loadBuiltInStage(vertPath, ShaderType::VERTEX, name + "_vert");
+	auto frag = loadBuiltInStage(fragPath, ShaderType::FRAGMENT, name + "_frag");
+	std::string error;
+	if (!ValidateRenderShaderInterface(vert.spv, frag.spv, error))
+		throw std::runtime_error(name + ": " + error);
+	return std::make_unique<RenderShader>(name, std::move(vert), std::move(frag));
+}
+
+std::unique_ptr<ComputeShader> ShaderLibrary::LoadBuiltInComputeShader(
+	const std::string& name, const std::string& compPath)
+{
+	auto shader = std::make_unique<ComputeShader>(name, compPath);
+	shader->GetStage(ShaderType::COMPUTE) = loadBuiltInStage(compPath, ShaderType::COMPUTE, name);
+	return shader;
+}
+
 std::optional<ShaderUnit> ShaderLibrary::LoadStageUnit(const std::string& path, ShaderType type,
                                                        std::string* outError)
 {
@@ -152,7 +227,44 @@ std::optional<ShaderUnit> ShaderLibrary::LoadStageUnit(const std::string& path, 
 		return std::nullopt;
 	}
 	unit.code = ShaderGenerator::Generate(unit.parsed);
+	RefreshGraph(unit, type);
 	return unit;
+}
+
+void ShaderLibrary::CreateGraph(ShaderUnit& unit, ShaderType stage)
+{
+	if (unit.graph)
+		return;
+	unit.parsed = ShaderParser::ParseShaderCode(unit.code, stage);
+	RefreshGraph(unit, stage);
+}
+
+void ShaderLibrary::RefreshGraph(ShaderUnit& unit, ShaderType stage)
+{
+	if (unit.graphAuthored)
+		return;
+	unit.graphError.clear();
+	if (unit.parsed.ast.tree.empty() || !unit.parsed.ast.error.empty())
+		return;
+	if (unit.graph && unit.graph->sourceTree == unit.parsed.ast.tree)
+		return;
+	auto result = ShaderGraphTranslator::ToGraph(unit.parsed.ast, stage);
+	if (result.graph && unit.graph)
+	{
+		for (auto& node : result.graph->nodes)
+		{
+			const auto* old = unit.graph->Find(node->data.id);
+			if (!old || old->data.function != node->data.function || old->data.kind != node->data.kind
+				|| old->data.sourcePath != node->data.sourcePath || old->data.operation != node->data.operation
+				|| old->data.type != node->data.type || old->data.value != node->data.value
+				|| old->data.properties != node->data.properties) continue;
+			node->data.x = old->data.x; node->data.y = old->data.y; node->data.positioned = old->data.positioned;
+		}
+	}
+	if (!result.graph && !result.diagnostics.empty())
+		unit.graphError = result.diagnostics.front();
+	if (result.graph)
+		unit.graph = std::move(result.graph);
 }
 
 std::vector<uint32_t> ShaderLibrary::Compile(
@@ -180,20 +292,52 @@ std::vector<uint32_t> ShaderLibrary::Compile(
 	return spv;
 }
 
+std::string ShaderLibrary::GenerateEditedStructure(const ShaderUnit& unit)
+{
+	auto edited = unit.parsed;
+	if (!edited.ast.tree.empty() || unit.code.empty())
+		return ShaderGenerator::Generate(edited);
+
+	auto before = ShaderParser::ParseShaderStructure(unit.code);
+	const auto previousFields = ShaderGenerator::Generate(before);
+	edited.ast = {};
+	const auto editedFields = ShaderGenerator::Generate(edited);
+	return ShaderAstBackend::MergeSource(unit.code, previousFields, editedFields);
+}
+
 void ShaderLibrary::CompileEditedUnit(ShaderUnit& candidate, ShaderType stage, const std::string& name, bool fromStruct)
 {
-	if (fromStruct)
-		candidate.code = ShaderGenerator::Generate(candidate.parsed);
+	auto compiled = candidate;
+	if (compiled.graphAuthored)
+	{
+		if (!compiled.graph)
+			throw std::invalid_argument("Shader graph draft is missing");
+		auto result = ShaderGraphTranslator::ToAST(*compiled.graph);
+		if (!result.Ok())
+			throw std::invalid_argument(result.diagnostics.empty() ? result.ast.error : result.diagnostics.front());
+		compiled.code = ShaderAstBackend::Generate(result.ast);
+	}
+	else if (fromStruct)
+		compiled.code = GenerateEditedStructure(compiled);
 
-	// Compile the actual source before extracting metadata. A parser that recognizes only
-	// the renderer's declaration subset must never turn invalid user GLSL into a valid edit.
+	// Publication needs bytecode and current CPU interface metadata from the same source.
+	// Keep the caller's working artifact and draft untouched if either frontend rejects it.
 	std::string error;
-	candidate.spv = Compile(candidate, stage, name, &error);
-	if (candidate.spv.empty())
+	compiled.spv = Compile(compiled, stage, name, &error);
+	if (compiled.spv.empty())
 		throw std::invalid_argument(name + " " + ShaderData::TypeToString(stage) + ": " + error);
-	if (!fromStruct)
-		candidate.parsed = ShaderParser::ParseShaderCode(candidate.code, stage);
-	candidate.compileError.clear();
+	auto parsed = compiled.graph ? ShaderParser::ParseShaderCode(compiled.code, stage)
+		: ShaderParser::ParseShaderStructure(compiled.code);
+	if (!parsed.ast.error.empty())
+		throw std::invalid_argument(name + " " + ShaderData::TypeToString(stage)
+		    + ": cannot rebuild shader interface: " + parsed.ast.error);
+	compiled.parsed = std::move(parsed);
+	compiled.compileError.clear();
+	compiled.graphError.clear();
+	compiled.compileDirty = false;
+	if (compiled.graph && !compiled.graphAuthored)
+		RefreshGraph(compiled, stage);
+	candidate = std::move(compiled);
 }
 
 std::unordered_map<ShaderType, std::vector<uint32_t>> ShaderLibrary::CompileAll(

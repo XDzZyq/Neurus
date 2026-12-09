@@ -168,7 +168,9 @@ std::optional<neurus::ShaderUnit> ResolveShaderStage(neurus::ResourceManager& re
 			        neurus::ShaderData::TypeToString(type) + " stage";
 			return std::nullopt;
 		}
-		return *unit;
+		auto stage = *unit;
+		neurus::ShaderLibrary::CreateGraph(stage, type);
+		return stage;
 	}
 
 	return neurus::ShaderLibrary::LoadStageUnit(path.empty() ? defaultPath : path, type,
@@ -336,6 +338,19 @@ void Editor::Initialize()
 		try
 		{
 			ed_eventBus.Emit(editor::event::GraphNodePositionSetRequested{request.target.graphUid, request.node, request.x, request.y});
+			ed_renderManager->SetGraphEditError({});
+		}
+		catch (const std::exception& failure)
+		{
+			ed_renderManager->SetGraphEditError(failure.what());
+		}
+	});
+	ed_eventBus.Subscribe<editor::intent::ResizeGraphDocumentNode>([this, matchesGraph](const auto& request) {
+		if (!matchesGraph(request.target)) return;
+		try
+		{
+			ed_eventBus.Emit(editor::event::GraphNodeWidthSetRequested{
+				request.target.graphUid, request.node, request.width, request.x});
 			ed_renderManager->SetGraphEditError({});
 		}
 		catch (const std::exception& failure)

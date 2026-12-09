@@ -104,6 +104,44 @@ GraphI MakeFanOut()
 
 } // anonymous namespace
 
+TEST(NodeClone, CopiesPayloadAndSocketsWithoutConnections)
+{
+	GraphI graph = MakeChain();
+	auto* original = FindNode(graph, "B");
+	ASSERT_NE(original, nullptr);
+	ASSERT_TRUE(original->inputs[0]->IsConnected());
+	ASSERT_EQ(original->outputs[0]->FanOut(), 1u);
+	original->id = "node-b";
+	original->inputs[0]->id = "input-b";
+	original->outputs[0]->id = "output-b";
+
+	auto copy = original->Clone();
+	EXPECT_EQ(copy->id, original->id);
+	EXPECT_EQ(copy->inputs[0]->id, original->inputs[0]->id);
+	EXPECT_EQ(copy->outputs[0]->id, original->outputs[0]->id);
+	ASSERT_NE(copy, nullptr);
+	EXPECT_NE(copy.get(), original);
+	EXPECT_EQ(copy->name, original->name);
+	EXPECT_EQ(copy->data, original->data);
+	ASSERT_EQ(copy->inputs.size(), 1u);
+	ASSERT_EQ(copy->outputs.size(), 1u);
+	EXPECT_NE(copy->inputs[0].get(), original->inputs[0].get());
+	EXPECT_NE(copy->outputs[0].get(), original->outputs[0].get());
+	EXPECT_EQ(copy->inputs[0]->name, original->inputs[0]->name);
+	EXPECT_EQ(copy->inputs[0]->data, original->inputs[0]->data);
+	EXPECT_EQ(copy->outputs[0]->name, original->outputs[0]->name);
+	EXPECT_EQ(copy->outputs[0]->data, original->outputs[0]->data);
+	EXPECT_EQ(copy->inputs[0]->owner, copy.get());
+	EXPECT_EQ(copy->outputs[0]->owner, copy.get());
+	EXPECT_FALSE(copy->inputs[0]->IsConnected());
+	EXPECT_EQ(copy->outputs[0]->FanOut(), 0u);
+
+	copy->data = "changed";
+	copy->inputs[0]->data = 99;
+	EXPECT_EQ(original->data, "second");
+	EXPECT_EQ(original->inputs[0]->data, 1);
+}
+
 TEST(GraphClone, ClonedPayloadsAndTopologyAreIndependent)
 {
 	const GraphI original = MakeChain();

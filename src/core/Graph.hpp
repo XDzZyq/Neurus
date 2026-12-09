@@ -23,7 +23,9 @@
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace neurus {
@@ -68,6 +70,7 @@ public:
 	using ConnectionT = Connection<SData, NData>;
 
 	std::string  name;
+	std::string  id;                 ///< Stable identity, independent of the display name.
 	SData        data{};               ///< Payload owned by this socket.
 	ConnectionT  incoming{this}; ///< Stable for the lifetime of this input.
 	NodeType*    owner  = nullptr;     ///< Back-pointer to owning Node.
@@ -94,6 +97,7 @@ public:
 	using SocketInT = SocketIn<SData, NData>;
 
 	std::string             name;
+	std::string             id;       ///< Stable identity, independent of the display name.
 	SData                   data{};       ///< Output payload.
 	std::vector<SocketInT*> targets;      ///< Downstream input slots.
 	NodeType*               owner = nullptr;
@@ -123,6 +127,7 @@ public:
 	using SocketOutT = SocketOut<SData, NData>;
 
 	std::string name;
+	std::string id; ///< Stable identity, independent of the display name.
 	NData       data{}; ///< Node-specific payload.
 
 	std::vector<std::unique_ptr<SocketInT>>  inputs;
@@ -152,6 +157,78 @@ public:
 		s->name  = std::move(socketName);
 		s->owner = this;
 		return s.get();
+	}
+
+	SocketInT* FindInput(std::string_view socketName)
+	{
+		return const_cast<SocketInT*>(std::as_const(*this).FindInput(socketName));
+	}
+
+	const SocketInT* FindInput(std::string_view socketName) const
+	{
+		return FindInputIf([&](const SocketInT& input) { return input.name == socketName; });
+	}
+
+	SocketOutT* FindOutput(std::string_view socketName)
+	{
+		return const_cast<SocketOutT*>(std::as_const(*this).FindOutput(socketName));
+	}
+
+	const SocketOutT* FindOutput(std::string_view socketName) const
+	{
+		return FindOutputIf([&](const SocketOutT& output) { return output.name == socketName; });
+	}
+
+	template<class Predicate>
+	SocketInT* FindInputIf(Predicate predicate)
+	{
+		return const_cast<SocketInT*>(std::as_const(*this).FindInputIf(predicate));
+	}
+
+	template<class Predicate>
+	const SocketInT* FindInputIf(Predicate predicate) const
+	{
+		for (const auto& input : inputs)
+			if (predicate(*input)) return input.get();
+		return nullptr;
+	}
+
+	template<class Predicate>
+	SocketOutT* FindOutputIf(Predicate predicate)
+	{
+		return const_cast<SocketOutT*>(std::as_const(*this).FindOutputIf(predicate));
+	}
+
+	template<class Predicate>
+	const SocketOutT* FindOutputIf(Predicate predicate) const
+	{
+		for (const auto& output : outputs)
+			if (predicate(*output)) return output.get();
+		return nullptr;
+	}
+
+	/** Copy this node and its sockets into an independent, disconnected node. */
+	std::unique_ptr<Node> Clone() const
+	{
+		auto copy = std::make_unique<Node>();
+		copy->name = name;
+		copy->id = id;
+		copy->data = data;
+		copy->inputs.reserve(inputs.size());
+		copy->outputs.reserve(outputs.size());
+		for (const auto& input : inputs)
+		{
+			auto* socket = copy->AddInput(input->name);
+			socket->id = input->id;
+			socket->data = input->data;
+		}
+		for (const auto& output : outputs)
+		{
+			auto* socket = copy->AddOutput(output->name);
+			socket->id = output->id;
+			socket->data = output->data;
+		}
+		return copy;
 	}
 
 	// --- Convenience accessors ---
@@ -218,6 +295,32 @@ public:
 		nodes.push_back(std::move(node));
 		return raw;
 	}
+
+	NodeType* FindNode(std::string_view nodeName)
+	{
+		return const_cast<NodeType*>(std::as_const(*this).FindNode(nodeName));
+	}
+
+	const NodeType* FindNode(std::string_view nodeName) const
+	{
+		return FindNodeIf([&](const NodeType& node) { return node.name == nodeName; });
+	}
+
+	template<class Predicate>
+	NodeType* FindNodeIf(Predicate predicate)
+	{
+		return const_cast<NodeType*>(std::as_const(*this).FindNodeIf(predicate));
+	}
+
+	template<class Predicate>
+	const NodeType* FindNodeIf(Predicate predicate) const
+	{
+		for (const auto& node : nodes)
+			if (predicate(*node)) return node.get();
+		return nullptr;
+	}
+
+	std::size_t NodeIndex(const NodeType* node) const { return IndexOf(node); }
 
 	/**
 	 * @brief Remove a node and break all its connections.
@@ -709,18 +812,9 @@ GraphT CloneGraph(const GraphT& graph)
 
 	for (const auto& node : graph.nodes)
 	{
-		NodeT* copied = copy.AddNode(node->name, node->data);
-		for (const auto& input : node->inputs)
-		{
-			SocketInT* socket = copied->AddInput(input->name);
-			socket->data = input->data;
-		}
-		for (const auto& output : node->outputs)
-		{
-			SocketOutT* socket = copied->AddOutput(output->name);
-			socket->data = output->data;
-			outputImages.emplace(output.get(), socket);
-		}
+		NodeT* copied = copy.AddNode(node->Clone());
+		for (size_t i = 0; i < node->outputs.size(); ++i)
+			outputImages.emplace(node->outputs[i].get(), copied->outputs[i].get());
 	}
 
 	// Node and socket order match by construction, so an input maps by index.

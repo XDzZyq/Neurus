@@ -78,6 +78,15 @@ void Editor::InitializeShaderEditing()
 		if (MatchesShaderTarget(e.target))
 			ed_eventBus.Emit(editor::event::ShaderCodeSetRequested{e.target.shaderUid, e.stage, e.code});
 	});
+	ed_eventBus.Subscribe<editor::intent::CreateEditorShaderGraph>([this](const auto& e) {
+		if (e.target.shaderUid && MatchesShaderTarget(e.target))
+			ed_eventBus.Emit(editor::event::ShaderGraphCreateRequested{e.target.shaderUid});
+	});
+	ed_eventBus.Subscribe<editor::intent::EditEditorShaderGraph>([this](const auto& e) {
+		if (e.target.shaderUid && MatchesShaderTarget(e.target))
+			ed_eventBus.Emit(editor::event::ShaderGraphEditRequested{e.target.shaderUid, e.stage,
+				e.revision, e.edit});
+	});
 	ed_eventBus.Subscribe<editor::intent::SetEditorShaderField>([this](const auto& e) {
 		if (MatchesShaderTarget(e.target))
 			ed_eventBus.Emit(editor::event::ShaderFieldSetRequested{e.target.shaderUid, e.stage,
@@ -86,6 +95,11 @@ void Editor::InitializeShaderEditing()
 	ed_eventBus.Subscribe<editor::intent::AddEditorShaderField>([this](const auto& e) {
 		if (MatchesShaderTarget(e.target))
 			ed_eventBus.Emit(editor::event::ShaderFieldAddRequested{e.target.shaderUid, e.stage, e.section, e.subFieldIndex});
+	});
+	ed_eventBus.Subscribe<editor::intent::RemoveEditorShaderField>([this](const auto& e) {
+		if (MatchesShaderTarget(e.target))
+			ed_eventBus.Emit(editor::event::ShaderFieldRemoveRequested{e.target.shaderUid, e.stage,
+				e.section, e.fieldIndex, e.subFieldIndex});
 	});
 	ed_eventBus.Subscribe<editor::intent::BeginEditorShaderEdit>([this](const auto& e) {
 		if (MatchesShaderTarget(e.target))
@@ -153,12 +167,17 @@ ShaderEditorView Editor::GetActiveShaderView()
 	view.canCreate = view.readOnly;
 	if (view.canCreate && ed_shaderCreateError && ed_shaderCreateError->first == view.target)
 		view.error = ed_shaderCreateError->second;
+	if (view.readOnly) return view;
 	for (const auto stage : {ShaderType::VERTEX, ShaderType::FRAGMENT, ShaderType::COMPUTE, ShaderType::GEOMETRY})
 	{
 		if (const auto* unit = owner.shader->FindStage(stage))
 		{
+			if (view.error.empty() && !unit->parsed.ast.error.empty())
+				view.error = unit->parsed.ast.error;
 			if (view.error.empty() && !unit->compileError.empty())
 				view.error = unit->compileError;
+			if (view.error.empty() && !unit->graphError.empty())
+				view.error = unit->graphError;
 			view.stages.push_back({stage, unit});
 		}
 	}

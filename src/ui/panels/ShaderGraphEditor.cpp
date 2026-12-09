@@ -69,6 +69,10 @@ ShaderGraphEditor::ShaderGraphEditor(QWidget* parent)
 		emit nodeMoveRequested({DocumentTarget(), m_model->Name(id).toStdString(),
 		                      static_cast<float>(position.x()), static_cast<float>(position.y())});
 	});
+	connect(m_canvas, &NodeEditor::nodeResizeRequested, this, [this](QtNodes::NodeId id, int width, QPointF position, bool) {
+		emit nodeResizeRequested({DocumentTarget(), m_model->Name(id).toStdString(),
+			static_cast<float>(width), static_cast<float>(position.x())});
+	});
 	connect(m_canvas, &NodeEditor::connectionRequested, this, [this](QtNodes::ConnectionId link) {
 		emit connectionRequested({DocumentTarget(),
 		    m_model->Endpoint(link.inNodeId, QtNodes::PortType::In, link.inPortIndex),
@@ -155,6 +159,13 @@ void ShaderGraphEditor::Refresh(const UIContext& context)
 	{
 		m_revision = view.revision;
 		m_model->RefreshLayout(*view.graph);
+		for (auto id : m_model->allNodeIds())
+		{
+			auto* card = m_canvas->Scene().nodeGraphicsObject(id);
+			card->setGeometryChanged();
+			card->moveConnections();
+			card->update();
+		}
 		return;
 	}
 	m_projectEpoch = view.projectEpoch;

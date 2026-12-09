@@ -35,6 +35,7 @@
 #include "shader/ComputeShader.hpp"
 #include "shader/ShaderLibrary.hpp"
 #include "shader/ShaderParser.hpp"
+#include "shader/ShaderGraphTranslator.hpp"
 #include "shader/RenderShader.hpp"
 
 namespace
@@ -187,6 +188,8 @@ TEST(ShaderDataPersistence, ResourceComponentPreservesRenderAndComputeShadersByN
 	auto compute = resources.Load<neurus::ComputeShader>(
 		"Comp", "res/shaders/compute/dummy.comp.glsl");
 	ASSERT_TRUE(compute->ParseAndGenerate());
+	EXPECT_TRUE(compute->GetStage(neurus::ShaderType::COMPUTE).parsed.ast.tree.empty());
+	EXPECT_FALSE(compute->GetStage(neurus::ShaderType::COMPUTE).graph);
 	resources.SetName(compute->GetObjectID(), "Comp");
 	compute->SetName("Comp");
 
@@ -302,6 +305,59 @@ TEST(ShaderDataPersistence, FailedShaderLoadClearsMeshReferenceAndIsOmittedOnSav
 	EXPECT_EQ(savedAgain.str().find("Broken"), std::string::npos);
 	EXPECT_EQ(savedAgain.str().find("o_shaderId"), std::string::npos);
 	EXPECT_NE(savedAgain.str().find("Good"), std::string::npos);
+}
+
+TEST(ShaderDataPersistence, IncompleteGraphResourcesSurviveReloadWithoutCompilingStalePreview)
+{
+	using namespace neurus;
+	ResourceManager resources;
+	auto render = resources.Load<RenderShader>("GraphDraft", "missing.vert.glsl", "missing.frag.glsl");
+	render->GetVertex().code = kMinimalVertex;
+	render->GetFragment().code = kMinimalFragment;
+	auto compute = resources.Load<ComputeShader>("ComputeGraphDraft", "missing.comp.glsl");
+	compute->GetStage(ShaderType::COMPUTE).code = "#version 450\nlayout(local_size_x=1) in; void main(){}";
+	const auto makeDraft = [](ShaderUnit& unit, ShaderType stage) {
+		unit.parsed = ShaderParser::ParseShaderCode(unit.code, stage);
+		ShaderLibrary::RefreshGraph(unit, stage);
+		if (!unit.graph || unit.graph->functions.empty()) throw std::runtime_error("Graph import failed");
+		auto graph = unit.graph->Clone();
+		ShaderGraphTranslator::AddNode(*graph, ShaderNodeKind::Math, graph->functions.front().id, "+", "float");
+		unit.graph = std::move(graph);
+		unit.graphAuthored = true;
+		unit.graphError = "Unconnected graph draft";
+	};
+	makeDraft(render->GetVertex(), ShaderType::VERTEX);
+	makeDraft(compute->GetStage(ShaderType::COMPUTE), ShaderType::COMPUTE);
+	const auto renderGraph = render->GetVertex().graph->Serialize();
+	const auto computeGraph = compute->GetStage(ShaderType::COMPUTE).graph->Serialize();
+	auto mesh = resources.Load<Mesh>();
+	mesh->SetObjShader(render);
+	const auto renderId = render->GetObjectID(), computeId = compute->GetObjectID(), meshId = mesh->GetObjectID();
+	std::stringstream serialized;
+	{
+		cereal::JSONOutputArchive archive(serialized);
+		project::ResourceComponent(resources).Save(archive);
+	}
+	ResourceManager restored;
+	project::ResourceComponent(restored).LoadJson(serialized.str());
+	const auto restoredRender = restored.Get<RenderShader>(renderId);
+	const auto restoredCompute = restored.Get<ComputeShader>(computeId);
+	ASSERT_TRUE(restoredRender);
+	ASSERT_TRUE(restoredCompute);
+	ASSERT_TRUE(restoredRender->GetVertex().graph);
+	ASSERT_TRUE(restoredCompute->GetStage(ShaderType::COMPUTE).graph);
+	EXPECT_EQ(restoredRender->GetVertex().graph->Serialize(), renderGraph);
+	EXPECT_EQ(restoredCompute->GetStage(ShaderType::COMPUTE).graph->Serialize(), computeGraph);
+	EXPECT_TRUE(restoredRender->GetVertex().graphAuthored);
+	EXPECT_TRUE(restoredCompute->GetStage(ShaderType::COMPUTE).graphAuthored);
+	EXPECT_TRUE(restoredRender->GetVertex().spv.empty());
+	EXPECT_TRUE(restoredCompute->GetStage(ShaderType::COMPUTE).spv.empty());
+	EXPECT_FALSE(restoredRender->GetVertex().compileError.empty());
+	EXPECT_FALSE(restoredCompute->GetStage(ShaderType::COMPUTE).compileError.empty());
+	EXPECT_EQ(restoredRender->GetVertex().code, kMinimalVertex);
+	const auto restoredMesh = restored.Get<Mesh>(meshId);
+	ASSERT_TRUE(restoredMesh);
+	EXPECT_EQ(restoredMesh->o_shader.id(), renderId);
 }
 
 TEST(ShaderDataPersistence, MissingShaderSourceDoesNotCreatePersistedFallback)

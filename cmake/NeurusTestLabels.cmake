@@ -15,14 +15,14 @@ neurus_test_labels(Asset Medium ImageDataTest MeshDataTest CPUPorts ShaderDataSo
 	UIComponentRoundtrip)
 neurus_test_labels(Asset High CPUGraphValidation DefaultProject GraphComponent
 	RenderGraphData RenderGraphDocument SerializeOptional ShaderDataPersistence
-	ShaderInterface)
+	ShaderInterface ShaderGraphDataTest)
 neurus_test_labels(Asset Critical ProjectRoundtrip)
 neurus_test_labels(CLI Medium CliParse ProcessLaunchTest TerminalBinding)
 neurus_test_labels(Command Medium CommandDispatcher CommandJson CommandTypes)
 neurus_test_labels(Core Low LogBufferTest)
 neurus_test_labels(Core Medium PresetTest ResourceNameRegistry ResourceTypeIndex
 	SelectionsTest)
-neurus_test_labels(Core High GraphClone GraphMorphism GraphTest ResourceManagerTest UIDTest)
+neurus_test_labels(Core High GraphClone NodeClone GraphMorphism GraphMultiMorphism GraphTest ResourceManagerTest UIDTest)
 neurus_test_labels(Editor Medium CameraControllerTest DebugDrawBuilder DebugDrawList
 	DebugPropertyTest EditorOverlayRedraw EditorViewport EditorViewportTest
 	GizmoDrawBuilderTest GizmoMath InputTest ObjectControllerTest RenderConfigControllerTest
@@ -61,13 +61,13 @@ neurus_test_labels(Script High ScriptEditorWrites ScriptEngine ScriptGraphTest
 	ScriptHotReload ScriptShader ScriptWrites)
 neurus_test_labels(Script Critical ScriptFileRoundTripTest ScriptIsolation ScriptSandbox)
 neurus_test_labels(Shader Medium ShaderParserTest ShaderPorts ShaderUnitImport)
-neurus_test_labels(Shader High BuiltInRenderDataTest)
+neurus_test_labels(Shader High BuiltInRenderDataTest ShaderAstBackendTest ShaderGraphTranslatorTest ShaderGraphTypesTest)
 neurus_test_labels(UI Low CodeHighlighterPython I18nTest LogFilterProxyTest LogModelTest
 	POCatalogTest ScalarSliderModel)
 neurus_test_labels(UI Medium AppearanceTest ThemeTest WidgetThemeTest DebugPropertiesTest DockIdentityTest FloatingWindowTest GraphGestureTest NodeEditorPanelTest
 	PreferencesDialogTest RenderConfigPanelModel RunScriptMenu ScriptConsolePanelTest
 	UIContextSettings UIContextShape UIEventsScript UIEventsTest ViewportTest)
-neurus_test_labels(UI High LayoutRestoreTest ShaderEditorPanelTest ShaderEditorPanelViewTest)
+neurus_test_labels(UI High LayoutRestoreTest ShaderComputationEditorTest ShaderEditorPanelTest ShaderEditorPanelViewTest)
 neurus_test_labels(Editor High ActiveShaderTest)
 
 # Individual contracts whose owning layer or regression impact differs.

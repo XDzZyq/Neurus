@@ -30,8 +30,10 @@ bool ValidShaderPayloadTypes(const nlohmann::ordered_json& value)
 	for (const auto& [name, child] : value.items())
 	{
 		if ((name == "m_name" || name == "m_vertPath" || name == "m_fragPath"
-			|| name == "m_compPath" || name == "path" || name == "code") && !child.is_string())
+			|| name == "m_compPath" || name == "path" || name == "code"
+			|| name == "shaderGraph" || name == "graphError") && !child.is_string())
 			return false;
+		if (name == "graphAuthored" && !child.is_boolean()) return false;
 		if (name == "parsed" && !child.is_object())
 			return false;
 		if (name == "stages")
@@ -57,7 +59,8 @@ bool ValidShaderPayloadTypes(const nlohmann::ordered_json& value)
 
 bool UsableShader(const neurus::UID& resource)
 {
-	return static_cast<const neurus::ShaderData&>(resource).IsValid();
+	const auto& shader = static_cast<const neurus::ShaderData&>(resource);
+	return shader.IsValid() || shader.HasGraphDraft();
 }
 
 bool UsableComputeShader(const neurus::UID& resource)
@@ -66,7 +69,7 @@ bool UsableComputeShader(const neurus::UID& resource)
 	const auto* stage = shader.FindStage(neurus::ShaderType::COMPUTE);
 	// Inline shaders are authored documents. Retain an unfinished edit so its
 	// graph owner can show diagnostics and the user can repair it after reload.
-	return shader.IsValid() || (stage && stage->path.empty()
+	return UsableShader(resource) || (stage && stage->path.empty()
 	    && (!stage->code.empty() || !stage->parsed.IsEmpty()));
 }
 

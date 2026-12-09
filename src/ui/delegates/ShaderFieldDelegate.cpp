@@ -5,10 +5,13 @@
 
 #include <QComboBox>
 #include <QLineEdit>
+#include <QIntValidator>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QStyle>
 #include <QStyleOptionViewItem>
+
+#include <limits>
 
 namespace neurus
 {
@@ -25,8 +28,14 @@ QWidget* ShaderFieldDelegate::createEditor(QWidget* parent, const QStyleOptionVi
 		return nullptr;
 
 	int nodeType = index.data(ShaderStructModel::RoleNodeType).toInt();
-	if (nodeType == ShaderStructModel::NodeSection)
+	if (nodeType == ShaderStructModel::NodeSection || !(index.flags() & Qt::ItemIsEditable))
 		return nullptr;
+	if (index.column() == 2)
+	{
+		auto* editor = new QLineEdit(parent);
+		editor->setValidator(new QIntValidator(-1, std::numeric_limits<int>::max(), editor));
+		return editor;
+	}
 
 	if (index.column() == 0)
 	{
@@ -94,8 +103,8 @@ void ShaderFieldDelegate::paint(QPainter* painter, const QStyleOptionViewItem& o
 	// Section / struct-def rows span the full row; draw the "+" at its right
 	// edge. A plain-delegate control, so no index widgets fight the resets.
 	const int nodeType = index.data(ShaderStructModel::RoleNodeType).toInt();
-	if (nodeType == ShaderStructModel::NodeSection ||
-	    nodeType == ShaderStructModel::NodeStructDef)
+	if (index.column() == 0 && index.data(ShaderStructModel::RoleSection).toInt() != static_cast<int>(ShaderSection::StageSettings)
+		&& (nodeType == ShaderStructModel::NodeSection || nodeType == ShaderStructModel::NodeStructDef))
 	{
 		painter->save();
 		painter->setRenderHint(QPainter::Antialiasing, true);
@@ -116,8 +125,8 @@ bool ShaderFieldDelegate::editorEvent(QEvent* event, QAbstractItemModel* model,
                                       const QModelIndex& index)
 {
 	const int nodeType = index.data(ShaderStructModel::RoleNodeType).toInt();
-	if (nodeType == ShaderStructModel::NodeSection ||
-	    nodeType == ShaderStructModel::NodeStructDef)
+	if (index.column() == 0 && index.data(ShaderStructModel::RoleSection).toInt() != static_cast<int>(ShaderSection::StageSettings)
+		&& (nodeType == ShaderStructModel::NodeSection || nodeType == ShaderStructModel::NodeStructDef))
 	{
 		if (event->type() == QEvent::MouseButtonRelease)
 		{

@@ -9,6 +9,7 @@ add_library(neurus_core STATIC
 	Serialize.hpp
 	RenderConfig.hpp
 	GraphMorphism.hpp
+	GraphMultiMorphism.hpp
 	ThreadPool.hpp
 	ThreadPool.cpp
 	BatchQueue.hpp

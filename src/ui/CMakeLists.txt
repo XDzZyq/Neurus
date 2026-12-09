@@ -39,6 +39,10 @@ add_library(neurus_ui STATIC
 	items/ShaderFieldRow.cpp
 	items/CodeEditor.hpp
 	items/CodeEditor.cpp
+	items/ShaderComputationEditor.hpp
+	items/ShaderComputationEditor.cpp
+	items/ShaderStructureEditor.hpp
+	items/ShaderStructureEditor.cpp
 	items/ColorButton.hpp
 	items/ColorButton.cpp
 	models/LogModel.hpp
@@ -47,6 +51,8 @@ add_library(neurus_ui STATIC
 	models/LogFilterProxy.cpp
 	models/ShaderStructModel.hpp
 	models/ShaderStructModel.cpp
+	models/ShaderComputationModel.hpp
+	models/ShaderComputationModel.cpp
 	delegates/LogDelegate.hpp
 	delegates/LogDelegate.cpp
 	delegates/ShaderFieldDelegate.hpp
@@ -152,6 +158,12 @@ qt_add_resources(neurus_ui "icons"
 		"${CMAKE_SOURCE_DIR}/res/ui/icons/editor/render_visible.svg"
 		"${CMAKE_SOURCE_DIR}/res/ui/icons/render_graph/render_node.svg"
 		"${CMAKE_SOURCE_DIR}/res/ui/icons/render_graph/compute_node.svg"
+		"${CMAKE_SOURCE_DIR}/res/ui/icons/shader_editor/code_mode.svg"
+		"${CMAKE_SOURCE_DIR}/res/ui/icons/shader_editor/struct_mode.svg"
+		"${CMAKE_SOURCE_DIR}/res/ui/icons/shader_editor/graph_mode.svg"
+		"${CMAKE_SOURCE_DIR}/res/ui/icons/shader_editor/vertex_shader.svg"
+		"${CMAKE_SOURCE_DIR}/res/ui/icons/shader_editor/fragment_shader.svg"
+		"${CMAKE_SOURCE_DIR}/res/ui/icons/shader_editor/compute_shader.svg"
 )
 
 # Qt resource file (application icon - used for the window and taskbar icon)

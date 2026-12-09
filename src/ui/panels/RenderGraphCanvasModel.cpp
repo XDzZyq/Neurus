@@ -49,6 +49,7 @@ QStringList RenderGraphCanvasModel::Rebuild(const RenderGraphView& view, Abstrac
 		node.alias = QString::fromStdString(pass->data.alias);
 		node.pass = QString::fromStdString(pass->data.pass);
 		node.active = active.contains(pass->name);
+		node.savedWidth = pass->data.width;
 		std::optional<ShaderType> shaderType;
 		if (pass->data.shader)
 			shaderType = pass->data.shader->GetType();
@@ -145,6 +146,8 @@ void RenderGraphCanvasModel::ReadLayout(const RenderGraphData& graph)
 	{
 		const auto& pass = graph.nodes[id]->data;
 		m_nodes[id].position = {pass.x, pass.y};
+		m_nodes[id].savedWidth = pass.width;
+		m_nodes[id].size.setWidth(std::max(m_nodes[id].minimumWidth, static_cast<int>(pass.width)));
 	}
 	// Scene Outputs is a display-only card placed after the authored passes.
 	auto& sink = m_nodes.back();
@@ -279,10 +282,22 @@ QVariant RenderGraphCanvasModel::portData(NodeId id, PortType side, PortIndex in
 
 bool RenderGraphCanvasModel::setNodeData(NodeId id, NodeRole role, QVariant value)
 {
-	// Node geometry writes the measured dimensions into the display cache.
+	// QtNodes measures with QSize; NodeEditor previews a width with QSizeF.
 	if (role != NodeRole::Size || !nodeExists(id))
 		return false;
-	m_nodes[id].size = value.toSize();
+	auto& node = m_nodes[id];
+	if (value.metaType() == QMetaType::fromType<QSizeF>())
+	{
+		node.size = value.toSizeF().toSize();
+		node.size.setWidth(std::clamp(node.size.width(), node.minimumWidth,
+			std::max(1200, node.minimumWidth)));
+	}
+	else
+	{
+		node.size = value.toSize();
+		node.minimumWidth = std::max(node.size.width(), 80);
+		node.size.setWidth(std::max(node.minimumWidth, static_cast<int>(node.savedWidth)));
+	}
 	return true;
 }
 

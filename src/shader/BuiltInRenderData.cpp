@@ -8,6 +8,7 @@
 #include "shader/ComputeShader.hpp"
 #include "shader/RenderShader.hpp"
 #include "shader/ShaderLibrary.hpp"
+#include "shader/ShaderParser.hpp"
 
 #include "asset/ResourceManager.hpp"
 #include "asset/data/RenderGraphData.hpp"
@@ -30,22 +31,13 @@ std::shared_ptr<ShaderData> LoadDefaultShader(const PassShaderSource& source)
 	const std::string name(source.name);
 	if (!source.computePath.empty())
 	{
-		auto shader = ShaderLibrary::LoadComputeShader(name, std::string(source.computePath));
-		if (shader && shader->CompileToSpv())
-		{
-			return shader;
-		}
+		return ShaderLibrary::LoadBuiltInComputeShader(name, std::string(source.computePath));
 	}
 	else
 	{
-		auto shader = ShaderLibrary::LoadRenderShader(name, std::string(source.vertexPath),
+		return ShaderLibrary::LoadBuiltInRenderShader(name, std::string(source.vertexPath),
 		                                              std::string(source.fragmentPath));
-		if (shader && shader->CompileToSpv())
-		{
-			return shader;
-		}
 	}
-	throw std::runtime_error("Cannot construct built-in shader '" + name + "'");
 }
 
 } // namespace
@@ -145,6 +137,9 @@ std::shared_ptr<ShaderData> BuiltInRenderData::CreatePassShader(std::string_view
 	{
 		ShaderUnit unit = source->GetStage(stage);
 		unit.path.clear();
+		unit.parsed = ShaderParser::ParseShaderStructure(unit.code);
+		if (!unit.parsed.ast.error.empty())
+			throw std::runtime_error("Cannot prepare shader draft '" + name + "': " + unit.parsed.ast.error);
 		return unit;
 	};
 	if (source->GetType() == ShaderType::COMPUTE)

@@ -18,33 +18,9 @@
 
 namespace neurus {
 
-namespace {
-
 using NodeType  = RenderGraphData::NodeType;
 using InSocket  = RenderGraphData::SocketInT;
 using OutSocket = RenderGraphData::SocketOutT;
-
-OutSocket* FindOutput(NodeType& node, const std::string_view name)
-{
-	for (const auto& output : node.outputs)
-	{
-		if (output->name == name)
-			return output.get();
-	}
-	return nullptr;
-}
-
-InSocket* FindInput(NodeType& node, const std::string_view name)
-{
-	for (const auto& input : node.inputs)
-	{
-		if (input->name == name)
-			return input.get();
-	}
-	return nullptr;
-}
-
-} // anonymous namespace
 
 std::optional<GraphOutputTag> BuiltInOutputTag(std::string_view kind, std::string_view port)
 {
@@ -97,17 +73,22 @@ RenderGraphData::RenderGraphData(const IPortSource& ports)
 		data.x = x;
 		data.y = y;
 		NodeType* node = AddNode(name, data);
+		node->id = name;
 
 		for (auto input : passPorts->Inputs())
 		{
 			input.tag.reset();
-			node->AddInput(input.name)->data = std::move(input);
+			auto* socket = node->AddInput(input.name);
+			socket->id = input.name;
+			socket->data = std::move(input);
 		}
 
 		for (auto output : passPorts->Outputs())
 		{
 			output.tag = BuiltInOutputTag(pass, output.name);
-			node->AddOutput(output.name)->data = std::move(output);
+			auto* socket = node->AddOutput(output.name);
+			socket->id = output.name;
+			socket->data = std::move(output);
 		}
 
 		return node;
@@ -116,8 +97,8 @@ RenderGraphData::RenderGraphData(const IPortSource& ports)
 	const auto connect = [this](NodeType& from, const std::string& fromPort,
 	                            NodeType& to, const std::string& toPort)
 	{
-		OutSocket* output = FindOutput(from, fromPort);
-		InSocket* input   = FindInput(to, toPort);
+		OutSocket* output = from.FindOutput(fromPort);
+		InSocket* input   = to.FindInput(toPort);
 		if (!output || !input || !Connect(output, input))
 		{
 			throw std::runtime_error(
@@ -314,11 +295,7 @@ std::set<std::string> RenderGraphData::ActiveNodes() const
 {
 	std::vector<const NodeType*> pending;
 	for (const auto& [name, endpoint] : sceneOutputs)
-	{
-		for (const auto& node : nodes)
-			if (node->name == endpoint.node)
-				pending.push_back(node.get());
-	}
+		if (const auto* node = FindNode(endpoint.node)) pending.push_back(node);
 	std::set<std::string> active;
 	while (!pending.empty())
 	{
@@ -380,8 +357,8 @@ void ReconcilePassPorts(RenderGraphData& graph, RenderGraphData::NodeType& node,
 				return named;
 			const auto* role = ports.FindRole(socket->data);
 			if (role && role->name != socket->name
-			    && (role->direction == PortDirection::Input ? FindInput(node, role->name) != nullptr
-			                                              : FindOutput(node, role->name) != nullptr))
+			    && (role->direction == PortDirection::Input ? node.FindInput(role->name) != nullptr
+			                                              : node.FindOutput(role->name) != nullptr))
 				return nullptr;
 			return role;
 		};
@@ -416,7 +393,7 @@ void ReconcilePassPorts(RenderGraphData& graph, RenderGraphData::NodeType& node,
 					for (auto& [key, endpoint] : graph.sceneOutputs)
 						if (endpoint.node == node.name && oldOutputs.at(key).port == socket->name)
 							endpoint.port = port->name;
-				socket->name = port->name;
+				socket->name = socket->id = port->name;
 				socket->data = *port;
 			}
 			aliases = std::move(renamedAliases);
@@ -424,11 +401,19 @@ void ReconcilePassPorts(RenderGraphData& graph, RenderGraphData::NodeType& node,
 		reconcile(node.inputs, node.data.inputAliases);
 		reconcile(node.outputs, node.data.outputAliases);
 		for (const auto& port : ports.Inputs())
-			if (!FindInput(node, port.name))
-				node.AddInput(port.name)->data = port;
+			if (!node.FindInput(port.name))
+			{
+				auto* socket = node.AddInput(port.name);
+				socket->id = port.name;
+				socket->data = port;
+			}
 		for (const auto& port : ports.Outputs())
-			if (!FindOutput(node, port.name))
-				node.AddOutput(port.name)->data = port;
+			if (!node.FindOutput(port.name))
+			{
+				auto* socket = node.AddOutput(port.name);
+				socket->id = port.name;
+				socket->data = port;
+			}
 		return;
 	}
 	const auto roleFor = [&](const auto& socket) {
@@ -457,7 +442,7 @@ void ReconcilePassPorts(RenderGraphData& graph, RenderGraphData::NodeType& node,
 					if (endpoint.node == node.name && oldOutputs.at(name).port == socket->name)
 						endpoint.port = port->name;
 			}
-			socket->name = socket->data.name = port->name;
+			socket->name = socket->id = socket->data.name = port->name;
 		}
 		aliases = std::move(renamedAliases);
 	};

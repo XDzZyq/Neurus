@@ -84,8 +84,26 @@ Explicit compilation replaces SPIR-V and publishes only on success. The current 
 structure drives graph ports, validation and metadata even when compilation fails; do not
 cache a separate compiled structure. Structure edits refresh the graph view immediately,
 reconciling compatible socket names and showing unsupported interfaces as diagnostics.
-Source and structure edits save with the shader. Compile history owns the exact bytecode
-and edited stage values needed to undo publication without recompiling edited source.
+Code, semantic Structure and Shader Graph edits share one pooled shader and history.
+Code history records source text; the controller reparses its passive AST and graph
+projection on replay. Graph history records addressed nodes, sockets, links and
+positions; replay derives diagnostics from the edited graph and restores only the
+generated source text field when it changed.
+Built-in shader loading compiles GLSL directly and reflects lightweight runtime
+interfaces from SPIR-V. Do not construct authoring AST/graphs for defaults or
+expose default preview documents in the Shader Editor. Create Shader materializes
+the editable document; saved custom shaders retain their authoring state.
+ShaderAST and ShaderGraphData are passive Asset models; neither owns GraphMorphism.
+ShaderGraphMorphism in the Shader module owns fusion and expansion through the
+generic morphisms; ShaderGraphTranslator coordinates semantic analysis and lowering.
+UI renders immutable typed computation snapshots and
+submits revision-checked semantic edits through Editor; raw AST edits are internal.
+Persist graph topology, stable socket/node IDs, layout and incomplete drafts. Track
+whether code or graph is authoritative so stale generated code never replaces an
+unfinished graph. Syntax parsing and layout edits never publish GPU work. Reject
+compilation publication unless the authoritative draft produces current CPU
+interface metadata; never pair new bytecode with stale metadata. Compile history
+owns exact bytecode and authored stage values needed to undo publication.
 Custom compute nodes use the same graph document, publication and runtime mapping.
 Their CPU shader contracts derive supported image ports and resource tags; the
 renderer uses uploaded metadata and authored sockets without reading pooled shader

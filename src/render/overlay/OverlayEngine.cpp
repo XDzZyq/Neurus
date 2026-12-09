@@ -63,7 +63,7 @@ OverlayCopyPass::OverlayCopyPass(const vk::raii::Device& device,
 	: ComputePass(device, physicalDevice,
 	              OverlayCopyPass::CreateDescriptorSetLayout(device), numSets)
 	, p_shader(
-		ShaderLibrary::LoadComputeShader("overlay_copy",
+		ShaderLibrary::LoadBuiltInComputeShader("overlay_copy",
 		                                  NEURUS_SHADER_DIR "compute/overlay_copy.comp.glsl"))
 {
 	BuildPipeline(device, "OverlayCopyPass");

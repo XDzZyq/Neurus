@@ -41,10 +41,10 @@ GizmoPass::GizmoPass(const vk::raii::Device& device,
 	, p_descriptorSets(p_descriptorPool.Allocate(p_layout, framesInFlight))
 	// ShaderLibrary's first argument is a log tag, not a cache key, so distinct
 	// tags may name the same files and a compile error points at the consumer.
-	, p_lineShader(ShaderLibrary::LoadRenderShader("GizmoLine",
+	, p_lineShader(ShaderLibrary::LoadBuiltInRenderShader("GizmoLine",
 	                                               NEURUS_SHADER_DIR "render/overlay_line.vert.glsl",
 	                                               NEURUS_SHADER_DIR "render/overlay_line.frag.glsl"))
-	, p_pointShader(ShaderLibrary::LoadRenderShader("GizmoPoint",
+	, p_pointShader(ShaderLibrary::LoadBuiltInRenderShader("GizmoPoint",
 	                                                NEURUS_SHADER_DIR "render/overlay_point.vert.glsl",
 	                                                NEURUS_SHADER_DIR "render/overlay_point.frag.glsl"))
 {

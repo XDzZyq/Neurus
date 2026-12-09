@@ -1,323 +1,255 @@
 #include "ShaderEditorPanel.hpp"
-#include "ui/utils/StyleSheet.hpp"
 
-#include "items/CodeEditor.hpp"
-#include "delegates/ShaderFieldDelegate.hpp"
-#include "models/ShaderStructModel.hpp"
+#include "ui/items/CodeEditor.hpp"
+#include "ui/items/ShaderStructureEditor.hpp"
+#include "ui/items/ShaderComputationEditor.hpp"
 #include "ui/UIContext.hpp"
+#include "ui/Icons.hpp"
 #include "ui/utils/I18n.hpp"
 #include "ui/utils/Theme.hpp"
 #include "asset/data/shader/ShaderUnit.hpp"
-#include "asset/data/shader/ShaderStruct.hpp"
 
-#include <QAbstractItemView>
-#include <QComboBox>
+#include <QButtonGroup>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
+#include <QShortcut>
 #include <QSizePolicy>
-#include <QSignalBlocker>
 #include <QStackedWidget>
-#include <QTreeView>
+#include <QToolButton>
 #include <QVBoxLayout>
 
-#include <vector>
+#include <algorithm>
 
-namespace neurus
-{
-
-// =========================================================================
-// Tree state helpers (file-local)
-// =========================================================================
-
-namespace
-{
-
-/** @brief Returns the row path of @p idx: [rootRow, ..., idxRow]. */
-std::vector<int> indexPathOf(const QModelIndex& idx)
-{
-	std::vector<int> path;
-	for (QModelIndex cur = idx; cur.isValid(); cur = cur.parent())
-		path.insert(path.begin(), cur.row());
-	return path;
+namespace neurus {
+namespace {
+constexpr int kCodeMode = 0;
+constexpr int kStructureMode = 1;
+constexpr int kGraphMode = 2;
 }
-
-/** @brief Collects row paths of all expanded nodes under @p parent. */
-void collectExpandedPaths(QTreeView* tree, QAbstractItemModel* model,
-                          const QModelIndex& parent, std::vector<std::vector<int>>& out)
-{
-	for (int row = 0; row < model->rowCount(parent); ++row)
-	{
-		QModelIndex idx = model->index(row, 0, parent);
-		if (tree->isExpanded(idx))
-		{
-			out.push_back(indexPathOf(idx));
-			collectExpandedPaths(tree, model, idx, out);
-		}
-	}
-}
-
-/** @brief Resolves a row path back to a QModelIndex after a model rebuild. */
-QModelIndex indexFromPath(QAbstractItemModel* model, const std::vector<int>& path)
-{
-	QModelIndex parent;
-	for (int row : path)
-	{
-		QModelIndex child = model->index(row, 0, parent);
-		if (!child.isValid())
-			return QModelIndex();
-		parent = child;
-	}
-	return parent;
-}
-
-} // namespace
-
-// =========================================================================
-// Constructor
-// =========================================================================
 
 ShaderEditorPanel::ShaderEditorPanel(QWidget* parent)
 	: UIPanel(kType, "Shader Editor", parent)
 {
-	auto* rootLayout = new QVBoxLayout(this);
-	rootLayout->setContentsMargins(UiMetrics::PANEL_MARGIN, UiMetrics::PANEL_MARGIN,
-		UiMetrics::PANEL_MARGIN, UiMetrics::PANEL_MARGIN);
-	rootLayout->setSpacing(UiMetrics::SPACING);
-
-	// --- Top toolbar (two rows) ---
-	auto* toolbarContainer = new QVBoxLayout();
-	toolbarContainer->setContentsMargins(0, 0, 0, 0);
-	toolbarContainer->setSpacing(2);
-
-	// Row 1: Mode + Stage
-	auto* row1 = new QHBoxLayout();
-	m_modeLabel = new QLabel("Mode:", this);
-	row1->addWidget(m_modeLabel);
-	m_modeCombo = new QComboBox(this);
-	m_modeCombo->addItem("Code");
-	m_modeCombo->addItem("Structure");
-	m_modeCombo->setCurrentIndex(1);
-	m_modeCombo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-	row1->addWidget(m_modeCombo, 1);
-	row1->addSpacing(8);
-	m_stageLabel = new QLabel("Stage:", this);
-	row1->addWidget(m_stageLabel);
-	m_stageCombo = new QComboBox(this);
-	m_stageCombo->setObjectName("shaderStageCombo");
-	m_stageCombo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-	row1->addWidget(m_stageCombo, 1);
-	toolbarContainer->addLayout(row1);
-
-	// Row 2: Compile + Save
-	auto* row2 = new QHBoxLayout();
-	m_compileBtn = new QPushButton("Compile", this);
+	auto* root = new QVBoxLayout(this);
+	root->setContentsMargins(UiMetrics::PANEL_MARGIN, UiMetrics::PANEL_MARGIN,
+	                        UiMetrics::PANEL_MARGIN, UiMetrics::PANEL_MARGIN);
+	root->setSpacing(UiMetrics::SPACING);
+	auto* toolbar = new QHBoxLayout();
+	toolbar->setSpacing(UiMetrics::SPACING);
+	const int sideWidth = 4 * 34 + 3 * UiMetrics::SPACING;
+	auto* modes = new QWidget(this);
+	modes->setMinimumWidth(sideWidth);
+	auto* modeLayout = new QHBoxLayout(modes);
+	modeLayout->setContentsMargins(0, 0, 0, 0);
+	modeLayout->setSpacing(UiMetrics::SPACING);
+	m_modeGroup = new QButtonGroup(this);
+	m_modeGroup->setObjectName("shaderModeButtons");
+	const std::array modeIcons{"shader_editor:code_mode", "shader_editor:struct_mode", "shader_editor:graph_mode"};
+	for (int mode : {kCodeMode, kGraphMode, kStructureMode})
+	{
+		auto* button = new QToolButton(this);
+		button->setCheckable(true);
+		button->setIcon(Icons::GetIcon(modeIcons[mode]));
+		button->setIconSize({20, 20});
+		button->setFixedSize(34, 32);
+		m_modeGroup->addButton(button, mode);
+		m_modeButtons[mode] = button;
+		modeLayout->addWidget(button);
+	}
+	m_modeButtons[kCodeMode]->setObjectName("shaderCodeModeButton");
+	m_modeButtons[kStructureMode]->setObjectName("shaderStructureModeButton");
+	m_modeButtons[kGraphMode]->setObjectName("shaderGraphModeButton");
+	m_modeButtons[kGraphMode]->setChecked(true);
+	modeLayout->addStretch();
+	toolbar->addWidget(modes, 1);
+	m_compileBtn = new QPushButton(this);
 	m_compileBtn->setObjectName("shaderCompileButton");
-	m_compileBtn->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-	row2->addWidget(m_compileBtn, 1);
-	m_saveBtn = new QPushButton("Save", this);
-	m_saveBtn->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-	row2->addWidget(m_saveBtn, 1);
-	toolbarContainer->addLayout(row2);
-
-	rootLayout->addLayout(toolbarContainer);
-	m_targetLabel = new QLabel(this);
-	m_targetLabel->setTextFormat(Qt::PlainText);
-	rootLayout->addWidget(m_targetLabel);
+	m_compileBtn->setEnabled(false);
+	m_saveBtn = new QPushButton(this);
+	m_saveBtn->setObjectName("shaderSaveButton");
+	auto* actions = new QHBoxLayout();
+	actions->setSpacing(UiMetrics::SPACING);
+	actions->addWidget(m_compileBtn);
+	actions->addWidget(m_saveBtn);
+	toolbar->addLayout(actions);
+	auto* stages = new QWidget(this);
+	stages->setMinimumWidth(sideWidth);
+	auto* stageLayout = new QHBoxLayout(stages);
+	stageLayout->setContentsMargins(0, 0, 0, 0);
+	stageLayout->setSpacing(UiMetrics::SPACING);
+	stageLayout->addStretch();
+	m_stageGroup = new QButtonGroup(this);
+	m_stageGroup->setObjectName("shaderStageButtons");
+	const std::array stageIcons{"shader_editor:vertex_shader", "shader_editor:fragment_shader", "shader_editor:compute_shader"};
+	for (int stage = 0; stage < static_cast<int>(m_stageButtons.size()); ++stage)
+	{
+		auto* button = new QToolButton(this);
+		button->setCheckable(true);
+		button->setFixedSize(34, 32);
+		button->setIconSize({20, 20});
+		if (stage < static_cast<int>(stageIcons.size())) button->setIcon(Icons::GetIcon(stageIcons[stage]));
+		else button->setText("G");
+		button->hide();
+		m_stageGroup->addButton(button, stage);
+		m_stageButtons[stage] = button;
+		stageLayout->addWidget(button);
+	}
+	m_stageButtons[0]->setObjectName("shaderVertexStageButton");
+	m_stageButtons[1]->setObjectName("shaderFragmentStageButton");
+	m_stageButtons[2]->setObjectName("shaderComputeStageButton");
+	m_stageButtons[3]->setObjectName("shaderGeometryStageButton");
+	toolbar->addWidget(stages, 1);
+	root->addLayout(toolbar);
+	m_createBtn = new QPushButton(this);
+	m_createBtn->setObjectName("shaderCreateButton");
+	m_createBtn->hide();
+	root->addWidget(m_createBtn);
 	m_diagnostics = new QLabel(this);
 	m_diagnostics->setObjectName("shaderDiagnostics");
 	m_diagnostics->setTextFormat(Qt::PlainText);
 	m_diagnostics->setWordWrap(true);
 	m_diagnostics->hide();
-	rootLayout->addWidget(m_diagnostics);
-
-	// --- Empty state label (shown above content stack in both modes) ---
-	// Text is filled in by Retranslate() once the widget tree is built.
+	root->addWidget(m_diagnostics);
 	m_emptyLabel = new QLabel(this);
 	m_emptyLabel->setAlignment(Qt::AlignCenter);
 	m_emptyLabel->setProperty("muted", true);
-	m_emptyLabel->setVisible(false);
-	m_emptyLabel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-	rootLayout->addWidget(m_emptyLabel);
-
-	// --- Create Shader button (shown above content stack in both modes) ---
-	m_createBtn = new QPushButton("Create Shader", this);
-	m_createBtn->setObjectName("shaderCreateButton");
-	m_createBtn->setVisible(false);
-	m_createBtn->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-	rootLayout->addWidget(m_createBtn);
-
-	// --- Content stack ---
+	root->addWidget(m_emptyLabel);
 	m_contentStack = new QStackedWidget(this);
-
-	// Page 0: Code Editor
-	auto* codePage = new QWidget();
-	auto* codeLayout = new QVBoxLayout(codePage);
-	codeLayout->setContentsMargins(0, 0, 0, 0);
 	m_codeEditor = new CodeEditor(this);
 	m_codeEditor->setLanguage(CodeEditor::Language::GLSL);
-	codeLayout->addWidget(m_codeEditor);
-	m_contentStack->addWidget(codePage);
+	m_contentStack->addWidget(m_codeEditor);
+	m_structureEditor = new ShaderStructureEditor(this);
+	m_contentStack->addWidget(m_structureEditor);
+	m_graphEditor = new ShaderComputationEditor(this);
+	m_contentStack->addWidget(m_graphEditor);
+	m_createGraphPage = new QWidget(m_contentStack);
+	auto* createGraphLayout = new QVBoxLayout(m_createGraphPage);
+	createGraphLayout->setContentsMargins(0, 0, 0, 0);
+	createGraphLayout->setSpacing(UiMetrics::SPACING);
+	m_createGraphBtn = new QPushButton(m_createGraphPage);
+	m_createGraphBtn->setObjectName("shaderCreateGraphButton");
+	createGraphLayout->addWidget(m_createGraphBtn);
+	createGraphLayout->addStretch();
+	m_contentStack->addWidget(m_createGraphPage);
+	updateModePage();
+	root->addWidget(m_contentStack, 1);
+	m_blankSpace = new QWidget(this);
+	m_blankSpace->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+	root->addWidget(m_blankSpace, 1);
+	m_contentStack->hide();
 
-	// Page 1: Struct Editor
-	auto* structPage = new QWidget();
-	auto* structPageLayout = new QVBoxLayout(structPage);
-	structPageLayout->setContentsMargins(0, 0, 0, 0);
-	structPageLayout->setSpacing(2);
-
-	auto* treeToolbar = new QHBoxLayout();
-	m_removeBtn = new QPushButton("-", structPage);
-	m_removeBtn->setToolTip("Remove entry");
-	m_removeBtn->setFixedSize(24, 24);
-	m_removeBtn->setEnabled(false);
-	treeToolbar->addWidget(m_removeBtn);
-	treeToolbar->addStretch();
-	structPageLayout->addLayout(treeToolbar);
-
-	m_treeView = new QTreeView(structPage);
-	m_model = new ShaderStructModel(this);
-	m_delegate = new ShaderFieldDelegate(this);
-	m_treeView->setModel(m_model);
-	m_treeView->setItemDelegate(m_delegate);
-
-	// "+" clicks on section / struct-def rows flow through the delegate (no
-	// per-row index widgets, which fought with frequent model resets and
-	// macOS accessibility).
-	QObject::connect(m_delegate, &ShaderFieldDelegate::addClicked,
-	                 this, &ShaderEditorPanel::handleAddClick);
-	m_treeView->setAlternatingRowColors(true);
-	m_treeView->setUniformRowHeights(true);
-	m_treeView->setSelectionBehavior(QAbstractItemView::SelectRows);
-	m_treeView->setSelectionMode(QAbstractItemView::SingleSelection);
-	m_treeView->setIndentation(12);  // tighter indentation so struct members have more space
-
-	Restyle();
-	structPageLayout->addWidget(m_treeView, 1);
-
-	m_contentStack->addWidget(structPage);
-
-	// Default to Struct Editor
-	m_contentStack->setCurrentIndex(1);
-
-	rootLayout->addWidget(m_contentStack, 1);
-
-	// --- Mode combo -> switch pages ---
-	QObject::connect(m_modeCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
-	                 m_contentStack, &QStackedWidget::setCurrentIndex);
-
-	// --- Compile button -> emit with unitType (0=Code, 1=Struct) ---
-	QObject::connect(m_compileBtn, &QPushButton::clicked, this, [this]()
-	{
-		if (!m_readOnly && m_target.shaderUid != 0)
-		{
-			int unitType = (m_contentStack->currentIndex() == 0) ? 0 : 1;
-			FinishCodeGesture();
-			emit compileRequested({m_target, static_cast<ShaderType>(m_cachedStageType), unitType == 1});
-		}
+	connect(m_modeGroup, &QButtonGroup::idClicked, this, [this]() {
+		FinishCodeGesture();
+		updateModePage();
 	});
-
-	// --- CodeEditor text changes -> codeEdited event ---
-	QObject::connect(m_codeEditor, &CodeEditor::codeChanged, this, [this](const std::string& code)
-	{
-		if (!m_readOnly && m_target.shaderUid != 0)
-		{
-			BeginCodeGesture();
-			emit codeEdited({m_target, static_cast<ShaderType>(m_cachedStageType), code});
-		}
+	connect(m_compileBtn, &QPushButton::clicked, this, [this]() {
+		if (m_readOnly || !m_target.shaderUid || m_refreshStage) return;
+		FinishCodeGesture();
+		emit compileRequested({m_target, static_cast<ShaderType>(m_cachedStageType),
+			m_modeGroup->checkedId() == kStructureMode});
 	});
-
-	// --- CodeEditor focus in/out -> gesture brackets for undo coalescing ---
-	// A keystroke burst between focus-in and focus-out collapses to one undo
-	// entry recorded on focus-out (debounce_discrete).
-	QObject::connect(m_codeEditor, &CodeEditor::editingStarted, this, [this]()
-	{
+	auto* compileShortcut = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_R), this);
+	compileShortcut->setContext(Qt::WidgetWithChildrenShortcut);
+	compileShortcut->setAutoRepeat(false);
+	connect(compileShortcut, &QShortcut::activated, m_compileBtn, &QPushButton::click);
+	connect(m_codeEditor, &CodeEditor::codeChanged, this, [this](const std::string& code) {
+		if (m_readOnly || !m_target.shaderUid || m_refreshStage) return;
 		BeginCodeGesture();
+		emit codeEdited({m_target, static_cast<ShaderType>(m_cachedStageType), code});
 	});
-	QObject::connect(m_codeEditor, &CodeEditor::editingFinished, this, [this]()
-	{
-		FinishCodeGesture();
-	});
-
-	// --- Create Shader button -> UI import event ---
-	QObject::connect(m_createBtn, &QPushButton::clicked, this, [this]()
-	{
-		if (m_target.objectUid || m_target.graphUid)
-			emit shaderCreateRequested({m_target});
-	});
-
-	// --- Stage combo change -> invalidate cache ---
-	QObject::connect(m_stageCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
-	                 this, [this](int index) {
-		FinishCodeGesture();
-		if (index >= 0) m_cachedStageType = m_stageCombo->itemData(index).toInt();
-		m_refreshStage = true;
-		m_codeEditor->setReadOnly(true);
-		m_treeView->setEnabled(false);
-	});
-
-	// --- Tree model edits -> structEdited event ---
-	QObject::connect(m_model, &ShaderStructModel::fieldEdited,
-	                 this, [this](ShaderSection section, int fieldIndex, int subFieldIndex,
-	                        const QString& field, const QString& value) {
-		if (!m_readOnly && m_target.shaderUid != 0)
-		{
+	connect(m_codeEditor, &CodeEditor::editingStarted, this, &ShaderEditorPanel::BeginCodeGesture);
+	connect(m_codeEditor, &CodeEditor::editingFinished, this, &ShaderEditorPanel::FinishCodeGesture);
+	connect(m_graphEditor, &ShaderComputationEditor::editRequested, this, [this](const auto& edit) {
+			if (m_readOnly || m_refreshStage || edit.target != m_target
+			    || static_cast<int>(edit.stage) != m_cachedStageType) return;
 			FinishCodeGesture();
-			emit structEdited({m_target, static_cast<ShaderType>(m_cachedStageType), section,
-			                   fieldIndex, subFieldIndex, field.toStdString(), value.toStdString()});
-			m_cachedShaderVersion = -1;  // invalidate cache -> re-read on next Refresh
-		}
+			emit graphEdited(edit);
+		});
+	connect(m_structureEditor, &ShaderStructureEditor::fieldEdited, this, [this](const auto& edit) {
+		if (m_readOnly || m_refreshStage || edit.target != m_target) return;
+		FinishCodeGesture();
+		emit structEdited(edit);
 	});
-
-	// Start with empty state
+	connect(m_structureEditor, &ShaderStructureEditor::fieldAdded, this, [this](const auto& edit) {
+		if (m_readOnly || m_refreshStage || edit.target != m_target) return;
+		FinishCodeGesture();
+		emit fieldAdded(edit);
+	});
+	connect(m_structureEditor, &ShaderStructureEditor::fieldRemoved, this, [this](const auto& edit) {
+		if (m_readOnly || m_refreshStage || edit.target != m_target) return;
+		FinishCodeGesture();
+		emit fieldRemoved(edit);
+	});
+	connect(m_structureEditor, &ShaderStructureEditor::functionRequested, this, [this](const auto& name) {
+		m_modeButtons[kGraphMode]->setChecked(true);
+		FinishCodeGesture();
+		updateModePage();
+		m_graphEditor->SelectFunction(name);
+	});
+	connect(m_structureEditor, &ShaderStructureEditor::declarationSelected,
+		m_graphEditor, &ShaderComputationEditor::SelectDeclaration);
+	connect(m_createBtn, &QPushButton::clicked, this, [this]() {
+		if (m_target.objectUid || m_target.graphUid) emit shaderCreateRequested({m_target});
+	});
+	connect(m_createGraphBtn, &QPushButton::clicked, this, [this]() {
+		if (m_readOnly || !m_target.shaderUid || m_refreshStage || m_hasGraph) return;
+		FinishCodeGesture();
+		emit shaderGraphCreateRequested({m_target});
+	});
+	connect(m_stageGroup, &QButtonGroup::idClicked, this, [this](int stage) {
+		FinishCodeGesture();
+		m_cachedStageType = stage;
+		m_refreshStage = true;
+		m_compileBtn->setEnabled(false);
+		m_createGraphBtn->setEnabled(false);
+		m_codeEditor->setReadOnly(true);
+		m_structureEditor->SetReadOnly(true);
+		m_graphEditor->SetReadOnly(true);
+	});
 	setShowEmptyState(true);
-
-	// Apply the active language (toolbar was built with English literals).
 	Retranslate();
 }
 
 ShaderEditorPanel::~ShaderEditorPanel()
 {
-	// QWidget destroys children after this class's target/gesture members are gone.
-	// A code highlighter can emit text changes during its destruction.
-	for (auto* child : findChildren<QObject*>())
-		QObject::disconnect(child, nullptr, this, nullptr);
+	for (auto* child : findChildren<QObject*>()) QObject::disconnect(child, nullptr, this, nullptr);
 }
-
-// =========================================================================
-// Retranslate - re-apply toolbar / button texts in the active language
-// =========================================================================
 
 void ShaderEditorPanel::Restyle()
 {
-	m_treeView->setStyleSheet(LoadStyleSheet(":/qml/shader_editor.qss", palette()));
+	if (m_structureEditor) m_structureEditor->Restyle();
+	if (m_graphEditor) m_graphEditor->Restyle();
 }
 
 void ShaderEditorPanel::Retranslate()
 {
 	auto& i18n = I18n::instance();
-
-	m_modeLabel->setText(i18n.translate("Mode:"));
-	m_modeCombo->setItemText(0, i18n.translate("Code"));
-	m_modeCombo->setItemText(1, i18n.translate("Structure"));
-	m_stageLabel->setText(i18n.translate("Stage:"));
-	// VERTEX / FRAGMENT are GLSL keywords — intentionally untranslated.
+	const std::array modeNames{i18n.translate("Code"), i18n.translate("Structure"), i18n.translate("Shader Graph")};
+	for (size_t mode = 0; mode < m_modeButtons.size(); ++mode)
+	{
+		m_modeButtons[mode]->setToolTip(modeNames[mode]);
+		m_modeButtons[mode]->setAccessibleName(modeNames[mode]);
+	}
+	const std::array stageNames{QStringLiteral("VERTEX"), QStringLiteral("FRAGMENT"),
+		QStringLiteral("COMPUTE"), QStringLiteral("GEOMETRY")};
+	for (size_t stage = 0; stage < m_stageButtons.size(); ++stage)
+	{
+		m_stageButtons[stage]->setToolTip(stageNames[stage]);
+		m_stageButtons[stage]->setAccessibleName(stageNames[stage]);
+	}
 	m_compileBtn->setText(i18n.translate("Compile"));
 	m_saveBtn->setText(i18n.translate("Save"));
 	m_emptyLabel->setText(i18n.translate("No shader target selected"));
 	m_createBtn->setText(i18n.translate("Create Shader"));
-	m_removeBtn->setToolTip(i18n.translateCtx("Remove entry", "Tooltip"));
-
-	// The structure tree's column headers and section titles are model-side.
-	m_model->Retranslate();
+	m_createGraphBtn->setText(i18n.translate("Create Shader Graph"));
+	m_structureEditor->Retranslate();
+	m_graphEditor->Retranslate();
 }
-
-// =========================================================================
-// Refresh
-// =========================================================================
 
 void ShaderEditorPanel::BeginCodeGesture()
 {
-	if (m_codeGesture || m_readOnly || !m_target.shaderUid) return;
+	if (m_codeGesture || m_readOnly || !m_target.shaderUid || m_refreshStage) return;
 	m_editTarget = m_target;
 	m_editStage = static_cast<ShaderType>(m_cachedStageType);
 	m_codeGesture = true;
@@ -338,172 +270,114 @@ void ShaderEditorPanel::Refresh(const UIContext& ctx)
 	if (targetChanged) FinishCodeGesture();
 	m_target = view.target;
 	m_readOnly = view.readOnly;
-	m_targetLabel->setText(QString::fromStdString(view.label));
-	m_diagnostics->setText(QString::fromStdString(view.error));
-	m_diagnostics->setVisible(!view.error.empty());
 	setShowCreateButton(view.canCreate);
-	bool stagesChanged = static_cast<int>(view.stages.size()) != m_stageCombo->count();
-	for (int i = 0; !stagesChanged && i < m_stageCombo->count(); ++i)
-		stagesChanged = m_stageCombo->itemData(i).toInt() != static_cast<int>(view.stages[i].stage);
+	std::vector<ShaderType> availableStages;
+	for (const auto& stage : view.stages) availableStages.push_back(stage.stage);
+	if (availableStages.empty() && view.canCreate && view.target.objectUid)
+		availableStages = {ShaderType::VERTEX, ShaderType::FRAGMENT};
+	const bool stagesChanged = availableStages != m_displayedStages;
 	if (stagesChanged)
 	{
 		FinishCodeGesture();
-		QSignalBlocker block(m_stageCombo);
-		m_stageCombo->clear();
-		for (const auto& stage : view.stages)
+		m_displayedStages.clear();
+		for (auto* button : m_stageButtons) button->hide();
+		for (const auto stage : availableStages)
 		{
-			const int value = static_cast<int>(stage.stage);
-			const char* name = value == 0 ? "VERTEX" : value == 1 ? "FRAGMENT" : value == 2 ? "COMPUTE" : "GEOMETRY";
-			m_stageCombo->addItem(name, value);
+			m_stageButtons[static_cast<int>(stage)]->show();
+			m_displayedStages.push_back(stage);
 		}
-		int index = m_stageCombo->findData(m_cachedStageType);
-		if (index < 0 && !view.stages.empty()) index = 0;
-		m_stageCombo->setCurrentIndex(index);
-		if (index >= 0) m_cachedStageType = m_stageCombo->itemData(index).toInt();
+		if (!m_displayedStages.empty())
+		{
+			if (std::ranges::find(m_displayedStages, static_cast<ShaderType>(m_cachedStageType)) == m_displayedStages.end())
+				m_cachedStageType = static_cast<int>(m_displayedStages.front());
+			m_stageButtons[m_cachedStageType]->setChecked(true);
+		}
+		else
+		{
+			m_stageGroup->setExclusive(false);
+			for (auto* button : m_stageButtons) button->setChecked(false);
+			m_stageGroup->setExclusive(true);
+		}
 	}
 	const ShaderUnit* unit = nullptr;
-	for (const auto& stage : view.stages)
-		if (static_cast<int>(stage.stage) == m_cachedStageType) unit = stage.unit;
+	if (view.target.shaderUid && !view.canCreate)
+		for (const auto& stage : view.stages)
+			if (static_cast<int>(stage.stage) == m_cachedStageType) unit = stage.unit;
+	std::string error = view.error;
+	if (unit && !unit->parsed.ast.error.empty() && error != unit->parsed.ast.error)
+	{
+		if (!error.empty()) error += '\n';
+		error += unit->parsed.ast.error;
+	}
+	if (unit && !unit->graphError.empty())
+	{
+		if (!error.empty()) error += '\n';
+		error += unit->graphError;
+		if (unit->graphAuthored)
+			error += '\n' + I18n::instance().translate("The graph draft is incomplete. Code shows the last generated source.").toStdString();
+	}
+	m_diagnostics->setText(QString::fromStdString(error));
+	m_hasGraph = unit && unit->graph;
+	m_createGraphBtn->setEnabled(unit && !m_readOnly);
 	setShowEmptyState(!unit && !view.canCreate);
 	m_contentStack->setVisible(unit != nullptr);
-	m_stageCombo->setEnabled(unit != nullptr);
-	m_compileBtn->setEnabled(unit && !m_readOnly);
+	updateModePage();
+	m_blankSpace->setVisible(unit == nullptr);
+	for (auto* button : m_stageButtons) button->setEnabled(unit != nullptr);
+	for (auto* button : m_modeButtons) button->setEnabled(unit != nullptr);
+	m_compileBtn->setEnabled(unit && !m_readOnly && unit->compileDirty);
 	m_saveBtn->setEnabled(false);
-	m_removeBtn->setVisible(unit && !m_readOnly);
-	m_treeView->setEnabled(unit != nullptr);
-	m_treeView->setEditTriggers(m_readOnly ? QAbstractItemView::NoEditTriggers
-	    : QAbstractItemView::DoubleClicked | QAbstractItemView::EditKeyPressed);
-	m_codeEditor->setReadOnly(m_readOnly);
+	m_codeEditor->setReadOnly(!unit || m_readOnly);
+	m_structureEditor->SetReadOnly(!unit || m_readOnly);
+	m_graphEditor->SetReadOnly(!unit || m_readOnly || unit->parsed.ast.tree.empty());
 	if (!unit)
 	{
+		{
+			QSignalBlocker block(m_codeEditor);
+			m_codeEditor->setCode("");
+		}
+		m_structureEditor->ClearDocument();
+		m_graphEditor->ClearDocument();
 		m_cachedShaderVersion = -1;
+		m_refreshStage = false;
 		return;
 	}
 	if (!targetChanged && !stagesChanged && !m_refreshStage && unit->GetVersion() == m_cachedShaderVersion)
 		return;
-	// Undo/redo or external compilation can end the Editor's gesture while this
-	// widget retains focus. Start a fresh gesture on the next keystroke.
-	if (m_codeGesture && m_codeEditor->getCode() != unit->code)
-		FinishCodeGesture();
+	if (m_codeGesture && m_codeEditor->getCode() != unit->code) FinishCodeGesture();
 	m_cachedShaderVersion = unit->GetVersion();
 	populateSections(unit, targetChanged || stagesChanged || m_refreshStage);
 	m_refreshStage = false;
 }
 
-// =========================================================================
-// populateSections
-// =========================================================================
-
 void ShaderEditorPanel::populateSections(const ShaderUnit* unit, bool objectChanged)
 {
-	const auto& parsed = unit->parsed;
-
-	// Populate code editor with generated source.
 	{
 		QSignalBlocker block(m_codeEditor);
 		m_codeEditor->setCode(unit->code);
 	}
-
-	// Remember expanded sections and the selection before the model rebuild:
-	// beginResetModel()/endResetModel() clears both, which would collapse every
-	// section and drop the selected row on every refresh.
-	std::vector<std::vector<int>> expandedPaths;
-	std::vector<int> currentPath;
-	const bool hadFocus = m_treeView->hasFocus();
-	if (!objectChanged)
-	{
-		collectExpandedPaths(m_treeView, m_model, QModelIndex(), expandedPaths);
-		QModelIndex current = m_treeView->currentIndex();
-		if (current.isValid())
-			currentPath = indexPathOf(current);
-	}
-
-	// Only expand all when the object changes; a plain refresh preserves the
-	// current collapse state.
-	m_model->setShaderStruct(&parsed);
-	if (objectChanged)
-	{
-		m_treeView->expandAll();
-	}
-	else
-	{
-		for (const auto& path : expandedPaths)
-		{
-			QModelIndex idx = indexFromPath(m_model, path);
-			if (idx.isValid())
-				m_treeView->setExpanded(idx, true);
-		}
-
-		// Restore the selection so clicking "+" keeps the previously selected row.
-		if (!currentPath.empty())
-		{
-			QModelIndex idx = indexFromPath(m_model, currentPath);
-			if (idx.isValid())
-				m_treeView->setCurrentIndex(idx);
-		}
-	}
-
-	// Span the title across the full row for section headers and struct-def
-	// rows. Re-applied on every populate because the model reset clears spans.
-	for (int row = 0; row < m_model->rowCount(QModelIndex()); ++row)
-	{
-		QModelIndex sectionIdx = m_model->index(row, 0, QModelIndex());
-		m_treeView->setFirstColumnSpanned(row, QModelIndex(), true);
-		for (int child = 0; child < m_model->rowCount(sectionIdx); ++child)
-		{
-			QModelIndex childIdx = m_model->index(child, 0, sectionIdx);
-			if (childIdx.data(ShaderStructModel::RoleNodeType).toInt() ==
-			    ShaderStructModel::NodeStructDef)
-			{
-				m_treeView->setFirstColumnSpanned(child, sectionIdx, true);
-			}
-		}
-	}
-
-	// The model reset drops the view's keyboard focus. Restore it so window
-	// shortcuts keep working: with no focus widget, key input can be swallowed
-	// until the user clicks elsewhere.
-	if (hadFocus)
-		m_treeView->setFocus();
+	m_structureEditor->SetDocument(*unit, m_target, static_cast<ShaderType>(m_cachedStageType), m_readOnly, objectChanged);
+	m_graphEditor->SetDocument(*unit, m_target, static_cast<ShaderType>(m_cachedStageType),
+		unit->GetVersion(), m_readOnly || unit->parsed.ast.tree.empty(), objectChanged);
 }
 
-// =========================================================================
-// Per-row add handling (delegate-painted "+" column -> handleAddClick)
-// =========================================================================
-
-void ShaderEditorPanel::handleAddClick(const QModelIndex& index)
+void ShaderEditorPanel::updateModePage()
 {
-	if (m_readOnly || !m_target.shaderUid || !index.isValid())
-		return;
-
-	m_treeView->expand(index);  // reveal the appended row
-
-	// Section row -> append to that section; struct def row -> add a member field.
-	int nodeType = index.data(ShaderStructModel::RoleNodeType).toInt();
-	ShaderSection section = static_cast<ShaderSection>(index.data(ShaderStructModel::RoleSection).toInt());
-	int subFieldIndex = -1;
-	if (nodeType == ShaderStructModel::NodeStructDef)
-		subFieldIndex = index.data(ShaderStructModel::RoleFieldIndex).toInt();
-
-	FinishCodeGesture();
-	emit fieldAdded({m_target, static_cast<ShaderType>(m_cachedStageType), section, subFieldIndex});
-	m_cachedShaderVersion = -1;  // invalidate cache -> re-read on next Refresh
+	const int mode = m_modeGroup->checkedId();
+	const bool showCreateGraph = mode == kGraphMode && !m_hasGraph;
+	if (showCreateGraph)
+		m_contentStack->setCurrentWidget(m_createGraphPage);
+	else
+		m_contentStack->setCurrentIndex(mode);
+	m_diagnostics->setVisible(!m_diagnostics->text().isEmpty()
+		&& !(showCreateGraph && !m_contentStack->isHidden()));
 }
-
-// =========================================================================
-// State visibility helpers
-// =========================================================================
 
 void ShaderEditorPanel::setShowEmptyState(bool show)
 {
 	if (m_showingEmptyState == show) return;
 	m_showingEmptyState = show;
 	m_emptyLabel->setVisible(show);
-
-	// Hide all content when showing empty state
-	if (m_codeEditor) m_codeEditor->setVisible(!show);
-	m_treeView->setVisible(!show);
-	m_removeBtn->setVisible(!show);
 }
 
 void ShaderEditorPanel::setShowCreateButton(bool show)

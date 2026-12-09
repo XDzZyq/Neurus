@@ -73,6 +73,7 @@ struct RenderGraphNodeRecord
 	std::optional<int>                 shaderUid;
 	float                              x = 0.0f;
 	float                              y = 0.0f;
+	float                              width = 0.0f;
 	std::string                        alias;
 	std::map<std::string, std::string>   inputAliases, outputAliases;
 	std::vector<CPUPort>               inputs;
@@ -104,6 +105,7 @@ struct RenderGraphNodeRecord
 		else if (shaderUid)
 			ar(cereal::make_nvp("shader", *shaderUid));
 		ar(cereal::make_nvp("x", x), cereal::make_nvp("y", y));
+		archive::Optional(ar, cereal::make_nvp("width", width));
 		archive::Optional(ar, cereal::make_nvp("alias", alias),
 		                  cereal::make_nvp("inputAliases", inputAliases),
 		                  cereal::make_nvp("outputAliases", outputAliases));

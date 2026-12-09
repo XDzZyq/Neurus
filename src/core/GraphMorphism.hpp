@@ -12,6 +12,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -31,7 +32,11 @@ public:
 	using ConnectionA = typename GraphA::ConnectionT;
 	using ConnectionB = typename GraphB::ConnectionT;
 
-	/** Maps source elements to target payloads. An empty result declines the mapping. */
+	/**
+	 * Maps source payloads. Equal nonempty node IDs fuse nodes; equal socket IDs
+	 * on one mapped owner fuse sockets. The first name and payload are retained.
+	 * An empty callback result declines the mapping.
+	 */
 	struct Policy
 	{
 		std::function<std::optional<decltype(NodeB::data)>(const NodeA&)> createNode;
@@ -74,6 +79,11 @@ public:
 			return edge.from && image.from && m_edges.emplace(&edge, &image).second;
 		}
 
+		bool RecordContractedConnection(const ConnectionA& edge)
+		{
+			return edge.from && m_contracted.emplace(&edge).second;
+		}
+
 		NodeB* ImageOf(const NodeA* node)
 		{
 			const auto it = m_nodes.find(node);
@@ -99,6 +109,7 @@ public:
 
 		size_t MappedNodeCount() const { return m_nodes.size(); }
 		size_t MappedConnectionCount() const { return m_edges.size(); }
+		size_t ContractedConnectionCount() const { return m_contracted.size(); }
 
 		bool IsTotal(const GraphA& source) const
 		{
@@ -114,7 +125,7 @@ public:
 						return false;
 			}
 			for (const auto* edge : source.Connections())
-				if (!ImageOf(edge))
+				if (!ImageOf(edge) && !m_contracted.contains(edge))
 					return false;
 			return true;
 		}
@@ -124,6 +135,8 @@ public:
 			for (const auto& [edge, image] : m_edges)
 				if (!MatchesEndpoints(*edge, *image))
 					return false;
+			for (const auto* edge : m_contracted)
+				if (!IsInternal(*edge)) return false;
 			return true;
 		}
 
@@ -147,6 +160,7 @@ public:
 
 			for (const auto* edge : source.Connections())
 			{
+				if (m_contracted.contains(edge) && IsInternal(*edge)) continue;
 				const ConnectionB* image = ImageOf(edge);
 				if (image && MatchesEndpoints(*edge, *image))
 					continue;
@@ -176,16 +190,30 @@ public:
 			    && ImageOf(edge.to->owner) == image.to->owner;
 		}
 
+		bool IsInternal(const ConnectionA& edge) const
+		{
+			const auto* output = ImageOf(edge.from);
+			const auto* input = ImageOf(edge.to);
+			return output && input && output->owner == input->owner
+			    && ImageOf(edge.from->owner) == output->owner
+			    && ImageOf(edge.to->owner) == input->owner;
+		}
+
 		std::unordered_map<const NodeA*, NodeB*> m_nodes;
 		std::unordered_map<const SocketInA*, SocketInB*> m_inputs;
 		std::unordered_map<const SocketOutA*, SocketOutB*> m_outputs;
 		std::unordered_map<const ConnectionA*, const ConnectionB*> m_edges;
+		std::unordered_set<const ConnectionA*> m_contracted;
 	};
 
 	struct Result
 	{
 		GraphB target;
 		Correspondence images;
+		std::unordered_map<std::string, NodeB*> nodeKeys;
+		std::unordered_map<NodeB*, std::unordered_map<std::string, SocketInB*>> inputKeys;
+		std::unordered_map<NodeB*, std::unordered_map<std::string, SocketOutB*>> outputKeys;
+		bool fused = false;
 	};
 
 	explicit GraphMorphism(Policy policy) : m_policy(std::move(policy)) {}
@@ -199,11 +227,29 @@ public:
 		if (!value)
 			return nullptr;
 
-		NodeB* image = result.target.AddNode(node.name, std::move(*value));
+		NodeB* image = nullptr;
+		const auto& key = node.id;
+		if (!key.empty())
+		{
+			if (const auto found = result.nodeKeys.find(key); found != result.nodeKeys.end())
+			{
+				image = found->second;
+				result.fused = true;
+			}
+			else
+			{
+				image = result.target.AddNode(node.name, std::move(*value));
+				image->id = key;
+				result.nodeKeys.emplace(key, image);
+			}
+		}
+		else image = result.target.AddNode(node.name, std::move(*value));
 		result.images.RecordNode(node, *image);
-		MapSockets(node.inputs, m_policy.createInput, result.images,
+		MapSockets(node.inputs, m_policy.createInput, result.images, result.inputKeys,
+		           result.fused, image,
 		           [image](std::string name) { return image->AddInput(std::move(name)); });
-		MapSockets(node.outputs, m_policy.createOutput, result.images,
+		MapSockets(node.outputs, m_policy.createOutput, result.images, result.outputKeys,
+		           result.fused, image,
 		           [image](std::string name) { return image->AddOutput(std::move(name)); });
 		return image;
 	}
@@ -218,6 +264,8 @@ public:
 		SocketInB* input = result.images.ImageOf(edge.to);
 		if (!output || !input)
 			return false;
+		if (output->owner == input->owner)
+			return result.images.RecordContractedConnection(edge);
 		// Two source edges can share an image, provided they resolve to the same producer.
 		if (!input->IsConnected())
 			result.target.Connect(output, input);
@@ -233,15 +281,70 @@ public:
 		Result result;
 		for (const auto& node : source.nodes)
 			MapNode(result, *node);
-		for (const auto* edge : source.Connections())
-			MapConnect(result, *edge);
+		if (result.fused)
+			MapFusedConnections(result, source);
+		else for (const auto* edge : source.Connections()) MapConnect(result, *edge);
 		return result;
 	}
 
 private:
-	template<class SocketA, class CreateSocket, class AddSocket>
+	void MapFusedConnections(Result& result, const GraphA& source) const
+	{
+		std::unordered_map<SocketInB*, SocketOutB*> producers;
+		for (const auto* edge : source.Connections())
+		{
+			auto* output = result.images.ImageOf(edge->from);
+			auto* input = result.images.ImageOf(edge->to);
+			if (!output || !input) continue;
+			if (output->owner == input->owner)
+			{
+				result.images.RecordContractedConnection(*edge);
+				continue;
+			}
+			const auto [found, inserted] = producers.emplace(input, output);
+			if (!inserted && found->second != output)
+				throw std::invalid_argument("GraphMorphism: fused input has conflicting producers");
+		}
+
+		std::vector<std::vector<std::size_t>> successors(result.target.NodeCount());
+		std::vector<std::size_t> indegree(result.target.NodeCount());
+		for (const auto& [input, output] : producers)
+		{
+			const auto from = result.target.NodeIndex(output->owner);
+			const auto to = result.target.NodeIndex(input->owner);
+			if (from == result.target.NodeCount() || to == result.target.NodeCount())
+				throw std::invalid_argument("GraphMorphism: mapped socket has a foreign owner");
+			successors[from].push_back(to);
+			++indegree[to];
+		}
+		std::vector<std::size_t> ready;
+		for (std::size_t i = 0; i < indegree.size(); ++i)
+			if (indegree[i] == 0) ready.push_back(i);
+		std::size_t visited = 0;
+		while (!ready.empty())
+		{
+			const auto index = ready.back(); ready.pop_back(); ++visited;
+			for (const auto next : successors[index])
+				if (--indegree[next] == 0) ready.push_back(next);
+		}
+		if (visited != result.target.NodeCount())
+			throw std::invalid_argument("GraphMorphism: fused graph contains a cycle");
+
+		for (const auto* edge : source.Connections())
+		{
+			auto* input = result.images.ImageOf(edge->to);
+			auto* output = result.images.ImageOf(edge->from);
+			if (input && output && output->owner != input->owner && !MapConnect(result, *edge))
+				throw std::invalid_argument("GraphMorphism: mapped edge was rejected");
+		}
+	}
+
+	template<class SocketA, class CreateSocket, class SocketB, class AddSocket>
 	static void MapSockets(const std::vector<std::unique_ptr<SocketA>>& source,
-	                       const CreateSocket& create, Correspondence& images, AddSocket add)
+	                       const CreateSocket& create, Correspondence& images,
+	                       std::unordered_map<NodeB*, std::unordered_map<std::string, SocketB*>>& keys,
+	                       bool& fused, NodeB* owner,
+	                       AddSocket add)
 	{
 		if (!create)
 			return;
@@ -251,8 +354,29 @@ private:
 			if (!value)
 				continue;
 
-			auto* image = add(socket->name);
-			image->data = std::move(*value);
+			SocketB* image = nullptr;
+			const auto& id = socket->id;
+			if (!id.empty())
+			{
+				auto& local = keys[owner];
+				if (const auto found = local.find(id); found != local.end())
+				{
+					image = found->second;
+					fused = true;
+				}
+				else
+				{
+					image = add(socket->name);
+					image->id = id;
+					image->data = std::move(*value);
+					local.emplace(id, image);
+				}
+			}
+			else
+			{
+				image = add(socket->name);
+				image->data = std::move(*value);
+			}
 			images.RecordSocket(*socket, *image);
 		}
 	}

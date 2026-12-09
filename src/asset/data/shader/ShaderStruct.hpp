@@ -20,6 +20,7 @@
 #pragma once
 
 #include "core/Parameters.hpp"
+#include "asset/data/shader/ShaderAST.hpp"
 
 #include <cstdint>
 #include <string>
@@ -94,6 +95,7 @@ struct S_Func
 	std::string name;                                    ///< Function / const name
 	std::string body;                                    ///< Function body or const value
 	Args args;  ///< Parameter list
+	std::string returnTypeName; ///< Original type for void and types outside ParaType
 
 	/** @brief Member-wise equality (used by undo/redo no-net-change diffing). */
 	bool operator==(const S_Func&) const = default;
@@ -165,6 +167,7 @@ struct S_SpecConstant
 class ShaderStruct
 {
 public:
+	ShaderAST ast;
 	// clang-format off
 
 	// ----------------------------------

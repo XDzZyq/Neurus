@@ -19,36 +19,6 @@ using NodeType  = RenderGraphData::NodeType;
 using InSocket  = RenderGraphData::SocketInT;
 using OutSocket = RenderGraphData::SocketOutT;
 
-NodeType* FindNode(RenderGraphData& graph, const std::string_view name)
-{
-	for (const auto& node : graph.nodes)
-	{
-		if (node->name == name)
-			return node.get();
-	}
-	return nullptr;
-}
-
-OutSocket* FindOutput(NodeType& node, const std::string_view name)
-{
-	for (const auto& output : node.outputs)
-	{
-		if (output->name == name)
-			return output.get();
-	}
-	return nullptr;
-}
-
-InSocket* FindInput(NodeType& node, const std::string_view name)
-{
-	for (const auto& input : node.inputs)
-	{
-		if (input->name == name)
-			return input.get();
-	}
-	return nullptr;
-}
-
 } // anonymous namespace
 
 RenderGraphNodeRecord ToRecord(const NodeType& node)
@@ -59,6 +29,7 @@ RenderGraphNodeRecord ToRecord(const NodeType& node)
 	saved.shaderUid = node.data.shader.identity();
 	saved.x         = node.data.x;
 	saved.y         = node.data.y;
+	saved.width     = node.data.width;
 	saved.alias = node.data.alias;
 	saved.inputAliases = node.data.inputAliases;
 	saved.outputAliases = node.data.outputAliases;
@@ -105,9 +76,11 @@ std::unique_ptr<NodeType> RestoreNode(const RenderGraphNodeRecord& saved, const 
 {
 	auto node = std::make_unique<NodeType>();
 	node->name = saved.name;
+	node->id = saved.name;
 	node->data.pass = saved.pass;
 	node->data.x = saved.x;
 	node->data.y = saved.y;
+	node->data.width = saved.width;
 	node->data.alias = saved.alias;
 	node->data.inputAliases = saved.inputAliases;
 	node->data.outputAliases = saved.outputAliases;
@@ -122,9 +95,17 @@ std::unique_ptr<NodeType> RestoreNode(const RenderGraphNodeRecord& saved, const 
 		                            + std::to_string(*saved.shaderUid));
 
 	for (const auto& port : saved.inputs)
-		node->AddInput(port.name)->data = port;
+	{
+		auto* socket = node->AddInput(port.name);
+		socket->id = port.name;
+		socket->data = port;
+	}
 	for (const auto& port : saved.outputs)
-		node->AddOutput(port.name)->data = port;
+	{
+		auto* socket = node->AddOutput(port.name);
+		socket->id = port.name;
+		socket->data = port;
+	}
 	return node;
 }
 
@@ -134,22 +115,22 @@ void RestoreTopology(RenderGraphData& graph, const RenderGraphRecord& record,
 	graph.nodes.reserve(record.nodes.size());
 	for (const auto& saved : record.nodes)
 	{
-		if (FindNode(graph, saved.name))
+		if (graph.FindNode(saved.name))
 			problems.push_back("duplicate node name '" + saved.name + "'");
 		graph.AddNode(RestoreNode(saved, pool));
 	}
 
 	std::vector<std::string> selected;
 	for (const auto& name : record.selectedNodes)
-		if (FindNode(graph, name) && std::ranges::find(selected, name) == selected.end())
+		if (graph.FindNode(name) && std::ranges::find(selected, name) == selected.end())
 			selected.push_back(name);
 	const auto active = std::ranges::find(selected, record.activeNode) != selected.end() ? record.activeNode
 	                    : selected.empty() ? std::string{} : selected.back();
 	graph.selections.RestoreState(std::move(selected), active);
 	for (const RenderGraphEdgeRecord& edge : record.edges)
 	{
-		NodeType* from = FindNode(graph, edge.from);
-		NodeType* to   = FindNode(graph, edge.to);
+		NodeType* from = graph.FindNode(edge.from);
+		NodeType* to   = graph.FindNode(edge.to);
 		if (!from || !to)
 		{
 			problems.push_back("edge '" + edge.from + "." + edge.fromPort + " -> "
@@ -158,7 +139,7 @@ void RestoreTopology(RenderGraphData& graph, const RenderGraphRecord& record,
 			continue;
 		}
 
-		OutSocket* output = FindOutput(*from, edge.fromPort);
+		OutSocket* output = from->FindOutput(edge.fromPort);
 		if (!output)
 		{
 			problems.push_back("edge names an unknown output '" + edge.from + "."
@@ -166,7 +147,7 @@ void RestoreTopology(RenderGraphData& graph, const RenderGraphRecord& record,
 			continue;
 		}
 
-		InSocket* input = FindInput(*to, edge.toPort);
+		InSocket* input = to->FindInput(edge.toPort);
 		if (!input)
 		{
 			problems.push_back("edge names an unknown input '" + edge.to + "."
