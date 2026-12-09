@@ -143,7 +143,7 @@ void main(){float a=x*2.0;float b=a+1.0;a=b*3.0;color=vec4(a,a,a,1.0);})");
 	EXPECT_NE(generated.ast.source.find("float b"), std::string::npos);
 }
 
-TEST(ShaderGraphTranslatorTest, VariableTagsRoundTripAndGeneratedValuesUseTempNames)
+TEST(ShaderGraphTranslatorTest, VariableTagsRoundTripAndSingleUseValuesInline)
 {
 	const auto ast = ShaderAstBackend::Parse(R"(#version 450
 layout(location=0) in float x; layout(location=0) out float color;
@@ -172,13 +172,68 @@ void main(){const float gain=0.75;float weighted=x*gain;color=weighted+1.0;})");
 	ASSERT_TRUE(generated.Ok()) << (generated.diagnostics.empty() ? generated.ast.error : generated.diagnostics.front());
 	EXPECT_NE(generated.ast.source.find("gain"), std::string::npos);
 	EXPECT_NE(generated.ast.source.find("adjusted"), std::string::npos);
-	EXPECT_NE(generated.ast.source.find("temp"), std::string::npos);
+	EXPECT_EQ(generated.ast.source.find("temp"), std::string::npos) << generated.ast.source;
 	EXPECT_EQ(generated.ast.source.find("neurusValue"), std::string::npos);
 	const auto reimported = ShaderGraphTranslator::ToGraph(generated.ast, ShaderType::FRAGMENT);
 	ASSERT_TRUE(reimported.graph);
 	EXPECT_TRUE(std::ranges::any_of(reimported.graph->nodes, [](const auto& node) {
 		return node->data.variableTag == "adjusted";
 	}));
+}
+
+TEST(ShaderGraphTranslatorTest, InlinesSingleUseChainButMaterializesSharedValue)
+{
+	const auto chain = ShaderAstBackend::Parse(R"(#version 450
+layout(location=0) in float x; layout(location=1) in float y;
+layout(location=0) out float color;
+void main(){color=(x+y)*(x-y);}
+)");
+	ASSERT_TRUE(chain.error.empty()) << chain.error;
+	const auto imported = ShaderGraphTranslator::ToGraph(chain, ShaderType::FRAGMENT);
+	ASSERT_TRUE(imported.graph);
+	ASSERT_TRUE(imported.graph->functions.front().editable) << imported.graph->functions.front().diagnostic;
+	const auto inlineCode = ShaderGraphTranslator::ToAST(*imported.graph);
+	ASSERT_TRUE(inlineCode.Ok()) << (inlineCode.diagnostics.empty() ? inlineCode.ast.error : inlineCode.diagnostics.front());
+	EXPECT_EQ(inlineCode.ast.source.find("temp"), std::string::npos) << inlineCode.ast.source;
+	const auto roundTrip = ShaderGraphTranslator::ToGraph(inlineCode.ast, ShaderType::FRAGMENT);
+	ASSERT_TRUE(roundTrip.graph);
+	const auto* output = kind(*roundTrip.graph, ShaderNodeKind::Output);
+	ASSERT_NE(output, nullptr);
+	ASSERT_EQ(output->inputs.size(), 1u);
+	const auto* product = output->inputs.front()->incoming.from;
+	ASSERT_NE(product, nullptr);
+	EXPECT_EQ(product->owner->data.operation, "Multiply") << inlineCode.ast.source;
+	ASSERT_EQ(product->owner->inputs.size(), 2u);
+	ASSERT_NE(product->owner->inputs[0]->incoming.from, nullptr);
+	ASSERT_NE(product->owner->inputs[1]->incoming.from, nullptr);
+	EXPECT_EQ(product->owner->inputs[0]->incoming.from->owner->data.operation, "Add");
+	EXPECT_EQ(product->owner->inputs[1]->incoming.from->owner->data.operation, "Subtract");
+	ShaderUnit unit;
+	unit.code = inlineCode.ast.source;
+	std::string error;
+	EXPECT_FALSE(ShaderLibrary::Compile(unit, ShaderType::FRAGMENT, "InlineChain", &error).empty()) << error;
+
+	const auto shared = ShaderAstBackend::Parse(R"(#version 450
+layout(location=0) in float x; layout(location=1) in float y;
+layout(location=0) out float color;
+void main(){float reused=x+y;color=reused*reused;}
+)");
+	ASSERT_TRUE(shared.error.empty()) << shared.error;
+	auto graph = ShaderGraphTranslator::ToGraph(shared, ShaderType::FRAGMENT);
+	ASSERT_TRUE(graph.graph);
+	const auto found = std::ranges::find_if(graph.graph->nodes, [](const auto& node) {
+		return node->data.variableTag == "reused";
+	});
+	ASSERT_NE(found, graph.graph->nodes.end());
+	auto* producer = found->get();
+	producer->data.variableTag.clear(); // Model an unnamed authored computation with two consumers.
+	const auto sharedCode = ShaderGraphTranslator::ToAST(*graph.graph);
+	ASSERT_TRUE(sharedCode.Ok()) << (sharedCode.diagnostics.empty() ? sharedCode.ast.error : sharedCode.diagnostics.front());
+	const auto declaration = sharedCode.ast.source.find("float temp");
+	ASSERT_NE(declaration, std::string::npos) << sharedCode.ast.source;
+	EXPECT_EQ(sharedCode.ast.source.find("float temp", declaration + 1), std::string::npos) << sharedCode.ast.source;
+	unit.code = sharedCode.ast.source;
+	EXPECT_FALSE(ShaderLibrary::Compile(unit, ShaderType::FRAGMENT, "SharedValue", &error).empty()) << error;
 }
 
 TEST(ShaderGraphTranslatorTest, IfElseKeepsBranchEvaluationAndCanEditDimensions)

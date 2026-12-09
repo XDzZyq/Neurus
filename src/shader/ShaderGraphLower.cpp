@@ -1,6 +1,7 @@
 #include "shader/ShaderGraphTranslationInternal.hpp"
 
 #include <algorithm>
+#include <map>
 #include <set>
 #include <stdexcept>
 #include <utility>
@@ -45,7 +46,14 @@ public:
 	{
 		collectNames(m_tree);
 		for (const auto& node : m_graph.nodes)
+		{
 			if (!node->data.variableTag.empty()) m_names.insert(node->data.variableTag);
+			for (const auto& input : node->inputs)
+				if (const auto* source = input->incoming.from; source && !source->data.effect)
+					++m_uses[source];
+		}
+		for (const auto& region : m_graph.regions)
+			m_scheduled.insert(region.statements.begin(), region.statements.end());
 	}
 	Json Run()
 	{
@@ -128,6 +136,38 @@ private:
 	{
 		return node.data.variableTag.empty() ? temporary() : node.data.variableTag;
 	}
+	bool canInline(const Value& output, const Node* consumer) const
+	{
+		const auto& node = *output.owner;
+		const auto uses = m_uses.find(&output);
+		if (!consumer || uses == m_uses.end() || uses->second != 1
+			|| node.data.function != consumer->data.function || node.data.region != consumer->data.region
+			|| !node.data.variableTag.empty() || m_scheduled.contains(node.data.id)
+			|| node.outputs.size() != 1 || output.data.effect
+			|| std::ranges::any_of(node.inputs, [](const auto& input) { return input->data.effect; }))
+			return false;
+		switch (node.data.kind)
+		{
+		case ShaderNodeKind::Math:
+		case ShaderNodeKind::VectorMath:
+		case ShaderNodeKind::MatrixMath:
+			// Calls that observe resources or derivatives retain their original evaluation point.
+			return !node.data.operation.starts_with("image")
+				&& !node.data.operation.starts_with("texture")
+				&& !node.data.operation.starts_with("atomic")
+				&& !node.data.operation.starts_with("dFdx")
+				&& !node.data.operation.starts_with("dFdy")
+				&& !node.data.operation.starts_with("fwidth");
+		case ShaderNodeKind::Combine:
+		case ShaderNodeKind::MakeStruct:
+		case ShaderNodeKind::PickDimension:
+		case ShaderNodeKind::BreakStruct:
+		case ShaderNodeKind::ArrayConstruct:
+			return true;
+		default:
+			return false;
+		}
+	}
 	Json call(const std::string& name, const Json& arguments)
 	{
 		Json callee;
@@ -140,7 +180,7 @@ private:
 	{
 		if (index >= owner.inputs.size()) throw std::invalid_argument("Missing input on " + owner.data.label);
 		const auto& socket = owner.inputs[index];
-		if (socket->incoming.from) return value(*socket->incoming.from);
+		if (socket->incoming.from) return value(*socket->incoming.from, &owner);
 		if (!socket->data.defaultValue.empty()) return literal(socket->data.type, socket->data.defaultValue);
 		throw std::invalid_argument("Unconnected input " + owner.data.label + "." + socket->name);
 	}
@@ -189,7 +229,7 @@ private:
 			else if (!node->outputs.empty()) value(*node->outputs.front());
 		}
 	}
-	Json value(const Value& output)
+	Json value(const Value& output, const Node* consumer = nullptr)
 	{
 		const auto& node = *output.owner;
 		const auto key = node.data.id + ":" + output.data.id;
@@ -284,7 +324,7 @@ private:
 			}
 			else expression = wrap(Json{{"Binary", Json::array({wrap(binaryEnum(node.data.operation)), input(node, 0), input(node, 1)})}});
 			if (node.data.kind != ShaderNodeKind::ReplaceDimensions && node.data.kind != ShaderNodeKind::ArrayUpdate
-				&& !m_inlineValues)
+				&& !m_inlineValues && !canInline(output, consumer))
 			{
 				const auto name = valueName(node);
 				m_blocks[node.data.region].push_back(output.data.type.find('[') == std::string::npos
@@ -446,7 +486,9 @@ private:
 	const ShaderGraphData& m_graph;
 	Json m_tree;
 	std::map<std::string, Json> m_blocks, m_values;
+	std::map<const Value*, std::size_t> m_uses;
 	std::set<std::string> m_branches, m_loops, m_building, m_names;
+	std::set<std::string> m_scheduled;
 	std::set<std::string> m_declaredSymbols;
 	std::string m_function;
 	std::size_t m_counter = 0;
