@@ -78,6 +78,8 @@ struct UIContext
 	const ScriptConsoleBuffer* scriptConsole = nullptr;
 	/// Immutable application-owned plugin catalog, valid for this refresh.
 	const plugin::CatalogSnapshot* plugins = nullptr;
+	/// True while the application is applying a plugin lifecycle action.
+	bool pluginBusy = false;
 
 	// --- Null policy for the Editor half ---
 

@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import importlib.util
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 import zipfile
 
 
-HELPER = Path(__file__).resolve().parents[2] / "scripts" / "plugin" / "host_installer.py"
+HELPER = Path(__file__).resolve().parents[2] / "res" / "plugin" / "host_installer.py"
 SPEC = importlib.util.spec_from_file_location("neurus_plugin_host_installer", HELPER)
 assert SPEC is not None and SPEC.loader is not None
 helper = importlib.util.module_from_spec(SPEC)
@@ -23,7 +24,7 @@ version = "1.0.0"
 [tool.neurus.plugin]
 schema-version = 1
 api-version = 1
-namespace = "test_tools"
+provider = "test_tools"
 [[tool.neurus.plugin.commands]]
 id = "run"
 entry = "tools:run"
@@ -40,6 +41,21 @@ class PackageTests(unittest.TestCase):
             "def run(ctx, argv): return argv\n", encoding="utf-8")
         return package
 
+    @staticmethod
+    def pretend_validation(store: Path, environment: Path, cli: Path, source: Path) -> dict:
+        _, digest = helper.package_files(source)
+        return {"ok": True, "manifest": {"manifest_digest": digest}}
+
+    def test_run_cli_reports_silent_failure(self) -> None:
+        args = ["plugin", "Neurus", "preview", "--format", "json"]
+        completed = helper.subprocess.CompletedProcess(["neurus", *args], 17, "", "")
+        with patch.object(helper.subprocess, "run", return_value=completed):
+            code, stdout, stderr = helper.run_cli(Path("neurus"), {}, args)
+        self.assertEqual(code, 17)
+        self.assertEqual(stdout, "")
+        self.assertIn("code 17", stderr)
+        self.assertIn('"Neurus", "preview"', stderr)
+
     def test_folder_and_wrapped_zip_have_same_digest(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -53,6 +69,52 @@ class PackageTests(unittest.TestCase):
             self.assertEqual(folder_digest, archive_digest)
             self.assertEqual(helper.normalized_manifest(files, folder_digest),
                              helper.normalized_manifest(archive_files, archive_digest))
+
+    def test_case_preserving_neurus_provider_is_accepted(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            package = self.make_package(Path(temporary),
+                                        MANIFEST.replace('provider = "test_tools"',
+                                                         'provider = "Neurus"'))
+            files, digest = helper.package_files(package)
+            self.assertEqual(helper.normalized_manifest(files, digest)["namespace"], "Neurus")
+            (package / "pyproject.toml").write_text(
+                MANIFEST.replace('provider = "test_tools"', ''), encoding="utf-8")
+            files, digest = helper.package_files(package)
+            with self.assertRaises(helper.PluginError) as error:
+                helper.normalized_manifest(files, digest)
+            self.assertIn("provider", str(error.exception))
+            (package / "pyproject.toml").write_text(
+                MANIFEST.replace("provider =", "namespace ="), encoding="utf-8")
+            files, digest = helper.package_files(package)
+            with self.assertRaises(helper.PluginError) as error:
+                helper.normalized_manifest(files, digest)
+            self.assertIn("Rename", str(error.exception))
+
+    def test_installed_and_queued_provider_case_collisions_are_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            package = self.make_package(root, MANIFEST.replace('provider = "test_tools"',
+                                                               'provider = "Neurus"'))
+            store = root / "store"
+            helper.install(store, root / "env", package)
+            (package / "pyproject.toml").write_text(
+                MANIFEST.replace('provider = "test_tools"', 'provider = "neurus"'),
+                encoding="utf-8")
+            with self.assertRaises(helper.PluginError) as error:
+                helper.install(store, root / "env", package)
+            self.assertEqual(error.exception.code, "provider_collision")
+
+            queued_store = root / "queued"
+            (package / "pyproject.toml").write_text(
+                MANIFEST.replace('provider = "test_tools"', 'provider = "Neurus"'),
+                encoding="utf-8")
+            helper.schedule(queued_store, "install", "", str(package))
+            (package / "pyproject.toml").write_text(
+                MANIFEST.replace('provider = "test_tools"', 'provider = "neurus"'),
+                encoding="utf-8")
+            with self.assertRaises(helper.PluginError) as error:
+                helper.schedule(queued_store, "install", "", str(package))
+            self.assertEqual(error.exception.code, "provider_collision")
 
     def test_archive_traversal_is_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -112,13 +174,115 @@ class PackageTests(unittest.TestCase):
             config.write_text('// user comment\n{"value": 2}\n', encoding="utf-8")
             previous = (store / "registry.json").read_bytes()
             (package / "pyproject.toml").write_text(
-                MANIFEST.replace('namespace = "test_tools"', 'namespace = "other_tools"'),
+                MANIFEST.replace('provider = "test_tools"', 'provider = "other_tools"'),
                 encoding="utf-8")
             with self.assertRaises(helper.PluginError) as error:
                 helper.install(store, environment, package, replacing="test_tools")
             self.assertEqual(error.exception.code, "breaking_update")
             self.assertEqual(previous, (store / "registry.json").read_bytes())
             self.assertIn("user comment", config.read_text(encoding="utf-8"))
+
+    def test_auto_validation_failure_leaves_update_and_enable_unpublished(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            package = self.make_package(root)
+            store = root / "store"
+            environment = root / "env"
+            helper.install(store, environment, package)
+            config = store / "test_tools" / "config.jsonc"
+            config.write_text('// user settings\n{"value":2}', encoding="utf-8")
+            (package / "pyproject.toml").write_text(
+                MANIFEST.replace('version = "1.0.0"', 'version = "1.1.0"'), encoding="utf-8")
+            previous = (store / "registry.json").read_bytes()
+            report = {"ok": False, "code": "incomplete_validation", "message": "untested",
+                      "stages": [{"name": "render_capture", "status": "untested"}]}
+            arguments = ["helper", "--store", str(store), "--environment", str(environment),
+                         "--cli", str(root / "cli"), "update", "test_tools", str(package)]
+            with patch.object(helper, "validate_for_lifecycle",
+                              side_effect=helper.PluginError("incomplete_validation", "untested", report)), \
+                 patch.object(sys, "argv", arguments):
+                with self.assertRaises(helper.PluginError):
+                    helper.main()
+            self.assertEqual((store / "registry.json").read_bytes(), previous)
+            self.assertIn("user settings", config.read_text(encoding="utf-8"))
+
+            helper.change(store, "test_tools", "disable")
+            disabled = (store / "registry.json").read_bytes()
+            arguments = ["helper", "--store", str(store), "--environment", str(environment),
+                         "--cli", str(root / "cli"), "enable", "test_tools"]
+            with patch.object(helper, "validate_for_lifecycle",
+                              side_effect=helper.PluginError("incomplete_validation", "untested", report)), \
+                 patch.object(sys, "argv", arguments):
+                with self.assertRaises(helper.PluginError):
+                    helper.main()
+            self.assertEqual((store / "registry.json").read_bytes(), disabled)
+
+    def test_pending_update_keeps_job_when_auto_validation_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            package = self.make_package(root)
+            store = root / "store"
+            environment = root / "env"
+            helper.install(store, environment, package)
+            config = store / "test_tools" / "config.jsonc"
+            config.write_text('// user settings\n{"value":2}', encoding="utf-8")
+            (package / "pyproject.toml").write_text(
+                MANIFEST.replace('version = "1.0.0"', 'version = "1.1.0"'), encoding="utf-8")
+            helper.schedule(store, "update", "test_tools", str(package))
+            previous = (store / "registry.json").read_bytes()
+            report = {"ok": False, "code": "validation_failed", "message": "failed fixture"}
+            with patch.object(helper, "validate_for_lifecycle",
+                              side_effect=helper.PluginError("validation_failed", "failed fixture", report)):
+                result = helper.apply_pending(store, environment, root / "cli")
+            self.assertFalse(result["ok"])
+            self.assertEqual(result["validation"], report)
+            self.assertTrue(list((store / ".pending").glob("job-*/request.json")))
+            self.assertEqual((store / "registry.json").read_bytes(), previous)
+            self.assertIn("user settings", config.read_text(encoding="utf-8"))
+
+    def test_changed_source_after_validation_is_not_published(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            package = self.make_package(root)
+            store = root / "store"
+            _, expected = helper.package_files(package)
+
+            def change_source(*args):
+                (package / "res" / "python" / "tools.py").write_text("changed\n", encoding="utf-8")
+                return {"ok": True, "manifest": {"manifest_digest": expected}}
+
+            arguments = ["helper", "--store", str(store), "--environment", str(root / "env"),
+                         "--cli", str(root / "cli"), "install", str(package)]
+            with patch.object(helper, "validate_for_lifecycle", side_effect=change_source), \
+                 patch.object(sys, "argv", arguments):
+                with self.assertRaises(helper.PluginError) as error:
+                    helper.main()
+            self.assertEqual(error.exception.code, "package_changed")
+            self.assertFalse((store / "registry.json").exists())
+
+    def test_enable_rejects_generation_changed_during_validation(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            package = self.make_package(root)
+            store = root / "store"
+            helper.install(store, root / "env", package)
+            helper.change(store, "test_tools", "disable")
+
+            def concurrent_change(*args):
+                data = helper.registry(store)
+                data["generation"] += 1
+                data["plugins"]["test_tools"]["generation"] = data["generation"]
+                helper.write_json_atomic(store / "registry.json", data)
+                return {"ok": True}
+
+            arguments = ["helper", "--store", str(store), "--environment", str(root / "env"),
+                         "--cli", str(root / "cli"), "enable", "test_tools"]
+            with patch.object(helper, "validate_for_lifecycle", side_effect=concurrent_change), \
+                 patch.object(sys, "argv", arguments):
+                with self.assertRaises(helper.PluginError) as error:
+                    helper.main()
+            self.assertEqual(error.exception.code, "stale_plugin")
+            self.assertFalse(helper.registry(store)["plugins"]["test_tools"]["enabled"])
 
     def test_dependency_conflict_never_runs_install(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -172,7 +336,8 @@ class PackageTests(unittest.TestCase):
             queued = helper.schedule(store, "install", "", str(package))
             self.assertEqual(queued["code"], "queued")
             (package / "pyproject.toml").unlink()
-            applied = helper.apply_pending(store, environment)
+            with patch.object(helper, "validate_for_lifecycle", side_effect=self.pretend_validation):
+                applied = helper.apply_pending(store, environment, root / "cli")
             self.assertTrue(applied["ok"])
             self.assertIn("test_tools", helper.registry(store)["plugins"])
 
@@ -184,13 +349,15 @@ class PackageTests(unittest.TestCase):
             store = root / "store"
             environment = root / "env"
             helper.schedule(store, "install", "", str(package))
-            self.assertTrue(helper.apply_pending(store, environment)["ok"])
+            with patch.object(helper, "validate_for_lifecycle", side_effect=self.pretend_validation):
+                self.assertTrue(helper.apply_pending(store, environment, root / "cli")["ok"])
             config = store / "test_tools" / "config.jsonc"
             config.write_text('// keep\n{"value":2}', encoding="utf-8")
             (package / "pyproject.toml").write_text(
                 MANIFEST.replace('version = "1.0.0"', 'version = "1.1.0"'), encoding="utf-8")
             helper.schedule(store, "update", "test_tools", str(package))
-            self.assertTrue(helper.apply_pending(store, environment)["ok"])
+            with patch.object(helper, "validate_for_lifecycle", side_effect=self.pretend_validation):
+                self.assertTrue(helper.apply_pending(store, environment, root / "cli")["ok"])
             self.assertEqual(config.read_text(encoding="utf-8"), '// keep\n{"value":2}')
 
     def test_queued_updates_apply_in_request_order(self) -> None:
@@ -205,7 +372,8 @@ class PackageTests(unittest.TestCase):
                     MANIFEST.replace('version = "1.0.0"', f'version = "{version}"'),
                     encoding="utf-8")
                 helper.schedule(store, "update", "test_tools", str(package))
-            self.assertTrue(helper.apply_pending(store, environment)["ok"])
+            with patch.object(helper, "validate_for_lifecycle", side_effect=self.pretend_validation):
+                self.assertTrue(helper.apply_pending(store, environment, root / "cli")["ok"])
             self.assertEqual(helper.registry(store)["plugins"]["test_tools"]["manifest"]["version"],
                              "1.2.0")
 
@@ -217,7 +385,7 @@ class PackageTests(unittest.TestCase):
             helper.schedule(store, "install", "", str(package))
             staged = next((store / ".pending").glob("job-*/package/res/python/tools.py"))
             staged.write_text("changed", encoding="utf-8")
-            result = helper.apply_pending(store, root / "env")
+            result = helper.apply_pending(store, root / "env", root / "cli")
             self.assertFalse(result["ok"])
             self.assertEqual(result["code"], "invalid_pending")
             self.assertFalse((store / "registry.json").exists())

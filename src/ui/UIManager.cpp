@@ -1,10 +1,11 @@
 #include "UIManager.hpp"
 #include "Icons.hpp"
+#include "items/PluginScriptsMenu.hpp"
 #include "panels/LogPanel.hpp"
 #include "panels/ShaderGraphEditor.hpp"
 #include "panels/Outliner.hpp"
 #include "panels/PreferencesDialog.hpp"
-#include "ui/panels/PluginPreferences.hpp"
+#include "panels/PluginPreferences.hpp"
 #include "panels/ProfilingPanel.hpp"
 #include "panels/PropertyPanel.hpp"
 #include "panels/RenderConfigPanel.hpp"
@@ -162,12 +163,7 @@ int UIManager::getViewportHeight() const
 
 void UIManager::Refresh(const UIContext& ctx)
 {
-	if (ctx.plugins && (ctx.plugins->generation != win_plugins.generation
-	                    || ctx.plugins->diagnostic != win_plugins.diagnostic))
-	{
-		win_plugins = *ctx.plugins;
-		if (win_preferencesDialog) win_preferencesDialog->PluginsPage()->Refresh(win_plugins);
-	}
+	win_pluginScripts->Refresh(ctx.plugins);
 	// Cache the latest undo/redo labels so the Edit submenus can display the
 	// stacks on demand (the snapshot pointer is only valid for this call).
 	if (const auto* history = ctx.history)
@@ -192,6 +188,7 @@ void UIManager::Refresh(const UIContext& ctx)
 		auto* panel = qobject_cast<UIPanel*>(widget);
 		panel->Refresh(ctx);
 	}
+	if (win_preferencesDialog) win_preferencesDialog->Refresh(ctx);
 }
 
 // =========================================================================
@@ -330,26 +327,12 @@ void UIManager::CreateMenus()
 	});
 
 	auto* editMenu = addMenu(menuBar(), N_("&Edit"));
-	win_pluginScripts = addMenu(editMenu, N_("Scripts"));
-	win_pluginScripts->setObjectName("pluginScriptsMenu");
-	connect(win_pluginScripts, &QMenu::aboutToShow, this, [this] {
-		win_pluginScripts->clear();
-		for (const auto& plugin : win_plugins.plugins)
-		{
-			if (!plugin.activeEnabled) continue;
-			QMenu* group = nullptr;
-			for (const auto& item : plugin.contributions)
-			{
-				if (item.kind != plugin::ContributionKind::Script) continue;
-				if (!group) group = win_pluginScripts->addMenu(QString::fromStdString(plugin.nameSpace));
-				auto* action = group->addAction(QString::fromStdString(item.label));
-				connect(action, &QAction::triggered, this,
-					[this, name = plugin.nameSpace, id = item.id, generation = win_plugins.generation] {
-						emit pluginScriptRequested(QString::fromStdString(name), QString::fromStdString(id), generation);
-					});
-			}
-		}
-	});
+	win_pluginScripts = new PluginScriptsMenu(editMenu);
+	win_pluginScripts->setTitle(i18n.translate(N_("Scripts")));
+	editMenu->addMenu(win_pluginScripts);
+	win_menuItems.emplace_back(win_pluginScripts->menuAction(), "Scripts");
+	connect(win_pluginScripts, &PluginScriptsMenu::actionRequested,
+	        this, &UIManager::pluginActionRequested);
 
 	// Undo/Redo are expandable submenus that reveal their stacks. The trigger
 	// actions live on the window so Ctrl+Z / Ctrl+Y work without a menu action.
@@ -784,17 +767,8 @@ void UIManager::OpenPreferences()
 	win_preferencesDialog->SyncStyleColors(QStringLiteral("dark"), win_theme->StyleColors(QStringLiteral("dark")));
 
 	win_preferencesDialog->show();
-	win_preferencesDialog->PluginsPage()->Refresh(win_plugins);
-	win_preferencesDialog->PluginsPage()->SetActivity(win_pluginBusy, win_pluginReport);
 	win_preferencesDialog->raise();
 	win_preferencesDialog->activateWindow();
-}
-
-void UIManager::SetPluginActivity(bool busy, const QString& report)
-{
-	win_pluginBusy = busy;
-	win_pluginReport = report;
-	if (win_preferencesDialog) win_preferencesDialog->PluginsPage()->SetActivity(busy, report);
 }
 
 // =========================================================================

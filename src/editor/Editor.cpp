@@ -332,11 +332,18 @@ void Editor::Initialize()
 		if (error.empty()) error = commitError;
 		ed_renderManager->SetGraphEditError(std::move(error));
 	});
-	ed_eventBus.Subscribe<editor::intent::AddGraphDocumentTemplate>([this](const auto& e) {
-		OnAddGraphDocumentTemplate(e);
+	ed_eventBus.Subscribe<editor::intent::AddPreparedPassTemplate>([this](const auto& e) {
+		OnAddPreparedPassTemplate(e);
 	});
-	ed_eventBus.Subscribe<editor::intent::ApplyGraphDocumentTemplate>([this](const auto& e) {
-		OnApplyGraphDocumentTemplate(e);
+	ed_eventBus.Subscribe<editor::intent::ApplyPreparedGraphTemplate>([this](const auto& e) {
+		OnApplyPreparedGraphTemplate(e);
+	});
+	ed_eventBus.Subscribe<editor::intent::ReportGraphTemplateError>([this](const auto& e) {
+		const auto view = GetRenderGraphView();
+		if (e.target.projectEpoch != view.projectEpoch
+		    || e.target.graphUid != (view.graph ? view.graph->GetObjectID() : 0))
+			return;
+		ed_renderManager->SetGraphEditError(e.message);
 	});
 	ed_eventBus.Subscribe<editor::intent::MoveGraphDocumentNode>([this, matchesGraph](const auto& request) {
 		if (!matchesGraph(request.target))

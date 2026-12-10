@@ -1,11 +1,8 @@
 #pragma once
 
 #include <memory>
-#include <filesystem>
-#include <functional>
 #include <optional>
 #include <string>
-#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -28,15 +25,6 @@
 // Forward declarations (no render headers!)
 namespace neurus {
 
-/// Immutable source location returned by the Application-owned contribution catalog.
-struct GraphTemplateSource
-{
-	std::filesystem::path packageRoot;
-	std::filesystem::path sourcePath;
-	std::uint64_t generation = 0;
-};
-
-using GraphTemplateResolver = std::function<std::optional<GraphTemplateSource>(std::string_view, bool)>;
 class Camera;
 class Mesh;
 class MeshData;
@@ -49,8 +37,8 @@ namespace editor::intent { struct CreateMeshShader; }
 namespace editor::intent { struct CreateDefaultMeshShader; }
 namespace editor::intent { struct ImportShader; }
 namespace editor::intent { struct ImportMesh; }
-namespace editor::intent { struct AddGraphDocumentTemplate; }
-namespace editor::intent { struct ApplyGraphDocumentTemplate; }
+namespace editor::intent { struct AddPreparedPassTemplate; }
+namespace editor::intent { struct ApplyPreparedGraphTemplate; }
 namespace editor::intent { struct AddCamera; }
 namespace editor::intent { struct DuplicateObject; }
 struct ScriptContext;   // script/ScriptContext.hpp - Vulkan/Qt-free script view
@@ -86,8 +74,6 @@ public:	/**
 	Editor& operator=(const Editor&) = delete;
 
 	void Initialize();
-	/// The resolver is owned by Application and returns only enabled pass/graph contributions.
-	void SetGraphTemplateResolver(GraphTemplateResolver resolver) { ed_graphTemplateResolver = std::move(resolver); }
 
 	// --- Scene lifecycle ---
 
@@ -364,8 +350,8 @@ private:
 	void OnCreateDefaultMeshShader(const editor::intent::CreateDefaultMeshShader& e);   // UI: default pair
 	void OnShaderCreate(const editor::intent::CreateMeshShader& e);    // script: compose + link
 	void OnImportShader(const editor::intent::ImportShader& e); // pool only
-	void OnAddGraphDocumentTemplate(const editor::intent::AddGraphDocumentTemplate& e);
-	void OnApplyGraphDocumentTemplate(const editor::intent::ApplyGraphDocumentTemplate& e);
+	void OnAddPreparedPassTemplate(const editor::intent::AddPreparedPassTemplate& e);
+	void OnApplyPreparedGraphTemplate(const editor::intent::ApplyPreparedGraphTemplate& e);
 	void OnSceneObjectGpuUpload(int objectUid);
 
 	/**
@@ -425,7 +411,6 @@ private:
 
 	bool                  ed_dirty = false;
 	std::uint64_t         ed_projectEpoch = 0;
-	GraphTemplateResolver ed_graphTemplateResolver;
 
 	/**
 	 * @brief The viewport: its own camera, its screen space, and its overlays.

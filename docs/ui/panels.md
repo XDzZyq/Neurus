@@ -168,13 +168,15 @@ See [Models](models.md) for `LogModel`, `LogFilterProxy` and `LogDelegate`.
   Editing an inactive palette does not switch themes.
 - The palette reset clears overrides for the currently edited scheme only.
   Reset to Defaults clears both schemes along with the other preferences.
-- The Plugins page lists display name, version, status and namespace. Selecting
-  one shows its current-session and requested state, including restart and
-  diagnostic details. It offers Install ZIP, Install Folder, Enable, Disable,
-  Update, Uninstall, Validate, Open Configuration and Sync Dependencies.
-  Package/dependency operations show their report and disable conflicting
-  actions while running. Open Configuration opens the saved `config.jsonc` in
-  the user's associated editor; the page does not rewrite its comments.
+- The Plugins page shows name, provider and version in pooled rows inside an
+  inset, internally scrolling list. Each row has a reserved, disabled Update
+  control, Open Configuration, an enable switch and Uninstall. State, restart
+  requirements and diagnostics appear in tooltips. Install ZIP and Install
+  Folder sit below the list on the left, with Validate All and Sync All on the
+  right. Plugin operations disable
+  conflicting controls while running and write errors to the log. Open
+  Configuration opens the saved `config.jsonc` in the user's associated editor;
+  the page does not rewrite its comments.
 - It connects to `I18n::languageChanged()` so it retranslates while open.
 - The language combo's **row 0 is "System default"**, carrying `"auto"` as item data - `I18n::supportedLanguages()` lists catalogs only, so without that row the shipped default would be unreachable from the UI. It is the only row `Retranslate()` touches; the rest name their own language.
 - "Reset to Defaults" resets to `"auto"`, 60 FPS, empty script roots/modules/preload, network/subprocess/ctypes off, a 30 s wall clock and no memory limit - the shipped defaults, not the currently detected system code.

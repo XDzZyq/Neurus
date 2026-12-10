@@ -5,13 +5,19 @@
 
 namespace neurus
 {
-void Application::OnPluginAction(const QString& action, const QString& nameSpace, const QString& path)
+void Application::OnPluginAction(const std::string& action, const std::string& nameSpace,
+                                 const std::string& value, std::uint64_t generation)
 {
-	if (app_pluginTask.valid()) return;
-	app_mainWindow->SetPluginActivity(true, {});
+	if (action == "invoke_script")
+	{
+		const auto result = app_core->InvokePluginScript(nameSpace, value, *app_editor, generation);
+		if (!result.ok) NEURUS_ERR("[Plugin] " << result.message);
+		return;
+	}
+	if (app_pluginOperation.valid()) return;
 	const auto paths = plugin::DefaultPluginPaths();
-	app_pluginTask = std::async(std::launch::async,
-		[paths, action = action.toStdString(), name = nameSpace.toStdString(), source = path.toStdString()] {
+	app_pluginOperation = std::async(std::launch::async,
+		[paths, action, name = nameSpace, source = value] {
 			try
 			{
 				// A worker owns its manager; the live catalog is refreshed only on the main thread.
@@ -26,6 +32,22 @@ void Application::OnPluginAction(const QString& action, const QString& nameSpace
 				if (action == "uninstall") return manager.Uninstall(name);
 				if (action == "validate") return manager.Validate(source);
 				if (action == "sync") return deferIfBusy(manager.Sync());
+				if (action == "validate_all")
+				{
+					std::string failures;
+					for (const auto& descriptor : manager.Snapshot().plugins)
+					{
+						auto result = manager.Validate(descriptor.packageRoot);
+						if (!result.success)
+						{
+							failures += descriptor.nameSpace + ": " + result.message + "\n" +
+							            result.reportJson + "\n";
+						}
+					}
+					if (!failures.empty())
+						return plugin::LifecycleResult{false, "validation_failed", failures, {}};
+					return plugin::LifecycleResult{true, "ok", "All installed plugins passed validation", {}};
+				}
 				return plugin::LifecycleResult{false, "invalid_action", "Unknown plugin action", {}};
 			}
 			catch (const std::exception& error)
@@ -38,23 +60,25 @@ void Application::OnPluginAction(const QString& action, const QString& nameSpace
 void Application::RefreshPlugins()
 {
 	bool completed = false;
-	if (app_pluginTask.valid() && app_pluginTask.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+	if (app_pluginOperation.valid() &&
+	    app_pluginOperation.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
 	{
-		const auto result = app_pluginTask.get();
-		app_mainWindow->SetPluginActivity(false, QString::fromStdString(result.message + "\n" + result.reportJson));
+		const auto result = app_pluginOperation.get();
+		if (result.success) NEURUS_LOG("[Plugin] " << result.message);
+		else NEURUS_ERR("[Plugin] " << result.message << '\n' << result.reportJson);
 		completed = true;
 	}
 	const auto now = std::chrono::steady_clock::now();
-	if (completed || now - app_pluginRefresh > std::chrono::seconds(1))
+	if (completed || now >= app_nextPluginCatalogPoll)
 	{
-		app_pluginRefresh = now;
+		app_nextPluginCatalogPoll = now + std::chrono::seconds(1);
 		try
 		{
 			if (auto* plugins = app_core->Plugins()) plugins->Refresh();
 		}
 		catch (const std::exception& error)
 		{
-			app_mainWindow->SetPluginActivity(false, QString::fromUtf8(error.what()));
+			NEURUS_ERR("[Plugin] " << error.what());
 		}
 	}
 }

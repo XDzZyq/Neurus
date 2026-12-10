@@ -1,16 +1,17 @@
-#include "ui/panels/PluginPreferences.hpp"
+#include "panels/PluginPreferences.hpp"
+#include "items/PluginRow.hpp"
+#include "ui/Icons.hpp"
+#include "ui/UIContext.hpp"
 #include "ui/utils/I18n.hpp"
+#include "ui/utils/Theme.hpp"
+#include "core/Log.hpp"
 
 #include <QDesktopServices>
 #include <QFileDialog>
-#include <QGridLayout>
-#include <QHeaderView>
+#include <QHBoxLayout>
 #include <QLabel>
-#include <QMenu>
-#include <QPlainTextEdit>
 #include <QPushButton>
-#include <QSignalBlocker>
-#include <QTreeWidget>
+#include <QScrollArea>
 #include <QUrl>
 #include <QVBoxLayout>
 
@@ -20,151 +21,164 @@ PluginPreferences::PluginPreferences(QWidget* parent) : QWidget(parent)
 {
 	setObjectName("preferencesPlugins");
 	auto* layout = new QVBoxLayout(this);
-	m_plugins = new QTreeWidget(this);
-	m_plugins->setObjectName("pluginList");
-	m_plugins->setRootIsDecorated(false);
-	m_plugins->setColumnCount(4);
-	m_plugins->header()->setSectionResizeMode(QHeaderView::ResizeToContents);
-	layout->addWidget(m_plugins, 2);
-	auto* actions = new QGridLayout;
-	layout->addLayout(actions);
-	int index = 0;
-	for (auto** button : {&m_installZip, &m_installFolder, &m_enable, &m_disable,
-	                     &m_update, &m_uninstall, &m_validate, &m_config, &m_sync})
+	layout->setContentsMargins(UiMetrics::PANEL_MARGIN, UiMetrics::PANEL_MARGIN,
+		UiMetrics::PANEL_MARGIN, UiMetrics::PANEL_MARGIN);
+	auto* actions = new QHBoxLayout;
+	m_installZip = new QPushButton(this);
+	m_installZip->setObjectName(QStringLiteral("pluginInstallZip"));
+	m_installZip->setIcon(Icons::GetIcon("general:download"));
+	m_installFolder = new QPushButton(this);
+	m_installFolder->setObjectName(QStringLiteral("pluginInstallFolder"));
+	m_validateAll = new QPushButton(this);
+	m_validateAll->setObjectName(QStringLiteral("pluginValidateAll"));
+	m_syncAll = new QPushButton(this);
+	m_syncAll->setObjectName(QStringLiteral("pluginSyncAll"));
+	for (auto* button : {m_installZip, m_installFolder, m_validateAll, m_syncAll})
 	{
-		*button = new QPushButton(this);
-		(*button)->setAutoDefault(false);
-		actions->addWidget(*button, index / 3, index % 3);
-		++index;
+		button->setAutoDefault(false);
+		button->setMinimumWidth(140);
 	}
-	m_enable->setObjectName("pluginEnable");
-	m_disable->setObjectName("pluginDisable");
+	actions->addWidget(m_installZip);
+	actions->addWidget(m_installFolder);
+	actions->addStretch(1);
+	actions->addWidget(m_validateAll);
+	actions->addWidget(m_syncAll);
 	m_status = new QLabel(this);
-	m_status->setWordWrap(true);
+	m_status->setObjectName(QStringLiteral("pluginStatus"));
+	m_status->setProperty("themeRole", "muted");
 	layout->addWidget(m_status);
-	m_details = new QPlainTextEdit(this);
-	m_details->setReadOnly(true);
-	m_details->setObjectName("pluginDetails");
-	layout->addWidget(m_details, 1);
-	connect(m_plugins, &QTreeWidget::itemSelectionChanged, this, [this] {
-		UpdateSelection();
-		if (const auto* selected = Selected())
-		{
-			auto& i18n = I18n::instance();
-			m_details->setPlainText(QString::fromStdString(selected->nameSpace + " " + selected->version + "\n")
-				+ i18n.translate("Current session") + ": "
-				+ i18n.translate(selected->activeEnabled ? "Enabled" : "Disabled") + "\n"
-				+ i18n.translate("Requested state") + ": "
-				+ i18n.translate(selected->desiredEnabled ? "Enabled" : "Disabled") + "\n"
-				+ QString::fromStdString(selected->diagnostic));
-		}
-	});
+	auto* headings = new QWidget(this);
+	auto* headingLayout = new QHBoxLayout(headings);
+	headingLayout->setContentsMargins(6, 0, 6, 0);
+	headingLayout->setSpacing(8);
+	m_headingName = new QLabel(headings);
+	m_headingProvider = new QLabel(headings);
+	m_headingVersion = new QLabel(headings);
+	m_headingName->setFixedWidth(125);
+	m_headingProvider->setFixedWidth(85);
+	m_headingVersion->setFixedWidth(70);
+	for (QLabel* label : {m_headingName, m_headingProvider, m_headingVersion})
+	{
+		label->setProperty("themeRole", "muted");
+		headingLayout->addWidget(label);
+	}
+	headingLayout->addStretch(1);
+	headingLayout->addSpacing(34);
+	headingLayout->addSpacing(34);
+	headingLayout->addSpacing(44);
+	headingLayout->addSpacing(34);
+	layout->addWidget(headings);
+	m_scrollArea = new QScrollArea(this);
+	m_scrollArea->setObjectName(QStringLiteral("pluginList"));
+	m_scrollArea->setWidgetResizable(true);
+	m_scrollArea->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+	m_container = new QWidget;
+	m_container->setBackgroundRole(QPalette::Base);
+	m_container->setAutoFillBackground(true);
+	m_listLayout = new QVBoxLayout(m_container);
+	m_listLayout->setContentsMargins(0, 0, 0, 0);
+	m_listLayout->setSpacing(0);
+	m_listLayout->setAlignment(Qt::AlignTop);
+	m_empty = new QLabel(m_container);
+	m_empty->setAlignment(Qt::AlignCenter);
+	m_empty->setProperty("themeRole", "muted");
+	m_listLayout->addWidget(m_empty);
+	m_scrollArea->setWidget(m_container);
+	layout->addWidget(m_scrollArea, 1);
+	layout->addLayout(actions);
 	connect(m_installZip, &QPushButton::clicked, this, [this] { Request("install_zip"); });
 	connect(m_installFolder, &QPushButton::clicked, this, [this] { Request("install_folder"); });
-	connect(m_enable, &QPushButton::clicked, this, [this] { Request("enable"); });
-	connect(m_disable, &QPushButton::clicked, this, [this] { Request("disable"); });
-	auto* updateMenu = new QMenu(m_update);
-	updateMenu->addAction(QString(), this, [this] { Request("update_zip"); });
-	updateMenu->addAction(QString(), this, [this] { Request("update_folder"); });
-	m_update->setMenu(updateMenu);
-	connect(m_uninstall, &QPushButton::clicked, this, [this] { Request("uninstall"); });
-	connect(m_validate, &QPushButton::clicked, this, [this] { Request("validate"); });
-	connect(m_sync, &QPushButton::clicked, this, [this] { Request("sync"); });
-	connect(m_config, &QPushButton::clicked, this, [this] {
-		if (const auto* selected = Selected())
-			QDesktopServices::openUrl(QUrl::fromLocalFile(QString::fromStdString(selected->configPath.generic_string())));
-	});
+	connect(m_validateAll, &QPushButton::clicked, this, [this] { Request("validate_all"); });
+	connect(m_syncAll, &QPushButton::clicked, this, [this] { Request("sync"); });
 	Retranslate();
-	UpdateSelection();
 }
 
-const plugin::PluginDescriptor* PluginPreferences::Selected() const
+const plugin::PluginDescriptor* PluginPreferences::Find(const std::string& nameSpace) const
 {
-	const auto* item = m_plugins->currentItem();
-	if (!item) return nullptr;
-	const auto name = item->data(0, Qt::UserRole).toString().toStdString();
-	for (const auto& plugin : m_catalog.plugins) if (plugin.nameSpace == name) return &plugin;
+	for (const auto& plugin : m_catalog.plugins)
+		if (plugin.nameSpace == nameSpace) return &plugin;
 	return nullptr;
 }
 
-void PluginPreferences::Refresh(const plugin::CatalogSnapshot& catalog)
+void PluginPreferences::EnsureRowPool(std::size_t needed)
 {
-	const auto* selected = Selected();
-	const std::string selectedName = selected ? selected->nameSpace : std::string{};
-	m_catalog = catalog;
-	if (!m_busy) m_status->setText(QString::fromStdString(catalog.diagnostic));
-	QSignalBlocker blocker(m_plugins);
-	m_plugins->clear();
-	auto& i18n = I18n::instance();
-	for (const auto& plugin : m_catalog.plugins)
+	while (m_rowPool.size() < needed)
 	{
-		QString state = plugin.activeEnabled ? i18n.translate("Enabled") : i18n.translate("Disabled");
-		if (plugin.pendingRestart) state = i18n.translate("Restart required");
-		if (!plugin.diagnostic.empty()) state = i18n.translate("Unavailable");
-		auto* item = new QTreeWidgetItem(m_plugins, {QString::fromStdString(plugin.displayName),
-			QString::fromStdString(plugin.version), state, QString::fromStdString(plugin.nameSpace)});
-		item->setData(0, Qt::UserRole, QString::fromStdString(plugin.nameSpace));
-		if (plugin.nameSpace == selectedName) m_plugins->setCurrentItem(item);
+		auto* row = new PluginRow(m_container);
+		connect(row, &PluginRow::actionRequested, this, &PluginPreferences::ForwardRowAction);
+		m_listLayout->addWidget(row);
+		m_rowPool.push_back(row);
 	}
-	UpdateSelection();
+	for (std::size_t i = needed; i < m_rowPool.size(); ++i)
+		m_rowPool[i]->hide();
 }
 
-void PluginPreferences::SetActivity(bool busy, const QString& report)
+void PluginPreferences::Refresh(const UIContext& ctx)
 {
-	m_busy = busy;
-	m_status->setText(busy ? I18n::instance().translate("Plugin operation in progress...")
-	                      : QString::fromStdString(m_catalog.diagnostic));
-	if (!report.isEmpty()) m_details->setPlainText(report);
-	for (auto* button : {m_installZip, m_installFolder, m_sync}) button->setEnabled(!busy);
-	UpdateSelection();
+	const bool catalogChanged = ctx.plugins && (!m_hasCatalog ||
+		ctx.plugins->generation != m_catalog.generation || ctx.plugins->diagnostic != m_catalog.diagnostic);
+	if (catalogChanged) { m_catalog = *ctx.plugins; m_hasCatalog = true; }
+	if (m_busy != ctx.pluginBusy || catalogChanged)
+	{
+		m_busy = ctx.pluginBusy;
+		m_status->setText(m_busy ? I18n::instance().translate("Plugin operation in progress...") : QString());
+		m_status->setVisible(m_busy);
+		for (auto* button : {m_installZip, m_installFolder, m_validateAll, m_syncAll})
+			button->setEnabled(!m_busy);
+		EnsureRowPool(m_catalog.plugins.size());
+		for (std::size_t i = 0; i < m_catalog.plugins.size(); ++i)
+		{
+			m_rowPool[i]->Bind(m_catalog.plugins[i], m_busy);
+			m_rowPool[i]->show();
+		}
+		m_empty->setVisible(m_catalog.plugins.empty());
+	}
 }
 
-void PluginPreferences::UpdateSelection()
+void PluginPreferences::ForwardRowAction(const std::string& action,
+	                                     const std::string& nameSpace)
 {
-	const auto* selected = Selected();
-	for (auto* button : {m_enable, m_disable, m_update, m_uninstall, m_validate, m_config})
-		button->setEnabled(!m_busy && selected);
-	if (!selected) return;
-	m_enable->setEnabled(!m_busy && !selected->desiredEnabled);
-	m_disable->setEnabled(!m_busy && selected->desiredEnabled);
+	if (action == "config")
+	{
+		if (const auto* descriptor = Find(nameSpace))
+		{
+			const QUrl url = QUrl::fromLocalFile(QString::fromStdString(descriptor->configPath.generic_string()));
+			if (!QDesktopServices::openUrl(url))
+				NEURUS_ERR("[Plugins] Could not open configuration for " << nameSpace);
+		}
+		return;
+	}
+	Request(action, nameSpace);
 }
 
-void PluginPreferences::Request(const QString& action)
+void PluginPreferences::Request(const std::string& action, const std::string& nameSpace)
 {
 	if (m_busy) return;
-	const auto* selected = Selected();
-	QString name = selected ? QString::fromStdString(selected->nameSpace) : QString{};
 	QString path;
-	QString operation = action;
-	if (action == "install_zip" || action == "update_zip")
+	std::string operation = action;
+	if (action == "install_zip")
 		path = QFileDialog::getOpenFileName(this, I18n::instance().translate("Plugin package"), {}, "ZIP (*.zip)");
-	else if (action == "install_folder" || action == "update_folder")
+	else if (action == "install_folder")
 		path = QFileDialog::getExistingDirectory(this, I18n::instance().translate("Plugin folder"));
-	if (action.startsWith("install_") || action.startsWith("update_"))
+	if (action.starts_with("install_"))
 	{
 		if (path.isEmpty()) return;
-		if (action.startsWith("install_")) operation = "install";
-		else operation = "update";
+		operation = "install";
 	}
-	if (action == "validate" && selected) path = QString::fromStdString(selected->packageRoot.generic_string());
-	emit actionRequested(operation, name, path);
+	emit actionRequested(operation, nameSpace, path.toStdString(), 0);
 }
 
 void PluginPreferences::Retranslate()
 {
 	auto& i18n = I18n::instance();
-	m_plugins->setHeaderLabels({i18n.translate("Name"), i18n.translate("Version"),
-		i18n.translate("Status"), i18n.translate("Namespace")});
+	m_headingName->setText(i18n.translate("Name"));
+	m_headingProvider->setText(i18n.translate("Provider"));
+	m_headingVersion->setText(i18n.translate("Version"));
 	m_installZip->setText(i18n.translate("Install ZIP..."));
 	m_installFolder->setText(i18n.translate("Install Folder..."));
-	m_enable->setText(i18n.translate("Enable"));
-	m_disable->setText(i18n.translate("Disable"));
-	m_update->setText(i18n.translate("Update..."));
-	m_update->menu()->actions()[0]->setText(i18n.translate("Plugin package"));
-	m_update->menu()->actions()[1]->setText(i18n.translate("Plugin folder"));
-	m_uninstall->setText(i18n.translate("Uninstall"));
-	m_validate->setText(i18n.translate("Validate"));
-	m_config->setText(i18n.translate("Open Configuration"));
-	m_sync->setText(i18n.translate("Sync Dependencies"));
+	m_validateAll->setText(i18n.translate("Validate All"));
+	m_syncAll->setText(i18n.translate("Sync All"));
+	m_empty->setText(i18n.translate("No plugins installed"));
+	for (auto* row : m_rowPool) row->Retranslate();
 }
 }

@@ -431,7 +431,7 @@ struct ScriptEngine::Impl
 			pybind11::module_ json = pybind11::module_::import("json");
 			pybind11::module_ types = pybind11::module_::import("types");
 			pybind11::dict callContext;
-			callContext["namespace"] = request.nameSpace;
+			callContext["provider"] = request.nameSpace;
 			callContext["version"] = request.version;
 			callContext["resource_root"] = request.resourceRoot;
 			callContext["project_root"] = request.projectRoot;

@@ -6,13 +6,14 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
 #include <utility>
 #include <vector>
 
-namespace neurus::project { struct RenderGraphNodeRecord; }
+namespace neurus::project { struct RenderGraphNodeRecord; struct PreparedPassTemplate; struct PreparedGraphTemplate; }
 
 namespace neurus {
 
@@ -63,6 +64,31 @@ struct ApplyGraphDocumentTemplate
 	GraphDocumentTarget target;
 	std::string qualifiedId;
 	std::uint64_t catalogGeneration = 0;
+	std::string* error = nullptr;
+};
+
+/// A package or catalog failure before a template reaches Editor.
+struct ReportGraphTemplateError
+{
+	GraphDocumentTarget target;
+	std::string message;
+};
+
+/// Prepared data from Application's immutable catalog, ready for Editor pool admission.
+struct AddPreparedPassTemplate
+{
+	GraphDocumentTarget target;
+	std::shared_ptr<const project::PreparedPassTemplate> prepared;
+	std::string id;
+	float x = 0, y = 0;
+	std::string* createdId = nullptr;
+	std::string* error = nullptr;
+};
+
+struct ApplyPreparedGraphTemplate
+{
+	GraphDocumentTarget target;
+	std::shared_ptr<const project::PreparedGraphTemplate> prepared;
 	std::string* error = nullptr;
 };
 

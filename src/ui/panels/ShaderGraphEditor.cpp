@@ -217,7 +217,11 @@ void ShaderGraphEditor::Refresh(const UIContext& context)
 	if (!view.editError.empty())
 		lines.prepend(QString::fromUtf8(view.editError.data(), static_cast<qsizetype>(view.editError.size())));
 	if (!authored)
+	{
+		m_diagnostics->setText(lines.join('\n'));
+		m_diagnostics->setVisible(!lines.isEmpty());
 		return;
+	}
 	for (auto id : m_model->allNodeIds())
 	{
 		auto* item = scene.nodeGraphicsObject(id);

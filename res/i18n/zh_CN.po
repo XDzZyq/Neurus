@@ -238,9 +238,6 @@ msgstr "创建着色器图"
 msgid "Cube"
 msgstr "立方体"
 
-msgid "Current session"
-msgstr "当前会话"
-
 msgid "Debug"
 msgstr "调试"
 
@@ -252,12 +249,6 @@ msgstr "延迟"
 
 msgid "Details"
 msgstr "详情"
-
-msgid "Disable"
-msgstr "禁用"
-
-msgid "Disabled"
-msgstr "已禁用"
 
 msgid "Disconnect"
 msgstr "断开连接"
@@ -288,9 +279,6 @@ msgstr "启用"
 
 msgid "Enable IBL"
 msgstr "启用 IBL"
-
-msgid "Enabled"
-msgstr "已启用"
 
 msgid "Environment"
 msgstr "环境"
@@ -451,14 +439,14 @@ msgstr "移动平均"
 msgid "Name"
 msgstr "名称"
 
-msgid "Namespace"
-msgstr "命名空间"
-
 msgid "No logs to display"
 msgstr "暂无日志"
 
 msgid "No object selected"
 msgstr "未选中对象"
+
+msgid "No plugins installed"
+msgstr "尚未安装插件"
 
 msgid "No profiling data yet"
 msgstr "暂无性能数据"
@@ -553,6 +541,12 @@ msgstr "首选项文件"
 msgid "Preload packages"
 msgstr "预加载包"
 
+msgid "Provider"
+msgstr "提供方"
+
+msgid "Provider updates are not available yet"
+msgstr "暂不支持通过提供方更新插件"
+
 msgid "Push Constants"
 msgstr "推送常量"
 
@@ -588,9 +582,6 @@ msgstr "重命名…"
 
 msgid "Replace Dimensions"
 msgstr "替换分量"
-
-msgid "Requested state"
-msgstr "请求状态"
 
 msgid "Reset Name"
 msgstr "重置名称"
@@ -751,9 +742,6 @@ msgstr "方形"
 msgid "Stage Settings"
 msgstr "阶段设置"
 
-msgid "Status"
-msgstr "状态"
-
 msgid "Stipple"
 msgstr "点画"
 
@@ -772,8 +760,8 @@ msgstr "样式"
 msgid "Sun Light"
 msgstr "太阳光"
 
-msgid "Sync Dependencies"
-msgstr "同步依赖"
+msgid "Sync All"
+msgstr "全部同步"
 
 msgid "System default"
 msgstr "系统默认"
@@ -832,9 +820,6 @@ msgstr "未知"
 msgid "Unlimited"
 msgstr "不限"
 
-msgid "Update..."
-msgstr "更新..."
-
 msgid "Use Material"
 msgstr "使用材质"
 
@@ -844,8 +829,8 @@ msgstr "请输入六位十六进制颜色：#RRGGBB。"
 msgid "VSSM"
 msgstr "VSSM"
 
-msgid "Validate"
-msgstr "验证"
+msgid "Validate All"
+msgstr "全部验证"
 
 msgid "Value"
 msgstr "数值"
@@ -1072,3 +1057,33 @@ msgstr "视口可见性"
 
 #~ msgid "Changes are applied immediately."
 #~ msgstr "更改会立即应用。"
+
+#~ msgid "Current session"
+#~ msgstr "当前会话"
+
+#~ msgid "Disable"
+#~ msgstr "禁用"
+
+#~ msgid "Disabled"
+#~ msgstr "已禁用"
+
+#~ msgid "Enabled"
+#~ msgstr "已启用"
+
+#~ msgid "Namespace"
+#~ msgstr "命名空间"
+
+#~ msgid "Requested state"
+#~ msgstr "请求状态"
+
+#~ msgid "Status"
+#~ msgstr "状态"
+
+#~ msgid "Sync Dependencies"
+#~ msgstr "同步依赖"
+
+#~ msgid "Validate"
+#~ msgstr "验证"
+
+#~ msgid "Update..."
+#~ msgstr "更新..."

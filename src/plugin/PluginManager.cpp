@@ -98,13 +98,25 @@ ContributionKind ReadKind(const std::string& value)
 
 bool SafeNamespace(const std::string& value)
 {
-	if (value.empty() || value.front() < 'a' || value.front() > 'z')
+	if (value.empty() || !((value.front() >= 'a' && value.front() <= 'z') ||
+	                     (value.front() >= 'A' && value.front() <= 'Z') || value.front() == '_'))
 		return false;
 	return std::all_of(value.begin(), value.end(), [](char character)
 	{
 		return (character >= 'a' && character <= 'z') ||
+		       (character >= 'A' && character <= 'Z') ||
 		       (character >= '0' && character <= '9') || character == '_';
 	});
+}
+
+std::string FoldProvider(std::string value)
+{
+	for (char& character : value)
+	{
+		if (character >= 'A' && character <= 'Z')
+			character = static_cast<char>(character - 'A' + 'a');
+	}
+	return value;
 }
 
 bool SafeVersion(const std::string& value)
@@ -172,7 +184,10 @@ Json Invoke(const PluginPaths& paths, const std::vector<std::string>& arguments)
 		"--store", paths.storeRoot.string(), "--environment", paths.environmentRoot.string(),
 		"--cli", paths.cliExecutable.string()};
 	args.insert(args.end(), arguments.begin(), arguments.end());
-	const bool validation = !arguments.empty() && arguments.front() == "validate";
+	const bool validation = !arguments.empty() &&
+		(arguments.front() == "validate" || arguments.front() == "install" ||
+		 arguments.front() == "update" || arguments.front() == "enable" ||
+		 arguments.front() == "apply-pending");
 	const auto result = RunCapturedProcess(paths.pythonExecutable, args,
 	                                      validation ? std::chrono::hours(4)
 	                                                 : std::chrono::minutes(20),
@@ -198,10 +213,15 @@ Json Invoke(const PluginPaths& paths, const std::vector<std::string>& arguments)
 PluginPaths DefaultPluginPaths()
 {
 	const std::string overrideRoot = EnvironmentValue("NEURUS_PLUGIN_ROOT");
+	const auto executableDirectory = CurrentExecutablePath().parent_path();
+	auto helper = executableDirectory / "res" / "plugin" / "host_installer.py";
+	std::error_code error;
+	if (!std::filesystem::is_regular_file(helper, error))
+		helper = executableDirectory.parent_path() / "res" / "plugin" / "host_installer.py";
 	return {overrideRoot.empty() ? NeurusConfigDirectory() / "plugins"
 	                             : std::filesystem::path(overrideRoot),
 	        NEURUS_PLUGIN_PYTHON_EXECUTABLE,
-	        NEURUS_PLUGIN_HELPER,
+	        helper,
 	        NEURUS_PLUGIN_ENVIRONMENT,
 	        NEURUS_PLUGIN_CLI_EXECUTABLE};
 }
@@ -398,6 +418,12 @@ void PluginManager::Refresh()
 		if (registry.at("schema_version") != 1)
 			throw std::runtime_error("Unsupported plugin registry schema.");
 		next.generation = registry.at("generation").get<std::uint64_t>();
+		std::unordered_set<std::string> providers;
+		for (auto it = registry.at("plugins").begin(); it != registry.at("plugins").end(); ++it)
+		{
+			if (!providers.insert(FoldProvider(it.key())).second)
+				throw std::runtime_error("Installed providers collide by case.");
+		}
 		for (auto it = registry.at("plugins").begin(); it != registry.at("plugins").end(); ++it)
 		{
 			try
@@ -409,7 +435,7 @@ void PluginManager::Refresh()
 				const auto digest = manifest.at("manifest_digest").get<std::string>();
 				if (!SafeNamespace(nameSpace) || !SafeVersion(version) || !SafeDigest(digest) ||
 				    it.key() != nameSpace)
-					throw std::runtime_error("Unsafe package identity.");
+					throw std::runtime_error("Unsafe provider or package identity.");
 				const auto root = m_paths.storeRoot / nameSpace / "versions" / version / digest;
 				Json descriptor = manifest;
 				descriptor["package_root"] = root.string();

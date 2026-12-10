@@ -25,12 +25,12 @@ int invoke(const std::vector<std::string>& args)
 {
 	if (args.size() >= 3 && (args[2] == "--help" || args[2] == "-h"))
 	{
-		std::cout << "usage: neurus plugin <namespace> <command> [--session NAME] "
+		std::cout << "usage: neurus plugin <provider> <command> [--session NAME] "
 		             "[--format human|json] [--timeout SECS] -- [argv]\n";
 		return 0;
 	}
 	if (args.size() < 4)
-		return usage("usage: neurus plugin <namespace> <command> [--session NAME] [--format human|json] -- [argv]");
+		return usage("usage: neurus plugin <provider> <command> [--session NAME] [--format human|json] -- [argv]");
 	const std::string& nameSpace = args[2];
 	std::string commandId = args[3];
 	const bool script = commandId.rfind("script:", 0) == 0;
@@ -243,7 +243,7 @@ void PluginsCommand::Register(CLI::App& parent, const GlobalOptions& globals)
 			child->add_option("path", m_path)->required();
 		if (action == "info" || action == "enable" || action == "disable"
 		    || action == "update" || action == "uninstall")
-			child->add_option("namespace", m_nameSpace)->required();
+			child->add_option("provider", m_nameSpace)->required();
 		if (action == "update") child->add_option("path", m_path)->required();
 		if (action == "validate")
 			child->add_flag("--static-only", m_staticOnly,

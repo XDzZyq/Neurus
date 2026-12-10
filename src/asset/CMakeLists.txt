@@ -23,6 +23,8 @@ add_library(neurus_asset_data STATIC
 	data/RenderGraphData.cpp
 	data/render_graph/GraphEndpoint.hpp
 	data/render_graph/GraphOutputTag.hpp
+	data/render_graph/GraphTemplate.hpp
+	data/render_graph/GraphTemplate.cpp
 	data/render_graph/RenderGraphRecord.hpp
 	data/render_graph/RenderGraphRecord.cpp
 	data/render_graph/PassShaderCatalog.hpp

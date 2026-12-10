@@ -22,6 +22,7 @@
 #include "asset/data/RenderGraphData.hpp"
 #include "asset/data/ShaderData.hpp"
 #include "asset/data/render_graph/CPUGraphValidation.hpp"
+#include "asset/data/render_graph/GraphTemplate.hpp"
 #include "asset/data/render_graph/RenderGraphRecord.hpp"
 #include "render_api/RenderRequestSink.hpp"
 #include "render_api/RenderRequests.hpp"
@@ -135,17 +136,28 @@ imageStore(outputImage, pixel, texelFetch(inputImage, pixel, 0)); }
 	editor.Initialize();
 	editor.NewScene();
 	editor.GetEventQueue().Emit(neurus::editor::intent::CreateRenderGraph{});
-	editor.SetGraphTemplateResolver([root](std::string_view id, bool graph) -> std::optional<neurus::GraphTemplateSource> {
-		if (id != "studio:tint" || graph) return {};
-		return neurus::GraphTemplateSource{root, root / "pass.json", 7};
-	});
+	const auto prepared = std::make_shared<const neurus::project::PreparedPassTemplate>(
+		neurus::project::LoadPassTemplate({root, root / "pass.json"}, "Neurus:tint"));
+	std::ofstream(root / "collision.json") << R"({"schema_version":1,
+		"shaders":{"Neurus:tint":{"compute":"shaders/tint.comp.glsl"}},
+		"nodes":[{"id":"tint","template":"Neurus:tint"}],"edges":[],"outputs":[]})";
+	try
+	{
+		(void)neurus::project::LoadGraphTemplate({root, root / "collision.json"}, "Neurus:collision",
+			[&](std::string_view) { return *prepared; });
+		FAIL() << "Expected a graph-local shader and pass ID collision";
+	}
+	catch (const std::invalid_argument& error)
+	{
+		EXPECT_NE(std::string(error.what()).find("collides"), std::string::npos);
+	}
 	for (int insertion = 0; insertion < 2; ++insertion)
 	{
 		const auto view = editor.GetRenderGraphView();
 		std::string error;
-		editor.GetEventQueue().Emit(neurus::editor::intent::AddGraphDocumentTemplate{
+		editor.GetEventQueue().Emit(neurus::editor::intent::AddPreparedPassTemplate{
 			{view.projectEpoch, view.graph ? view.graph->GetObjectID() : 0, view.revision},
-			"studio:tint", {}, 7, float(insertion * 20), 0, nullptr, &error});
+			prepared, {}, float(insertion * 20), 0, nullptr, &error});
 		ASSERT_TRUE(error.empty()) << error;
 	}
 	const auto& graph = editor.GetRenderGraph();
@@ -177,44 +189,52 @@ imageStore(outputImage, pixel, texelFetch(inputImage, pixel, 0)); }
 	          std::string::npos);
 }
 
-TEST(EditorRenderGraph, StalePluginTemplateSelectionLeavesGraphAndHistoryUntouched)
+TEST(EditorRenderGraph, StaleTemplateDocumentLeavesGraphAndHistoryUntouched)
 {
 	neurus::Editor editor(nullptr);
 	editor.Initialize();
 	editor.NewScene();
-	editor.SetGraphTemplateResolver([](std::string_view, bool) -> std::optional<neurus::GraphTemplateSource> {
-		return neurus::GraphTemplateSource{"unused", "unused/pass.json", 8};
-	});
+	auto prepared = std::make_shared<neurus::project::PreparedPassTemplate>();
+	prepared->qualifiedId = "Neurus:tint";
 	const auto view = editor.GetRenderGraphView();
 	const auto history = editor.GetHistory().undo.size();
 	std::string error;
-	editor.GetEventQueue().Emit(neurus::editor::intent::AddGraphDocumentTemplate{
-		{view.projectEpoch, 0, view.revision}, "studio:tint", {}, 7, 0, 0, nullptr, &error});
-	EXPECT_NE(error.find("stale"), std::string::npos);
+	editor.GetEventQueue().Emit(neurus::editor::intent::AddPreparedPassTemplate{
+		{view.projectEpoch, 0, view.revision + 1}, prepared, {}, 0, 0, nullptr, &error});
+	EXPECT_NE(error.find("changed"), std::string::npos);
+	EXPECT_EQ(editor.GetHistory().undo.size(), history);
+	EXPECT_FALSE(editor.GetRenderManager().GraphData());
+	const neurus::GraphDocumentTarget target{view.projectEpoch, 0, view.revision};
+	editor.GetEventQueue().Emit(neurus::editor::intent::ReportGraphTemplateError{
+		target, "Plugin template selection is stale"});
+	EXPECT_EQ(editor.GetRenderGraphView().editError, "Plugin template selection is stale");
+	editor.GetEventQueue().Emit(neurus::editor::intent::ReportGraphTemplateError{
+		{view.projectEpoch + 1, 0, view.revision}, "Wrong project"});
+	editor.GetEventQueue().Emit(neurus::editor::intent::ReportGraphTemplateError{
+		{view.projectEpoch, 1, view.revision}, "Wrong graph"});
+	EXPECT_EQ(editor.GetRenderGraphView().editError, "Plugin template selection is stale");
 	EXPECT_EQ(editor.GetHistory().undo.size(), history);
 	EXPECT_FALSE(editor.GetRenderManager().GraphData());
 }
 
 TEST(EditorRenderGraph, PluginGraphTemplateReplacesAndRestoresAuthoredGraph)
 {
-	const auto root = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path() /
-	                  "examples/plugins/studio";
+	const auto root = std::filesystem::path(__FILE__).parent_path().parent_path() /
+	                  "fixtures/plugin_templates";
 	ASSERT_TRUE(std::filesystem::is_regular_file(root / "render_graphs/preview.json"));
 	neurus::Editor editor(nullptr);
 	editor.Initialize();
 	editor.NewScene();
 	editor.GetEventQueue().Emit(neurus::editor::intent::CreateRenderGraph{});
-	editor.SetGraphTemplateResolver([root](std::string_view id, bool graph) -> std::optional<neurus::GraphTemplateSource> {
-		if (id == "studio:preview" && graph)
-			return neurus::GraphTemplateSource{root, root / "render_graphs/preview.json", 5};
-		if (id == "studio:tint" && !graph)
-			return neurus::GraphTemplateSource{root, root / "passes/tint.json", 5};
-		return {};
-	});
+	const auto prepared = std::make_shared<const neurus::project::PreparedGraphTemplate>(
+		neurus::project::LoadGraphTemplate({root, root / "render_graphs/preview.json"}, "Neurus:preview",
+			[root](std::string_view id) {
+				return neurus::project::LoadPassTemplate({root, root / "passes/tint.json"}, std::string(id));
+			}));
 	const auto view = editor.GetRenderGraphView();
 	std::string error;
-	editor.GetEventQueue().Emit(neurus::editor::intent::ApplyGraphDocumentTemplate{
-		{view.projectEpoch, view.graph->GetObjectID(), view.revision}, "studio:preview", 5, &error});
+	editor.GetEventQueue().Emit(neurus::editor::intent::ApplyPreparedGraphTemplate{
+		{view.projectEpoch, view.graph->GetObjectID(), view.revision}, prepared, &error});
 	ASSERT_TRUE(error.empty()) << error;
 	ASSERT_EQ(editor.GetRenderGraph().nodes.size(), 8u);
 	EXPECT_EQ(editor.GetRenderGraph().sceneOutputs.at("color").node, "fxaa");

@@ -30,17 +30,18 @@ MAX_FILES = 10_000
 MAX_BYTES = 256 * 1024 * 1024
 MAX_MANIFEST = 1024 * 1024
 IDENTIFIER = re.compile(r"^[a-z][a-z0-9_]*$")
+PROVIDER_IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 MODULE_ENTRY = re.compile(r"^[a-zA-Z_]\w*(?:\.[a-zA-Z_]\w*)*:[a-zA-Z_]\w*$")
 VERSION = re.compile(r"^[0-9]+(?:\.[0-9]+)*(?:[a-zA-Z0-9._+-]*)$")
-RESERVED = {"neurus", "plugin", "plugins", "host", "system"}
 WINDOWS_DEVICES = {"con", "prn", "aux", "nul"} | {f"com{i}" for i in range(1, 10)} | \
                   {f"lpt{i}" for i in range(1, 10)}
 
 
 class PluginError(Exception):
-    def __init__(self, code: str, message: str):
+    def __init__(self, code: str, message: str, report: dict | None = None):
         super().__init__(message)
         self.code = code
+        self.report = report
 
 
 def fail(code: str, message: str) -> None:
@@ -276,13 +277,17 @@ def normalized_manifest(files: list[tuple[str, bytes]], digest: str) -> dict:
         fail("invalid_manifest", "Project and plugin tables are required")
     name = project.get("name")
     version = project.get("version")
-    namespace = plugin.get("namespace")
+    if "provider" not in plugin:
+        if "namespace" in plugin:
+            fail("invalid_manifest", "Rename [tool.neurus.plugin].namespace to required provider")
+        fail("invalid_manifest", "Missing required [tool.neurus.plugin].provider")
+    namespace = plugin.get("provider")
     if not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", name):
         fail("invalid_manifest", "Invalid project name")
     if not isinstance(version, str) or not VERSION.fullmatch(version):
         fail("invalid_manifest", "Invalid project version")
-    if not isinstance(namespace, str) or not IDENTIFIER.fullmatch(namespace) or namespace in RESERVED:
-        fail("invalid_manifest", "Invalid or reserved plugin namespace")
+    if not isinstance(namespace, str) or not PROVIDER_IDENTIFIER.fullmatch(namespace):
+        fail("invalid_manifest", "Invalid plugin provider; use a Python-compatible identifier")
     if plugin.get("schema-version") != 1 or plugin.get("api-version") != 1:
         fail("incompatible", "Only plugin schema and API version 1 are supported")
     if "dynamic" in project:
@@ -446,6 +451,44 @@ def registry(store: Path) -> dict:
     if data.get("schema_version") != 1 or not isinstance(data.get("plugins"), dict):
         fail("invalid_registry", "Unsupported plugin registry schema")
     return data
+
+
+def reject_provider_collision(data: dict, provider: str) -> None:
+    for installed in data["plugins"]:
+        if installed.casefold() == provider.casefold() and installed != provider:
+            fail("provider_collision", f"Provider {provider} conflicts with installed provider {installed}")
+
+
+def preflight_install(store: Path, source: Path, replacing: str = "") -> dict:
+    files, digest = package_files(source)
+    manifest = normalized_manifest(files, digest)
+    provider = manifest["namespace"]
+    if replacing and provider != replacing:
+        fail("breaking_update", "Update must retain its provider")
+    data = registry(store)
+    reject_provider_collision(data, provider)
+    for request_path in (store / ".pending").glob("job-*/request.json"):
+        queued = read_json(request_path, {})
+        queued_provider = queued.get("provider", "")
+        if not isinstance(queued_provider, str):
+            fail("invalid_pending", f"Queued provider is invalid: {request_path}")
+        if queued_provider.casefold() == provider.casefold() and queued_provider != provider:
+            fail("provider_collision",
+                 f"Provider {provider} conflicts with queued provider {queued_provider}")
+    existing = data["plugins"].get(provider)
+    if existing and not replacing:
+        fail("already_installed", f"Provider is already installed: {provider}")
+    if replacing and not existing:
+        fail("not_installed", f"Provider is not installed: {provider}")
+    if existing:
+        old_ids = {(item["kind"], item["id"]) for item in existing["manifest"]["contributions"]}
+        new_ids = {(item["kind"], item["id"]) for item in manifest["contributions"]}
+        if not old_ids.issubset(new_ids):
+            fail("breaking_update", "Update removed a contribution ID")
+    config = store / provider / "config.jsonc"
+    if config.exists():
+        jsonc(config.read_text(encoding="utf-8"))
+    return manifest
 
 
 def descriptor(store: Path, record: dict) -> dict:
@@ -638,19 +681,22 @@ def resolve_dependencies(environment: Path, requirements_list: list[str], apply:
 
 
 def install(store: Path, environment: Path, source: Path, replacing: str = "",
-            provision: bool = True) -> dict:
+            provision: bool = True, expected_digest: str = "") -> dict:
     files, digest = package_files(source)
+    if expected_digest and digest != expected_digest:
+        fail("package_changed", "Package content changed after validation")
     manifest = normalized_manifest(files, digest)
     namespace = manifest["namespace"]
     if replacing and namespace != replacing:
-        fail("breaking_update", "Update must retain its namespace")
+        fail("breaking_update", "Update must retain its provider")
     with directory_lock(store / ".registry-lock"):
         data = registry(store)
+        reject_provider_collision(data, namespace)
         existing = data["plugins"].get(namespace)
         if existing and not replacing:
-            fail("already_installed", f"Namespace is already installed: {namespace}")
+            fail("already_installed", f"Provider is already installed: {namespace}")
         if replacing and not existing:
-            fail("not_installed", f"Namespace is not installed: {namespace}")
+            fail("not_installed", f"Provider is not installed: {namespace}")
         if existing:
             old_ids = {(item["kind"], item["id"]) for item in existing["manifest"]["contributions"]}
             new_ids = {(item["kind"], item["id"]) for item in manifest["contributions"]}
@@ -676,12 +722,16 @@ def install(store: Path, environment: Path, source: Path, replacing: str = "",
 
 
 def change(store: Path, namespace: str, action: str,
-           environment: Path | None = None) -> dict:
+           environment: Path | None = None, expected_digest: str = "",
+           expected_generation: int | None = None) -> dict:
     with directory_lock(store / ".registry-lock"):
         data = registry(store)
         record = data["plugins"].get(namespace)
         if not record:
-            fail("not_installed", f"Namespace is not installed: {namespace}")
+            fail("not_installed", f"Provider is not installed: {namespace}")
+        if (expected_digest and record["manifest"]["manifest_digest"] != expected_digest or
+                expected_generation is not None and record["generation"] != expected_generation):
+            fail("stale_plugin", f"Provider changed during validation: {namespace}")
         if action == "enable" and environment is not None:
             resolve_dependencies(environment, requirements(data), True)
         if action == "uninstall":
@@ -701,24 +751,25 @@ def schedule(store: Path, action: str, namespace: str, source: str) -> dict:
     if action not in ("install", "update", "enable", "sync"):
         fail("invalid_arguments", f"Cannot schedule action: {action}")
     if action == "update" and not namespace:
-        fail("invalid_arguments", "Update needs a namespace")
+        fail("invalid_arguments", "Update needs a provider")
     if action in ("install", "update") and not source:
         fail("invalid_arguments", "Install or update needs a package source")
     if action == "enable" and not namespace:
-        fail("invalid_arguments", "Enable needs a namespace")
+        fail("invalid_arguments", "Enable needs a provider")
     files: list[tuple[str, bytes]] = []
     manifest = None
     if action in ("install", "update"):
         files, digest = package_files(Path(source))
         manifest = normalized_manifest(files, digest)
         if action == "update" and manifest["namespace"] != namespace:
-            fail("breaking_update", "Update must retain its namespace")
+            fail("breaking_update", "Update must retain its provider")
         data = registry(store)
+        reject_provider_collision(data, manifest["namespace"])
         existing = data["plugins"].get(manifest["namespace"])
         if action == "install" and existing:
-            fail("already_installed", f"Namespace is already installed: {manifest['namespace']}")
+            fail("already_installed", f"Provider is already installed: {manifest['namespace']}")
         if action == "update" and not existing:
-            fail("not_installed", f"Namespace is not installed: {namespace}")
+            fail("not_installed", f"Provider is not installed: {namespace}")
         if existing:
             old_ids = {(item["kind"], item["id"]) for item in existing["manifest"]["contributions"]}
             new_ids = {(item["kind"], item["id"]) for item in manifest["contributions"]}
@@ -727,6 +778,19 @@ def schedule(store: Path, action: str, namespace: str, source: str) -> dict:
     with directory_lock(store / ".pending-lock"):
         pending = store / ".pending"
         pending.mkdir(parents=True, exist_ok=True)
+        provider = manifest["namespace"] if manifest else namespace
+        if provider:
+            for request_path in pending.glob("job-*/request.json"):
+                queued = read_json(request_path, {})
+                queued_provider = queued.get("provider", "")
+                if not isinstance(queued_provider, str):
+                    fail("invalid_pending", f"Queued provider is invalid: {request_path}")
+                if queued_provider.casefold() == provider.casefold():
+                    if queued_provider != provider:
+                        fail("provider_collision",
+                             f"Provider {provider} conflicts with queued provider {queued_provider}")
+                    if action == "install" and queued.get("action") == "install":
+                        fail("already_queued", f"Provider installation is already queued: {provider}")
         job = Path(tempfile.mkdtemp(prefix=f"job-{time.time_ns():020d}-", dir=pending))
         try:
             if files:
@@ -736,6 +800,7 @@ def schedule(store: Path, action: str, namespace: str, source: str) -> dict:
                     target.parent.mkdir(parents=True, exist_ok=True)
                     target.write_bytes(contents)
             write_json_atomic(job / "request.json", {"action": action, "namespace": namespace,
+                                                     "provider": provider,
                                                      "manifest_digest": manifest["manifest_digest"]
                                                      if manifest else ""})
             if namespace and action in ("update", "enable"):
@@ -743,7 +808,7 @@ def schedule(store: Path, action: str, namespace: str, source: str) -> dict:
                     data = registry(store)
                     record = data["plugins"].get(namespace)
                     if not record:
-                        fail("not_installed", f"Namespace is not installed: {namespace}")
+                        fail("not_installed", f"Provider is not installed: {namespace}")
                     record["pending_restart"] = True
                     data["generation"] += 1
                     record["generation"] = data["generation"]
@@ -755,7 +820,25 @@ def schedule(store: Path, action: str, namespace: str, source: str) -> dict:
                   namespace=namespace, manifest=manifest)
 
 
-def apply_pending(store: Path, environment: Path) -> dict:
+def installed_package_root(store: Path, namespace: str, record: dict | None = None) -> Path:
+    if record is None:
+        record = registry(store)["plugins"].get(namespace)
+    if not record:
+        fail("not_installed", f"Provider is not installed: {namespace}")
+    try:
+        manifest = record["manifest"]
+        relative = "/".join((namespace, "versions", manifest["version"],
+                             manifest["manifest_digest"]))
+        safe_relative(relative)
+    except (KeyError, TypeError) as error:
+        fail("invalid_registry", f"Invalid installed package identity: {error}")
+    root = store.joinpath(*PurePosixPath(relative).parts)
+    if not (root / "pyproject.toml").is_file():
+        fail("invalid_registry", f"Installed package is missing: {root}")
+    return root
+
+
+def apply_pending(store: Path, environment: Path, cli: Path) -> dict:
     completed = []
     pending = store / ".pending"
     if not pending.is_dir():
@@ -770,16 +853,27 @@ def apply_pending(store: Path, environment: Path) -> dict:
                     _, digest = package_files(job / "package")
                     if digest != request.get("manifest_digest"):
                         fail("invalid_pending", "Queued package content changed")
-                    install(store, environment, job / "package")
+                    preflight_install(store, job / "package")
+                    validated = validate_for_lifecycle(store, environment, cli, job / "package")
+                    install(store, environment, job / "package",
+                            expected_digest=validated["manifest"]["manifest_digest"])
                 elif action == "update":
                     _, digest = package_files(job / "package")
                     if digest != request.get("manifest_digest"):
                         fail("invalid_pending", "Queued package content changed")
-                    install(store, environment, job / "package", namespace)
+                    preflight_install(store, job / "package", namespace)
+                    validated = validate_for_lifecycle(store, environment, cli, job / "package")
+                    install(store, environment, job / "package", namespace,
+                            expected_digest=validated["manifest"]["manifest_digest"])
                 elif action == "enable":
-                    data = registry(store)
-                    resolve_dependencies(environment, requirements(data), True)
-                    change(store, namespace, "enable")
+                    record = registry(store)["plugins"].get(namespace)
+                    if not record:
+                        fail("not_installed", f"Provider is not installed: {namespace}")
+                    validate_for_lifecycle(store, environment, cli,
+                                           installed_package_root(store, namespace, record))
+                    change(store, namespace, "enable", environment,
+                           expected_digest=record["manifest"]["manifest_digest"],
+                           expected_generation=record["generation"])
                 elif action == "sync":
                     data = registry(store)
                     resolve_dependencies(environment, requirements(data), True)
@@ -787,7 +881,7 @@ def apply_pending(store: Path, environment: Path) -> dict:
                     fail("invalid_pending", f"Invalid queued action: {action}")
             except PluginError as error:
                 return output(False, error.code, str(error), completed=completed,
-                              pending=str(job))
+                              pending=str(job), validation=error.report)
             completed.append({"action": action, "namespace": namespace})
             shutil.rmtree(job)
     return output(True, message="Applied pending plugin actions", completed=completed)
@@ -799,7 +893,10 @@ def run_cli(cli: Path, env: dict[str, str], args: list[str], timeout: int = 60) 
                                 text=True, encoding="utf-8", errors="replace", timeout=timeout)
     except subprocess.TimeoutExpired as error:
         fail("host_timeout", f"CLI command timed out: {' '.join(args)}: {error}")
-    return result.returncode, result.stdout[-32_000:], result.stderr[-32_000:]
+    stdout, stderr = result.stdout[-32_000:], result.stderr[-32_000:]
+    if result.returncode != 0 and not stdout and not stderr:
+        stderr = f"CLI exited with code {result.returncode}: {json.dumps(args, ensure_ascii=False)}"
+    return result.returncode, stdout, stderr
 
 
 def validation_stage(stages: list[dict], name: str, passed: bool, detail: str = "") -> None:
@@ -1042,12 +1139,16 @@ def _validate(store: Path, environment: Path, cli: Path, source: Path,
                 case = next(case for case in manifest["validation_cases"]
                             if case["kind"] == "command" and case["id"] == probe["id"]
                             and case["expected_status"] == "success")
-                code, stdout, stderr = run_cli(cli, env,
-                                               ["plugin", manifest["namespace"], probe["id"],
-                                                "--session", session_name, "--format", "json", "--",
-                                                *case["argv"]], 330)
+                command_args = ["plugin", manifest["namespace"], probe["id"],
+                                "--session", session_name, "--format", "json", "--",
+                                *case["argv"]]
+                code, stdout, stderr = run_cli(cli, env, command_args, 330)
                 validation_stage(stages, "reenable", enabled and (code == 0) ==
-                                 (case["expected_status"] == "success"), stderr or stdout)
+                                 (case["expected_status"] == "success"),
+                                 json.dumps({"catalog": next((item for item in catalog.get("plugins", [])
+                                                               if item.get("namespace") == manifest["namespace"]), None),
+                                             "exit_code": code, "args": command_args,
+                                             "stderr": stderr, "stdout": stdout}))
             else:
                 validation_stage(stages, "reenable", enabled, json.dumps(catalog))
             change(test_store, manifest["namespace"], "uninstall")
@@ -1186,6 +1287,13 @@ def validate(store: Path, environment: Path, cli: Path, source: Path, static_onl
                       artifacts_path=str(temporary_root))
 
 
+def validate_for_lifecycle(store: Path, environment: Path, cli: Path, source: Path) -> dict:
+    report = validate(store, environment, cli, source, False)
+    if not report["ok"]:
+        raise PluginError(report["code"], report["message"], report)
+    return report
+
+
 def main() -> dict:
     parser = argparse.ArgumentParser()
     parser.add_argument("--store", type=Path, required=True)
@@ -1202,12 +1310,27 @@ def main() -> dict:
     if args.action == "snapshot":
         return snapshot(store)
     if args.action == "install" and len(args.items) == 1:
-        return install(store, environment, Path(args.items[0]))
+        preflight_install(store, Path(args.items[0]))
+        validated = validate_for_lifecycle(store, environment, args.cli.resolve(), Path(args.items[0]))
+        return install(store, environment, Path(args.items[0]),
+                       expected_digest=validated["manifest"]["manifest_digest"])
     if args.action == "update" and len(args.items) == 2:
-        return install(store, environment, Path(args.items[1]), args.items[0])
+        preflight_install(store, Path(args.items[1]), args.items[0])
+        validated = validate_for_lifecycle(store, environment, args.cli.resolve(), Path(args.items[1]))
+        return install(store, environment, Path(args.items[1]), args.items[0],
+                       expected_digest=validated["manifest"]["manifest_digest"])
     if args.action in ("enable", "disable", "uninstall") and len(args.items) == 1:
+        if args.action == "enable":
+            record = registry(store)["plugins"].get(args.items[0])
+            if not record:
+                fail("not_installed", f"Provider is not installed: {args.items[0]}")
+            validate_for_lifecycle(store, environment, args.cli.resolve(),
+                                   installed_package_root(store, args.items[0], record))
+            return change(store, args.items[0], args.action, environment,
+                          expected_digest=record["manifest"]["manifest_digest"],
+                          expected_generation=record["generation"])
         return change(store, args.items[0], args.action,
-                      environment if args.action == "enable" else None)
+                      None)
     if args.action == "sync" and not args.items:
         data = registry(store)
         result = resolve_dependencies(environment, requirements(data), True)
@@ -1215,7 +1338,7 @@ def main() -> dict:
     if args.action == "schedule" and len(args.items) == 3:
         return schedule(store, args.items[0], args.items[1], args.items[2])
     if args.action == "apply-pending" and not args.items:
-        return apply_pending(store, environment)
+        return apply_pending(store, environment, args.cli.resolve())
     if args.action == "validate" and len(args.items) == 1 and not (args.static_only and args.full):
         return validate(store, environment, args.cli.resolve(), Path(args.items[0]), args.static_only)
     fail("invalid_arguments", "Invalid plugin helper arguments")
@@ -1227,7 +1350,7 @@ if __name__ == "__main__":
     try:
         response = main()
     except PluginError as error:
-        response = output(False, error.code, str(error))
+        response = output(False, error.code, str(error), validation=error.report)
     except (OSError, ValueError, SystemError, subprocess.TimeoutExpired) as error:
         response = output(False, "io_error", str(error))
     print(json.dumps(response, ensure_ascii=False))

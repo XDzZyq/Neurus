@@ -10,5 +10,5 @@ void main()
 {
 	ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
 	if (any(greaterThanEqual(pixel, imageSize(outputImage)))) return;
-	imageStore(outputImage, pixel, StudioTint(texelFetch(inputImage, pixel, 0)));
+	imageStore(outputImage, pixel, ApplyTint(texelFetch(inputImage, pixel, 0)));
 }

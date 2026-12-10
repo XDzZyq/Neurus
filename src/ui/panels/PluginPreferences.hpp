@@ -1,43 +1,56 @@
 #pragma once
 
 #include "plugin/PluginCatalog.hpp"
+
 #include <QWidget>
 
-class QTreeWidget;
-class QPlainTextEdit;
-class QPushButton;
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <vector>
+
 class QLabel;
+class QPushButton;
+class QScrollArea;
+class QVBoxLayout;
 
 namespace neurus
 {
-/** Preferences page displaying immutable plugin state and emitting lifecycle requests. */
+class PluginRow;
+struct UIContext;
+
+/** @brief Preferences page with pooled plugin rows and generic lifecycle requests. */
 class PluginPreferences final : public QWidget
 {
 	Q_OBJECT
 public:
 	explicit PluginPreferences(QWidget* parent = nullptr);
-	void Refresh(const plugin::CatalogSnapshot& catalog);
-	void SetActivity(bool busy, const QString& report);
+	/** @brief Consumes the same per-frame context as the dock panels. */
+	void Refresh(const UIContext& ctx);
 	void Retranslate();
 signals:
-	void actionRequested(const QString& action, const QString& nameSpace, const QString& path);
+	void actionRequested(const std::string& action, const std::string& nameSpace,
+	                     const std::string& value, std::uint64_t generation);
 private:
-	void UpdateSelection();
-	void Request(const QString& action);
-	const plugin::PluginDescriptor* Selected() const;
+	void EnsureRowPool(std::size_t needed);
+	void Request(const std::string& action, const std::string& nameSpace = {});
+	void ForwardRowAction(const std::string& action, const std::string& nameSpace);
+	const plugin::PluginDescriptor* Find(const std::string& nameSpace) const;
 	plugin::CatalogSnapshot m_catalog;
+	bool m_hasCatalog = false;
 	bool m_busy = false;
-	QTreeWidget* m_plugins;
-	QPlainTextEdit* m_details;
-	QLabel* m_status;
-	QPushButton* m_installZip;
-	QPushButton* m_installFolder;
-	QPushButton* m_enable;
-	QPushButton* m_disable;
-	QPushButton* m_update;
-	QPushButton* m_uninstall;
-	QPushButton* m_validate;
-	QPushButton* m_config;
-	QPushButton* m_sync;
+	QScrollArea* m_scrollArea = nullptr;
+	QWidget* m_container = nullptr;
+	QVBoxLayout* m_listLayout = nullptr;
+	std::vector<PluginRow*> m_rowPool;
+	QLabel* m_empty = nullptr;
+	QLabel* m_headingName = nullptr;
+	QLabel* m_headingProvider = nullptr;
+	QLabel* m_headingVersion = nullptr;
+	QLabel* m_status = nullptr;
+	QPushButton* m_installZip = nullptr;
+	QPushButton* m_installFolder = nullptr;
+	QPushButton* m_validateAll = nullptr;
+	QPushButton* m_syncAll = nullptr;
 };
 }

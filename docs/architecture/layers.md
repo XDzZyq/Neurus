@@ -11,9 +11,11 @@ linkage. Its host-owned Python helper uses `tomllib` to normalize package metada
 and provisions dependencies into the existing shared `lib/.venv`.
 
 UI displays catalogs and emits requests; Application routes Python contributions
-through ScriptEngine and supplies package-root template sources to Editor. Editor
-imports shaders into its resource pool and uses graph events, controllers and
-operations for document edits. Renderer consumes the ordinary published graph.
+through ScriptEngine and resolves selected template IDs against the current
+catalog. Asset decodes package-local JSON, shader include closure and output tags
+into detached records. Editor receives those records, compiles and pools shaders,
+then uses graph events, controllers and operations for document edits. Renderer
+consumes the ordinary published graph.
 Imported source and includes belong to the project, so uninstalling a plugin does
 not invalidate saved graphs or undo history. See [Plugins](../script/plugins.md).
 

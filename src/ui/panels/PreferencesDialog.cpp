@@ -1,5 +1,6 @@
 #include "panels/PreferencesDialog.hpp"
 #include "ui/panels/PluginPreferences.hpp"
+#include "ui/UIContext.hpp"
 
 #include "ui/utils/I18n.hpp"
 #include "ui/utils/Theme.hpp"
@@ -106,6 +107,11 @@ PreferencesDialog::PreferencesDialog(const QString& language, int targetFps,
 	SyncFrom(m_language, m_targetFps, script);
 	RefreshStyleColors();
 	Retranslate();
+}
+
+void PreferencesDialog::Refresh(const UIContext& ctx)
+{
+	m_plugins->Refresh(ctx);
 }
 
 QWidget* PreferencesDialog::BuildCommonTab()

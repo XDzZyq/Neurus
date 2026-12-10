@@ -28,7 +28,7 @@ struct PluginFiles
 			"    parser.add_argument('--text')\n"
 			"    args = parser.parse_args(argv)\n"
 			"    print(args.text)\n"
-			"    return {'text': args.text, 'value': VALUE, 'config': ctx['config']['x']}\n"
+			"    return {'text': args.text, 'value': VALUE, 'config': ctx['config']['x'], 'provider': ctx['provider']}\n"
 			"def invalid(ctx, argv):\n"
 			"    return object()\n"
 			"def huge_exit(ctx, argv):\n"
@@ -65,6 +65,7 @@ TEST(PluginEntry, PreservesArgvConfigAndPrivateRelativeImports)
 	EXPECT_EQ(result.value["text"], "a b;$(echo untouched)");
 	EXPECT_EQ(result.value["value"], 17);
 	EXPECT_EQ(result.value["config"], 23);
+	EXPECT_EQ(result.value["provider"], "entry_test");
 	EXPECT_TRUE(engine.RunStringChecked("import sys; assert not any(p.endswith('neurus_plugin_entry_test/res/python') for p in sys.path)"));
 	engine.Shutdown();
 }

@@ -23,12 +23,14 @@ the contracts below. Only Editor and its controllers mutate the scene.
   events through `ScriptDispatch`; never calls Editor methods, never reaches
   project save or snapshot capture, never includes Renderer or UI headers.
 - **Asset** (`src/asset/`): Vulkan-free CPU-side asset loading (`MeshData`,
-  `ImageData`, `PixelFormat`).
+  `ImageData`, `PixelFormat`) and package-local template decoding, including
+  shader include closure and graph output tags.
 - **Plugin** (`src/plugin/`): Application-owned package lifecycle and immutable
   contribution catalogs; no Qt, Vulkan, Editor or CPython linkage. UI consumes
-  descriptor snapshots, and Application resolves template IDs into package-root
-  source contracts for Editor. Editor imports project-owned shader resources into
-  its pool, then emits normal graph intents through controllers and operations.
+  descriptor snapshots. Application validates catalog generations and resolves
+  template IDs into detached Asset records at the UI or Script boundary. Editor
+  never reads plugin paths or JSON; it compiles and pools project-owned shader
+  resources, then emits graph intents through controllers and operations.
   Plugin lifecycle code never mutates documents or uploads GPU resources.
   All plugins share the configured `lib/.venv`; dependency writes and embedded
   runtime leases use the same environment lock. Explicit deferred requests apply

@@ -7,7 +7,7 @@
     { "id": "ssao", "kind": "SSAOPass", "x": 400, "y": 260 },
     { "id": "lighting", "kind": "LightingPass", "x": 820, "y": 0 },
     { "id": "compose", "kind": "ComposePass", "x": 1240, "y": 0 },
-    { "id": "tint", "template": "studio:tint", "x": 1500, "y": 0 },
+    { "id": "tint", "template": "Neurus:tint", "x": 1500, "y": 0 },
     { "id": "fxaa", "kind": "FXAAPass", "x": 1780, "y": 0 }
   ],
   "edges": [

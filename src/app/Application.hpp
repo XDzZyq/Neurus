@@ -1,33 +1,32 @@
 #pragma once
 
+#include "app/AppArgs.hpp"
+#include "app/Preferences.hpp"
+#include "app/VulkanContext.hpp"
+#include "command/IPluginCommands.hpp"
+#include "command/IScriptCommands.hpp"
+#include "command/ISessionState.hpp"
+#include "command/ISnapshotCommands.hpp"
+#include "editor/Editor.hpp"
+#include "platform/PlatformSurface.hpp"
+#include "plugin/PluginManager.hpp"
+#include "render/DeferredRenderer.hpp"
+#include "render/RenderThread.hpp"
+#include "render/UploadManager.hpp"
+#include "script/ScriptEngine.hpp"
+#include "ui/UIManager.hpp"
+
 #include <QApplication>
 #include <QTimer>
-
 #include <vulkan/vulkan_raii.hpp>
 
-#include <cstdint>
 #include <chrono>
+#include <cstdint>
 #include <future>
 #include <memory>
 #include <optional>
 #include <string>
 #include <vector>
-
-#include "app/VulkanContext.hpp"
-#include "app/AppArgs.hpp"
-#include "command/ISessionState.hpp"
-#include "command/IScriptCommands.hpp"
-#include "command/IPluginCommands.hpp"
-#include "plugin/PluginManager.hpp"
-#include "command/ISnapshotCommands.hpp"
-#include "editor/Editor.hpp"
-#include "render/DeferredRenderer.hpp"
-#include "render/RenderThread.hpp"
-#include "render/UploadManager.hpp"
-#include "script/ScriptEngine.hpp"
-#include "app/Preferences.hpp"
-#include "ui/UIManager.hpp"
-#include "platform/PlatformSurface.hpp"
 
 namespace neurus {
 
@@ -142,10 +141,13 @@ private:
 	// --- Scripting (Script Console → ScriptEngine) ---
 	void OnRunScript(const std::string& code);
 	void OnRunFile(const std::string& path);
-	void OnPluginAction(const QString& action, const QString& nameSpace, const QString& path);
+	void OnPluginAction(const std::string& action, const std::string& nameSpace,
+	                    const std::string& value, std::uint64_t generation);
 	void RefreshPlugins();
-	std::future<plugin::LifecycleResult> app_pluginTask;
-	std::chrono::steady_clock::time_point app_pluginRefresh;
+	/// Owns one package operation off the UI thread; completion is consumed on the main thread.
+	std::future<plugin::LifecycleResult> app_pluginOperation;
+	/// Throttles registry reads so changes made by the CLI appear without polling every frame.
+	std::chrono::steady_clock::time_point app_nextPluginCatalogPoll;
 
 	/**
 	 * @brief Applies the target-FPS preference to the render timer.
