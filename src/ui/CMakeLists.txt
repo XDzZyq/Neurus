@@ -10,6 +10,8 @@ block()
 endblock()
 
 add_library(neurus_ui STATIC
+	panels/PluginPreferences.hpp
+	panels/PluginPreferences.cpp
 	UIManager.hpp
 	UIManager.cpp
 	UIContext.hpp

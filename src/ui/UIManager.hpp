@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "panels/ScriptPreferences.hpp"
+#include "plugin/PluginCatalog.hpp"
 #include "panels/UIPanel.hpp"
 
 namespace ads {
@@ -65,6 +66,13 @@ public:
 	 * @param ctx Read-only UI context for this frame.
 	 */
 	void Refresh(const UIContext& ctx);
+	void SetPluginActivity(bool busy, const QString& report);
+
+signals:
+	void pluginActionRequested(const QString& action, const QString& nameSpace, const QString& path);
+	void pluginScriptRequested(const QString& nameSpace, const QString& id, quint64 generation);
+
+public:
 
 	/** @brief Applies auto, light or dark appearance to every dock immediately. */
 	void SetTheme(const QString& mode);
@@ -219,6 +227,10 @@ private:
 	ScriptPreferencesUi win_scriptPreferences; ///< Cached script settings.
 	QString            win_preferencesPath;    ///< ~/.neurus/preferences.json.
 	PreferencesDialog* win_preferencesDialog = nullptr; ///< Lazy-created; Qt parent owns.
+	plugin::CatalogSnapshot win_plugins;
+	QMenu* win_pluginScripts = nullptr;
+	bool win_pluginBusy = false;
+	QString win_pluginReport;
 
 };
 

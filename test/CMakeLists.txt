@@ -155,6 +155,8 @@ add_executable(neurus_test ${NEURUS_TEST_SOURCES})
 # Scripting engine unit tests. The script layer is always built.
 target_sources(neurus_test PRIVATE
 	script/test_script_engine.cpp
+	script/test_plugin_entry.cpp
+	command/test_process_capture.cpp
 	script/test_script_bindings.cpp
 	script/test_script_writes.cpp
 	script/test_script_shader.cpp
@@ -379,6 +381,11 @@ add_test(NAME Neurus.LayerBoundaries
 add_test(NAME Neurus.LayerBoundaryChecker
 	COMMAND "${Python_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/test_check_layer_boundaries.py"
 )
+
+add_test(NAME Neurus.PluginPackages
+	COMMAND "${Python_EXECUTABLE}" -m unittest discover
+		-s "${CMAKE_SOURCE_DIR}/test/plugin" -p test_host_installer.py -v)
+set_tests_properties(Neurus.PluginPackages PROPERTIES LABELS "Layer::Plugin;Severity::High")
 
 gtest_discover_tests(neurus_test
 	TEST_PREFIX "Neurus."

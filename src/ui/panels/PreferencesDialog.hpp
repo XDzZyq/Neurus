@@ -31,6 +31,7 @@ class QColor;
 namespace neurus {
 
 class ColorButton;
+class PluginPreferences;
 
 class PreferencesDialog : public QDialog
 {
@@ -70,6 +71,7 @@ public:
 
 	/// @return The script values currently shown in the dialog.
 	ScriptPreferencesUi ScriptPreferences() const;
+	PluginPreferences* PluginsPage() const { return m_plugins; }
 
 signals:
 	/** @brief Emitted when the user picks a language (code, e.g. "zh_CN"). */
@@ -106,6 +108,7 @@ private:
 	QString m_preferencesPath;  ///< ~/.neurus/preferences.json (display only).
 	bool    m_syncing = false;  ///< True while SyncFrom suppresses change signals.
 	QTabWidget* m_tabs = nullptr;
+	PluginPreferences* m_plugins = nullptr;
 	QGroupBox* m_appearanceGroup = nullptr;
 	QGroupBox* m_colorsGroup = nullptr;
 	QLabel* m_paletteLabel = nullptr;

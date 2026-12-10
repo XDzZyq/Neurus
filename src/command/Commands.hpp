@@ -45,6 +45,12 @@ inline constexpr const char* kScriptInfo = "script.info";
 inline constexpr const char* kScriptConsole = "script.console";
 inline constexpr const char* kScriptClear = "script.clear";
 
+// --- Installed plugins ---
+inline constexpr const char* kPluginInvoke = "plugin.invoke";
+inline constexpr const char* kPluginList = "plugin.list";
+inline constexpr const char* kPluginInfo = "plugin.info";
+inline constexpr const char* kPluginTest = "plugin.test";
+
 // --- Snapshots ---
 inline constexpr const char* kSnapshotCapture = "snapshot.capture";
 

@@ -27,8 +27,9 @@ FORBIDDEN_LAYERS = {
     "ipc": {"editor", "render", "render_api", "ui"},
     "cli": {"editor", "render", "render_api", "ui"},
     "platform": set(),
+    "plugin": {"app", "editor", "ui", "render", "render_api", "script", "shader", "scene", "asset"},
 }
-GPU_FREE_LAYERS = {"core", "asset", "shader", "scene", "editor", "script", "render_api", "command", "ipc", "cli", "ui"}
+GPU_FREE_LAYERS = {"core", "asset", "shader", "scene", "editor", "script", "render_api", "command", "ipc", "cli", "ui", "plugin"}
 QT_FREE_LAYERS = (GPU_FREE_LAYERS - {"ui"}) | {"render"}
 # Editor owns these contracts. Expose a header only to the consumer that needs it.
 SHARED_EDITOR_HEADERS = {

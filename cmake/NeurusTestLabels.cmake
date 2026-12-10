@@ -35,6 +35,8 @@ neurus_test_labels(Editor High EditorCommandAdapterTest EditorRenderGraph
 neurus_test_labels(IPC High Frame IpcRoundtripTest SessionRegistryTest)
 neurus_test_labels(IPC Critical SessionNameValidation)
 neurus_test_labels(Platform Medium PlatformPathsTest PlatformSystemTest ProcessMac)
+neurus_test_labels(Platform High ProcessCaptureTest)
+neurus_test_labels(Script High PluginEntry)
 neurus_test_labels(Renderer Medium BufferLayoutTest DebugPassTest
 	DescriptorSetLayoutBuilderTest GizmoPassTest HaltonSequenceTest MaterialTest
 	MeshRenderTest OverlayBlendTest PassCountersTest PassTypeTest RenderContextSettings

@@ -36,6 +36,7 @@ struct ScriptGraphView
 	const RenderGraphData* topology = nullptr;
 	std::optional<int> uid;
 	std::uint64_t projectEpoch = 0;
+	std::uint64_t revision = 0;
 };
 
 /**

@@ -332,7 +332,7 @@ int Application::Run()
 		app_core->SetSessionName(*app_args.session);
 		app_session = std::make_unique<SessionServer>(
 			*this, app_qtApp->applicationVersion().toStdString(), app_editorCommands.get(),
-			this, this);
+			this, this, this);
 		std::string sessionError;
 		if (!app_session->Start(app_core->SessionName(), app_core->ProjectPath(), sessionError))
 		{
@@ -607,6 +607,7 @@ void Application::InitScripting()
 
 	// The core wires the engine to the editor's own dispatch, so a script
 	// mutation is applied by the same controller as the equivalent panel edit.
+	app_core->InitializePlugins(plugin::DefaultPluginPaths());
 	app_core->InitializeScripting(*app_editor, preload);
 }
 

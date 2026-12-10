@@ -287,6 +287,9 @@ void Application::NewFrameSignals(neurus::UIEvents& uiEvents)
 	                     const neurus::HistoryView history = app_editor->GetHistory();
 
 	                     neurus::UIContext ctx;
+	                     RefreshPlugins();
+	                     const auto plugins = app_core->Plugins() ? app_core->Plugins()->Snapshot() : plugin::CatalogSnapshot{};
+	                     ctx.plugins = &plugins;
 	                     ctx.scene = &app_editor->GetScene();
 	                     ctx.config = &app_editor->GetRenderConfig();
 	                     ctx.renderGraph = app_editor->GetRenderGraphView();
@@ -319,6 +322,13 @@ void Application::NewFrameSignals(neurus::UIEvents& uiEvents)
 
 void Application::PanelSignals(neurus::UIEvents& uiEvents)
 {
+	QObject::connect(app_mainWindow.get(), &UIManager::pluginActionRequested,
+		[this](const QString& action, const QString& name, const QString& path) { OnPluginAction(action, name, path); });
+	QObject::connect(app_mainWindow.get(), &UIManager::pluginScriptRequested,
+		[this](const QString& name, const QString& id, quint64 generation) {
+			const auto result = app_core->InvokePluginScript(name.toStdString(), id.toStdString(), *app_editor, generation);
+			if (!result.ok) NEURUS_ERR("[Plugin] " << result.message);
+		});
 	// --- UIEvents → Editor (via ConnectUIEvent → OnUIEvent → EventQueue) ---
 	// --- Project file signals → Application (app-level persistence) ---
 	QObject::connect(&uiEvents, &neurus::UIEvents::projectNewRequested,
@@ -464,6 +474,8 @@ void Application::PanelSignals(neurus::UIEvents& uiEvents)
 	{
 		ConnectUIEvent(graphPanel, &neurus::ShaderGraphEditor::createRequested);
 		ConnectUIEvent(graphPanel, &neurus::ShaderGraphEditor::nodeAddRequested);
+		ConnectUIEvent(graphPanel, &neurus::ShaderGraphEditor::templateAddRequested);
+		ConnectUIEvent(graphPanel, &neurus::ShaderGraphEditor::templateApplyRequested);
 		ConnectUIEvent(graphPanel, &neurus::ShaderGraphEditor::nodeMoveRequested);
 		ConnectUIEvent(graphPanel, &neurus::ShaderGraphEditor::nodeResizeRequested);
 		ConnectUIEvent(graphPanel, &neurus::ShaderGraphEditor::selectionRequested);

@@ -153,7 +153,7 @@ See [Models](models.md) for `LogModel`, `LogFilterProxy` and `LogDelegate`.
 
 `PreferencesDialog` (`src/ui/panels/PreferencesDialog.hpp`) is opened from **File -> Preferences...** (`Ctrl+,`). It is a pure UI widget:
 
-- **Common**, **Scripting** and **Style** tabs separate everyday settings, script policy/preload controls and appearance editing. All three apply edits live.
+- **Common**, **Scripting**, **Style** and **Plugins** tabs separate everyday settings, script policy/preload controls, appearance editing and installed-plugin management.
 - It is seeded with plain values (language code, target FPS, appearance, `ScriptPreferencesUi`, preferences-file path) and never touches the app-layer `Preferences` type - the Application is its sole manager.
 - It emits `languageChangeRequested(QString)` / `targetFpsChangeRequested(int)` / `scriptPreferencesChanged()`, routed through `UIEvents` so the Application applies the change and persists `~/.neurus/preferences.json`. The script values cover the host sandbox policy and the startup preload list.
 - All changes apply immediately; the dialog only has Close (no OK/Cancel). `SyncFrom(language, targetFps, script)` re-seeds the controls without emitting. Script text fields are semicolon-separated; an empty root list uses the project directory.
@@ -168,6 +168,13 @@ See [Models](models.md) for `LogModel`, `LogFilterProxy` and `LogDelegate`.
   Editing an inactive palette does not switch themes.
 - The palette reset clears overrides for the currently edited scheme only.
   Reset to Defaults clears both schemes along with the other preferences.
+- The Plugins page lists display name, version, status and namespace. Selecting
+  one shows its current-session and requested state, including restart and
+  diagnostic details. It offers Install ZIP, Install Folder, Enable, Disable,
+  Update, Uninstall, Validate, Open Configuration and Sync Dependencies.
+  Package/dependency operations show their report and disable conflicting
+  actions while running. Open Configuration opens the saved `config.jsonc` in
+  the user's associated editor; the page does not rewrite its comments.
 - It connects to `I18n::languageChanged()` so it retranslates while open.
 - The language combo's **row 0 is "System default"**, carrying `"auto"` as item data - `I18n::supportedLanguages()` lists catalogs only, so without that row the shipped default would be unreachable from the UI. It is the only row `Retranslate()` touches; the rest name their own language.
 - "Reset to Defaults" resets to `"auto"`, 60 FPS, empty script roots/modules/preload, network/subprocess/ctypes off, a 30 s wall clock and no memory limit - the shipped defaults, not the currently detected system code.

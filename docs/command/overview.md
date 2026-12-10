@@ -127,7 +127,7 @@ version and unknown fields are ignored. `id` is echoed by the server. The first
 command must be `session.hello`; a wrong token, a non-loopback peer or an
 unsupported version is rejected before any command reaches the executor.
 
-Timeouts: connect 3 s, handshake 3 s, command 10 s, `script` commands 300 s,
+Timeouts: connect 3 s, handshake 3 s, command 10 s, `script` and `plugin` invocations 300 s,
 `close --save` 60 s, and a 5 s idle read on the server. The longer `script`
 default absorbs a first cold import of a heavy package; preload is the primary
 fix and `--timeout` stays authoritative.
@@ -140,6 +140,8 @@ fix and `--timeout` stays authoritative.
 - Logging in is a handshake, not an argument on every request.
 - `session.close` and `script.run` are marked sensitive. Later commands can opt
   in the same way.
+- `plugin.invoke` and `plugin.test` are sensitive; the host resolves their
+  installed contributions before Python is called.
 - No raw pointers or memory addresses cross the protocol.
 
 ## CLI reference
@@ -185,6 +187,10 @@ neurus script run --code "PYTHON" | --file FILE
 neurus script eval "EXPRESSION"
 neurus script info
 neurus script console [--tail N]
+neurus plugin NAMESPACE COMMAND [--session NAME] [--timeout SECS] -- [ARGS...]
+neurus plugin NAMESPACE test [--session NAME]
+neurus plugins install PATH|list|info NAMESPACE|enable NAMESPACE|disable NAMESPACE
+neurus plugins update NAMESPACE PATH|uninstall NAMESPACE|sync|validate PATH
 neurus script clear
 neurus snapshot capture --path PATH [--all]
 neurus --format human|json
@@ -274,6 +280,30 @@ Exit codes:
 | 5 | Command rejected (dirty project, save/script failure, object lookup) |
 | 6 | Application missing or exited during startup |
 | 7 | A sandbox policy refused an operation during a script run |
+
+### Installed plugins
+
+`neurus plugins` manages packages without a document session. `install` and
+`update` accept a folder or ZIP; `validate PATH --static-only` checks a package
+without installing dependencies. Management commands accept `--format json`.
+`sync` repairs the shared `lib/.venv` dependency set. Environment changes may
+require the running application to close before they can be applied.
+`plugins list` and `plugins info NAMESPACE` inspect the local registry by
+default; pass `--session NAME` to query a running host's current catalog.
+
+`neurus plugin NAMESPACE COMMAND --session NAME -- [ARGS...]` invokes one
+declared command in a running session. The `--` separates host options from
+plugin arguments; every following token reaches the callable unchanged. Use
+`script:ID` in place of `COMMAND` to invoke a declared menu script under the
+external host policy. `neurus plugin NAMESPACE test --session NAME` runs the
+plugin's declared unittest suite. The plugin family defaults to a 300-second
+client timeout. A client timeout does not cancel a call already running in the
+application, so do not automatically retry a mutating command.
+
+The fixed wire names are `plugin.invoke` (`namespace`, `command`, `kind`,
+`argv`), `plugin.list`, `plugin.info` and `plugin.test`. The application resolves
+these against the installed catalog on its main thread. A wire request cannot
+name a Python file or arbitrary entry point.
 
 ## Error codes
 

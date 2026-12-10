@@ -82,6 +82,8 @@ public:
 	 * @param label History label for the command; empty means "Command".
 	 */
 	void BeginCommandScope(std::string label = {});
+	/// True while a caller already owns the undo group (for example a script run).
+	bool HasOpenScope() const { return op_phase == Phase::Script; }
 
 	/// @brief Commits the buffered command edits as one composite entry.
 	std::string EndCommandScope(bool success = true);

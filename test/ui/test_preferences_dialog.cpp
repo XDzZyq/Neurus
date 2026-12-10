@@ -14,8 +14,13 @@
 #include <QPushButton>
 #include <QSpinBox>
 #include <QTabWidget>
+#include <QTreeWidget>
+#include <QMenu>
+#include "ui/UIManager.hpp"
+#include "ui/UIContext.hpp"
 
 #include "ui/panels/PreferencesDialog.hpp"
+#include "ui/panels/PluginPreferences.hpp"
 #include "ui/items/ColorButton.hpp"
 #include "ui/utils/Theme.hpp"
 
@@ -126,15 +131,83 @@ TEST(PreferencesDialogTest, OrganizesCommonScriptingAndStyleIntoSeparateTabs)
 	                         QStringLiteral("preferences.json"));
 	auto* tabs = dialog.findChild<QTabWidget*>(QStringLiteral("preferencesTabs"));
 	ASSERT_NE(tabs, nullptr);
-	ASSERT_EQ(tabs->count(), 3);
+	ASSERT_EQ(tabs->count(), 4);
 	EXPECT_EQ(tabs->widget(0)->objectName(), QStringLiteral("preferencesCommon"));
 	EXPECT_EQ(tabs->widget(1)->objectName(), QStringLiteral("preferencesScripting"));
 	EXPECT_EQ(tabs->widget(2)->objectName(), QStringLiteral("preferencesStyle"));
+	EXPECT_EQ(tabs->widget(3)->objectName(), QStringLiteral("preferencesPlugins"));
 	EXPECT_TRUE(tabs->widget(0)->isAncestorOf(dialog.findChild<QComboBox*>("preferencesLanguage")));
 	EXPECT_TRUE(tabs->widget(1)->isAncestorOf(dialog.findChild<QLineEdit*>("scriptReadRoots")));
 	EXPECT_TRUE(tabs->widget(2)->isAncestorOf(dialog.findChild<QComboBox*>("appearanceTheme")));
 	EXPECT_TRUE(tabs->widget(2)->isAncestorOf(dialog.findChild<QLineEdit*>("styleHex_active")));
 	EXPECT_LE(dialog.minimumSizeHint().width(), 680);
+}
+
+TEST(PreferencesDialogTest, PluginActionsFollowSelectionAndBusyState)
+{
+	PluginPreferences page;
+	plugin::CatalogSnapshot catalog;
+	plugin::PluginDescriptor descriptor;
+	descriptor.nameSpace = "studio";
+	descriptor.displayName = "Studio";
+	descriptor.desiredEnabled = true;
+	descriptor.activeEnabled = true;
+	catalog.plugins.push_back(descriptor);
+	page.Refresh(catalog);
+	auto* list = page.findChild<QTreeWidget*>("pluginList");
+	auto* disable = page.findChild<QPushButton*>("pluginDisable");
+	auto* enable = page.findChild<QPushButton*>("pluginEnable");
+	ASSERT_NE(list, nullptr);
+	ASSERT_NE(disable, nullptr);
+	ASSERT_NE(enable, nullptr);
+	QSignalSpy requests(&page, &PluginPreferences::actionRequested);
+	list->setCurrentItem(list->topLevelItem(0));
+	EXPECT_TRUE(disable->isEnabled());
+	EXPECT_FALSE(enable->isEnabled());
+	disable->click();
+	ASSERT_EQ(requests.count(), 1);
+	EXPECT_EQ(requests.at(0).at(0).toString(), "disable");
+	EXPECT_EQ(requests.at(0).at(1).toString(), "studio");
+	page.SetActivity(true, {});
+	EXPECT_FALSE(disable->isEnabled());
+	page.SetActivity(false, {});
+	page.Refresh({});
+	EXPECT_FALSE(disable->isEnabled());
+	EXPECT_FALSE(enable->isEnabled());
+}
+
+TEST(PreferencesDialogTest, ScriptMenuRefreshesNamespacedContributions)
+{
+	UIManager window(QStringLiteral("en"), 60, QString());
+	plugin::CatalogSnapshot catalog;
+	catalog.generation = 1;
+	plugin::PluginDescriptor descriptor;
+	descriptor.nameSpace = "studio";
+	descriptor.activeEnabled = true;
+	descriptor.contributions.push_back({plugin::ContributionKind::Script, "prepare", "Prepare", "tools:prepare", {}});
+	catalog.plugins.push_back(descriptor);
+	UIContext context;
+	context.plugins = &catalog;
+	window.Refresh(context);
+	auto* menu = window.findChild<QMenu*>("pluginScriptsMenu");
+	ASSERT_NE(menu, nullptr);
+	QMetaObject::invokeMethod(menu, "aboutToShow", Qt::DirectConnection);
+	ASSERT_EQ(menu->actions().size(), 1);
+	auto* group = menu->actions().front()->menu();
+	ASSERT_NE(group, nullptr);
+	EXPECT_EQ(group->title(), "studio");
+	ASSERT_EQ(group->actions().size(), 1);
+	QSignalSpy requests(&window, &UIManager::pluginScriptRequested);
+	group->actions().front()->trigger();
+	ASSERT_EQ(requests.count(), 1);
+	EXPECT_EQ(requests.at(0).at(0).toString(), "studio");
+	EXPECT_EQ(requests.at(0).at(1).toString(), "prepare");
+	EXPECT_EQ(requests.at(0).at(2).toULongLong(), 1);
+	catalog.generation = 2;
+	catalog.plugins.front().activeEnabled = false;
+	window.Refresh(context);
+	QMetaObject::invokeMethod(menu, "aboutToShow", Qt::DirectConnection);
+	EXPECT_TRUE(menu->actions().isEmpty());
 }
 
 TEST(PreferencesDialogTest, ColorSyncIsSilentAndPaletteEditsRemainIndependent)

@@ -24,6 +24,15 @@ the contracts below. Only Editor and its controllers mutate the scene.
   project save or snapshot capture, never includes Renderer or UI headers.
 - **Asset** (`src/asset/`): Vulkan-free CPU-side asset loading (`MeshData`,
   `ImageData`, `PixelFormat`).
+- **Plugin** (`src/plugin/`): Application-owned package lifecycle and immutable
+  contribution catalogs; no Qt, Vulkan, Editor or CPython linkage. UI consumes
+  descriptor snapshots, and Application resolves template IDs into package-root
+  source contracts for Editor. Editor imports project-owned shader resources into
+  its pool, then emits normal graph intents through controllers and operations.
+  Plugin lifecycle code never mutates documents or uploads GPU resources.
+  All plugins share the configured `lib/.venv`; dependency writes and embedded
+  runtime leases use the same environment lock. Explicit deferred requests apply
+  before Python starts; discovery never installs dependencies.
 - **Scene** (`src/scene/`): Vulkan-free logical objects (Camera, Light, Mesh,
   Transform, overlays).
 

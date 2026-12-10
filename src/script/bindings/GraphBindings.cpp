@@ -310,6 +310,24 @@ void RegisterGraphBindings(py::module_& render)
 			EmitCheckedEvent(g, editor::intent::AddRenderGraphNode{kind, id, &created});
 			return NodeProxy(g, &g.FindNode(created));
 		}, py::arg("kind"), py::arg("id") = "")
+		.def("add_template", [](const GraphProxy& g, const std::string& templateId,
+		                       const std::string& id, float x, float y) {
+			const auto current = g.Read();
+			editor::intent::AddGraphDocumentTemplate request{
+				{current.projectEpoch, current.uid.value_or(0), current.revision}, templateId, id, 0, x, y};
+			std::string created;
+			request.createdId = &created;
+			EmitCheckedEvent(g, request);
+			return NodeProxy(g, &g.FindNode(created));
+		}, py::arg("template_id"), py::arg("id") = "", py::arg("x") = 0.0f, py::arg("y") = 0.0f)
+		.def("apply_template", [](GraphProxy& g, const std::string& templateId) -> GraphProxy& {
+			const auto current = g.Read();
+			editor::intent::ApplyGraphDocumentTemplate request{
+				{current.projectEpoch, current.uid.value_or(0), current.revision}, templateId};
+			EmitCheckedEvent(g, request);
+			g.generations->active.clear();
+			return g;
+		}, py::arg("template_id"), py::return_value_policy::reference)
 		.def("remove", [](const GraphProxy& g, const std::string& id) {
 			g.RequireEditable();
 			EmitCheckedEvent(g, editor::intent::RemoveRenderGraphNode{id});

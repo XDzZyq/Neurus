@@ -115,6 +115,9 @@ msgstr "外观"
 msgid "Apply"
 msgstr "应用"
 
+msgid "Apply Render Graph"
+msgstr "应用渲染图"
+
 msgid "Area Light"
 msgstr "面光源"
 
@@ -178,9 +181,6 @@ msgstr "循环变量"
 msgid "Cast Shadow"
 msgstr "投射阴影"
 
-msgid "Changes are applied immediately."
-msgstr "更改会立即应用。"
-
 msgid "Channels"
 msgstr "分量"
 
@@ -238,6 +238,9 @@ msgstr "创建着色器图"
 msgid "Cube"
 msgstr "立方体"
 
+msgid "Current session"
+msgstr "当前会话"
+
 msgid "Debug"
 msgstr "调试"
 
@@ -249,6 +252,12 @@ msgstr "延迟"
 
 msgid "Details"
 msgstr "详情"
+
+msgid "Disable"
+msgstr "禁用"
+
+msgid "Disabled"
+msgstr "已禁用"
 
 msgid "Disconnect"
 msgstr "断开连接"
@@ -274,8 +283,14 @@ msgstr "效果"
 msgid "Empty Pass"
 msgstr "空通道"
 
+msgid "Enable"
+msgstr "启用"
+
 msgid "Enable IBL"
 msgstr "启用 IBL"
+
+msgid "Enabled"
+msgstr "已启用"
 
 msgid "Environment"
 msgstr "环境"
@@ -370,6 +385,12 @@ msgstr "输入背景"
 msgid "Inputs"
 msgstr "输入"
 
+msgid "Install Folder..."
+msgstr "安装文件夹..."
+
+msgid "Install ZIP..."
+msgstr "安装 ZIP..."
+
 msgid "Intensity"
 msgstr "强度"
 
@@ -430,6 +451,9 @@ msgstr "移动平均"
 msgid "Name"
 msgstr "名称"
 
+msgid "Namespace"
+msgstr "命名空间"
+
 msgid "No logs to display"
 msgstr "暂无日志"
 
@@ -447,6 +471,9 @@ msgstr "无"
 
 msgid "Opacity"
 msgstr "不透明度"
+
+msgid "Open Configuration"
+msgstr "打开配置"
 
 msgid "Open Graph"
 msgstr "打开节点图"
@@ -489,6 +516,21 @@ msgstr "选取分量"
 
 msgid "Pipeline"
 msgstr "管线"
+
+msgid "Plugin dependency changes may require a restart."
+msgstr "插件依赖更改可能需要重启。"
+
+msgid "Plugin folder"
+msgstr "插件文件夹"
+
+msgid "Plugin operation in progress..."
+msgstr "正在处理插件操作..."
+
+msgid "Plugin package"
+msgstr "插件包"
+
+msgid "Plugins"
+msgstr "插件"
 
 msgid "Point Light"
 msgstr "点光源"
@@ -547,6 +589,9 @@ msgstr "重命名…"
 msgid "Replace Dimensions"
 msgstr "替换分量"
 
+msgid "Requested state"
+msgstr "请求状态"
+
 msgid "Reset Name"
 msgstr "重置名称"
 
@@ -558,6 +603,9 @@ msgstr "重置颜色"
 
 msgid "Reset to Defaults"
 msgstr "恢复默认设置"
+
+msgid "Restart required"
+msgstr "需要重启"
 
 msgid "Restore &Default Layout"
 msgstr "恢复默认布局(&D)"
@@ -640,6 +688,9 @@ msgstr "脚本输出将显示在此处"
 msgid "Scripting"
 msgstr "脚本"
 
+msgid "Scripts"
+msgstr "脚本"
+
 msgid "Search nodes"
 msgstr "搜索节点"
 
@@ -700,6 +751,9 @@ msgstr "方形"
 msgid "Stage Settings"
 msgstr "阶段设置"
 
+msgid "Status"
+msgstr "状态"
+
 msgid "Stipple"
 msgstr "点画"
 
@@ -717,6 +771,9 @@ msgstr "样式"
 
 msgid "Sun Light"
 msgstr "太阳光"
+
+msgid "Sync Dependencies"
+msgstr "同步依赖"
 
 msgid "System default"
 msgstr "系统默认"
@@ -757,17 +814,26 @@ msgstr "透明背景"
 msgid "Type"
 msgstr "类型"
 
+msgid "Unavailable"
+msgstr "不可用"
+
 msgid "Uniform Buffers"
 msgstr "统一变量缓冲区"
 
 msgid "Uniforms"
 msgstr "统一变量"
 
+msgid "Uninstall"
+msgstr "卸载"
+
 msgid "Unknown"
 msgstr "未知"
 
 msgid "Unlimited"
 msgstr "不限"
+
+msgid "Update..."
+msgstr "更新..."
 
 msgid "Use Material"
 msgstr "使用材质"
@@ -778,6 +844,9 @@ msgstr "请输入六位十六进制颜色：#RRGGBB。"
 msgid "VSSM"
 msgstr "VSSM"
 
+msgid "Validate"
+msgstr "验证"
+
 msgid "Value"
 msgstr "数值"
 
@@ -786,6 +855,9 @@ msgstr "变量"
 
 msgid "Vector Math"
 msgstr "向量运算"
+
+msgid "Version"
+msgstr "版本"
 
 msgid "Width"
 msgstr "宽度"
@@ -997,3 +1069,6 @@ msgstr "视口可见性"
 
 #~ msgid "Function Input"
 #~ msgstr "函数输入"
+
+#~ msgid "Changes are applied immediately."
+#~ msgstr "更改会立即应用。"

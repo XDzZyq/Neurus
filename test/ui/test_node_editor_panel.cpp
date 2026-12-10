@@ -226,7 +226,10 @@ TEST_F(GraphGestureTest, AddPopupCancelsWithoutEditingAndAddsOneCustomNode)
 	auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
 	ASSERT_NE(menu, nullptr);
 	EXPECT_EQ(menu->objectName(), "renderGraphAddMenu");
-	ASSERT_EQ(menu->actions().size(), 1);
+	ASSERT_EQ(menu->actions().size(), 3);
+	EXPECT_TRUE(menu->actions().front()->isEnabled());
+	EXPECT_FALSE(menu->actions()[1]->isEnabled());
+	EXPECT_FALSE(menu->actions()[2]->isEnabled());
 	EXPECT_EQ(editor.GetRenderGraph().nodes.size(), 7u);
 	EXPECT_EQ(editor.GetHistory().undo.size(), history);
 	QTest::keyClick(menu, Qt::Key_Escape);

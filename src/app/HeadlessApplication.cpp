@@ -1,6 +1,7 @@
 #include "app/HeadlessApplication.hpp"
 
 #include "app/ApplicationCore.hpp"
+#include "plugin/PluginManager.hpp"
 #include "app/Preferences.hpp"
 #include "app/VulkanContext.hpp"
 #include "app/session/SessionServer.hpp"
@@ -174,6 +175,7 @@ int HeadlessApplication::Run()
 		else
 			preload = SplitPackageList(EnvironmentValue("NEURUS_SCRIPT_PRELOAD"));
 
+		app_core->InitializePlugins(plugin::DefaultPluginPaths());
 		app_core->InitializeScripting(*app_editor, preload);
 
 		// --- Document ---
@@ -212,7 +214,7 @@ int HeadlessApplication::Run()
 		{
 			app_core->SetSessionName(*app_args.session);
 			app_session = std::make_unique<SessionServer>(
-				*this, kAppVersion, app_commands.get(), this, this);
+				*this, kAppVersion, app_commands.get(), this, this, this);
 			std::string sessionError;
 			if (!app_session->Start(app_core->SessionName(), app_core->ProjectPath(), sessionError))
 			{
@@ -403,6 +405,7 @@ command::CommandResult HeadlessApplication::Execute(const command::CommandReques
 		return command::CommandResult::Failure(command::CommandErrorCode::Internal,
 		                                      "The editor is not available.");
 	}
+	if (request.name.starts_with("plugin.")) return app_core->ExecutePluginCommand(request, *app_editor);
 	return app_core->ExecuteScript(request, *app_editor);
 }
 

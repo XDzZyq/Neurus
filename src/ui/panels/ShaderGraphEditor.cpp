@@ -139,11 +139,44 @@ void ShaderGraphEditor::ShowAddMenu()
 		emit nodeAddRequested({target, static_cast<float>(position.x()), static_cast<float>(position.y())});
 	});
 	connect(m_model, &QtNodes::AbstractGraphModel::modelReset, menu, &QMenu::close);
+	auto* plugins = menu->addMenu(I18n::instance().translate("Plugins"));
+	auto* graphs = menu->addMenu(I18n::instance().translate("Apply Render Graph"));
+	for (const auto& owner : m_plugins.plugins)
+	{
+		if (!owner.activeEnabled) continue;
+		QMenu* passesMenu = nullptr;
+		QMenu* graphsMenu = nullptr;
+		for (const auto& item : owner.contributions)
+		{
+			const auto id = owner.nameSpace + ":" + item.id;
+			const auto generation = m_plugins.generation;
+			if (item.kind == plugin::ContributionKind::Pass)
+			{
+				if (!passesMenu) passesMenu = plugins->addMenu(QString::fromStdString(owner.nameSpace));
+				connect(passesMenu->addAction(QString::fromStdString(item.label)), &QAction::triggered, this,
+					[this, target, position, id, generation] {
+						emit templateAddRequested({target, id, {}, generation,
+							static_cast<float>(position.x()), static_cast<float>(position.y())});
+					});
+			}
+			else if (item.kind == plugin::ContributionKind::RenderGraph)
+			{
+				if (!graphsMenu) graphsMenu = graphs->addMenu(QString::fromStdString(owner.nameSpace));
+				connect(graphsMenu->addAction(QString::fromStdString(item.label)), &QAction::triggered, this,
+					[this, target, id, generation] { emit templateApplyRequested({target, id, generation}); });
+			}
+		}
+	}
+	plugins->setEnabled(!plugins->isEmpty());
+	graphs->setEnabled(!graphs->isEmpty());
 	menu->popup(anchor->mapToGlobal(point));
 }
 
 void ShaderGraphEditor::Refresh(const UIContext& context)
 {
+	if (context.plugins && (context.plugins->generation != m_plugins.generation
+	                        || context.plugins->diagnostic != m_plugins.diagnostic))
+		m_plugins = *context.plugins;
 	const auto& view = context.renderGraph;
 	const auto uid = view.graph ? std::optional(view.graph->GetObjectID()) : std::nullopt;
 	const bool sameDocument = m_projectEpoch == view.projectEpoch && m_graphUid == uid;

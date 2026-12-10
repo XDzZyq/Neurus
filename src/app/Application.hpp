@@ -17,6 +17,8 @@
 #include "app/AppArgs.hpp"
 #include "command/ISessionState.hpp"
 #include "command/IScriptCommands.hpp"
+#include "command/IPluginCommands.hpp"
+#include "plugin/PluginManager.hpp"
 #include "command/ISnapshotCommands.hpp"
 #include "editor/Editor.hpp"
 #include "render/DeferredRenderer.hpp"
@@ -43,6 +45,7 @@ class EditorCommandAdapter;
  * resources in the required sequence.
  */
 class Application : public command::ISessionState,
+	                public command::IPluginCommands,
                     public command::IScriptCommands,
                     public command::ISnapshotCommands
 {
@@ -139,6 +142,10 @@ private:
 	// --- Scripting (Script Console → ScriptEngine) ---
 	void OnRunScript(const std::string& code);
 	void OnRunFile(const std::string& path);
+	void OnPluginAction(const QString& action, const QString& nameSpace, const QString& path);
+	void RefreshPlugins();
+	std::future<plugin::LifecycleResult> app_pluginTask;
+	std::chrono::steady_clock::time_point app_pluginRefresh;
 
 	/**
 	 * @brief Applies the target-FPS preference to the render timer.

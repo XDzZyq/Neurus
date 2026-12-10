@@ -1,0 +1,52 @@
+[project]
+name = "studio-render-tools"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = []
+
+[tool.neurus.plugin]
+schema-version = 1
+api-version = 1
+namespace = "studio"
+display-name = "Studio Render Tools"
+python-root = "res/python"
+
+[[tool.neurus.plugin.scripts]]
+id = "prepare_scene"
+label = "Prepare Scene"
+entry = "tools:prepare_scene"
+
+[[tool.neurus.plugin.commands]]
+id = "analyze"
+description = "Inspect or exercise the sample render graph"
+entry = "tools:analyze"
+
+[[tool.neurus.plugin.passes]]
+id = "tint"
+label = "Tint"
+source = "passes/tint.json"
+
+[[tool.neurus.plugin.render-graphs]]
+id = "preview"
+label = "Tint Preview"
+source = "render_graphs/preview.json"
+
+[tool.neurus.plugin.tests]
+path = "tests"
+pattern = "test_*.py"
+runner = "unittest"
+mode = "host"
+
+[[tool.neurus.plugin.validation.cases]]
+kind = "command"
+id = "analyze"
+argv = ["--exercise-templates"]
+covers = ["pass:tint", "render_graph:preview"]
+expected-status = "success"
+expected-graph-nodes = 9
+expected-graph-edges = 18
+
+[[tool.neurus.plugin.validation.cases]]
+kind = "script"
+id = "prepare_scene"
+expected-status = "success"

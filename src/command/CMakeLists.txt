@@ -13,6 +13,7 @@ add_library(neurus_command STATIC
 	ICommandExecutor.hpp
 	IEditorCommands.hpp
 	IScriptCommands.hpp
+	IPluginCommands.hpp
 	ISnapshotCommands.hpp
 	Commands.hpp
 	ISessionState.hpp

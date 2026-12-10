@@ -1,4 +1,5 @@
 #include "panels/PreferencesDialog.hpp"
+#include "ui/panels/PluginPreferences.hpp"
 
 #include "ui/utils/I18n.hpp"
 #include "ui/utils/Theme.hpp"
@@ -55,6 +56,8 @@ PreferencesDialog::PreferencesDialog(const QString& language, int targetFps,
 	m_tabs->addTab(BuildCommonTab(), QString());
 	m_tabs->addTab(BuildScriptingTab(), QString());
 	m_tabs->addTab(BuildStyleTab(), QString());
+	m_plugins = new PluginPreferences(this);
+	m_tabs->addTab(m_plugins, QString());
 	root->addWidget(m_tabs, 1);
 
 	m_applyHint = new QLabel(this);
@@ -356,6 +359,8 @@ void PreferencesDialog::Retranslate()
 	m_tabs->setTabText(0, i18n.translate("Common"));
 	m_tabs->setTabText(1, i18n.translate("Scripting"));
 	m_tabs->setTabText(2, i18n.translate("Style"));
+	m_tabs->setTabText(3, i18n.translate("Plugins"));
+	m_plugins->Retranslate();
 	m_generalGroup->setTitle(i18n.translate("General"));
 	m_appearanceGroup->setTitle(i18n.translate("Appearance"));
 	m_colorsGroup->setTitle(i18n.translate("Palette colors"));
@@ -364,7 +369,7 @@ void PreferencesDialog::Retranslate()
 	m_paletteCombo->setItemText(1, i18n.translateCtx("Dark", "Theme"));
 	m_colorHint->setText(i18n.translate("Colors apply when this palette is active."));
 	m_resetColorsBtn->setText(i18n.translate("Reset colors"));
-	m_applyHint->setText(i18n.translate("Changes are applied immediately."));
+	m_applyHint->setText(i18n.translate("Plugin dependency changes may require a restart."));
 	for (const auto& row : m_colorRows)
 	{
 		const QString label = i18n.translate(row.labelKey);

@@ -45,6 +45,27 @@ struct AddGraphDocumentNode
 	float x, y;
 };
 
+/// Instantiates an installed pass contribution into the captured document.
+struct AddGraphDocumentTemplate
+{
+	GraphDocumentTarget target;
+	std::string qualifiedId;
+	std::string id;
+	std::uint64_t catalogGeneration = 0;
+	float x = 0, y = 0;
+	std::string* createdId = nullptr;
+	std::string* error = nullptr;
+};
+
+/// Replaces the authored graph content while retaining its document identity.
+struct ApplyGraphDocumentTemplate
+{
+	GraphDocumentTarget target;
+	std::string qualifiedId;
+	std::uint64_t catalogGeneration = 0;
+	std::string* error = nullptr;
+};
+
 struct SelectGraphDocumentNode
 {
 	GraphDocumentTarget target;

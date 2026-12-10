@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "nodes": [
+    { "id": "geometry", "kind": "GeometryPass", "x": 0, "y": 0 },
+    { "id": "shadow_depth", "kind": "ShadowDepthPass", "x": 0, "y": 300 },
+    { "id": "shadow_intensity", "kind": "ShadowIntensityPass", "x": 400, "y": 0 },
+    { "id": "ssao", "kind": "SSAOPass", "x": 400, "y": 260 },
+    { "id": "lighting", "kind": "LightingPass", "x": 820, "y": 0 },
+    { "id": "compose", "kind": "ComposePass", "x": 1240, "y": 0 },
+    { "id": "tint", "template": "studio:tint", "x": 1500, "y": 0 },
+    { "id": "fxaa", "kind": "FXAAPass", "x": 1780, "y": 0 }
+  ],
+  "edges": [
+    { "from": "geometry", "fromPort": "gPosition", "to": "ssao", "toPort": "gPosition" },
+    { "from": "geometry", "fromPort": "gNormal", "to": "ssao", "toPort": "gNormal" },
+    { "from": "geometry", "fromPort": "gAlbedo", "to": "ssao", "toPort": "gAlpha" },
+    { "from": "geometry", "fromPort": "gPosition", "to": "shadow_intensity", "toPort": "gPosition" },
+    { "from": "shadow_depth", "fromPort": "point_shadow", "to": "shadow_intensity", "toPort": "u_ShadowCube" },
+    { "from": "shadow_depth", "fromPort": "sun_shadow", "to": "shadow_intensity", "toPort": "u_SunShadowMap" },
+    { "from": "shadow_depth", "fromPort": "spot_shadow", "to": "shadow_intensity", "toPort": "spot_shadow" },
+    { "from": "geometry", "fromPort": "gPosition", "to": "lighting", "toPort": "gPosition" },
+    { "from": "geometry", "fromPort": "gNormal", "to": "lighting", "toPort": "gNormal" },
+    { "from": "geometry", "fromPort": "gAlbedo", "to": "lighting", "toPort": "gAlbedo" },
+    { "from": "geometry", "fromPort": "gMetallicRoughness", "to": "lighting", "toPort": "gMetallicRoughness" },
+    { "from": "ssao", "fromPort": "outputSSAO", "to": "lighting", "toPort": "U_AO" },
+    { "from": "shadow_intensity", "fromPort": "outputShadow", "to": "lighting", "toPort": "U_ShadowArray" },
+    { "from": "lighting", "fromPort": "outputImage", "to": "compose", "toPort": "gHDRColor" },
+    { "from": "geometry", "fromPort": "gEmissionColor", "to": "compose", "toPort": "gEmissionColor" },
+    { "from": "geometry", "fromPort": "gEmissionStrength", "to": "compose", "toPort": "gEmissionStrength" },
+    { "from": "compose", "fromPort": "outputComposed", "to": "tint", "toPort": "inputImage" },
+    { "from": "tint", "fromPort": "outputImage", "to": "fxaa", "toPort": "gInput" }
+  ],
+  "outputs": [
+    { "name": "color", "node": "fxaa", "port": "outputFXAA" },
+    { "name": "depth", "node": "geometry", "port": "depth" },
+    { "name": "object_id", "node": "geometry", "port": "gObjectID" }
+  ]
+}

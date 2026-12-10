@@ -332,6 +332,12 @@ void Editor::Initialize()
 		if (error.empty()) error = commitError;
 		ed_renderManager->SetGraphEditError(std::move(error));
 	});
+	ed_eventBus.Subscribe<editor::intent::AddGraphDocumentTemplate>([this](const auto& e) {
+		OnAddGraphDocumentTemplate(e);
+	});
+	ed_eventBus.Subscribe<editor::intent::ApplyGraphDocumentTemplate>([this](const auto& e) {
+		OnApplyGraphDocumentTemplate(e);
+	});
 	ed_eventBus.Subscribe<editor::intent::MoveGraphDocumentNode>([this, matchesGraph](const auto& request) {
 		if (!matchesGraph(request.target))
 			return;
@@ -969,7 +975,8 @@ void Editor::UpdateScriptContext(ScriptContext& ctx)
 	ctx.graphProvider = [this]() {
 		ed_eventBus.Emit(editor::event::GraphFlushRequested{});
 		const auto& authored = ed_renderManager->GraphData();
-		ScriptGraphView view{ &ed_renderManager->Graph(), std::nullopt, ed_projectEpoch };
+		ScriptGraphView view{ &ed_renderManager->Graph(), std::nullopt, ed_projectEpoch,
+		                     GetRenderGraphView().revision };
 		if (authored)
 		{
 			const int id = authored->GetObjectID();

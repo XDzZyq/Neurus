@@ -26,6 +26,7 @@
 #include <system_error>
 #include <vector>
 #include <utility>
+#include <functional>
 
 #include "core/Log.hpp"
 #include "editor/events/IEventQueue.hpp"
@@ -400,6 +401,147 @@ struct ScriptEngine::Impl
 		                 extraRoots);
 	}
 
+	ScriptEntryResult InvokeEntry(const ScriptEntryRequest& request,
+	                              const ScriptContext* ctx, const ScriptPolicy* policy)
+	{
+		ScriptEntryResult result;
+		if (!sc_ready)
+		{
+			RecordNotReady(policy);
+			return result;
+		}
+		const std::string identity = request.nameSpace + ":" + request.contribution;
+		const std::size_t separator = request.entry.find(':');
+		if (separator == std::string::npos || separator == 0 || separator + 1 == request.entry.size())
+		{
+			RecordHostError("Invalid plugin entry for " + identity);
+			return result;
+		}
+		const std::string moduleName = request.entry.substr(0, separator);
+		const std::string functionName = request.entry.substr(separator + 1);
+		const std::string entryName = "Plugin " + identity;
+		const auto run = [&]()
+		{
+			const std::string packageName = EnsurePluginPackage(request.nameSpace, request.pythonRoot);
+			pybind11::object module = pybind11::module_::import(
+				(packageName + "." + moduleName).c_str());
+			pybind11::object callable = module.attr(functionName.c_str());
+			if (!PyCallable_Check(callable.ptr()))
+				throw std::runtime_error("Plugin entry is not callable: " + identity);
+			pybind11::module_ json = pybind11::module_::import("json");
+			pybind11::module_ types = pybind11::module_::import("types");
+			pybind11::dict callContext;
+			callContext["namespace"] = request.nameSpace;
+			callContext["version"] = request.version;
+			callContext["resource_root"] = request.resourceRoot;
+			callContext["project_root"] = request.projectRoot;
+			callContext["source"] = request.source;
+			std::function<pybind11::object(pybind11::handle)> freeze =
+				[&](pybind11::handle value) -> pybind11::object
+			{
+				if (pybind11::isinstance<pybind11::dict>(value))
+				{
+					pybind11::dict copied;
+					for (const auto& item : pybind11::reinterpret_borrow<pybind11::dict>(value))
+						copied[item.first] = freeze(item.second);
+					return types.attr("MappingProxyType")(copied);
+				}
+				if (pybind11::isinstance<pybind11::list>(value))
+				{
+					pybind11::tuple copied(pybind11::len(value));
+					std::size_t index = 0;
+					for (const auto& item : pybind11::reinterpret_borrow<pybind11::list>(value))
+						copied[index++] = freeze(item);
+					return copied;
+				}
+				return pybind11::reinterpret_borrow<pybind11::object>(value);
+			};
+			callContext["config"] = freeze(json.attr("loads")(request.config.dump()));
+			pybind11::object frozenContext = types.attr("MappingProxyType")(callContext);
+			pybind11::object returned;
+			if (request.command)
+			{
+				pybind11::list argv;
+				for (const std::string& token : request.argv)
+					argv.append(token);
+				returned = callable(frozenContext, argv);
+			}
+			else
+				returned = callable(frozenContext);
+			const std::string encoded = json.attr("dumps")(
+				returned, pybind11::arg("allow_nan") = false).cast<std::string>();
+			if (encoded.size() > 1024 * 1024)
+				throw std::runtime_error("Plugin result exceeds the one-megabyte limit: " + identity);
+			result.value = nlohmann::json::parse(encoded);
+		};
+		result.ok = RunAction(run, entryName.c_str(),
+			"Run " + identity, ctx, policy, {}, true, &result.help);
+		return result;
+	}
+
+	ScriptEntryResult RunPluginTests(const ScriptTestRequest& request,
+	                               const ScriptContext* ctx, const ScriptPolicy* policy)
+	{
+		ScriptEntryResult outcome;
+		if (!sc_ready)
+		{
+			RecordNotReady(policy);
+			return outcome;
+		}
+		bool passed = false;
+		const auto run = [&]()
+		{
+			const std::string packageName = EnsurePluginPackage(request.nameSpace, request.pythonRoot);
+			const std::string testsName = packageName + ".__tests__";
+			pybind11::module_ sys = pybind11::module_::import("sys");
+			pybind11::dict modules = sys.attr("modules");
+			if (!modules.contains(testsName.c_str()))
+			{
+				pybind11::object testsPackage = pybind11::module_::import("types")
+					.attr("ModuleType")(testsName);
+				pybind11::list paths;
+				paths.append(request.testsPath);
+				testsPackage.attr("__path__") = paths;
+				testsPackage.attr("__package__") = testsName;
+				modules[pybind11::str(testsName)] = testsPackage;
+				pybind11::object parent = modules[pybind11::str(packageName)];
+				parent.attr("__tests__") = testsPackage;
+			}
+			pybind11::module_ unittest = pybind11::module_::import("unittest");
+			pybind11::object loader = unittest.attr("TestLoader")();
+			pybind11::object suite = unittest.attr("TestSuite")();
+			pybind11::module_ fnmatch = pybind11::module_::import("fnmatch");
+			std::size_t matchedFiles = 0;
+			for (const auto& item : std::filesystem::directory_iterator(request.testsPath))
+			{
+				if (!item.is_regular_file() || item.path().extension() != ".py") continue;
+				const std::string filename = item.path().filename().string();
+				if (!fnmatch.attr("fnmatchcase")(filename, request.pattern).cast<bool>()) continue;
+				++matchedFiles;
+				suite.attr("addTests")(loader.attr("loadTestsFromName")(
+					testsName + "." + item.path().stem().string()));
+			}
+			if (matchedFiles == 0)
+				throw std::runtime_error("No declared plugin test files matched: " + request.nameSpace);
+			pybind11::object report = pybind11::module_::import("io").attr("StringIO")();
+			pybind11::object runner = unittest.attr("TextTestRunner")(
+				pybind11::arg("stream") = report, pybind11::arg("verbosity") = 2);
+			pybind11::object result = runner.attr("run")(suite);
+			passed = result.attr("wasSuccessful")().cast<bool>();
+			const std::string text = report.attr("getvalue")().cast<std::string>();
+			sc_console.Append(passed ? ScriptLineKind::Output : ScriptLineKind::Error, text);
+			outcome.value = {{"tests", result.attr("testsRun").cast<int>()},
+			                 {"failures", pybind11::len(result.attr("failures"))},
+			                 {"errors", pybind11::len(result.attr("errors"))}};
+			if (result.attr("testsRun").cast<int>() == 0)
+				throw std::runtime_error("Plugin test suite contains no tests: " + request.nameSpace);
+			if (!passed) throw std::runtime_error("Plugin tests failed: " + request.nameSpace);
+		};
+		outcome.ok = RunAction(run, "ScriptEngine::RunPluginTests",
+			"Test " + request.nameSpace, ctx, policy, {});
+		return outcome;
+	}
+
 	/// @brief Execute a file; compatibility wrapper that ignores the result.
 	void RunFile(const std::string& path, const ScriptContext* ctx, const ScriptPolicy* policy)
 	{
@@ -485,6 +627,47 @@ struct ScriptEngine::Impl
 	}
 
 private:
+	std::string EnsurePluginPackage(const std::string& nameSpace, const std::string& pythonRoot)
+	{
+		// Parent and child are private packages; plugin paths never enter sys.path.
+		pybind11::module_ sys = pybind11::module_::import("sys");
+		pybind11::dict modules = sys.attr("modules");
+		pybind11::module_ types = pybind11::module_::import("types");
+		if (!modules.contains("neurus_plugins"))
+		{
+			pybind11::object root = types.attr("ModuleType")("neurus_plugins");
+			root.attr("__path__") = pybind11::list();
+			modules["neurus_plugins"] = root;
+		}
+		const std::string packageName = "neurus_plugins." + nameSpace;
+		if (modules.contains(packageName.c_str())) return packageName;
+		pybind11::list paths;
+		paths.append(pythonRoot);
+		const std::filesystem::path initializer = std::filesystem::path(pythonRoot) / "__init__.py";
+		if (std::filesystem::is_regular_file(initializer))
+		{
+			pybind11::module_ util = pybind11::module_::import("importlib.util");
+			pybind11::object spec = util.attr("spec_from_file_location")(
+				packageName, initializer.string(), pybind11::arg("submodule_search_locations") = paths);
+			pybind11::object package = util.attr("module_from_spec")(spec);
+			modules[pybind11::str(packageName)] = package;
+			try { spec.attr("loader").attr("exec_module")(package); }
+			catch (...) { modules.attr("pop")(packageName, pybind11::none()); throw; }
+			pybind11::object root = modules["neurus_plugins"];
+			root.attr(nameSpace.c_str()) = package;
+		}
+		else
+		{
+			pybind11::object package = types.attr("ModuleType")(packageName);
+			package.attr("__path__") = paths;
+			package.attr("__package__") = packageName;
+			modules[pybind11::str(packageName)] = package;
+			pybind11::object root = modules["neurus_plugins"];
+			root.attr(nameSpace.c_str()) = package;
+		}
+		return packageName;
+	}
+
 	/**
 	 * @brief Reloads changed project modules before a run; false aborts the run.
 	 *
@@ -531,6 +714,15 @@ private:
 	               const ScriptContext* ctx, const ScriptPolicy* policy,
 	               const std::vector<std::string>& extraReloadRoots = {})
 	{
+		return RunAction([&]() { pybind11::exec(source, pybind11::globals(), pybind11::globals()); },
+		                 entryName, runName, ctx, policy, extraReloadRoots);
+	}
+
+	bool RunAction(const std::function<void()>& action, const char* entryName,
+	               const std::string& runName, const ScriptContext* ctx,
+	               const ScriptPolicy* policy, const std::vector<std::string>& extraReloadRoots,
+	               bool allowSystemExit = false, bool* help = nullptr)
+	{
 		bool ok = false;
 		// Declared before the GIL scope so its destructor runs after the GIL is
 		// released, including when an unexpected exception skips the return.
@@ -573,7 +765,7 @@ private:
 				}
 				else
 				{
-					pybind11::exec(source, pybind11::globals(), pybind11::globals());
+					action();
 					ok = true;
 					sc_lastStatus = ScriptRunStatus::Ok;
 					sc_lastMessage.clear();
@@ -581,13 +773,46 @@ private:
 			}
 			catch (const pybind11::error_already_set& e)
 			{
-				// The SandboxScope destructor cleared the policy during
-				// unwinding, so formatting the traceback is unrestricted.
-				sc_lastPolicy = PolicyOrDefault(policy);
-				sc_lastStatus = sc_sandbox ? sc_sandbox->Classify(e)
-				                         : ScriptRunStatus::ScriptError;
-				sc_lastMessage = MessageOf(e);
-				ReportError(e, entryName);
+				if (allowSystemExit && PyErr_GivenExceptionMatches(e.type().ptr(), PyExc_SystemExit))
+				{
+					PyObject* rawCode = PyObject_GetAttrString(e.value().ptr(), "code");
+					bool success = false;
+					if (rawCode != nullptr)
+					{
+						const pybind11::object code = pybind11::reinterpret_steal<pybind11::object>(rawCode);
+						success = code.is_none();
+						if (PyLong_Check(code.ptr()))
+						{
+							int overflow = 0;
+							const long long value = PyLong_AsLongLongAndOverflow(code.ptr(), &overflow);
+							if (PyErr_Occurred()) PyErr_Clear();
+							else success = overflow == 0 && value == 0;
+						}
+					}
+					else PyErr_Clear();
+					if (success)
+					{
+						ok = true;
+						if (help) *help = true;
+						sc_lastStatus = ScriptRunStatus::Ok;
+						sc_lastMessage.clear();
+					}
+					else
+					{
+						sc_lastStatus = ScriptRunStatus::ScriptError;
+						sc_lastMessage = std::string(entryName) + " exited with a nonzero SystemExit.";
+						ReportError(e, entryName);
+					}
+				}
+				else
+				{
+					// SandboxScope cleared the policy during unwinding.
+					sc_lastPolicy = PolicyOrDefault(policy);
+					sc_lastStatus = sc_sandbox ? sc_sandbox->Classify(e)
+					                         : ScriptRunStatus::ScriptError;
+					sc_lastMessage = MessageOf(e);
+					ReportError(e, entryName);
+				}
 			}
 			catch (const std::exception& e)
 			{

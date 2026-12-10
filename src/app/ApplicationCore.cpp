@@ -19,14 +19,18 @@
 #include "script/ScriptConsole.hpp"
 #include "script/ScriptEngine.hpp"
 #include "script/ScriptPolicy.hpp"
+#include "plugin/PluginManager.hpp"
 
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <exception>
+#include <fstream>
+#include <iterator>
 #include <iomanip>
 #include <optional>
 #include <sstream>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -110,6 +114,97 @@ command::Json StringArrayJson(const std::vector<std::string>& values)
 	return array;
 }
 
+command::Json ReadPluginConfig(const std::filesystem::path& path)
+{
+	std::ifstream file(path, std::ios::binary);
+	if (!file)
+	{
+		std::error_code error;
+		const bool exists = std::filesystem::exists(path, error);
+		if (error || exists)
+			throw std::runtime_error("Cannot read plugin configuration: " + Utf8Path(path));
+		return command::Json::object();
+	}
+	const std::string source((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+	std::string json;
+	json.reserve(source.size());
+	bool inString = false;
+	bool escaped = false;
+	bool lineComment = false;
+	bool blockComment = false;
+	for (std::size_t i = 0; i < source.size(); ++i)
+	{
+		const char c = source[i];
+		const char next = i + 1 < source.size() ? source[i + 1] : '\0';
+		if (lineComment)
+		{
+			if (c == '\n') { lineComment = false; json += '\n'; }
+			continue;
+		}
+		if (blockComment)
+		{
+			if (c == '*' && next == '/') { blockComment = false; ++i; }
+			continue;
+		}
+		if (inString)
+		{
+			json += c;
+			if (escaped) escaped = false;
+			else if (c == '\\') escaped = true;
+			else if (c == '"') inString = false;
+			continue;
+		}
+		if (c == '"') { inString = true; json += c; }
+		else if (c == '/' && next == '/') { lineComment = true; ++i; }
+		else if (c == '/' && next == '*') { blockComment = true; ++i; }
+		else json += c;
+	}
+	if (blockComment || inString)
+		throw std::runtime_error("Unterminated comment or string in plugin configuration: " + Utf8Path(path));
+	auto result = command::Json::parse(json);
+	if (!result.is_object())
+		throw std::runtime_error("Plugin configuration must be a JSON object: " + Utf8Path(path));
+	return result;
+}
+
+void MergeMissingConfig(command::Json& saved, const command::Json& defaults)
+{
+	for (auto it = defaults.begin(); it != defaults.end(); ++it)
+	{
+		if (!saved.contains(it.key())) saved[it.key()] = it.value();
+		else if (saved[it.key()].is_object() && it.value().is_object())
+			MergeMissingConfig(saved[it.key()], it.value());
+	}
+}
+
+command::Json EffectivePluginConfig(const plugin::PluginDescriptor& descriptor)
+{
+	command::Json saved = ReadPluginConfig(descriptor.configPath);
+	const auto packageDefaults = descriptor.packageRoot / "config.jsonc";
+	if (std::filesystem::is_regular_file(packageDefaults))
+		MergeMissingConfig(saved, ReadPluginConfig(packageDefaults));
+	return saved;
+}
+
+command::Json PluginDescriptorJson(const plugin::PluginDescriptor& descriptor)
+{
+	command::Json contributions = command::Json::array();
+	for (const auto& contribution : descriptor.contributions)
+	{
+		const char* kind = contribution.kind == plugin::ContributionKind::Script ? "script"
+			: contribution.kind == plugin::ContributionKind::Command ? "command"
+			: contribution.kind == plugin::ContributionKind::Pass ? "pass" : "render_graph";
+		contributions.push_back({{"kind", kind}, {"id", contribution.id},
+		                         {"label", contribution.label}});
+	}
+	return {{"namespace", descriptor.nameSpace}, {"name", descriptor.name},
+	        {"display_name", descriptor.displayName}, {"version", descriptor.version},
+	        {"generation", descriptor.generation}, {"enabled", descriptor.activeEnabled},
+	        {"desired_enabled", descriptor.desiredEnabled},
+	        {"pending_restart", descriptor.pendingRestart},
+	        {"diagnostic", descriptor.diagnostic}, {"contributions", contributions}};
+}
+
 } // namespace
 
 ApplicationCore::ApplicationCore()
@@ -119,7 +214,218 @@ ApplicationCore::ApplicationCore()
 {
 }
 
-ApplicationCore::~ApplicationCore() = default;
+ApplicationCore::~ApplicationCore()
+{
+	// Python globals may retain package files until interpreter shutdown.
+	m_script->Shutdown();
+	if (m_plugins != nullptr) m_plugins->EndRuntimeLease();
+}
+
+void ApplicationCore::InitializePlugins(const plugin::PluginPaths& paths)
+{
+	m_plugins = std::make_unique<plugin::PluginManager>(paths);
+}
+
+command::CommandResult ApplicationCore::InvokePluginScript(const std::string& nameSpace,
+	                                                        const std::string& scriptId,
+	                                                        Editor& editor,
+	                                                        std::uint64_t generation)
+{
+	if (m_plugins == nullptr)
+		return command::CommandResult::Failure(command::CommandErrorCode::Internal,
+		                                      "Plugin catalog is not initialized.");
+	try { m_plugins->Refresh(); }
+	catch (const std::exception& error)
+	{
+		return command::CommandResult::Failure(command::CommandErrorCode::IoError, error.what());
+	}
+	const auto resolved = m_plugins->Find(nameSpace, plugin::ContributionKind::Script, scriptId);
+	if (!resolved || (generation != 0 && generation != m_plugins->Snapshot().generation))
+		return command::CommandResult::Failure(command::CommandErrorCode::InvalidArgument,
+		                                      "Plugin script is unavailable or its selection is stale.");
+	if (!m_script->IsReady())
+		return command::CommandResult::Failure(command::CommandErrorCode::Internal,
+		                                      "Scripting is not initialized.");
+	ScriptEntryRequest entry;
+	entry.nameSpace = nameSpace;
+	entry.version = resolved->plugin.version;
+	entry.contribution = scriptId;
+	entry.entry = resolved->contribution.entry;
+	entry.pythonRoot = Utf8Path(resolved->plugin.pythonRoot);
+	entry.resourceRoot = Utf8Path(resolved->plugin.packageRoot);
+	entry.projectRoot = ScriptProjectRoot();
+	entry.source = "menu";
+	try { entry.config = EffectivePluginConfig(resolved->plugin); }
+	catch (const std::exception& error)
+	{
+		return command::CommandResult::Failure(command::CommandErrorCode::IoError, error.what());
+	}
+	ScriptContext context;
+	editor.UpdateScriptContext(context);
+	const ScriptEntryResult outcome = m_script->InvokeEntry(entry, &context);
+	if (!outcome.ok)
+		return command::CommandResult::Failure(command::CommandErrorCode::ScriptError,
+		                                      m_script->LastRunMessage());
+	return command::CommandResult::Success({{"result", outcome.value}});
+}
+
+command::CommandResult ApplicationCore::ExecutePluginCommand(
+	const command::CommandRequest& request, Editor& editor)
+{
+	if (m_plugins == nullptr)
+		return command::CommandResult::Failure(command::CommandErrorCode::Internal,
+		                                      "Plugin catalog is not initialized.");
+	try { m_plugins->Refresh(); }
+	catch (const std::exception& error)
+	{
+		return command::CommandResult::Failure(command::CommandErrorCode::IoError, error.what());
+	}
+	if (request.name == command::kPluginList)
+	{
+		const auto snapshot = m_plugins->Snapshot();
+		command::Json plugins = command::Json::array();
+		for (const auto& descriptor : snapshot.plugins)
+			plugins.push_back(PluginDescriptorJson(descriptor));
+		return command::CommandResult::Success({{"generation", snapshot.generation},
+		                                       {"plugins", plugins}});
+	}
+	if (request.name == command::kPluginInfo)
+	{
+		if (!request.args.contains("namespace") || !request.args["namespace"].is_string())
+			return command::CommandResult::Failure(command::CommandErrorCode::InvalidArgument,
+			                                      "'namespace' must be a string.");
+		const auto descriptor = m_plugins->Info(request.args["namespace"].get<std::string>());
+		if (!descriptor)
+			return command::CommandResult::Failure(command::CommandErrorCode::InvalidArgument,
+			                                      "Plugin is not installed.");
+		return command::CommandResult::Success(PluginDescriptorJson(*descriptor));
+	}
+	if (request.name == command::kPluginTest)
+	{
+		if (!request.args.contains("namespace") || !request.args["namespace"].is_string())
+			return command::CommandResult::Failure(command::CommandErrorCode::InvalidArgument,
+			                                      "'namespace' must be a string.");
+		const std::string nameSpace = request.args["namespace"].get<std::string>();
+		const auto descriptor = m_plugins->Info(nameSpace);
+		if (!descriptor || !descriptor->activeEnabled || !descriptor->testsPath)
+			return command::CommandResult::Failure(command::CommandErrorCode::InvalidArgument,
+			                                      "Plugin tests are not declared or enabled.");
+		if (descriptor->testsRunner != "unittest")
+			return command::CommandResult::Failure(command::CommandErrorCode::InvalidArgument,
+			                                      "Unsupported plugin test runner.");
+		ScriptTestRequest tests;
+		tests.nameSpace = nameSpace;
+		tests.pythonRoot = Utf8Path(descriptor->pythonRoot);
+		try
+		{
+			tests.testsPath = Utf8Path(plugin::PluginManager::ResolveDirectoryPath(
+				descriptor->packageRoot, *descriptor->testsPath));
+		}
+		catch (const std::exception& error)
+		{
+			return command::CommandResult::Failure(command::CommandErrorCode::IoError, error.what());
+		}
+		tests.pattern = descriptor->testsPattern;
+		ScriptPolicy policy = m_preferences->MakeScriptPolicy(ScriptProjectRoot());
+		policy.readRoots.push_back(Utf8Path(descriptor->packageRoot));
+		ScriptContext context;
+		editor.UpdateScriptContext(context);
+		ScriptConsoleBuffer& stream = m_script->Console();
+		const std::uint64_t lastSeq = stream.Size() ? stream.At(stream.Size() - 1).seq : 0;
+		const ScriptEntryResult outcome = m_script->RunPluginTests(tests, &context, &policy);
+		std::string output;
+		std::string error;
+		for (std::size_t i = 0; i < stream.Size(); ++i)
+		{
+			const auto line = stream.At(i);
+			if (line.seq <= lastSeq) continue;
+			AppendLimited(line.kind == ScriptLineKind::Error ? error : output,
+				line.text, kMaxScriptOutput);
+		}
+		const command::Json details{{"output", output}, {"stderr", error},
+		                            {"result", outcome.value}};
+		if (outcome.ok) return command::CommandResult::Success(details);
+		return command::CommandResult::Failure(command::CommandErrorCode::ScriptError,
+			m_script->LastRunMessage(), details);
+	}
+	if (request.name != command::kPluginInvoke)
+		return command::CommandResult::Failure(command::CommandErrorCode::InvalidArgument,
+		                                      "Unknown plugin command: " + request.name);
+	const auto& args = request.args;
+	if (!args.contains("namespace") || !args["namespace"].is_string()
+	    || !args.contains("command") || !args["command"].is_string()
+	    || !args.contains("argv") || !args["argv"].is_array())
+		return command::CommandResult::Failure(command::CommandErrorCode::InvalidArgument,
+		                                      "Expected namespace, command and argv.");
+	std::vector<std::string> argv;
+	if (args["argv"].size() > 256)
+		return command::CommandResult::Failure(command::CommandErrorCode::InvalidArgument,
+		                                      "Too many plugin arguments.");
+	for (const auto& arg : args["argv"])
+	{
+		if (!arg.is_string() || arg.get<std::string>().size() > 64 * 1024)
+			return command::CommandResult::Failure(command::CommandErrorCode::InvalidArgument,
+			                                      "Plugin arguments must be bounded strings.");
+		argv.push_back(arg.get<std::string>());
+	}
+	const std::string nameSpace = args["namespace"].get<std::string>();
+	const std::string commandId = args["command"].get<std::string>();
+	if (args.contains("kind") && !args["kind"].is_string())
+		return command::CommandResult::Failure(command::CommandErrorCode::InvalidArgument,
+		                                      "Plugin kind must be a string.");
+	const std::string kind = args.value("kind", std::string("command"));
+	if (kind != "command" && kind != "script")
+		return command::CommandResult::Failure(command::CommandErrorCode::InvalidArgument,
+		                                      "Plugin kind must be command or script.");
+	if (kind == "script" && !argv.empty())
+		return command::CommandResult::Failure(command::CommandErrorCode::InvalidArgument,
+		                                      "Plugin scripts do not accept argv.");
+	const auto resolved = m_plugins->Find(nameSpace,
+		kind == "script" ? plugin::ContributionKind::Script : plugin::ContributionKind::Command,
+		commandId);
+	if (!resolved)
+		return command::CommandResult::Failure(command::CommandErrorCode::InvalidArgument,
+		                                      "Plugin command is unavailable.");
+	ScriptEntryRequest entry;
+	entry.nameSpace = nameSpace;
+	entry.version = resolved->plugin.version;
+	entry.contribution = commandId;
+	entry.entry = resolved->contribution.entry;
+	entry.pythonRoot = Utf8Path(resolved->plugin.pythonRoot);
+	entry.resourceRoot = Utf8Path(resolved->plugin.packageRoot);
+	entry.projectRoot = ScriptProjectRoot();
+	entry.source = "cli";
+	entry.argv = std::move(argv);
+	entry.command = kind == "command";
+	try { entry.config = EffectivePluginConfig(resolved->plugin); }
+	catch (const std::exception& error)
+	{
+		return command::CommandResult::Failure(command::CommandErrorCode::IoError, error.what());
+	}
+	ScriptPolicy policy = m_preferences->MakeScriptPolicy(entry.projectRoot);
+	policy.readRoots.push_back(entry.resourceRoot);
+	ScriptConsoleBuffer& stream = m_script->Console();
+	const std::uint64_t lastSeq = stream.Size() > 0 ? stream.At(stream.Size() - 1).seq : 0;
+	ScriptContext context;
+	editor.UpdateScriptContext(context);
+	const ScriptEntryResult outcome = m_script->InvokeEntry(entry, &context, &policy);
+	std::string output;
+	std::string error;
+	for (std::size_t i = 0; i < stream.Size(); ++i)
+	{
+		const auto line = stream.At(i);
+		if (line.seq <= lastSeq) continue;
+		if (line.kind == ScriptLineKind::Error) AppendLimited(error, line.text, kMaxScriptOutput);
+		else if (line.kind == ScriptLineKind::Output)
+			AppendLimited(output, line.text, kMaxScriptOutput);
+	}
+	const command::Json details{{"output", output}, {"stderr", error},
+	                            {"result", outcome.value}, {"help", outcome.help}};
+	if (outcome.ok) return command::CommandResult::Success(details);
+	const auto code = m_script->LastRunStatus() == ScriptRunStatus::SandboxViolation
+		? command::CommandErrorCode::ScriptSandboxViolation : command::CommandErrorCode::ScriptError;
+	return command::CommandResult::Failure(code, m_script->LastRunMessage(), details);
+}
 
 void ApplicationCore::LoadPreferences()
 {
@@ -135,9 +441,52 @@ void ApplicationCore::LoadPreferences()
 
 bool ApplicationCore::InitializeScripting(Editor& editor, const std::vector<std::string>& preload)
 {
+	if (m_plugins != nullptr)
+	{
+		editor.SetGraphTemplateResolver([this](std::string_view qualifiedId, bool graph)
+			-> std::optional<GraphTemplateSource>
+		{
+			const auto separator = qualifiedId.find(':');
+			if (separator == std::string_view::npos || separator == 0
+			    || separator + 1 == qualifiedId.size()) return std::nullopt;
+			const std::string nameSpace(qualifiedId.substr(0, separator));
+			const std::string id(qualifiedId.substr(separator + 1));
+			const auto resolved = m_plugins->Find(nameSpace,
+				graph ? plugin::ContributionKind::RenderGraph : plugin::ContributionKind::Pass, id);
+			if (!resolved) return std::nullopt;
+			try
+			{
+				return GraphTemplateSource{resolved->plugin.packageRoot,
+					plugin::PluginManager::ResolveAssetPath(resolved->plugin.packageRoot,
+						resolved->contribution.source), m_plugins->Snapshot().generation};
+			}
+			catch (const std::exception& error)
+			{
+				NEURUS_ERR("[ApplicationCore] Plugin template source is invalid: " << error.what());
+				return std::nullopt;
+			}
+		});
+	}
 	m_script->SetEventQueue(&editor.GetEventQueue());
+	if (m_plugins != nullptr)
+	{
+		try
+		{
+			const auto pending = m_plugins->ApplyPending();
+			if (!pending.success)
+				NEURUS_ERR("[ApplicationCore] Pending plugin environment change: "
+				           << pending.code << ": " << pending.message);
+			m_plugins->BeginRuntimeLease();
+		}
+		catch (const std::exception& error)
+		{
+			NEURUS_ERR("[ApplicationCore] Plugin runtime lease failed: " << error.what());
+			return false;
+		}
+	}
 	if (!m_script->Initialize())
 	{
+		if (m_plugins != nullptr) m_plugins->EndRuntimeLease();
 		NEURUS_ERR("[ApplicationCore] Script engine failed to initialize; "
 		          "script.* commands will report it as unavailable");
 		return false;

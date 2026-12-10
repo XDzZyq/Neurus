@@ -114,6 +114,7 @@ nav:
       - Internationalization: ui/i18n.md
   - Scripting:
       - Overview: script/overview.md
+      - Plugins: script/plugins.md
   - Commands:
       - Overview: command/overview.md
   - Core & Data:
