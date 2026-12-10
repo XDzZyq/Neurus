@@ -620,7 +620,7 @@ void refreshShaderStructure(const ControllerContext& ctx, int shaderUid)
 	}
 }
 
-// A code draft keeps its last compiled interface until explicit compilation.
+// Source is a CPU draft; only explicit compilation replaces bytecode.
 void markCodeEdited(ShaderUnit& unit)
 {
 	unit.graphAuthored = false;
@@ -628,6 +628,22 @@ void markCodeEdited(ShaderUnit& unit)
 	unit.graphError.clear();
 	unit.parsed.ast = {};
 	unit.compileDirty = true;
+}
+
+void refreshShaderCode(const ControllerContext& ctx, int uid, ShaderUnit& unit, ShaderType stage)
+{
+	if (!ctx.render || !ctx.render->ReferencesShader(uid)) return;
+	auto parsed = unit.graph ? ShaderParser::ParseShaderCode(unit.code, stage)
+		: ShaderParser::ParseShaderStructure(unit.code);
+	if (parsed.ast.error.empty())
+	{
+		unit.parsed = std::move(parsed);
+		if (unit.graph)
+			ShaderLibrary::RefreshGraph(unit, stage);
+	}
+	else
+		unit.parsed.ast = std::move(parsed.ast);
+	refreshShaderStructure(ctx, uid);
 }
 
 // Legacy field operations remain replayable; their edits also become visible in
@@ -882,6 +898,7 @@ void ShaderController::Init(ControllerContext& ctx)
 			unit->code = e.code;
 			markCodeEdited(*unit);
 			unit->BumpVersion();
+			refreshShaderCode(ctx, e.shaderUid, *unit, e.stage);
 			ctx.events.Emit(editor::event::SceneModified{});
 			if (!IsEditing(e.shaderUid, e.stage))
 				recordCode(ctx, e.shaderUid, e.stage, std::move(before), *unit);

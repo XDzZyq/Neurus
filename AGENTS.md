@@ -51,15 +51,17 @@ swapchain. The Linux product binary is `neurus_headless` (no Qt, driven by the
 - Up `+Z`, forward `+Y`, right `+X` (Blender convention).
 - Euler storage `m_rotation = (pitch=X, roll=Y, yaw=Z)`; order
   `T * Rz(yaw) * Rx(pitch) * Ry(roll) * S`.
-- View space is left-handed (`GLM_FORCE_DEPTH_ZERO_TO_ONE`): `+Z` forward, NDC Z
-  in `[0, 1]`. Camera projection flips Y for Vulkan NDC (`proj[1][1] *= -1`).
+- View space is right-handed: `-Z` forward. `GLM_FORCE_DEPTH_ZERO_TO_ONE` sets
+  NDC Z in `[0, 1]`, not handedness. Projection flips Y (`proj[1][1] *= -1`).
 - Do not edit `.obj` files - Blender exports already use this convention.
 
 ---
 
 ## Agent Workspace Layout
 
-- Keep every worktree under the primary repository's `.agents/worktrees/` directory.
+- Always place worktrees under the primary repository's `.agents/worktrees/`
+  directory, including when starting from another worktree. Resolve the primary
+  checkout first; do not nest worktrees inside a feature checkout.
 - Use one matching task filename across `.agents/findings/`, `.agents/specs/`
   and `.agents/plans/`: move `findings.md` to `findings/<task>.md`,
   `task_plan.md` to `specs/<task>.md`, and `progress.md` to `plans/<task>.md`.

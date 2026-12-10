@@ -31,6 +31,7 @@ std::optional<GraphOutputTag> BuiltInOutputTag(std::string_view kind, std::strin
 		GraphOutputTag tag;
 	};
 	static constexpr Output tags[] = {
+		{"Camera", "camera", {GraphFormat::None, GraphUsage::Logical}},
 		{"GeometryPass", "gPosition", {GraphFormat::Rgba16f,    GraphUsage::ColorSampled}},
 		{"GeometryPass", "gNormal", {GraphFormat::Rgba16f,    GraphUsage::ColorSampled}},
 		{"GeometryPass", "gAlbedo", {GraphFormat::Rgba8Srgb,  GraphUsage::ColorSampled}},
@@ -110,6 +111,7 @@ RenderGraphData::RenderGraphData(const IPortSource& ports)
 	// Layout and display aliases belong to the default document, alongside its topology.
 	NodeType* geometry = addNode("geometry", "GeometryPass", 0, 0);
 	geometry->data.alias = "Geometry";
+	geometry->data.inputAliases = {{"camera", "Camera"}};
 	geometry->data.outputAliases = {
 		{"gPosition", "Position"}, {"gNormal", "Normal"}, {"gAlbedo", "Base Color"},
 		{"gMetallicRoughness", "Metallic / Roughness"}, {"gObjectID", "Object ID"}, {"depth", "Depth"},
@@ -151,6 +153,10 @@ RenderGraphData::RenderGraphData(const IPortSource& ports)
 	fxaa->data.alias = "Anti-aliasing (FXAA)";
 	fxaa->data.inputAliases = {{"gInput", "Color"}};
 	fxaa->data.outputAliases = {{"outputFXAA", "Color"}};
+	NodeType* camera = addNode("camera", "Camera", -340, 0);
+	camera->data.alias = "Camera";
+	camera->data.outputAliases = {{"camera", "Camera"}};
+	connect(*camera, "camera", *geometry, "camera");
 
 	// Geometry fans out to SSAO, shadow intensity and lighting.
 	connect(*geometry, "gPosition", *ssao, "gPosition");
@@ -337,6 +343,12 @@ CPUPorts EffectivePassPorts(const CPUNode& node, const IPortSource& catalog)
 		throw std::invalid_argument("unknown pass kind '" + node.pass + "'");
 	if (!node.shader)
 		return *builtin;
+	if (node.pass == "Camera")
+	{
+		auto result = *builtin;
+		result.problems.push_back("Camera nodes cannot have shaders");
+		return result;
+	}
 	const ShaderData* shaders[] = {node.shader.get()};
 	if (node.pass == "CustomComputePass")
 		return ExtractPassPorts(node.pass, shaders);

@@ -168,6 +168,8 @@ struct RenderGraphRecord
 	std::vector<SceneOutputRecord> outputs;
 	std::vector<std::string> selectedNodes;
 	std::string activeNode;
+	/// Version 2 makes the camera dependency an explicit typed graph edge.
+	std::uint32_t version = 2;
 
 	bool operator==(const RenderGraphRecord&) const = default;
 
@@ -179,6 +181,9 @@ struct RenderGraphRecord
 	template<class Archive>
 	void serialize(Archive& ar)
 	{
+		if constexpr (Archive::is_loading::value)
+			version = 1;
+		archive::Optional(ar, cereal::make_nvp("version", version));
 		ar(cereal::make_nvp("nodes", nodes),
 		   cereal::make_nvp("edges", edges),
 		   cereal::make_nvp("outputs", outputs));

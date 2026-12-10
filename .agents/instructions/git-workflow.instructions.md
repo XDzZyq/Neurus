@@ -44,6 +44,8 @@ under [`docs/`](../../docs/README.md).
 - All file edits, commits, and builds for feature work happen inside the worktree directory.
 - Do NOT switch branches in the main workspace - use the worktree for isolation.
 - Store all worktrees under the primary repository's `.agents/worktrees/` directory.
+  Always resolve the primary checkout first, even when the current directory is
+  already a worktree; do not create nested feature worktrees.
   Do not use external worktree roots, `.omo/worktrees/` or `.slim/worktrees/`.
 - Use the same task filename in `.agents/findings/` (findings), `.agents/specs/`
   (task plan/specification), and `.agents/plans/` (progress). Do not create

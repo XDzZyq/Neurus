@@ -300,7 +300,7 @@ TEST_F(LightingPassTest, ZeroLights_PartiallyBoundDescriptor)
 
 	// --- Upload zero lights (empty variant map — SSBOs become null) ---
 	{
-		m_renderCache->UpdateLighting(std::unordered_map<int, std::variant<PointLightStruct, SunLightStruct, AreaLightStruct, SpotLightStruct>>{});
+		m_renderCache->UpdateLighting(std::unordered_map<int, LightUpload>{});
 	}
 
 	// --- Record lighting pass with 0 lights (PARTIALLY_BOUND SSBO) ---

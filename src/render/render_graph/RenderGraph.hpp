@@ -73,6 +73,7 @@ public:
 
 		/// @brief Image descriptors the graph writes before Record().
 		std::vector<GraphImageBinding> imageBindings;
+		std::vector<GraphBufferPortBinding> bufferBindings;
 	};
 
 	using GraphT      = Graph<PassPort, PassBody>;

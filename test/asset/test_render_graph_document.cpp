@@ -96,10 +96,10 @@ TEST(RenderGraphDocument, DefaultGraph)
 	const neurus::test::FakePortSource ports = neurus::test::MakeRealPortSource();
 	const RenderGraphData graph(ports);
 
-	ASSERT_EQ(graph.nodes.size(), 7u);
+	ASSERT_EQ(graph.nodes.size(), 8u);
 	const std::vector<std::string> expected = {
 		"geometry", "shadow_depth", "shadow_intensity", "ssao",
-		"lighting", "compose", "fxaa",
+		"lighting", "compose", "fxaa", "camera",
 	};
 	for (size_t i = 0; i < expected.size(); ++i)
 		EXPECT_EQ(graph.nodes[i]->name, expected[i]);
@@ -557,7 +557,7 @@ TEST(RenderGraphDocument, MissingWrongTypeAndInvalidShadersSelectDefaults)
 	std::vector<std::string> problems;
 	const auto restored = neurus::project::FromRecord(Deserialize(Serialize(record)), problems, &resources);
 	EXPECT_TRUE(problems.empty());
-	ASSERT_EQ(restored->nodes.size(), 7u);
+	ASSERT_EQ(restored->nodes.size(), 8u);
 	for (const auto& node : restored->nodes)
 		EXPECT_EQ(node->data.shader.get(), nullptr);
 	for (const auto& node : neurus::project::ToRecord(*restored).nodes)
@@ -760,4 +760,132 @@ TEST(RenderGraphDocument, EmissionConnectionsAndFormatsRoundTrip)
 		EXPECT_EQ(output->data.tag->format, input->name == "gEmissionColor"
 			? neurus::GraphFormat::Rgba16f : neurus::GraphFormat::R32Sfloat);
 	}
+}
+
+TEST(RenderGraphDocument, CameraEdgesAreRequiredAndRejectImages)
+{
+	const auto ports = neurus::test::MakeRealPortSource();
+	RenderGraphData graph(ports);
+	auto* geometry = FindNode(graph, "geometry");
+	auto* camera = FindNode(graph, "camera");
+	ASSERT_NE(geometry, nullptr);
+	ASSERT_NE(camera, nullptr);
+	auto* input = geometry->FindInput("camera");
+	ASSERT_NE(input, nullptr);
+	ASSERT_TRUE(input->IsConnected());
+	EXPECT_EQ(input->incoming.from->owner, camera);
+	EXPECT_EQ(camera->FindOutput("camera")->data.tag,
+		(neurus::GraphOutputTag{neurus::GraphFormat::None, neurus::GraphUsage::Logical}));
+	graph.Disconnect(input->incoming.from, input);
+	EXPECT_TRUE(HasDiagnostic(neurus::ValidateCPUGraph(graph, ports), "geometry", "not connected"));
+	ASSERT_TRUE(graph.Connect(FindNode(graph, "shadow_depth")->FindOutput("point_shadow"), input));
+	EXPECT_TRUE(HasDiagnostic(neurus::ValidateCPUGraph(graph, ports), "geometry", "CameraUBO input requires"));
+	graph.Disconnect(input->incoming.from, input);
+	ASSERT_TRUE(graph.Connect(camera->FindOutput("camera"), input));
+	auto* color = FindNode(graph, "ssao")->FindInput("gPosition");
+	graph.Disconnect(color->incoming.from, color);
+	ASSERT_TRUE(graph.Connect(camera->FindOutput("camera"), color));
+	EXPECT_TRUE(HasDiagnostic(neurus::ValidateCPUGraph(graph, ports), "ssao", "CameraUBO output cannot supply"));
+	graph.Disconnect(color->incoming.from, color);
+	ASSERT_TRUE(graph.Connect(geometry->FindOutput("gPosition"), color));
+	graph.Disconnect(input->incoming.from, input);
+	neurus::CPUNode imageData;
+	imageData.pass = "FXAAPass";
+	auto* imageNode = graph.AddNode("imageSource", imageData);
+	auto* image = imageNode->AddOutput("outputFXAA");
+	image->data = FindNode(graph, "fxaa")->FindOutput("outputFXAA")->data;
+	ASSERT_TRUE(graph.Connect(image, input));
+	EXPECT_TRUE(HasDiagnostic(neurus::ValidateCPUGraph(graph, ports), "geometry", "CameraUBO input requires"));
+}
+
+TEST(RenderGraphDocument, LegacyCameraMigrationRunsOnceAndPreservesNewDisconnections)
+{
+	const auto ports = neurus::test::MakeRealPortSource();
+	auto old = neurus::project::ToRecord(RenderGraphData(ports));
+	std::erase_if(old.nodes, [](const auto& node) { return node.pass == "Camera"; });
+	std::erase_if(old.edges, [](const auto& edge) { return edge.from == "camera"; });
+	for (auto& node : old.nodes)
+		if (node.pass == "GeometryPass")
+		{
+			std::erase_if(node.inputs, [](const auto& port) { return port.type == "CameraUBO"; });
+			node.inputAliases.erase("camera");
+		}
+	auto document = nlohmann::ordered_json::parse(Serialize(old));
+	document["graph"].erase("version");
+	const auto legacy = Deserialize(document.dump());
+	ASSERT_EQ(legacy.version, 1u);
+	std::vector<std::string> problems;
+	const auto migrated = neurus::project::FromRecord(legacy, problems);
+	ASSERT_TRUE(problems.empty());
+	ASSERT_TRUE(neurus::ValidateCPUGraph(*migrated, ports).empty());
+	ASSERT_EQ(migrated->nodes.size(), 8u);
+	auto* input = FindNode(*migrated, "geometry")->FindInput("camera");
+	ASSERT_NE(input, nullptr);
+	ASSERT_TRUE(input->IsConnected());
+	EXPECT_EQ(input->incoming.from->owner->name, "camera");
+	EXPECT_EQ(neurus::project::ToRecord(*migrated).version, 2u);
+	migrated->Disconnect(input->incoming.from, input);
+	const auto saved = Deserialize(Serialize(neurus::project::ToRecord(*migrated)));
+	const auto restored = neurus::project::FromRecord(saved, problems);
+	ASSERT_TRUE(problems.empty());
+	EXPECT_EQ(restored->nodes.size(), 8u);
+	EXPECT_FALSE(FindNode(*restored, "geometry")->FindInput("camera")->IsConnected());
+	EXPECT_TRUE(HasDiagnostic(neurus::ValidateCPUGraph(*restored, ports), "geometry", "not connected"));
+	EXPECT_EQ(neurus::project::ToRecord(*restored), saved);
+}
+
+TEST(RenderGraphDocument, LegacyCameraMigrationPreservesOccupiedNamesAndLeavesCustomInputsAlone)
+{
+	RenderGraphRecord legacy;
+	legacy.version = 1;
+	RenderGraphNodeRecord geometry;
+	geometry.name = "geometry";
+	geometry.pass = "GeometryPass";
+	legacy.nodes.push_back(geometry);
+	RenderGraphNodeRecord custom;
+	custom.name = "camera";
+	custom.pass = "CustomComputePass";
+	custom.inputs.push_back({"cameraInput", neurus::PortDirection::Input, "CameraUBO", 7, 0});
+	legacy.nodes.push_back(custom);
+	std::vector<std::string> problems;
+	const auto migrated = neurus::project::FromRecord(legacy, problems);
+	ASSERT_TRUE(problems.empty());
+	const auto* input = FindNode(*migrated, "geometry")->FindInput("camera");
+	ASSERT_TRUE(input->IsConnected());
+	EXPECT_EQ(input->incoming.from->owner->name, "camera_1");
+	EXPECT_FALSE(FindNode(*migrated, "camera")->FindInput("cameraInput")->IsConnected());
+	EXPECT_EQ(FindNode(*migrated, "camera")->data.pass, "CustomComputePass");
+}
+
+TEST(RenderGraphDocument, CameraNodesRejectShaderAssignmentsInSavedDocuments)
+{
+	const auto ports = neurus::test::MakeRealPortSource();
+	auto record = neurus::project::ToRecord(RenderGraphData(ports));
+	record.nodes.back().shaderUid = 42;
+	std::vector<std::string> problems;
+	EXPECT_THROW(neurus::project::FromRecord(record, problems), std::invalid_argument);
+}
+
+TEST(RenderGraphDocument, LegacyCameraMigrationUsesDefaultsWhenTheSavedShaderHasNoArtifact)
+{
+	neurus::ResourceManager resources;
+	const auto invalid = resources.Load<TestShader>();
+	invalid->GetStage(neurus::ShaderType::COMPUTE).parsed.ubuffer_list.push_back(
+		{7, "CameraUBO", {}, "discardedCamera"});
+	ASSERT_FALSE(invalid->IsValid());
+	RenderGraphRecord legacy;
+	legacy.version = 1;
+	RenderGraphNodeRecord geometry;
+	geometry.name = "geometry";
+	geometry.pass = "GeometryPass";
+	geometry.shaderUid = invalid->GetObjectID();
+	legacy.nodes.push_back(geometry);
+	std::vector<std::string> problems;
+	const auto migrated = neurus::project::FromRecord(legacy, problems, &resources);
+	ASSERT_TRUE(problems.empty());
+	const auto* node = FindNode(*migrated, "geometry");
+	EXPECT_FALSE(node->data.shader);
+	ASSERT_NE(node->FindInput("camera"), nullptr);
+	EXPECT_EQ(node->FindInput("camera")->data.binding, 0u);
+	EXPECT_EQ(node->FindInput("discardedCamera"), nullptr);
 }

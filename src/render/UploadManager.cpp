@@ -357,15 +357,15 @@ LightGPU UploadManager::UploadLight(int uid, LightType type)
 // Variant-based UploadLighting (batch)
 // ---------------------------------------------------------------------------
 
-std::unordered_map<int, std::variant<PointLightStruct, SunLightStruct, AreaLightStruct, SpotLightStruct>>
+std::unordered_map<int, LightUpload>
 UploadManager::UploadLighting(const std::unordered_map<int, ResourceRef<Light>>& lights)
 {
-	std::unordered_map<int, std::variant<PointLightStruct, SunLightStruct, AreaLightStruct, SpotLightStruct>> result;
+	std::unordered_map<int, LightUpload> result;
 
 	for (const auto& [uid, light] : lights)
 	{
 		if (!light || !light->is_viewport || !light->is_rendered) continue;
-		result[uid] = UploadLighting(*light);
+		result[uid] = {UploadLighting(*light), light->use_shadow};
 	}
 
 	NEURUS_LOG("[UploadManager] UploadLighting(batch): " << result.size() << " lights converted");

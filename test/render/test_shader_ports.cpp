@@ -141,6 +141,6 @@ TEST(ShaderPorts, PortRenameBreaksEdge)
 		output.name = "renamed_" + output.name;
 
 	const auto ports = Ports(*shader);
-	for (const neurus::CPUPort& port : ports.ports)
+	for (const neurus::CPUPort& port : ports.Outputs())
 		EXPECT_EQ(port.name.rfind("renamed_", 0), 0u) << port.name;
 }

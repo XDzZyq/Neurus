@@ -1,6 +1,6 @@
 /**
  * @file CPUPorts.hpp
- * @brief Derives a pass's image ports from its parsed shader IR.
+ * @brief Derives a pass's image and camera ports from its parsed shader IR.
  *
  * Stage 1 does not reflect SPIR-V: ShaderStruct already carries the fragment
  * pass_list and the sampler/image uniform declarations, so those are the ports.
@@ -22,9 +22,13 @@ namespace neurus {
 
 class ShaderData;
 struct PassKindInfo;
+struct S_StructDef;
+
+/// The optional engine-owned camera block accepted by custom compute passes.
+bool IsCustomComputeCameraBlock(const S_StructDef& block);
 
 /**
- * @brief Direction of one image port in the graph.
+ * @brief Direction of one resource port in the graph.
  */
 enum class PortDirection
 {
@@ -45,7 +49,7 @@ struct CPUPort
 {
 	std::string   name;
 	PortDirection direction = PortDirection::Input;
-	std::string   type;          ///< "sampler2D", "image2DArray", "vec4", "uint"
+	std::string   type;          ///< "sampler2D", "image2DArray", "vec4", "uint", "CameraUBO"
 	uint32_t      binding = 0;   ///< set-0 binding; 0 for a fragment output
 	uint32_t      location = 0;  ///< fragment output location or logical role index; 0 otherwise
 
@@ -115,8 +119,10 @@ std::optional<GraphOutputTag> CustomComputeOutputTag(std::string_view imageForma
  *
  * Graphics: a fragment stage's pass_list entries are outputs; sampler uniforms
  * in any stage are inputs. Compute: sampler uniforms are inputs and image
- * uniforms are outputs. UBOs, SSBOs, plain uniforms and non-image arrays are not
- * ports. @p declaredOutputs carries outputs a pass writes without a shader
+ * uniforms are outputs. Geometry and custom compute CameraUBO declarations are
+ * typed inputs named after the block instance (or block name when unnamed).
+ * Other buffers, plain uniforms and non-image arrays are not ports.
+ * @p declaredOutputs carries outputs a pass writes without a shader
  * binding, such as the G-Buffer depth or the per-light shadow bundle.
  *
  * A duplicate (direction, name) pair with a differing type, binding or location

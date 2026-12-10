@@ -785,11 +785,12 @@ TEST_F(ShaderControllerTest, ComputeShaderUnitCompileNotifiesGraphConsumers)
 	EXPECT_FALSE(compute->GetStage(ShaderType::COMPUTE).spv.empty());
 }
 
-TEST(PassShaderEditing, MaterializedPrimaryShadersPreserveAllSevenPassInterfaces)
+TEST(PassShaderEditing, MaterializedPrimaryShadersPreserveShaderPassInterfaces)
 {
 	BuiltInRenderData catalog;
 	for (const auto& pass : kPassKinds)
 	{
+		if (pass.shaders.empty()) continue; // Camera is a resource source, not a shader pass.
 		SCOPED_TRACE(std::string(pass.name));
 		const auto builtIn = catalog.ShaderFor(pass.shaders.front().name);
 		const auto editable = catalog.CreatePassShader(pass.name, "editable");

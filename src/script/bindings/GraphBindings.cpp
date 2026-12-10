@@ -298,6 +298,12 @@ void RegisterGraphBindings(py::module_& render)
 				throw std::runtime_error("No render graph is available for validation");
 			return g.view->ctx->graphDiagnostics();
 		})
+		.def("publish", [](const GraphProxy& g) {
+			g.RequireEditable();
+			std::vector<CPUGraphDiagnostic> diagnostics;
+			EmitCheckedEvent(g, editor::intent::PublishRenderGraph{&diagnostics});
+			return diagnostics;
+		}, "Validate compiled shaders and request publication when this script succeeds; returns diagnostics.")
 		.def("create", [](GraphProxy& g) -> GraphProxy& {
 			EmitCheckedEvent(g, editor::intent::CreateRenderGraph{});
 			if (!g.Read().uid)

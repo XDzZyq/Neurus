@@ -9,6 +9,7 @@
 #include "scene/Mesh.hpp"
 #include "scene/Scene.hpp"
 #include "ui/items/NodeEditor.hpp"
+#include "ui/items/NodeEditorStyle.hpp"
 #include "ui/items/ShaderComputationEditor.hpp"
 #include "ui/models/ShaderComputationModel.hpp"
 #include "asset/data/shader/ShaderGraphLayout.hpp"
@@ -226,14 +227,14 @@ TEST_F(GraphGestureTest, AddPopupCancelsWithoutEditingAndAddsOneCustomNode)
 	auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
 	ASSERT_NE(menu, nullptr);
 	EXPECT_EQ(menu->objectName(), "renderGraphAddMenu");
-	ASSERT_EQ(menu->actions().size(), 1);
-	EXPECT_EQ(editor.GetRenderGraph().nodes.size(), 7u);
+	ASSERT_EQ(menu->actions().size(), 2);
+	EXPECT_EQ(editor.GetRenderGraph().nodes.size(), 8u);
 	EXPECT_EQ(editor.GetHistory().undo.size(), history);
 	QTest::keyClick(menu, Qt::Key_Escape);
 	QCoreApplication::processEvents();
 	editor.Edit();
 	EXPECT_EQ(editor.GetHistory().undo.size(), history);
-	EXPECT_EQ(editor.GetRenderGraph().nodes.size(), 7u);
+	EXPECT_EQ(editor.GetRenderGraph().nodes.size(), 8u);
 
 	view->setFocus();
 	QTest::keyClick(view, Qt::Key_A, Qt::ShiftModifier);
@@ -244,11 +245,54 @@ TEST_F(GraphGestureTest, AddPopupCancelsWithoutEditingAndAddsOneCustomNode)
 	QCoreApplication::processEvents();
 	editor.Edit();
 	Refresh();
-	EXPECT_EQ(editor.GetRenderGraph().nodes.size(), 8u);
+	EXPECT_EQ(editor.GetRenderGraph().nodes.size(), 9u);
 	EXPECT_EQ(editor.GetHistory().undo.size(), history + 1);
 	ASSERT_NE(Node("empty_pass"), nullptr);
 	EXPECT_TRUE(Node("empty_pass")->isSelected());
 	EXPECT_EQ(editor.GetRenderGraph().sceneOutputs.at("color").node, "fxaa");
+}
+
+TEST_F(GraphGestureTest, CameraPopupCreatesTypedSourceAndConnectsOnlyToCameraInputs)
+{
+	panel.activateWindow();
+	view->setFocus();
+	QCoreApplication::processEvents();
+	QTest::keyClick(view, Qt::Key_A, Qt::ShiftModifier);
+	QCoreApplication::processEvents();
+	auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+	ASSERT_NE(menu, nullptr);
+	ASSERT_EQ(menu->actions().size(), 2);
+	auto* action = menu->actions().at(1);
+	EXPECT_FALSE(action->icon().isNull());
+	QTest::mouseClick(menu, Qt::LeftButton, {}, menu->actionGeometry(action).center());
+	QCoreApplication::processEvents();
+	editor.Edit();
+	Refresh();
+	auto* source = Node("camera_2");
+	auto* geometry = Node("geometry");
+	auto* compose = Node("compose");
+	auto* fxaa = Node("fxaa");
+	ASSERT_NE(source, nullptr);
+	ASSERT_NE(geometry, nullptr);
+	ASSERT_NE(compose, nullptr);
+	ASSERT_NE(fxaa, nullptr);
+	EXPECT_FALSE(editor.GetActiveShaderView().canCreate);
+	auto& model = view->Scene().graphModel();
+	EXPECT_FALSE(model.nodeData(source->nodeId(), neurus::node_editor_style::HEADER_ICON_ROLE).value<QIcon>().isNull());
+	EXPECT_EQ(model.nodeData(source->nodeId(), QtNodes::NodeRole::InPortCount).toUInt(), 0u);
+	EXPECT_EQ(model.nodeData(source->nodeId(), QtNodes::NodeRole::OutPortCount).toUInt(), 1u);
+	const QtNodes::ConnectionId cameraLink{source->nodeId(), 0, geometry->nodeId(), 0};
+	EXPECT_TRUE(model.connectionPossible(cameraLink));
+	EXPECT_FALSE(model.connectionPossible({source->nodeId(), 0, compose->nodeId(), 0}));
+	EXPECT_FALSE(model.connectionPossible({fxaa->nodeId(), 0, geometry->nodeId(), 0}));
+	view->connectionRequested(cameraLink);
+	editor.Edit();
+	Refresh();
+	const auto* input = editor.GetRenderGraph().FindNode("geometry")->inputs.front().get();
+	ASSERT_NE(input->incoming.from, nullptr);
+	EXPECT_EQ(input->incoming.from->owner->name, "camera_2");
+	editor.GetOperations().Undo();
+	EXPECT_EQ(input->incoming.from->owner->name, "camera");
 }
 
 TEST_F(GraphGestureTest, WheelAndBackgroundDragNavigateWithoutEditing)
@@ -626,10 +670,12 @@ TEST_F(GraphGestureTest, ContextMenuRenamesNodeAndSocketLabelsWithoutChangingEnd
 	ChooseContextAction(Socket("fxaa", PortType::Out, true), "resetGraphLabel");
 	editor.Edit();
 	Refresh();
-	EXPECT_TRUE(editor.GetRenderGraph().nodes.back()->data.outputAliases.empty());
+	const auto* fxaa = editor.GetRenderGraph().FindNode("fxaa");
+	ASSERT_NE(fxaa, nullptr);
+	EXPECT_TRUE(fxaa->data.outputAliases.empty());
 	editor.GetOperations().Undo();
 	Refresh();
-	EXPECT_EQ(editor.GetRenderGraph().nodes.back()->data.outputAliases.begin()->second, "Friendly name");
+	EXPECT_EQ(fxaa->data.outputAliases.at("outputFXAA"), "Friendly name");
 	Drag(Socket("compose", PortType::Out), Socket({}, PortType::In));
 	EXPECT_EQ(editor.GetRenderGraph().sceneOutputs.at("color").node, "compose");
 	Drag(Socket("fxaa", PortType::Out), Socket({}, PortType::In));
@@ -684,11 +730,15 @@ TEST_F(GraphGestureTest, BypassesFxaaDisconnectsItsInputAndRestoresBothWires)
 	QTest::mouseClick(menu, Qt::LeftButton, {}, menu->actionGeometry(*disconnect).center());
 	editor.Edit();
 	Refresh();
-	ASSERT_FALSE(graph.nodes.back()->inputs.front()->IsConnected());
+	const auto* fxaa = graph.FindNode("fxaa");
+	ASSERT_NE(fxaa, nullptr);
+	const auto* input = fxaa->FindInput("gInput");
+	ASSERT_NE(input, nullptr);
+	ASSERT_FALSE(input->IsConnected());
 	EXPECT_EQ(editor.GetHistory().undo.size(), history + 2);
 
 	Drag(Socket("fxaa", PortType::In), Socket("compose", PortType::Out));
-	ASSERT_TRUE(graph.nodes.back()->inputs.front()->IsConnected());
+	ASSERT_TRUE(input->IsConnected());
 	Drag(Socket("fxaa", PortType::Out), Socket({}, PortType::In));
 	EXPECT_EQ(graph.sceneOutputs.at("color").node, "fxaa");
 	EXPECT_TRUE(graph.ActiveNodes().contains("fxaa"));

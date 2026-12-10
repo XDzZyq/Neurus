@@ -132,7 +132,7 @@ TEST_F(GraphUploaderTest, DefaultDocumentCompiles)
 	ASSERT_TRUE(upload.errors.empty()) << problems;
 	ASSERT_NE(upload.graph, nullptr);
 	EXPECT_EQ(upload.color, "fxaa/outputFXAA");
-	EXPECT_EQ(upload.graph->PassCount(), 7u);
+	EXPECT_EQ(upload.graph->PassCount(), 8u);
 }
 
 TEST_F(GraphUploaderTest, DocumentWithoutFxaaKeepsSixPasses)
@@ -149,7 +149,7 @@ TEST_F(GraphUploaderTest, DocumentWithoutFxaaKeepsSixPasses)
 	ASSERT_TRUE(upload.errors.empty());
 	ASSERT_NE(upload.graph, nullptr);
 	EXPECT_EQ(upload.color, "compose/outputComposed");
-	EXPECT_EQ(upload.graph->PassCount(), 6u);
+	EXPECT_EQ(upload.graph->PassCount(), 7u);
 }
 
 TEST_F(GraphUploaderTest, NodeAndOrderMatch)
@@ -275,7 +275,7 @@ TEST_F(GraphUploaderTest, UploadedShaderRenamesSocketByRoleAndPreservesItsUsers)
 	EXPECT_EQ(socket.data.binding, authored.binding);
 	EXPECT_EQ(socket.data.location, authored.location);
 	EXPECT_EQ(socket.data.tag, authored.tag);
-	EXPECT_EQ(upload.graph->PassCount(), 6u);
+	EXPECT_EQ(upload.graph->PassCount(), 7u);
 	EXPECT_TRUE(m_cache->HasResource(upload.color));
 }
 
@@ -320,7 +320,7 @@ TEST_F(GraphUploaderTest, NullDocumentResolvesCachedBuiltInGraph)
 
 	ASSERT_TRUE(upload.errors.empty());
 	ASSERT_NE(upload.graph, nullptr);
-	EXPECT_EQ(upload.graph->PassCount(), 7u);
+	EXPECT_EQ(upload.graph->PassCount(), 8u);
 	EXPECT_EQ(upload.color, "fxaa/outputFXAA");
 }
 
@@ -344,7 +344,7 @@ TEST_F(GraphUploaderTest, ExplicitEmptyDocumentStaysDistinctFromNullFallback)
 	upload = m_uploader->Compile(*m_cache);
 	ASSERT_TRUE(upload.errors.empty());
 	ASSERT_NE(upload.graph, nullptr);
-	EXPECT_EQ(upload.graph->PassCount(), 7u);
+	EXPECT_EQ(upload.graph->PassCount(), 8u);
 }
 
 TEST_F(GraphUploaderTest, PublishedRequestSurvivesSourcePoolAndDocumentLifetime)
@@ -446,7 +446,7 @@ void main()
 	const auto upload = Compile(std::move(document));
 	ASSERT_TRUE(upload.errors.empty()) << upload.errors.front().message;
 	ASSERT_NE(upload.graph, nullptr);
-	EXPECT_EQ(upload.graph->PassCount(), 8u);
+	EXPECT_EQ(upload.graph->PassCount(), 9u);
 	EXPECT_EQ(upload.color, "custom/resultColor");
 	const auto& nodes = upload.graph->CompiledOrder();
 	const auto runtime = std::ranges::find_if(nodes, [](const auto* node) { return node->name == "custom"; });
@@ -491,5 +491,5 @@ TEST_F(GraphUploaderTest, CustomPipelineFailureKeepsPreviousResourcePlan)
 	EXPECT_TRUE(HasError(failed.errors, "custom", "workgroup size"));
 	EXPECT_TRUE(m_cache->HasResource("fxaa/outputFXAA"));
 	EXPECT_FALSE(m_cache->HasResource("custom/outputImage"));
-	EXPECT_EQ(previous.graph->PassCount(), 7u);
+	EXPECT_EQ(previous.graph->PassCount(), 8u);
 }

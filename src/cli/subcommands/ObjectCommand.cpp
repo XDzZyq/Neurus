@@ -248,7 +248,7 @@ void ObjectCommand::Register(CLI::App& parent, const GlobalOptions& globals)
 	AddCommonOptions(*m_loadApp, m_loadSession, m_loadFormat, m_loadTimeout);
 
 	m_addApp = m_app->add_subcommand("add", "Create an object in the scene.");
-	m_addApp->add_option("--type", m_addType, "Object type: camera or area-light.");
+	m_addApp->add_option("--type", m_addType, "Object type: camera, point-light, sun-light, spot-light or area-light.");
 	m_addApp->add_option("--name", m_addName, "Display name for the new object.");
 	m_addApp->add_option("--position", m_addPosition, "Position: x,y,z.");
 	m_addApp->add_option("--target", m_addTarget, "Camera look-at target: x,y,z.");
@@ -256,7 +256,7 @@ void ObjectCommand::Register(CLI::App& parent, const GlobalOptions& globals)
 	m_addApp->add_option("--active", m_addActive, "Activate the new camera: true|false.");
 	AddCommonOptions(*m_addApp, m_addSession, m_addFormat, m_addTimeout);
 
-	m_duplicateApp = m_app->add_subcommand("duplicate", "Duplicate a mesh or camera.");
+	m_duplicateApp = m_app->add_subcommand("duplicate", "Duplicate a mesh, camera or light.");
 	m_duplicateApp->add_option("--name", m_duplicateName, "Source object name.");
 	m_duplicateApp->add_option("--uid", m_duplicateUid, "Source object UID.");
 	m_duplicateApp->add_option("--type", m_duplicateType, "Source object type filter.");

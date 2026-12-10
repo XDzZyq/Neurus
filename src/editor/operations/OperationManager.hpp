@@ -70,6 +70,8 @@ public:
 	std::string EndScriptScope(bool success = true) override;
 	/// Compile drafts already recorded in the open group before a graph query.
 	void FlushGraphDrafts(std::vector<CPUGraphDiagnostic>* diagnostics = nullptr);
+	/// Publish now, or defer until an open script/command successfully commits.
+	void RequestGraphPublication();
 	void RejectScope(const std::string& error);
 
 	/**
@@ -161,6 +163,7 @@ private:
 	/// History label of the open script run; empty means "Run Script".
 	std::string op_scriptName;
 	std::string op_scopeError; ///< First rejected edit in the current scope.
+	bool op_publishGraph = false;
 
 	/// Maximum undo-stack depth; oldest entries evicted past this.
 	size_t op_maxUndoDepth = kDefaultMaxUndoDepth;

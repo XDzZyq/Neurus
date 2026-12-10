@@ -163,6 +163,18 @@ void RenderGraph::Compile(const std::set<std::string>* active)
 
 		for (const auto& input : node->inputs)
 		{
+			if (input->data.type == "CameraUBO"
+			    || (input->IsConnected() && input->incoming.from->data.type == "CameraUBO"))
+			{
+				if (!input->IsConnected())
+					throw std::runtime_error("RenderGraph::Compile: camera input '" + node->name
+					                         + "." + input->name + "' must be connected");
+				const auto& producer = *input->incoming.from;
+				if (producer.data.type != input->data.type
+				    || producer.owner->data.pass->GraphBufferOutputType(producer.data.name) != input->data.type)
+					throw std::runtime_error("RenderGraph::Compile: camera input '" + node->name
+					                         + "." + input->name + "' requires a Camera resource output");
+			}
 			if (input->IsConnected())
 				continue;
 
@@ -176,16 +188,22 @@ void RenderGraph::Compile(const std::set<std::string>* active)
 		}
 	}
 
-	// --- Binding plan: one image descriptor per connected input and per image output ---
+	// --- Binding plan: descriptors for connected inputs and image outputs ---
 	for (auto* node : m_compiled)
 	{
 		node->data.imageBindings.clear();
+		node->data.bufferBindings.clear();
 		if (node->data.legacyExternal)
 			continue;
 
 		const auto selfManaged = node->data.pass->SelfManagedBindings();
 		const auto append = [&](const PassPort& port)
 		{
+			if (port.direction == PortDirection::Input && port.type == "CameraUBO")
+			{
+				node->data.bufferBindings.push_back({port.name, port.binding, vk::DescriptorType::eUniformBuffer});
+				return;
+			}
 			AppendImageBinding(node->data.imageBindings, port.name, port.direction, port.type,
 			                   port.binding, selfManaged);
 		};
@@ -220,7 +238,7 @@ void RenderGraph::Execute(vk::CommandBuffer cmd,
 	{
 		const std::string& name = node->data.io.name;
 
-		// --- Resolve this node's images from the planned resource cache ---
+		// --- Resolve connected resource sources and planned images ---
 		const vk::Extent2D renderExtent{ctx.width, ctx.height};
 		PassResources resources;
 
@@ -228,6 +246,17 @@ void RenderGraph::Execute(vk::CommandBuffer cmd,
 		{
 			if (node->data.legacyExternal || !input->IsConnected())
 				continue;
+
+			if (input->data.type == "CameraUBO")
+			{
+				const auto& producer = *input->incoming.from;
+				const auto buffer = producer.owner->data.pass->GraphOutputBuffer(producer.data.name, cache);
+				if (!buffer.buffer)
+					throw std::runtime_error("RenderGraph::Execute: camera resource '"
+					                         + producer.owner->data.id + "." + producer.name + "' is unavailable");
+				resources.SetInputBuffer(input->data.name, buffer);
+				continue;
+			}
 
 			const std::string key =
 				ResourceKey(input->incoming.from->owner->data.id, input->incoming.from->name);
@@ -262,7 +291,7 @@ void RenderGraph::Execute(vk::CommandBuffer cmd,
 		if (!node->data.legacyExternal)
 		{
 			WritePassBindings(*node->data.pass, cache, ctx, resources,
-			                  node->data.imageBindings);
+			                  node->data.imageBindings, node->data.bufferBindings);
 		}
 
 		profiler.BeginPass(cmd, name);

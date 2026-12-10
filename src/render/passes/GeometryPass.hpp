@@ -76,10 +76,6 @@ public:
 		return &p_cameraDescriptorSet;
 	}
 
-	/// @brief The shared camera UBO at binding 0.
-	void CollectGraphBuffers(RenderCache& cache, uint32_t frameIndex,
-	                         std::vector<GraphBufferBinding>& out) const override;
-
 	/**
 	 * @brief Builds the per-mesh pipeline from an already uploaded shader version.
 	 * @param cache Cache owning shader modules and the resulting pipeline.

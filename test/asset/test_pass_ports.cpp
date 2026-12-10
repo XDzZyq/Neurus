@@ -73,7 +73,10 @@ TEST(CPUPorts, GeometryOutputs)
 	EXPECT_EQ(outputs[4].type, "uint");
 	EXPECT_EQ(outputs[5].type, "vec3");
 	EXPECT_EQ(outputs[6].type, "float");
-	EXPECT_TRUE(ports.Inputs().empty());
+	ASSERT_EQ(ports.Inputs().size(), 1u);
+	EXPECT_EQ(ports.Inputs()[0].name, "camera");
+	EXPECT_EQ(ports.Inputs()[0].type, "CameraUBO");
+	EXPECT_EQ(ports.Inputs()[0].binding, 0u);
 }
 
 TEST(CPUPorts, GeometryDeclaredDepth)
@@ -233,7 +236,7 @@ TEST(CPUPorts, CustomComputeIdentityHasTypedImageContract)
 	neurus::BuiltInRenderData defaults;
 	const auto shader = defaults.ShaderFor("custom_compute");
 	ASSERT_TRUE(shader);
-	EXPECT_EQ(defaults.Graph()->nodes.size(), 7u);
+	EXPECT_EQ(defaults.Graph()->nodes.size(), 8u);
 	const auto* ports = defaults.Ports().FindPassPorts("CustomComputePass");
 	ASSERT_NE(ports, nullptr);
 	ASSERT_EQ(ports->Inputs().size(), 1u);
@@ -329,4 +332,83 @@ TEST(CPUPorts, CustomComputeRejectsAddedUncompiledImageBindings)
 	// Names are editable labels; descriptor identity is the binding and image contract.
 	unit.parsed.uniform_list[0].name = "renamedInput";
 	EXPECT_NO_THROW(neurus::ValidatePassShader("CustomComputePass", *shader, defaults));
+}
+
+TEST(CPUPorts, CustomComputeCameraRequiresExactCpuAndCompiledLayout)
+{
+	neurus::BuiltInRenderData defaults;
+	auto shader = defaults.CreatePassShader("CustomComputePass", "camera compute");
+	auto& unit = shader->GetStage(neurus::ShaderType::COMPUTE);
+	const auto source = unit.code;
+	const auto compileBlock = [&](const std::string& declaration) {
+		unit.code = source;
+		unit.code.insert(unit.code.find("void main"), declaration + "\n");
+		neurus::ShaderLibrary::CompileEditedUnit(unit, neurus::ShaderType::COMPUTE, "camera compute", false);
+	};
+	const std::string camera = "layout(std140, binding=7) uniform CameraUBO { mat4 viewProj; mat4 view; } camera;";
+	ASSERT_NO_THROW(compileBlock(camera));
+	const neurus::ShaderData* shaders[] = {shader.get()};
+	const auto ports = neurus::ExtractPassPorts("CustomComputePass", shaders);
+	EXPECT_TRUE(ports.problems.empty());
+	EXPECT_EQ(ports.Inputs().size(), 2u);
+	const auto* cameraInput = ports.Find("camera", neurus::PortDirection::Input);
+	ASSERT_NE(cameraInput, nullptr);
+	EXPECT_EQ(cameraInput->type, "CameraUBO");
+	EXPECT_EQ(cameraInput->binding, 7u);
+	EXPECT_EQ(ports.Outputs().size(), 1u);
+	EXPECT_NO_THROW(neurus::ValidatePassShader("CustomComputePass", *shader, defaults));
+	const auto valid = unit;
+	unit.parsed.ubuffer_list[0].binding = 8;
+	EXPECT_THROW(neurus::ValidatePassShader("CustomComputePass", *shader, defaults), std::invalid_argument);
+	unit = valid;
+	unit.parsed.ubuffer_list[0].binding = 0;
+	EXPECT_FALSE(neurus::ExtractPassPorts("CustomComputePass", shaders).problems.empty());
+
+	for (const auto& declaration : {
+		"layout(std140, binding=7) uniform Other { mat4 viewProj; mat4 view; } camera;",
+		"layout(std140, binding=7) uniform CameraUBO { mat4 view; mat4 viewProj; } camera;",
+		"layout(std140, row_major, binding=7) uniform CameraUBO { mat4 viewProj; mat4 view; } camera;",
+		"layout(std140, binding=7) uniform CameraUBO { mat4 viewProj; layout(offset=80) mat4 view; } camera;",
+		"layout(std140, set=1, binding=7) uniform CameraUBO { mat4 viewProj; mat4 view; } camera;",
+		"layout(std140, binding=7) uniform CameraUBO { mat4 viewProj; mat4 view; } camera[2];"})
+	{
+		SCOPED_TRACE(declaration);
+		ASSERT_NO_THROW(compileBlock(declaration));
+		EXPECT_THROW(neurus::ValidatePassShader("CustomComputePass", *shader, defaults), std::invalid_argument);
+	}
+}
+
+TEST(CPUPorts, CameraResourceHasNoShaderAndUsesTypedLogicalOutput)
+{
+	neurus::BuiltInRenderData defaults;
+	const auto* ports = defaults.Ports().FindPassPorts("Camera");
+	ASSERT_NE(ports, nullptr);
+	EXPECT_TRUE(ports->Inputs().empty());
+	ASSERT_EQ(ports->Outputs().size(), 1u);
+	EXPECT_EQ(ports->Outputs()[0].name, "camera");
+	EXPECT_EQ(ports->Outputs()[0].type, "CameraUBO");
+	EXPECT_TRUE(defaults.Ports().ExternalInputs("GeometryPass").empty());
+	EXPECT_THROW(defaults.CreatePassShader("Camera", "camera shader"), std::invalid_argument);
+	const auto* geometry = defaults.Ports().FindPassPorts("GeometryPass");
+	ASSERT_NE(geometry, nullptr);
+	ASSERT_NE(geometry->Find("camera", neurus::PortDirection::Input), nullptr);
+	EXPECT_EQ(geometry->Find("camera", neurus::PortDirection::Input)->type, "CameraUBO");
+}
+
+TEST(CPUPorts, CameraInputUsesInstanceOrBlockNameAtItsDeclaredBinding)
+{
+	neurus::BuiltInRenderData defaults;
+	auto shader = defaults.CreatePassShader("CustomComputePass", "camera aliases");
+	auto& unit = shader->GetStage(neurus::ShaderType::COMPUTE);
+	unit.code.insert(unit.code.find("void main"),
+		"layout(std140, binding=7) uniform CameraUBO { mat4 viewProj; mat4 view; } activeCamera;\n");
+	ASSERT_NO_THROW(neurus::ShaderLibrary::CompileEditedUnit(unit, neurus::ShaderType::COMPUTE, "camera aliases", false));
+	const neurus::ShaderData* shaders[] = {shader.get()};
+	auto ports = neurus::ExtractPassPorts("CustomComputePass", shaders);
+	ASSERT_NE(ports.Find("activeCamera", neurus::PortDirection::Input), nullptr);
+	EXPECT_EQ(ports.Find("activeCamera", neurus::PortDirection::Input)->binding, 7u);
+	unit.parsed.ubuffer_list.front().varName.clear();
+	ports = neurus::ExtractPassPorts("CustomComputePass", shaders);
+	ASSERT_NE(ports.Find("CameraUBO", neurus::PortDirection::Input), nullptr);
+	EXPECT_EQ(ports.Find("CameraUBO", neurus::PortDirection::Input)->type, "CameraUBO");
 }

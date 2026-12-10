@@ -178,10 +178,10 @@ TEST_F(RenderGraphPipelineTest, DefaultDocumentCompilesAndDraws)
 	ASSERT_NO_FATAL_FAILURE(CreateRenderer());
 
 	// No project graph has been published. The first frame resolves the cached
-	// built-in document and builds the normal seven-pass scene pipeline.
+	// built-in document and builds the normal scene pipeline, including its camera source.
 	ASSERT_NO_FATAL_FAILURE(DrawOneFrame());
 	EXPECT_TRUE(m_renderer->LastGraphReport().compiled);
-	EXPECT_EQ(m_renderer->ScenePassCount(), 7u);
+	EXPECT_EQ(m_renderer->ScenePassCount(), 8u);
 	EXPECT_TRUE(m_renderer->LastGraphReport().diagnostics.empty());
 
 	// Only the final topology in a batch matters. A redundant compile would
@@ -194,7 +194,7 @@ TEST_F(RenderGraphPipelineTest, DefaultDocumentCompilesAndDraws)
 
 	EXPECT_TRUE(cache.HasResource("test/probe"));
 	EXPECT_TRUE(m_renderer->LastGraphReport().compiled);
-	EXPECT_EQ(m_renderer->ScenePassCount(), 7u);  // the document always has FXAA
+	EXPECT_EQ(m_renderer->ScenePassCount(), 8u);  // the document always has FXAA
 	EXPECT_TRUE(m_renderer->LastGraphReport().diagnostics.empty());
 }
 
@@ -206,12 +206,12 @@ TEST_F(RenderGraphPipelineTest, FxaaStaysInTheDocumentWhateverTheConfig)
 	ASSERT_NO_FATAL_FAILURE(CreateRenderer());
 	ASSERT_NO_FATAL_FAILURE(PostDocument(DefaultDocument()));
 	ASSERT_NO_FATAL_FAILURE(DrawOneFrame());
-	ASSERT_EQ(m_renderer->ScenePassCount(), 7u);
+	ASSERT_EQ(m_renderer->ScenePassCount(), 8u);
 
 	neurus::RenderConfig config{};
 	config.r_aa = neurus::AAAlg::FXAA;
 	ASSERT_NO_FATAL_FAILURE(DrawOneFrame(&config));
-	EXPECT_EQ(m_renderer->ScenePassCount(), 7u);
+	EXPECT_EQ(m_renderer->ScenePassCount(), 8u);
 }
 
 TEST_F(RenderGraphPipelineTest, BypassingAndRestoringFxaaChangesActualDispatches)
@@ -237,19 +237,19 @@ TEST_F(RenderGraphPipelineTest, BypassingAndRestoringFxaaChangesActualDispatches
 		return count;
 	};
 	ASSERT_NO_FATAL_FAILURE(draw());
-	EXPECT_EQ(m_renderer->ScenePassCount(), 7u);
+	EXPECT_EQ(m_renderer->ScenePassCount(), 8u);
 	EXPECT_GT(fxaaDispatches(), 0u);
 
 	graph->sceneOutputs["color"] = {"compose", "outputComposed"};
 	ASSERT_NO_FATAL_FAILURE(draw());
-	EXPECT_EQ(graph->nodes.size(), 7u);
-	EXPECT_EQ(m_renderer->ScenePassCount(), 6u);
+	EXPECT_EQ(graph->nodes.size(), 8u);
+	EXPECT_EQ(m_renderer->ScenePassCount(), 7u);
 	EXPECT_EQ(fxaaDispatches(), 0u);
 	EXPECT_FALSE(m_renderer->GetRenderCache().HasResource("fxaa/outputFXAA"));
 
 	graph->sceneOutputs["color"] = {"fxaa", "outputFXAA"};
 	ASSERT_NO_FATAL_FAILURE(draw());
-	EXPECT_EQ(m_renderer->ScenePassCount(), 7u);
+	EXPECT_EQ(m_renderer->ScenePassCount(), 8u);
 	EXPECT_GT(fxaaDispatches(), 0u);
 }
 
@@ -278,7 +278,7 @@ TEST_F(RenderGraphPipelineTest, EditedDocumentChangesTopology)
 	ASSERT_NO_FATAL_FAILURE(DrawOneFrame());
 
 	EXPECT_TRUE(m_renderer->LastGraphReport().compiled);
-	EXPECT_EQ(m_renderer->ScenePassCount(), 6u);
+	EXPECT_EQ(m_renderer->ScenePassCount(), 7u);
 }
 
 TEST_F(RenderGraphPipelineTest, BadDocumentKeepsPreviousGraph)
@@ -290,7 +290,7 @@ TEST_F(RenderGraphPipelineTest, BadDocumentKeepsPreviousGraph)
 	ASSERT_NO_FATAL_FAILURE(PostDocument(DefaultDocument()));
 	ASSERT_NO_FATAL_FAILURE(DrawOneFrame());
 	const size_t previousPasses = m_renderer->ScenePassCount();
-	ASSERT_EQ(previousPasses, 7u);
+	ASSERT_EQ(previousPasses, 8u);
 
 	auto bad = DefaultDocument();
 	bad->nodes[0]->data.pass = "NopePass";
@@ -473,7 +473,7 @@ TEST_F(RenderGraphPipelineTest, CustomIdentityPreservesFinalColorAndDispatchesTh
 	ASSERT_TRUE(error.empty()) << error;
 	ASSERT_NO_FATAL_FAILURE(DrawOneFrame(&config));
 	ASSERT_TRUE(m_renderer->LastGraphReport().compiled);
-	EXPECT_EQ(m_renderer->ScenePassCount(), 8u);
+	EXPECT_EQ(m_renderer->ScenePassCount(), 9u);
 	EXPECT_EQ(m_profile.dispatches, baselineDispatches + 1);
 	EXPECT_NE(cache.FindPlannedResource("identity/outputImage"), cache.FindPlannedResource("fxaa/outputFXAA"));
 	const auto after = cache.GetResource("identity/outputImage", {kWidth, kHeight})
@@ -484,14 +484,300 @@ TEST_F(RenderGraphPipelineTest, CustomIdentityPreservesFinalColorAndDispatchesTh
 	// Replacing the final producer is one reversible connection edit.
 	editor.GetOperations().Undo();
 	ASSERT_NO_FATAL_FAILURE(DrawOneFrame(&config));
-	EXPECT_EQ(m_renderer->ScenePassCount(), 7u);
+	EXPECT_EQ(m_renderer->ScenePassCount(), 8u);
 	editor.GetOperations().Redo();
 	ASSERT_NO_FATAL_FAILURE(DrawOneFrame(&config));
-	EXPECT_EQ(m_renderer->ScenePassCount(), 8u);
+	EXPECT_EQ(m_renderer->ScenePassCount(), 9u);
 	const auto restored = cache.GetResource("identity/outputImage", {kWidth, kHeight})
 		.ReadImageData(*m_device, PhysicalDevice(), *m_queue, m_graphicsQueueFamily);
 	ASSERT_NE(restored, nullptr);
 	EXPECT_EQ(restored->GetPixelData(), baseline);
+}
+
+TEST_F(RenderGraphPipelineTest, CustomCameraUniformTracksPoseAndResizedProjectionWithoutRecompilation)
+{
+	if (!HasVulkan())
+		GTEST_SKIP() << "No Vulkan-capable GPU found.";
+	ASSERT_NO_FATAL_FAILURE(CreateRenderer());
+	neurus::Editor editor(m_renderer.get(), m_defaults);
+	editor.Initialize();
+	editor.NewScene();
+	editor.GetEventQueue().Emit(neurus::editor::intent::CreateRenderGraph{});
+	std::string name, error;
+	editor.GetEventQueue().Emit(neurus::editor::intent::AddRenderGraphNode{
+		"CustomComputePass", "camera_probe", &name, &error});
+	ASSERT_TRUE(error.empty()) << error;
+	editor.GetEventQueue().Emit(neurus::editor::intent::ConnectRenderGraph{
+		{"fxaa", "outputFXAA"}, {name, "inputImage"}, &error});
+	ASSERT_TRUE(error.empty()) << error;
+	editor.GetEventQueue().Emit(neurus::editor::intent::ConnectRenderGraph{
+		{name, "outputImage"}, {"", "color"}, &error});
+	ASSERT_TRUE(error.empty()) << error;
+	const auto graph = editor.GetRenderGraphView();
+	editor.OnUIEvent(neurus::editor::intent::SelectGraphDocumentNode{
+		{graph.projectEpoch, graph.graph->GetObjectID(), graph.revision}, name});
+	editor.Edit();
+	editor.OnUIEvent(neurus::editor::intent::CreateEditorShader{editor.GetActiveShaderView().target});
+	editor.Edit();
+	const auto target = editor.GetActiveShaderView().target;
+	const auto stage = neurus::ShaderType::COMPUTE;
+	const std::string source = R"glsl(#version 450
+layout(local_size_x=8, local_size_y=4, local_size_z=1) in;
+layout(set=0, binding=0) uniform sampler2D inputImage;
+layout(set=0, binding=1, rgba16f) uniform writeonly image2D outputImage;
+layout(std140, set=0, binding=7) uniform CameraUBO { mat4 viewProj; mat4 view; } camera;
+void main()
+{
+	ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+	if (any(greaterThanEqual(p, imageSize(outputImage)))) return;
+	int column = p.x % 8;
+	imageStore(outputImage, p, column < 4 ? camera.viewProj[column] : camera.view[column - 4]);
+}
+)glsl";
+	editor.OnUIEvent(neurus::editor::intent::BeginEditorShaderEdit{target, stage});
+	editor.OnUIEvent(neurus::editor::intent::SetEditorShaderCode{target, stage, source});
+	editor.OnUIEvent(neurus::editor::intent::EndEditorShaderEdit{target, stage});
+	editor.Edit();
+	editor.GetEventQueue().Emit(neurus::editor::intent::ConnectRenderGraph{
+		{"camera", "camera"}, {name, "camera"}, &error});
+	ASSERT_TRUE(error.empty()) << error;
+	editor.OnUIEvent(neurus::editor::intent::CompileEditorShader{target, stage, false});
+	editor.Edit();
+	ASSERT_TRUE(editor.GetActiveShaderView().error.empty()) << editor.GetActiveShaderView().error;
+
+	auto camera = CreateTestCamera(kWidth, kHeight);
+	camera->SetPosition({1.0f, -4.0f, 2.0f});
+	camera->SetTarPos({0.0f, 0.0f, 0.5f});
+	vk::Extent2D extent{kWidth, kHeight};
+	const auto expectCamera = [&] {
+		m_renderer->Post(neurus::render::ResetAccumulationRequest{});
+		ASSERT_NO_FATAL_FAILURE(DrawOneFrame(nullptr, camera));
+		ASSERT_TRUE(m_renderer->LastGraphReport().compiled);
+		ASSERT_TRUE(m_renderer->LastGraphReport().diagnostics.empty());
+		auto& output = m_renderer->GetRenderCache().GetResource("camera_probe/outputImage", extent);
+		const auto image = output.ReadImageData(*m_device, PhysicalDevice(), *m_queue, m_graphicsQueueFamily);
+		ASSERT_NE(image, nullptr);
+		ASSERT_EQ(image->GetPixelData().size(), static_cast<size_t>(extent.width) * extent.height * 8);
+		const auto* pixels = reinterpret_cast<const uint16_t*>(image->GetPixelData().data());
+		const glm::mat4 view = camera->GetViewMatrix();
+		const glm::mat4 viewProj = camera->GetProjectionMatrix() * view;
+		// Each group of eight pixels contains all columns of both matrices.
+		// The last row also proves the resized dispatch covers its new extent.
+		for (const uint32_t y : {0u, extent.height - 1})
+		{
+			for (uint32_t column = 0; column < 8; ++column)
+			{
+				for (uint32_t row = 0; row < 4; ++row)
+				{
+					const float expected = column < 4 ? viewProj[column][row] : view[column - 4][row];
+					const auto pixel = (static_cast<size_t>(y) * extent.width + column) * 4 + row;
+					EXPECT_NEAR(HalfToFloat(pixels[pixel]), expected,
+					            std::max(0.001f, std::abs(expected) * 0.001f))
+						<< "pixel " << column << ',' << y << " component " << row;
+				}
+			}
+		}
+	};
+
+	ASSERT_NO_FATAL_FAILURE(expectCamera());
+	editor.GetEventQueue().Emit(neurus::editor::intent::ConnectRenderGraph{
+		{"fxaa", "outputFXAA"}, {name, "camera"}, &error});
+	EXPECT_FALSE(error.empty()) << "An image must not replace the live camera binding";
+	ASSERT_NO_FATAL_FAILURE(expectCamera());
+	// No further shader edits, compilation or graph publication: only per-frame camera data changes.
+	camera->SetPosition({-2.0f, -6.0f, 3.0f});
+	camera->SetTarPos({0.5f, 1.0f, 0.0f});
+	ASSERT_NO_FATAL_FAILURE(expectCamera());
+	extent = vk::Extent2D{101, 67};
+	m_renderer->HandleResize(extent.width, extent.height);
+	camera->ChangeCamRatio(static_cast<float>(extent.width), static_cast<float>(extent.height));
+	camera->ChangeCamPersp(43.0f);
+	ASSERT_NO_FATAL_FAILURE(expectCamera());
+}
+
+TEST_F(RenderGraphPipelineTest, ScreenSpaceReflectionsFollowLiveCameraAndPreserveMisses)
+{
+	if (!HasVulkan())
+		GTEST_SKIP() << "No Vulkan-capable GPU found.";
+	ASSERT_NO_FATAL_FAILURE(CreateRenderer());
+	neurus::Editor editor(m_renderer.get(), m_defaults);
+	editor.Initialize();
+	editor.NewScene();
+	auto& events = editor.GetEventQueue();
+	events.Emit(neurus::editor::intent::CreateRenderGraph{});
+	std::string error;
+	const auto createPass = [&](const std::string& name, const std::string& source) {
+		std::string created;
+		int uid = 0;
+		events.Emit(neurus::editor::intent::AddRenderGraphNode{
+			"CustomComputePass", name, &created, &error});
+		ASSERT_TRUE(error.empty()) << error;
+		ASSERT_EQ(created, name);
+		events.Emit(neurus::editor::intent::CreateRenderGraphShader{name, &uid, &error});
+		ASSERT_TRUE(error.empty()) << error;
+		events.Emit(neurus::editor::intent::SetShaderUnitCode{
+			uid, static_cast<int>(neurus::ShaderType::COMPUTE), source, &error});
+		ASSERT_TRUE(error.empty()) << error;
+		events.Emit(neurus::editor::intent::ConnectRenderGraph{
+			{"camera", "camera"}, {name, "camera"}, &error});
+		ASSERT_TRUE(error.empty()) << error;
+		neurus::ShaderCompileResult result;
+		events.Emit(neurus::editor::intent::CompileShaderUnit{
+			uid, static_cast<int>(neurus::ShaderType::COMPUTE), 0, &result});
+		ASSERT_TRUE(result.ok) << result.error;
+	};
+
+	// An analytic scene makes reflection expectations independent of meshes,
+	// lights and reference images: a metallic floor and a bright red upright panel.
+	const std::string producer = R"glsl(#version 450
+layout(local_size_x=8, local_size_y=8, local_size_z=1) in;
+layout(set=0, binding=0, rgba16f) uniform writeonly image2D sceneColor;
+layout(set=0, binding=1, rgba16f) uniform writeonly image2D worldPosition;
+layout(set=0, binding=2, rgba16f) uniform writeonly image2D viewNormal;
+layout(set=0, binding=3, rgba16f) uniform writeonly image2D metallicRoughness;
+layout(set=0, binding=4, rgba16f) uniform writeonly image2D albedo;
+layout(std140, set=0, binding=7) uniform CameraUBO { mat4 viewProj; mat4 view; } camera;
+void main()
+{
+	ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+	ivec2 extent = imageSize(sceneColor);
+	if (any(greaterThanEqual(pixel, extent))) return;
+	vec2 ndc = (vec2(pixel) + 0.5) / vec2(extent) * 2.0 - 1.0;
+	vec4 farPoint = inverse(camera.viewProj) * vec4(ndc, 1.0, 1.0);
+	vec3 eye = inverse(camera.view)[3].xyz;
+	vec3 ray = normalize(farPoint.xyz / farPoint.w - eye);
+	float nearest = 1000.0;
+	int material = 0;
+	if (ray.z < -0.0001)
+	{
+		float distance = -eye.z / ray.z;
+		vec3 hit = eye + ray * distance;
+		if (distance > 0.0 && abs(hit.x) < 4.0 && hit.y > -2.0 && hit.y < 4.0)
+		{
+			nearest = distance;
+			material = 1;
+		}
+	}
+	if (ray.y > 0.0001)
+	{
+		float distance = (2.0 - eye.y) / ray.y;
+		vec3 hit = eye + ray * distance;
+		if (distance > 0.0 && distance < nearest && abs(hit.x) < 2.0 && hit.z > 0.0 && hit.z < 3.0)
+		{
+			nearest = distance;
+			material = 2;
+		}
+	}
+	vec3 color = material == 1 ? vec3(0.02) : (material == 2 ? vec3(1.4, 0.02, 0.01) : vec3(0.01, 0.03, 0.06));
+	vec3 normal = material == 1 ? vec3(0.0, 0.0, 1.0) : vec3(0.0, -1.0, 0.0);
+	imageStore(sceneColor, pixel, vec4(color, 1.0));
+	imageStore(worldPosition, pixel, material == 0 ? vec4(0.0) : vec4(eye + ray * nearest, 1.0));
+	imageStore(viewNormal, pixel, material == 0 ? vec4(0.0) : vec4(normalize(mat3(camera.view) * normal), 1.0));
+	imageStore(metallicRoughness, pixel, material == 1 ? vec4(1.0, 0.02, 0.0, 1.0) : vec4(0.0, 1.0, 0.0, 1.0));
+	imageStore(albedo, pixel, vec4(0.9, 0.9, 0.9, 1.0));
+}
+)glsl";
+	ASSERT_NO_FATAL_FAILURE(createPass("synthetic", producer));
+	const auto source = neurus::ShaderData::ReadSource("res/shaders/compute/ssr.comp.glsl", &error);
+	ASSERT_TRUE(source.has_value()) << error;
+	ASSERT_NO_FATAL_FAILURE(createPass("ssr", *source));
+	for (const auto* port : {"sceneColor", "worldPosition", "viewNormal", "metallicRoughness", "albedo"})
+	{
+		events.Emit(neurus::editor::intent::ConnectRenderGraph{
+			{"synthetic", port}, {"ssr", port}, &error});
+		ASSERT_TRUE(error.empty()) << error;
+	}
+	events.Emit(neurus::editor::intent::ConnectRenderGraph{
+		{"ssr", "outputImage"}, {"", "color"}, &error});
+	ASSERT_TRUE(error.empty()) << error;
+	const auto graphRevision = editor.GetRenderGraphView().revision;
+	auto camera = CreateTestCamera(kWidth, kHeight);
+	camera->SetPosition({0.0f, -4.0f, 2.0f});
+	camera->SetTarPos({0.0f, 1.0f, 0.0f});
+	vk::Extent2D extent{kWidth, kHeight};
+	const auto expectReflections = [&] {
+		m_renderer->Post(neurus::render::ResetAccumulationRequest{});
+		ASSERT_NO_FATAL_FAILURE(DrawOneFrame(nullptr, camera));
+		ASSERT_TRUE(m_renderer->LastGraphReport().compiled);
+		ASSERT_TRUE(m_renderer->LastGraphReport().diagnostics.empty());
+		auto& cache = m_renderer->GetRenderCache();
+		const auto result = cache.GetResource("ssr/outputImage", extent)
+			.ReadImageData(*m_device, PhysicalDevice(), *m_queue, m_graphicsQueueFamily);
+		const auto base = cache.GetResource("synthetic/sceneColor", extent)
+			.ReadImageData(*m_device, PhysicalDevice(), *m_queue, m_graphicsQueueFamily);
+		const auto positions = cache.GetResource("synthetic/worldPosition", extent)
+			.ReadImageData(*m_device, PhysicalDevice(), *m_queue, m_graphicsQueueFamily);
+		ASSERT_NE(result, nullptr);
+		ASSERT_NE(base, nullptr);
+		ASSERT_NE(positions, nullptr);
+		const auto* output = reinterpret_cast<const uint16_t*>(result->GetPixelData().data());
+		const auto* input = reinterpret_cast<const uint16_t*>(base->GetPixelData().data());
+		const auto* position = reinterpret_cast<const uint16_t*>(positions->GetPixelData().data());
+		const glm::vec3 eye = camera->GetPosition();
+		const glm::vec3 forward = glm::normalize(camera->cam_tar - eye);
+		const glm::vec3 right = glm::normalize(glm::cross(forward, glm::vec3(0, 0, 1)));
+		const glm::vec3 up = glm::cross(right, forward);
+		const float halfHeight = std::tan(glm::radians(camera->cam_pers) * 0.5f);
+		const float aspect = camera->cam_w / camera->cam_h;
+		int hitCandidates = 0, reflected = 0, misses = 0, backgrounds = 0;
+		for (uint32_t y = 0; y < extent.height; ++y)
+		{
+			for (uint32_t x = 0; x < extent.width; ++x)
+			{
+				const size_t offset = (static_cast<size_t>(y) * extent.width + x) * 4;
+				const auto expectUnchanged = [&] {
+					for (size_t c = 0; c < 4; ++c)
+						EXPECT_EQ(output[offset + c], input[offset + c]) << "pixel " << x << ',' << y;
+				};
+				if (HalfToFloat(position[offset + 3]) < 0.5f)
+				{
+					++backgrounds;
+					expectUnchanged();
+					continue;
+				}
+				const float nx = 2.0f * (static_cast<float>(x) + 0.5f) / extent.width - 1.0f;
+				const float ny = 2.0f * (static_cast<float>(y) + 0.5f) / extent.height - 1.0f;
+				// Independent ray construction and plane intersections; no SSR march
+				// or uploaded matrix is reused to decide where reflections belong.
+				const glm::vec3 ray = glm::normalize(forward + right * (nx * halfHeight * aspect) - up * (ny * halfHeight));
+				if (ray.z >= -0.0001f || ray.y <= 0.0001f) continue;
+				const glm::vec3 floor = eye + ray * (-eye.z / ray.z);
+				if (std::abs(floor.x) >= 3.8f || floor.y < -1.8f || floor.y > 1.8f) continue;
+				for (int c = 0; c < 3; ++c)
+					EXPECT_NEAR(HalfToFloat(position[offset + c]), floor[c], 0.012f);
+				const glm::vec3 reflection = glm::reflect(ray, glm::vec3(0, 0, 1));
+				const glm::vec3 panel = floor + reflection * ((2.0f - floor.y) / reflection.y);
+				if (std::abs(floor.x) < 0.5f && std::abs(floor.y) < 0.6f
+					&& std::abs(panel.x) < 1.5f && panel.z > 0.3f && panel.z < 2.7f)
+				{
+					++hitCandidates;
+					const float red = HalfToFloat(output[offset]);
+					if (red > 0.15f && red > 4.0f * HalfToFloat(output[offset + 1])) ++reflected;
+					EXPECT_EQ(output[offset + 3], input[offset + 3]);
+				}
+				else if (std::abs(panel.x) > 2.6f || panel.z > 3.6f)
+				{
+					++misses;
+					expectUnchanged();
+				}
+			}
+		}
+		EXPECT_GE(hitCandidates, 6);
+		EXPECT_GE(reflected, hitCandidates * 4 / 5) << "Analytic interior reflection hits";
+		EXPECT_GE(misses, 10);
+		EXPECT_GE(backgrounds, 10);
+		EXPECT_EQ(editor.GetRenderGraphView().revision, graphRevision);
+	};
+	ASSERT_NO_FATAL_FAILURE(expectReflections());
+	// Both custom passes keep their compiled shaders and graph edges throughout.
+	camera->SetPosition({0.7f, -4.3f, 2.2f});
+	camera->SetTarPos({0.2f, 1.0f, 0.1f});
+	ASSERT_NO_FATAL_FAILURE(expectReflections());
+	extent = vk::Extent2D{113, 79};
+	m_renderer->HandleResize(extent.width, extent.height);
+	camera->ChangeCamRatio(static_cast<float>(extent.width), static_cast<float>(extent.height));
+	camera->ChangeCamPersp(52.0f);
+	ASSERT_NO_FATAL_FAILURE(expectReflections());
 }
 
 TEST_F(RenderGraphPipelineTest, CustomShaderCompilationFailureUndoAndResizeKeepCorrectPixels)

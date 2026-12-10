@@ -32,12 +32,26 @@ void AddUniformPorts(CPUPorts& result, const ShaderStruct& shader)
 	std::set<int> bindings;
 	if (custom)
 	{
-		if (!shader.ubuffer_list.empty() || !shader.SB_list.empty() || !shader.push_constants.empty()
+		if (!shader.SB_list.empty() || !shader.push_constants.empty()
 		    || !shader.spec_constants.empty())
-			result.problems.push_back("custom compute passes support image descriptors only, without buffers or push constants");
+			result.problems.push_back("custom compute passes support images and CameraUBO only, without storage buffers or push constants");
+		if (shader.ubuffer_list.size() > 1)
+			result.problems.push_back("custom compute passes support only one CameraUBO");
+		for (const auto& block : shader.ubuffer_list)
+		{
+			if (!IsCustomComputeCameraBlock(block))
+				result.problems.push_back("custom compute CameraUBO requires mat4 viewProj followed by mat4 view");
+			bindings.insert(block.binding);
+		}
 		if (!shader.local_size_x || !shader.local_size_y || shader.local_size_z != 1)
 			result.problems.push_back("custom compute workgroup must have positive X/Y dimensions and Z = 1");
 	}
+	if (custom || result.kind == "GeometryPass")
+		for (const auto& block : shader.ubuffer_list)
+			if (block.name == "CameraUBO" && block.binding >= 0
+			    && (!custom || IsCustomComputeCameraBlock(block)))
+				result.Add({block.varName.empty() ? block.name : block.varName,
+					PortDirection::Input, "CameraUBO", static_cast<uint32_t>(block.binding), 0});
 	for (const S_Uniform& uniform : shader.uniform_list)
 	{
 		const std::string type = UniformType(uniform);
@@ -100,6 +114,20 @@ void AddFragmentOutputs(CPUPorts& result, const ShaderStruct& shader)
 }
 
 } // anonymous namespace
+
+bool IsCustomComputeCameraBlock(const S_StructDef& block)
+{
+	if (block.binding < 0 || block.name != "CameraUBO" || block.fields.size() != 2)
+		return false;
+	for (size_t i = 0; i < block.fields.size(); ++i)
+	{
+		const auto& field = block.fields[i];
+		const auto type = field.typeName.empty() ? ShaderStruct::ParseType(field.type) : field.typeName;
+		if (type != "mat4" || field.name != (i == 0 ? "viewProj" : "view"))
+			return false;
+	}
+	return true;
+}
 
 const CPUPort* CPUPorts::Find(const std::string_view name,
                                const PortDirection direction) const

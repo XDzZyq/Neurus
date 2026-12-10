@@ -2,6 +2,7 @@
 
 #include "asset/data/RenderGraphData.hpp"
 #include "editor/contexts/RenderGraphView.hpp"
+#include "ui/Icons.hpp"
 #include "ui/items/NodeEditor.hpp"
 #include "ui/panels/RenderGraphCanvasModel.hpp"
 #include "ui/utils/I18n.hpp"
@@ -137,6 +138,10 @@ void ShaderGraphEditor::ShowAddMenu()
 	auto* empty = menu->addAction(I18n::instance().translate("Empty Pass"));
 	connect(empty, &QAction::triggered, this, [this, target, position] {
 		emit nodeAddRequested({target, static_cast<float>(position.x()), static_cast<float>(position.y())});
+	});
+	auto* camera = menu->addAction(Icons::GetIcon("scene:camera"), I18n::instance().translate("Camera"));
+	connect(camera, &QAction::triggered, this, [this, target, position] {
+		emit nodeAddRequested({target, static_cast<float>(position.x()), static_cast<float>(position.y()), "Camera"});
 	});
 	connect(m_model, &QtNodes::AbstractGraphModel::modelReset, menu, &QMenu::close);
 	menu->popup(anchor->mapToGlobal(point));

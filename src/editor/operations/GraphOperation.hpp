@@ -1,6 +1,7 @@
 #pragma once
 
 #include "editor/operations/Operation.hpp"
+#include "asset/data/shader/ShaderStage.hpp"
 
 #include <optional>
 #include <span>
@@ -25,8 +26,9 @@ public:
 	explicit GraphOperationBatch(std::span<const std::unique_ptr<Operation>> requests);
 
 	bool Empty() const { return m_edits.empty(); }
+	bool ChangesShaderStage(int uid, ShaderType stage) const;
 	void FlushDrafts(IEventQueue& events, std::vector<CPUGraphDiagnostic>* diagnostics = nullptr) const;
-	void Commit(IEventQueue& events, bool allowCustomShaderDrafts = false) const;
+	void Commit(IEventQueue& events, bool allowCustomShaderDrafts = false, bool forcePublish = false) const;
 	void DiscardCreations(IEventQueue& events) const;
 	static bool IsNoOp(const Operation& op);
 

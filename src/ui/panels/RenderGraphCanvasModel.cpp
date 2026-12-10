@@ -58,6 +58,8 @@ QStringList RenderGraphCanvasModel::Rebuild(const RenderGraphView& view, Abstrac
 		if (shaderType)
 			node.icon = Icons::GetIcon(*shaderType == ShaderType::COMPUTE
 				? "render_graph:compute_node" : "render_graph:render_node");
+		else if (pass->data.pass == "Camera")
+			node.icon = Icons::GetIcon("scene:camera");
 		const auto* ports = view.catalog ? &view.catalog->Ports() : nullptr;
 		const auto* builtin = ports ? ports->FindPassPorts(pass->data.pass) : nullptr;
 		const auto external = ports ? ports->ExternalInputs(pass->data.pass) : std::vector<std::string>{};
@@ -220,6 +222,10 @@ bool RenderGraphCanvasModel::connectionPossible(ConnectionId link) const
 	return nodeExists(link.outNodeId) && nodeExists(link.inNodeId) && link.outNodeId != link.inNodeId
 	    && link.outPortIndex < m_nodes[link.outNodeId].outputs.size()
 	    && link.inPortIndex < m_nodes[link.inNodeId].inputs.size()
+	    && ((m_nodes[link.outNodeId].outputs[link.outPortIndex].type == "CameraUBO")
+	        == (m_nodes[link.inNodeId].inputs[link.inPortIndex].type == "CameraUBO"))
+	    && (m_nodes[link.outNodeId].outputs[link.outPortIndex].type != "CameraUBO"
+	        || !m_nodes[link.inNodeId].name.isEmpty())
 	    && !m_nodes[link.inNodeId].inputs[link.inPortIndex].external && !connectionExists(link);
 }
 
@@ -243,6 +249,8 @@ QVariant RenderGraphCanvasModel::nodeData(NodeId id, NodeRole role) const
 	{
 	case NodeRole::Caption:
 		if (&node == &m_nodes.back()) return I18n::instance().translate("Scene Outputs");
+		if (node.pass == "Camera" && (node.alias.isEmpty() || node.alias == "Camera"))
+			return I18n::instance().translate("Camera");
 		if (!node.alias.isEmpty()) return node.alias;
 		return node.pass == "CustomComputePass" ? I18n::instance().translate("Empty Pass") : node.name;
 	case NodeRole::CaptionVisible: return true;

@@ -373,6 +373,8 @@ void ChangeNodeShader(const ControllerContext& ctx, const editor::event::GraphNo
 {
 	auto& graph = Document(ctx, e.graphUid);
 	auto& node = FindNode(graph, e.node);
+	if (node.data.pass == "Camera" && e.shaderUid)
+		throw std::invalid_argument("Camera source nodes do not accept shaders");
 	auto data = node.data;
 	data.shader = nullptr;
 	if (e.shaderUid)
@@ -531,6 +533,8 @@ void RenderGraphController::Init(ControllerContext& ctx)
 	SubscribeGraphEdit<editor::intent::CreateRenderGraphShader>(ctx, [&ctx](const auto& request) {
 		const auto& graph = Document(ctx);
 		const auto& node = FindNode(graph, request.node);
+		if (node.data.pass == "Camera")
+			throw std::invalid_argument("Camera source nodes do not have shaders");
 		if (!node.data.shader)
 		{
 			const auto beforeSockets = ShaderSockets(node);

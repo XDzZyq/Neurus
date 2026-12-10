@@ -63,6 +63,10 @@ struct PassKindInfo
 
 inline constexpr uint32_t kLightingOptionalBindings[] = {5, 6, 11, 12};
 
+inline constexpr DeclaredPort kCameraDeclaredOutputs[] = {
+	{"camera", "CameraUBO"},
+};
+
 inline constexpr DeclaredPort kGeometryDeclaredOutputs[] = {
 	{"depth", "d32_sfloat"},
 };
@@ -136,6 +140,13 @@ inline constexpr PassShaderSource kCustomComputeShaders[] = {
 
 /// @brief Pass kinds and their default recipes; registration does not add a default graph node.
 inline constexpr PassKindInfo kPassKinds[] = {
+	{
+		"Camera",
+		{},
+		kCameraDeclaredOutputs,
+		{},
+		{},
+	},
 	{
 		"GeometryPass",
 		kGeometryShaders,

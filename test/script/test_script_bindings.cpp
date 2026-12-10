@@ -29,6 +29,7 @@
 #include "core/RenderConfig.hpp"
 #include "asset/ResourceManager.hpp"
 #include "asset/components/ResourceComponent.hpp"
+#include "asset/data/MeshData.hpp"
 #include "asset/data/ShaderData.hpp"
 #include "scene/Camera.hpp"
 #include "scene/Environment.hpp"
@@ -495,6 +496,89 @@ TEST(ScriptBindings, ProxiesResolveFromThePoolWithoutAScene)
 	neurus::script::ScriptView emptyView{&empty, nullptr};
 	neurus::script::ObjectProxy orphan{mesh->GetObjectID(), &emptyView};
 	EXPECT_THROW(orphan.Resolve(), std::runtime_error);
+}
+
+TEST(ScriptBindings, CameraInspectionUsesLiveLookAtAndProjectionMatrices)
+{
+	neurus::ResourceManager resources;
+	auto camera = resources.Load<neurus::Camera>(800.0f, 400.0f, 60.0f, 0.1f, 100.0f);
+	camera->SetPosition({1.0f, -4.0f, 2.0f});
+	camera->SetTarPos({1.0f, 0.0f, 2.0f});
+	neurus::Scene scene;
+	scene.UseCamera(camera);
+	scene.ActivateCamera(camera->GetObjectID());
+	neurus::ScriptContext ctx;
+	ctx.resources = &resources;
+	ctx.scene = &scene;
+	neurus::ScriptEngine engine;
+	ASSERT_TRUE(engine.Initialize());
+	EXPECT_TRUE(RunCleanly(engine, R"py(
+import neurus
+cam = neurus.scene.active_camera()
+assert cam.target == (1.0, 0.0, 2.0)
+assert cam.up == (0.0, 0.0, 1.0)
+assert cam.aspect == 2.0
+def multiply(matrix, vector):
+    return tuple(sum(row[i] * vector[i] for i in range(4)) for row in matrix)
+assert multiply(cam.view, (*cam.position, 1.0)) == (0.0, 0.0, 0.0, 1.0)
+assert multiply(cam.view, (*cam.target, 1.0)) == (0.0, 0.0, -4.0, 1.0)
+assert len(cam.projection) == 4 and all(len(row) == 4 for row in cam.projection)
+assert abs(cam.projection[1][1] + 1.7320508) < 0.00001
+assert abs(cam.projection[0][0] - 0.8660254) < 0.00001
+above = multiply(cam.projection, (0.0, 1.0, -4.0, 1.0))
+assert above[1] / above[3] < 0.0  # Vulkan NDC points toward the top.
+old_view, old_projection = cam.view, cam.projection
+)py", ctx));
+	camera->SetPosition({2.0f, -6.0f, 4.0f});
+	camera->ChangeCamRatio(600.0f, 600.0f);
+	EXPECT_TRUE(RunCleanly(engine, R"py(
+assert cam.view != old_view and cam.projection != old_projection
+assert cam.aspect == 1.0
+eye = multiply(cam.view, (*cam.position, 1.0))
+assert all(abs(value) < 0.00001 for value in eye[:3])
+direction = tuple(cam.target[i] - cam.position[i] for i in range(3))
+assert abs(sum(direction[i] * cam.up[i] for i in range(3))) < 0.00001
+assert abs(sum(value * value for value in cam.up) - 1.0) < 0.00001
+)py", ctx));
+	engine.Shutdown();
+}
+
+TEST(ScriptBindings, MeshInspectionReportsSourceAndLiveTransformedVertexBounds)
+{
+	neurus::ResourceManager resources;
+	auto geometry = resources.Load<neurus::MeshData>();
+	ASSERT_TRUE(geometry->LoadObjFromString("v 0 0 0\nv 2 0 0\nv 0 1 4\nf 1 2 3\n"));
+	auto mesh = resources.Load<neurus::Mesh>(geometry);
+	mesh->o_name = resources.SetName(mesh->GetObjectID(), "Triangle");
+	mesh->SetPosition({3.0f, 4.0f, 5.0f});
+	mesh->SetRotation({0.0f, 0.0f, 90.0f});
+	mesh->SetScale({-2.0f, 3.0f, 0.5f});
+	auto empty = resources.Load<neurus::Mesh>();
+	empty->o_name = resources.SetName(empty->GetObjectID(), "Empty");
+	auto fileGeometry = resources.Load<neurus::MeshData>("res/obj/plane.obj");
+	ASSERT_GT(fileGeometry->GetVertexCount(), 0u);
+	auto fileMesh = resources.Load<neurus::Mesh>(fileGeometry);
+	fileMesh->o_name = resources.SetName(fileMesh->GetObjectID(), "Plane");
+	neurus::ScriptContext ctx;
+	ctx.resources = &resources;
+	neurus::ScriptEngine engine;
+	ASSERT_TRUE(engine.Initialize());
+	EXPECT_TRUE(RunCleanly(engine, R"py(
+import neurus
+mesh = neurus.data.meshes['Triangle']
+assert mesh.mesh_path == ''
+assert neurus.data.meshes['Plane'].mesh_path == 'res/obj/plane.obj'
+assert neurus.data.meshes['Empty'].mesh_path == ''
+assert neurus.data.meshes['Empty'].bounds is None
+expected = ((0.0, 0.0, 5.0), (3.0, 4.0, 7.0))
+assert all(abs(mesh.bounds[i][j] - expected[i][j]) < 0.00001 for i in range(2) for j in range(3))
+)py", ctx));
+	mesh->SetPosition({-1.0f, -2.0f, -3.0f});
+	EXPECT_TRUE(RunCleanly(engine, R"py(
+expected = ((-4.0, -6.0, -3.0), (-1.0, -2.0, -1.0))
+assert all(abs(mesh.bounds[i][j] - expected[i][j]) < 0.00001 for i in range(2) for j in range(3))
+)py", ctx));
+	engine.Shutdown();
 }
 
 /**

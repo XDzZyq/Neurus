@@ -29,6 +29,15 @@ bool GraphOperationBatch::IsNoOp(const Operation& op)
 	return stage && stage->IsNoOp();
 }
 
+bool GraphOperationBatch::ChangesShaderStage(int uid, ShaderType stage) const
+{
+	for (const auto* edit : m_edits)
+		if (const auto* compiled = dynamic_cast<const SetPassShaderStageOp*>(edit);
+		    compiled && !compiled->IsNoOp() && compiled->ShaderUid() == uid && compiled->Stage() == stage)
+			return true;
+	return false;
+}
+
 void GraphOperationBatch::FlushDrafts(IEventQueue& events, std::vector<CPUGraphDiagnostic>* diagnostics) const
 {
 	// Several writes to the same stage can contain intermediate, incomplete GLSL.
@@ -63,12 +72,13 @@ void GraphOperationBatch::DiscardCreations(IEventQueue& events) const
 			events.Emit(editor::event::GraphCreationDiscardRequested{*uid});
 }
 
-void GraphOperationBatch::Commit(IEventQueue& events, bool allowCustomShaderDrafts) const
+void GraphOperationBatch::Commit(IEventQueue& events, bool allowCustomShaderDrafts, bool forcePublish) const
 {
-	if (Empty())
+	if (Empty() && !forcePublish)
 		return;
 	FlushDrafts(events);
 	editor::event::GraphCommitRequested change;
+	change.requireCompiledDrafts = forcePublish;
 	change.allowCustomShaderDrafts = allowCustomShaderDrafts;
 	for (const auto* edit : m_edits)
 	{
@@ -78,7 +88,7 @@ void GraphOperationBatch::Commit(IEventQueue& events, bool allowCustomShaderDraf
 		if (const auto* stage = dynamic_cast<const SetPassShaderStageOp*>(edit))
 			change.shaderUids.insert(stage->ShaderUid());
 	}
-	if (change.topologyChanged || !change.shaderUids.empty())
+	if (change.topologyChanged || !change.shaderUids.empty() || forcePublish)
 		events.Emit(change);
 }
 

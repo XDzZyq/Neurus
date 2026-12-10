@@ -7,10 +7,13 @@
 
 #include "core/Log.hpp"
 #include "editor/operations/GraphOperation.hpp"
+#include "editor/operations/ShaderEditOperations.hpp"
 #include "editor/operations/OperationContext.hpp"
 #include "editor/operations/ScriptOperations.hpp"
 #include "editor/events/EventBus.hpp"
+#include "editor/events/GraphEvents.hpp"
 #include <algorithm>
+#include <map>
 
 namespace neurus {
 
@@ -178,6 +181,7 @@ void OperationManager::Clear()
 	op_redo.clear();
 	op_scriptOps.clear();
 	op_scriptName.clear();
+	op_publishGraph = false;
 	++op_revision;
 }
 
@@ -194,6 +198,7 @@ void OperationManager::BeginScriptScope(std::string name)
 
 	op_scriptOps.clear();
 	op_scopeError.clear();
+	op_publishGraph = false;
 	// Only a successful Begin adopts the new label, so an ignored one cannot
 	// rename the run whose buffer is still open.
 	op_scriptName = std::move(name);
@@ -206,8 +211,33 @@ void OperationManager::FlushGraphDrafts(std::vector<CPUGraphDiagnostic>* diagnos
 	GraphOperationBatch(op_scriptOps).FlushDrafts(op_bus, diagnostics);
 }
 
+void OperationManager::RequestGraphPublication()
+{
+	if (op_phase == Phase::Script)
+		op_publishGraph = true;
+	else
+		op_bus.Emit(editor::event::GraphCommitRequested{false, {}, false, true});
+}
+
 void OperationManager::RollbackGraphRequests()
 {
+	// Compile records restore an entire stage, but source edits survive a failed
+	// script. Remember the last retained source for each affected stage so a
+	// compile before-image cannot overwrite a later draft or leave stale sockets.
+	const GraphOperationBatch graphEdits(op_scriptOps);
+	std::map<std::pair<int, ShaderType>, SetShaderCodeOp*> retainedSources;
+	const auto collectSource = [&](auto&& self, Operation& operation) -> void {
+		if (auto* source = dynamic_cast<SetShaderCodeOp*>(&operation))
+		{
+			if (graphEdits.ChangesShaderStage(source->ShaderUid(), source->Stage()))
+				retainedSources[{source->ShaderUid(), source->Stage()}] = source;
+		}
+		else if (const auto* group = dynamic_cast<const CompositeOp*>(&operation))
+			for (const auto& child : group->Children()) self(self, *child);
+	};
+	for (const auto& operation : op_scriptOps)
+		if (GraphOperationBatch(*operation).Empty()) collectSource(collectSource, *operation);
+
 	for (auto it = op_scriptOps.rbegin(); it != op_scriptOps.rend(); ++it)
 	{
 		if (GraphOperationBatch(**it).Empty())
@@ -217,6 +247,8 @@ void OperationManager::RollbackGraphRequests()
 		it->reset();
 	}
 	std::erase(op_scriptOps, nullptr);
+	for (const auto& [stage, source] : retainedSources)
+		Apply(*source, false);
 }
 
 void OperationManager::RejectScope(const std::string& error)
@@ -239,7 +271,7 @@ std::string OperationManager::EndScriptScope(bool success)
 	{
 		try
 		{
-			GraphOperationBatch(op_scriptOps).Commit(op_bus);
+			GraphOperationBatch(op_scriptOps).Commit(op_bus, false, op_publishGraph);
 			std::erase_if(op_scriptOps, [](const auto& op) { return GraphOperationBatch::IsNoOp(*op); });
 		}
 		catch (const std::exception& failure)
@@ -249,6 +281,7 @@ std::string OperationManager::EndScriptScope(bool success)
 	}
 	if (!success || !error.empty())
 		RollbackGraphRequests();
+	op_publishGraph = false;
 
 	op_phase = Phase::Idle;
 

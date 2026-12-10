@@ -303,7 +303,8 @@ TEST_F(ActiveShaderTest, SerializedCompileUndoRestoresBytecodeAndEditableStructu
 	EXPECT_EQ(restored.code, tinted);
 	EXPECT_EQ(restored.spv, before.spv);
 	EXPECT_TRUE(restored.compileDirty);
-	EXPECT_EQ(restored.parsed.uniform_list.front().name, "unfinishedInput");
+	// Source assignment already replaced the unfinished interface before compilation.
+	EXPECT_EQ(restored.parsed.uniform_list.front().name, before.parsed.uniform_list.front().name);
 	EXPECT_TRUE(restored.parsed.ast.error.empty()) << restored.parsed.ast.error;
 	EXPECT_FALSE(restored.parsed.ast.graph);
 	EXPECT_FALSE(restored.graph);
@@ -694,7 +695,7 @@ TEST_F(ActiveShaderTest, ComputationEditsShareHistoryAndRejectStaleRevisions)
 	EXPECT_EQ(shader->GetStage(stage).spv, bytecode);
 	EXPECT_TRUE(sink.requests.empty());
 	Code(target, stage, "#version 450\nvoid main() { float value = ; }");
-	ASSERT_TRUE(shader->GetStage(stage).parsed.ast.error.empty());
+	ASSERT_FALSE(shader->GetStage(stage).parsed.ast.error.empty());
 	ASSERT_TRUE(shader->GetStage(stage).parsed.ast.tree.empty());
 	edit.revision = shader->GetStage(stage).GetVersion();
 	const auto invalidSource = shader->GetStage(stage).code;
@@ -703,6 +704,63 @@ TEST_F(ActiveShaderTest, ComputationEditsShareHistoryAndRejectStaleRevisions)
 	editor.Edit();
 	EXPECT_EQ(shader->GetStage(stage).code, invalidSource);
 	EXPECT_EQ(editor.GetHistory().undo.size(), invalidHistory);
+}
+
+TEST_F(ActiveShaderTest, CodeDraftRefreshesExistingComputationGraphBeforeAnotherGraphEdit)
+{
+	const auto target = Create().target;
+	const auto stage = neurus::ShaderType::COMPUTE;
+	const auto shader = editor.GetResourceManager().Get<neurus::ShaderData>(target.shaderUid);
+	ASSERT_TRUE(shader);
+	const auto bytecode = shader->GetStage(stage).spv;
+	auto source = shader->GetStage(stage).code;
+	const auto main = source.find("void main");
+	ASSERT_NE(main, std::string::npos);
+	source.insert(main, "float graphValue() { return 0.375; }\n");
+	Code(target, stage, source);
+	editor.OnUIEvent(neurus::editor::intent::CreateEditorShaderGraph{target});
+	editor.Edit();
+	const auto& unit = shader->GetStage(stage);
+	ASSERT_TRUE(unit.graph);
+	const auto oldGraph = unit.graph;
+	auto editedSource = source;
+	editedSource.replace(editedSource.find("0.375"), 5, "0.625");
+	sink.requests.clear();
+	Code(target, stage, editedSource);
+	ASSERT_TRUE(unit.parsed.ast.error.empty()) << unit.parsed.ast.error;
+	ASSERT_TRUE(unit.graph);
+	EXPECT_NE(unit.graph, oldGraph);
+	EXPECT_EQ(unit.graph->sourceTree, unit.parsed.ast.tree);
+	EXPECT_EQ(unit.code, editedSource);
+	EXPECT_EQ(unit.spv, bytecode);
+	EXPECT_TRUE(sink.requests.empty());
+	const auto value = std::ranges::find_if(unit.graph->nodes, [](const auto& node) {
+		return node->data.kind == neurus::ShaderNodeKind::Output && !node->inputs.empty()
+			&& node->inputs.front()->data.defaultValue == "0.625";
+	});
+	ASSERT_NE(value, unit.graph->nodes.end());
+	neurus::editor::intent::EditEditorShaderGraph edit;
+	edit.target = target;
+	edit.stage = stage;
+	edit.revision = unit.GetVersion();
+	edit.edit.kind = neurus::ShaderGraphEditKind::SetDefault;
+	edit.edit.node = (*value)->data.id;
+	edit.edit.function = (*value)->data.function;
+	edit.edit.input = (*value)->inputs.front()->data.id;
+	edit.edit.value = "0.875";
+	editor.OnUIEvent(edit);
+	editor.Edit();
+	EXPECT_EQ(unit.graph->Find(edit.edit.node)->inputs.front()->data.defaultValue, "0.875");
+	EXPECT_EQ(unit.code, editedSource);
+	EXPECT_EQ(unit.spv, bytecode);
+	EXPECT_TRUE(sink.requests.empty());
+	editor.GetOperations().Undo();
+	EXPECT_EQ(unit.graph->Find(edit.edit.node)->inputs.front()->data.defaultValue, "0.625");
+	EXPECT_EQ(unit.code, editedSource);
+	editor.GetOperations().Undo();
+	EXPECT_EQ(unit.code, source);
+	EXPECT_EQ(unit.graph->sourceTree, unit.parsed.ast.tree);
+	EXPECT_EQ(unit.spv, bytecode);
 }
 
 } // namespace

@@ -4,6 +4,7 @@
  */
 #include "asset/data/shader/ShaderInterface.hpp"
 #include "asset/data/ShaderData.hpp"
+#include "asset/data/render_graph/CPUPorts.hpp"
 
 #include <glslang/SPIRV/spirv.hpp11>
 
@@ -329,9 +330,37 @@ public:
 			const auto& decoration = Decorations(id);
 			if (!decoration.binding && storage != spv::StorageClass::PushConstant)
 				continue;
-			if (storage != spv::StorageClass::UniformConstant || decoration.descriptorSet != 0)
-				return "custom compute supports only image descriptors in set 0";
-			compiledBindings.insert(*decoration.binding);
+			if (!decoration.binding || decoration.descriptorSet != 0)
+				return "custom compute supports only image descriptors and CameraUBO in set 0";
+			if (!compiledBindings.insert(*decoration.binding).second)
+				return "duplicate compiled custom compute binding";
+			if (storage == spv::StorageClass::Uniform)
+			{
+				const auto block = std::ranges::find_if(shader.ubuffer_list, [&](const auto& value) {
+					return value.binding == static_cast<int>(*decoration.binding);
+				});
+				if (block == shader.ubuffer_list.end() || !IsCustomComputeCameraBlock(*block))
+					return "compiled uniform buffer has no matching CameraUBO declaration";
+				const auto layout = Layout(m_types.at(pointer).operands.at(1));
+				if (layout.type != spv::Op::OpTypeStruct || layout.members.size() != 2)
+					return "CameraUBO must contain exactly two column-major mat4 members";
+				for (size_t i = 0; i < layout.members.size(); ++i)
+				{
+					const auto& matrix = layout.members[i];
+					if (matrix.type != spv::Op::OpTypeMatrix || matrix.operands != std::vector<uint32_t>{4}
+					    || matrix.offset != i * 64 || matrix.matrixStride != 16 || matrix.rowMajor
+					    || matrix.members.size() != 1)
+						return "CameraUBO matrix layout must match std140 column-major mat4 at offsets 0 and 64";
+					const auto& column = matrix.members.front();
+					if (column.type != spv::Op::OpTypeVector || column.operands != std::vector<uint32_t>{4}
+					    || column.members.size() != 1 || column.members[0].type != spv::Op::OpTypeFloat
+					    || column.members[0].operands != std::vector<uint32_t>{32})
+						return "CameraUBO matrices must contain 32-bit floats";
+				}
+				continue;
+			}
+			if (storage != spv::StorageClass::UniformConstant)
+				return "custom compute supports only image descriptors and CameraUBO in set 0";
 			const auto uniform = std::ranges::find_if(shader.uniform_list, [&](const S_Uniform& value) {
 				return value.binding >= 0 && static_cast<uint32_t>(value.binding) == *decoration.binding;
 			});
@@ -368,6 +397,9 @@ public:
 			if (uniform.binding < 0 || !compiledBindings.contains(static_cast<uint32_t>(uniform.binding)))
 				return "shader port '" + uniform.name + "' has no matching compiled descriptor; compile the shader first";
 		}
+		for (const auto& block : shader.ubuffer_list)
+			if (block.binding < 0 || !compiledBindings.contains(static_cast<uint32_t>(block.binding)))
+				return "CameraUBO has no matching compiled descriptor; compile the shader first";
 		return {};
 	}
 

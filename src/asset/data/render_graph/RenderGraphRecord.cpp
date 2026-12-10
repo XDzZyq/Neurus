@@ -7,6 +7,7 @@
 #include "core/IResourceLookup.hpp"
 
 #include <algorithm>
+#include <set>
 #include <stdexcept>
 #include <utility>
 
@@ -72,8 +73,74 @@ RenderGraphRecord ToRecord(const RenderGraphData& graph)
 
 namespace
 {
+RenderGraphRecord UpgradeRecord(const RenderGraphRecord& source, const IResourceLookup* pool)
+{
+	if (source.version != 1 && source.version != 2)
+		throw std::invalid_argument("Unsupported render graph record version " + std::to_string(source.version));
+	auto record = source;
+	if (record.version == 2) return record;
+	record.version = 2;
+
+	std::set<std::string> names;
+	std::string cameraName;
+	for (const auto& node : record.nodes)
+	{
+		names.insert(node.name);
+		if (cameraName.empty() && node.pass == "Camera") cameraName = node.name;
+	}
+	std::vector<RenderGraphEdgeRecord> cameraEdges;
+	for (auto& node : record.nodes)
+	{
+		if (node.pass != "GeometryPass") continue;
+		CPUPort camera{"camera", PortDirection::Input, "CameraUBO", 0, 0};
+		if (pool && node.shaderUid)
+			if (const auto shader = pool->Get<const ShaderData>(*node.shaderUid); shader && shader->IsValid())
+			{
+				const ShaderData* shaders[] = {shader.get()};
+				for (const auto& input : ExtractPassPorts(node.pass, shaders).Inputs())
+					if (input.type == "CameraUBO") { camera = input; break; }
+			}
+		const auto existing = std::ranges::find_if(node.inputs, [](const auto& input) {
+			return input.type == "CameraUBO";
+		});
+		if (existing == node.inputs.end())
+			node.inputs.push_back(camera);
+		else
+			camera = *existing;
+		node.inputAliases.try_emplace(camera.name, "Camera");
+		if (std::ranges::none_of(record.edges, [&](const auto& edge) {
+			return edge.to == node.name && edge.toPort == camera.name;
+		}))
+			cameraEdges.push_back({{}, "camera", node.name, camera.name});
+	}
+	if (cameraEdges.empty()) return record;
+	if (cameraName.empty())
+	{
+		cameraName = "camera";
+		for (unsigned suffix = 1; names.contains(cameraName); ++suffix)
+			cameraName = "camera_" + std::to_string(suffix);
+		RenderGraphNodeRecord camera;
+		camera.name = cameraName;
+		camera.pass = "Camera";
+		camera.x = -340.0f;
+		camera.alias = "Camera";
+		camera.outputAliases = {{"camera", "Camera"}};
+		camera.outputs.push_back({"camera", PortDirection::Output, "CameraUBO", 0, 0,
+			GraphOutputTag{GraphFormat::None, GraphUsage::Logical}});
+		record.nodes.push_back(std::move(camera));
+	}
+	for (auto& edge : cameraEdges)
+	{
+		edge.from = cameraName;
+		record.edges.push_back(std::move(edge));
+	}
+	return record;
+}
+
 std::unique_ptr<NodeType> RestoreNode(const RenderGraphNodeRecord& saved, const IResourceLookup* pool)
 {
+	if (saved.pass == "Camera" && saved.shaderUid)
+		throw std::invalid_argument("Camera node '" + saved.name + "' cannot have a shader");
 	auto node = std::make_unique<NodeType>();
 	node->name = saved.name;
 	node->id = saved.name;
@@ -223,14 +290,15 @@ std::unique_ptr<RenderGraphData> FromRecord(
 	const RenderGraphRecord& record, std::vector<std::string>& problems, const IResourceLookup* pool)
 {
 	auto graph = std::make_unique<RenderGraphData>();
-	RestoreTopology(*graph, record, problems, pool);
+	RestoreTopology(*graph, UpgradeRecord(record, pool), problems, pool);
 	return graph;
 }
 
 bool RestoreGraph(RenderGraphData& graph, const RenderGraphRecord& record, const IResourceLookup& pool)
 {
 	std::vector<std::string> problems;
-	RestoreTopology(graph, record, problems, &pool);
+	const auto upgraded = UpgradeRecord(record, &pool);
+	RestoreTopology(graph, upgraded, problems, &pool);
 	const int graphUid = graph.GetObjectID();
 	for (const auto& problem : problems)
 		NEURUS_ERR("[RenderGraphData] Graph UID " << graphUid << ": " << problem);
@@ -238,7 +306,7 @@ bool RestoreGraph(RenderGraphData& graph, const RenderGraphRecord& record, const
 		return false;
 
 	for (size_t i = 0; i < graph.nodes.size(); ++i)
-		DiagnoseShader(record.nodes[i], *graph.nodes[i], graphUid);
+		DiagnoseShader(upgraded.nodes[i], *graph.nodes[i], graphUid);
 	return true;
 }
 

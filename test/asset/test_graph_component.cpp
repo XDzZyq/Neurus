@@ -257,9 +257,9 @@ TEST_F(GraphComponent, InactiveGraphResolvesShadersStoredLaterInPool)
 	ASSERT_TRUE(loaded);
 	const auto loadedShader = restored.Get<neurus::ComputeShader>(shader->GetObjectID());
 	ASSERT_TRUE(loadedShader);
-	ASSERT_EQ(loaded->nodes.size(), 8u);
+	ASSERT_EQ(loaded->nodes.size(), 9u);
 	EXPECT_EQ(loaded->nodes[5]->data.shader.get(), loadedShader.get());
-	EXPECT_EQ(loaded->nodes[7]->data.shader.get(), loadedShader.get());
+	EXPECT_EQ(loaded->nodes[8]->data.shader.get(), loadedShader.get());
 	EXPECT_TRUE(neurus::ValidateCPUGraph(*loaded, ports).empty());
 	EXPECT_FALSE(loaded->nodes[4]->data.shader);
 }
