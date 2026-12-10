@@ -86,6 +86,7 @@ std::string ShaderData::TypeToString(ShaderType type)
 	case ShaderType::FRAGMENT: return "FRAGMENT";
 	case ShaderType::COMPUTE:  return "COMPUTE";
 	case ShaderType::GEOMETRY: return "GEOMETRY";
+	case ShaderType::NEURAL:   return "NEURAL";
 	default:                   return "UNKNOWN";
 	}
 }

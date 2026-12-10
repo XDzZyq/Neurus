@@ -175,6 +175,7 @@ int HeadlessApplication::Run()
 			preload = SplitPackageList(EnvironmentValue("NEURUS_SCRIPT_PRELOAD"));
 
 		app_core->InitializeScripting(*app_editor, preload);
+		app_renderer->SetNeuralExecutor(&app_core->Script());
 
 		// --- Document ---
 		std::string loadError;

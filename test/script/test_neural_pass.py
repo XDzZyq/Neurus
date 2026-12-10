@@ -1,0 +1,172 @@
+import sys
+from pathlib import Path
+from types import ModuleType
+
+import pytest
+import torch
+from torch import nn
+
+from neurus_bridge import NeurusBridge
+
+# The production host provides these native module roots. Standalone pytest
+# supplies their package paths without starting a renderer or CPython embed.
+_python_root = Path(__file__).resolve().parents[2] / "res" / "python" / "neurus"
+_neurus = ModuleType("neurus")
+_neurus.__path__ = [str(_python_root)]
+_render = ModuleType("neurus.render")
+_render.__path__ = [str(_python_root / "render")]
+_neurus.render = _render
+sys.modules["neurus"] = _neurus
+sys.modules["neurus.render"] = _render
+
+from neurus.render.neural import Pass, PassExecutor, TensorSpec
+
+
+class PositionPass(Pass):
+    def __init__(self):
+        super().__init__()
+        self.def_input("pos", shape=("H", "W", 3))
+        self.def_output("deep_pos", like="pos")
+        self.nn = nn.Sequential(nn.Linear(3, 8), nn.ReLU(), nn.Linear(8, 3))
+
+    def forward(self, pos):
+        return self.nn(pos)
+
+
+def test_module_hooks_parameters_and_model_parity():
+    torch.manual_seed(9)
+    model = PositionPass().eval()
+    events = []
+    model.register_forward_pre_hook(lambda *_: events.append("pre"))
+    model.register_forward_hook(lambda *_: events.append("post"))
+    buffer = NeurusBridge().allocate((2, 4, 3))
+    tensor = torch.from_dlpack(buffer)
+    tensor.normal_()
+    outputs = PassExecutor(model).execute(pos=buffer)
+    assert events == ["pre", "post"]
+    with torch.inference_mode():
+        torch.testing.assert_close(torch.from_dlpack(outputs["deep_pos"]), model(tensor))
+    assert "nn.0.weight" in model.state_dict()
+
+
+def test_invalid_input_is_rejected_before_forward():
+    model = PositionPass()
+    model.register_forward_pre_hook(lambda *_: pytest.fail("forward should not run"))
+    executor = PassExecutor(model)
+    with pytest.raises(ValueError, match="input pos.*dtype"):
+        executor.execute(pos=torch.zeros(2, 3, 3, dtype=torch.float64))
+    with pytest.raises(ValueError, match="input pos.*shape"):
+        executor.execute(pos=torch.zeros(2, 3, 4))
+    with pytest.raises(ValueError, match="input ports"):
+        executor.execute(other=torch.zeros(2, 3, 3))
+
+
+@pytest.mark.parametrize("result,match", [
+    (lambda x: x.double(), "dtype"),
+    (lambda x: x[..., :2], "shape"),
+    (lambda x: {"wrong": x}, "output ports"),
+    (lambda x: {"deep_pos": 7}, "torch.Tensor"),
+    (lambda x: (x,), "Return one tensor"),
+])
+def test_invalid_output_diagnostics(result, match):
+    class Broken(PositionPass):
+        def forward(self, pos):
+            return result(pos)
+
+    with pytest.raises((TypeError, ValueError), match=match):
+        PassExecutor(Broken()).execute(pos=torch.zeros(2, 3, 3))
+
+
+def test_hook_output_is_validated():
+    model = PositionPass()
+    model.register_forward_hook(lambda _module, _args, output: output.double())
+    with pytest.raises(ValueError, match="output deep_pos.*dtype"):
+        PassExecutor(model).execute(pos=torch.zeros(1, 1, 3))
+
+
+def test_symbols_across_inputs_and_outputs():
+    class Pair(Pass):
+        def __init__(self):
+            super().__init__()
+            self.def_input("a", shape=("N", 3))
+            self.def_input("b", shape=("N", 3))
+            self.def_output("sum", like="a")
+            self.def_output("difference", like="a")
+
+        def forward(self, a, b):
+            return {"sum": a + b, "difference": a - b}
+
+    executor = PassExecutor(Pair())
+    with pytest.raises(ValueError, match="input b.*shape"):
+        executor.execute(a=torch.zeros(2, 3), b=torch.zeros(4, 3))
+    outputs = executor.execute(a=torch.ones(2, 3), b=torch.ones(2, 3))
+    torch.testing.assert_close(torch.from_dlpack(outputs["sum"]), torch.full((2, 3), 2.0))
+
+
+def test_noncontiguous_output_and_retained_generation():
+    class Transpose(Pass):
+        def __init__(self):
+            super().__init__()
+            self.def_input("x", shape=("H", "W"))
+            self.def_output("y", shape=("W", "H"))
+
+        def forward(self, x):
+            return x.T
+
+    executor = PassExecutor(Transpose())
+    first = torch.from_dlpack(executor.execute(x=torch.arange(6.0).reshape(2, 3))["y"])
+    second = executor.execute(x=torch.zeros(5, 7))
+    assert tuple(torch.from_dlpack(second["y"]).shape) == (7, 5)
+    torch.testing.assert_close(first, torch.arange(6.0).reshape(2, 3).T)
+
+
+def test_exceptions_propagate_and_subsequent_run_works():
+    class Sometimes(Pass):
+        def __init__(self):
+            super().__init__()
+            self.fail = True
+            self.def_input("x", shape=(1,))
+            self.def_output("y", like="x")
+
+        def forward(self, x):
+            if self.fail:
+                raise RuntimeError("intentional forward failure")
+            return x
+
+    model = Sometimes()
+    executor = PassExecutor(model)
+    with pytest.raises(RuntimeError, match="intentional"):
+        executor.execute(x=torch.ones(1))
+    model.fail = False
+    assert torch.from_dlpack(executor.execute(x=torch.ones(1))["y"]).item() == 1
+
+
+def test_training_mode_is_not_changed_and_executor_disables_autograd():
+    model = PositionPass().train()
+    result = PassExecutor(model).execute(pos=torch.ones(2, 3, 3, requires_grad=True))
+    assert model.training
+    assert not torch.from_dlpack(result["deep_pos"]).requires_grad
+    # Outside the executor it remains a normal differentiable nn.Module.
+    model(torch.ones(2, 3, 3)).sum().backward()
+    assert model.nn[0].weight.grad is not None
+
+
+def test_meta_device_rejected_without_silent_transfer():
+    with pytest.raises(ValueError, match="Model state"):
+        PassExecutor(PositionPass().to("meta")).execute(pos=torch.zeros(1, 1, 3))
+    with pytest.raises(ValueError, match="expected device cpu"):
+        PassExecutor(PositionPass()).execute(pos=torch.empty(1, 1, 3, device="meta"))
+
+
+def test_declarations_are_validated_and_externally_readonly():
+    model = PositionPass()
+    with pytest.raises(ValueError, match="Duplicate"):
+        model.def_input("pos", shape=(1,))
+    with pytest.raises(ValueError, match="Unknown input"):
+        model.def_output("other", like="missing")
+    with pytest.raises(ValueError, match="cannot be combined"):
+        model.def_output("other", like="pos", shape=(1,))
+    with pytest.raises(TypeError):
+        model.input_specs["other"] = TensorSpec((1,))
+    with pytest.raises(ValueError, match="dimension"):
+        TensorSpec((-1,))

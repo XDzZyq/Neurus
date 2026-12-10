@@ -35,6 +35,13 @@ void ScriptEngine::Shutdown()
 	sc_impl->Shutdown();
 }
 
+std::vector<std::uint8_t> ScriptEngine::RunNeuralImage(
+	const std::string& source, std::span<const std::uint8_t> rgba16f,
+	std::uint32_t width, std::uint32_t height)
+{
+	return sc_impl->RunNeuralImage(source, rgba16f, width, height);
+}
+
 bool ScriptEngine::IsReady() const
 {
 	return sc_impl->IsReady();

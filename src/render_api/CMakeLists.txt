@@ -8,6 +8,7 @@ add_library(neurus_render_api STATIC
 	RenderRequests.hpp
 	RenderRequests.cpp
 	RenderRequestSink.hpp
+	NeuralExecution.hpp
 	overlay/OverlayGeometry.hpp
 	overlay/DebugDrawList.hpp
 	overlay/GizmoDrawList.hpp

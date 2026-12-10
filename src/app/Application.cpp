@@ -254,6 +254,7 @@ int Application::Run()
 	InitEditor();
 	app_editorCommands = std::make_unique<EditorCommandAdapter>(*app_editor);
 	InitScripting();
+	app_renderer->SetNeuralExecutor(&app_core->Script());
 
 	std::string projectPath;
 	if (app_args.project)

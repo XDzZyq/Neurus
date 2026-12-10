@@ -6,6 +6,7 @@
 #include "RenderGraph.hpp"
 #include "render_api/RenderContext.hpp"
 #include "ResourceTag.hpp"
+#include "render/passes/NeuralPass.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -205,19 +206,33 @@ void RenderGraph::Execute(vk::CommandBuffer cmd,
                           GPUProfiler& profiler,
                           FrameProfile& frameProfile) const
 {
+	ExecuteRange(cmd, cache, ctx, profiler, frameProfile, 0, m_compiled.size());
+}
+
+void RenderGraph::ExecuteRange(vk::CommandBuffer cmd, RenderCache& cache,
+                               const RenderContext& ctx, GPUProfiler& profiler,
+                               FrameProfile& frameProfile, size_t begin, size_t end) const
+{
 	if (!m_isCompiled)
 		throw std::runtime_error("RenderGraph::Execute: graph not compiled");
+	if (begin > end || end > m_compiled.size())
+		throw std::out_of_range("RenderGraph::ExecuteRange: invalid pass range");
 
 	// Profiling is driven here so passes stay unaware of it: each pass is
 	// bracketed with GPU timestamps and its CPU-side Record() is timed.
-	frameProfile.passes.clear();
-	frameProfile.passes.reserve(m_compiled.size());
-	frameProfile.drawCalls  = 0;
-	frameProfile.dispatches = 0;
+	if (begin == 0)
+	{
+		frameProfile.passes.clear();
+		frameProfile.passes.reserve(m_compiled.size());
+		frameProfile.drawCalls = 0;
+		frameProfile.dispatches = 0;
+		frameProfile.cpuRecordMs = 0.0;
+	}
 
 	double cpuRecordMs = 0.0;
-	for (auto* node : m_compiled)
+	for (size_t index = begin; index < end; ++index)
 	{
+		auto* node = m_compiled[index];
 		const std::string& name = node->data.io.name;
 
 		// --- Resolve this node's images from the planned resource cache ---
@@ -269,7 +284,14 @@ void RenderGraph::Execute(vk::CommandBuffer cmd,
 		const auto cpuBegin = std::chrono::steady_clock::now();
 
 		const PassFrame frame{cache, ctx, std::move(resources), ctx.frameIndex};
-		const PassStats stats = node->data.pass->Record(cmd, frame);
+		const PassStats stats = [&]() -> PassStats {
+			if (auto* neural = dynamic_cast<NeuralPass*>(node->data.pass))
+			{
+				neural->RecordRead(cmd, frame);
+				return {};
+			}
+			return node->data.pass->Record(cmd, frame);
+		}();
 
 		const auto cpuEnd = std::chrono::steady_clock::now();
 		profiler.EndPass(cmd);
@@ -291,7 +313,7 @@ void RenderGraph::Execute(vk::CommandBuffer cmd,
 	}
 
 	frameProfile.passCount   = static_cast<uint32_t>(frameProfile.passes.size());
-	frameProfile.cpuRecordMs = cpuRecordMs;
+	frameProfile.cpuRecordMs += cpuRecordMs;
 }
 
 void RenderGraph::Clear()

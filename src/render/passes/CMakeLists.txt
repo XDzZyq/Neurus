@@ -22,6 +22,8 @@ add_library(neurus_render_passes STATIC
 	IBLPass.cpp
 	LightingPass.hpp
 	LightingPass.cpp
+	NeuralPass.hpp
+	NeuralPass.cpp
 	Pass.hpp
 	Pass.cpp
 	SelectionOutlinePass.hpp

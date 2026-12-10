@@ -130,6 +130,57 @@ compiled local size (`local_size_z = 1`). See
 [custom compute nodes](../render/render-graph.md#custom-compute-nodes) for the
 resource and validation contract.
 
+For the neural MVP, add `NeuralPass` and connect an RGBA16F producer. The node
+starts with an identity Python pass. Its shader stores Python source and uses
+Neurus-Bridge's `Pass`, which inherits `torch.nn.Module`:
+
+Install the optional runtime packages into Neurus's managed `lib/.venv` before
+running a neural graph:
+
+```powershell
+uv pip install --python lib/.venv/Scripts/python.exe torch
+uv pip install --python lib/.venv/Scripts/python.exe -e lib/src/Neurus-Bridge
+```
+
+Use the platform's `lib/.venv/bin/python` path on macOS or Linux. The CPU
+backend does not require a CUDA build of PyTorch.
+
+```python
+g = neurus.render.graph.create()
+neural = g.add("NeuralPass", id="neural")
+g.connect(g.nodes["fxaa"].outputs["outputFXAA"], neural.inputs["image"])
+g.connect(neural.outputs["outputImage"], g.outputs["color"])
+shader = neural.shader
+shader.code = '''from neurus.render.neural import Pass
+import torch
+
+class NeuralPass(Pass):
+    def __init__(self):
+        super().__init__()
+        self.def_input("image", shape=("H", "W", 4), dtype=torch.float16)
+        self.def_output("outputImage", like="image")
+        self.nn = torch.nn.Sequential(
+            torch.nn.Linear(4, 8), torch.nn.ReLU(), torch.nn.Linear(8, 4)
+        ).half()
+
+    def forward(self, image):
+        return (image + 0.1 * self.nn(image)).contiguous()
+'''
+shader.compile()
+```
+
+The pass must declare `image` and `outputImage` as H x W x 4 `torch.float16`.
+Use `neural.create_shader()` if the node has no assigned shader. The current
+backend runs synchronously on CPU and accepts one active neural node. See
+[Neural pass MVP](../render/render-graph.md#neural-pass-mvp) for the execution
+and synchronization path.
+
+`Pass`, `TensorSpec`, and `PassExecutor` live in Neurus's
+`res/python/neurus/render/neural/`. Neurus-Bridge supplies only the native
+DLPack storage connector. The `neural-python` CI job runs the pass contract
+tests in `test/script/test_neural_pass.py` with CPU PyTorch. A full MLP graph
+example is in `samples/neural/render_graph_mlp.py`.
+
 `active_camera` and `selection` are **functions**, not properties: each call
 reads the live scene, so a value can never be captured and go stale.
 

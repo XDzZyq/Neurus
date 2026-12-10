@@ -8,18 +8,21 @@
  * exposed through this interface, so the Script layer stays just another
  * consumer of `neurus_editor`/`neurus_core`/`neurus_scene`.
  *
- * @note Main-thread only, like `Scene` and the controller layer (design
- *       section 8). Construction does not initialize Python; call
- *       `Initialize()` explicitly.
+ * @note Lifecycle and document scripting are main-thread only. Inference may
+ *       run on the render thread. Construction does not initialize Python;
+ *       call `Initialize()` explicitly.
  */
 
 #pragma once
 
+#include <cstdint>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
+#include "render_api/NeuralExecution.hpp"
 #include "script/ScriptConsole.hpp"
 #include "script/ScriptContext.hpp"
 #include "script/ScriptPolicy.hpp"
@@ -77,7 +80,7 @@ enum class ScriptRunStatus
 /**
  * @brief Owns the embedded CPython interpreter and executes Python code.
  */
-class ScriptEngine
+class ScriptEngine : public render::NeuralExecution
 {
 public:
 	ScriptEngine();
@@ -107,6 +110,13 @@ public:
 
 	/// @brief Finalize the interpreter. Idempotent; safe from the destructor.
 	void Shutdown();
+
+	/// Execute one tightly packed RGBA16F image through the authored NeuralPass.
+	/// The pass declares `image` and `outputImage` as H x W x 4 float16 tensors.
+	/// May be called on the render thread while the interpreter is alive.
+	std::vector<std::uint8_t> RunNeuralImage(
+		const std::string& source, std::span<const std::uint8_t> rgba16f,
+		std::uint32_t width, std::uint32_t height) override;
 
 	/// @brief True between a successful `Initialize()` and `Shutdown()`.
 	bool IsReady() const;

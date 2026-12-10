@@ -785,11 +785,12 @@ TEST_F(ShaderControllerTest, ComputeShaderUnitCompileNotifiesGraphConsumers)
 	EXPECT_FALSE(compute->GetStage(ShaderType::COMPUTE).spv.empty());
 }
 
-TEST(PassShaderEditing, MaterializedPrimaryShadersPreserveAllSevenPassInterfaces)
+TEST(PassShaderEditing, MaterializedShaderBackedPassesPreserveInterfaces)
 {
 	BuiltInRenderData catalog;
 	for (const auto& pass : kPassKinds)
 	{
+		if (pass.shaders.empty()) continue;
 		SCOPED_TRACE(std::string(pass.name));
 		const auto builtIn = catalog.ShaderFor(pass.shaders.front().name);
 		const auto editable = catalog.CreatePassShader(pass.name, "editable");

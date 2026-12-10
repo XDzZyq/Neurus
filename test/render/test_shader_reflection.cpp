@@ -29,6 +29,7 @@ TEST(ShaderReflection, BuiltInRuntimeStagesKeepPortsWithoutAuthoringDocuments)
 	neurus::BuiltInRenderData defaults;
 	for (const auto& pass : neurus::kPassKinds)
 	{
+		if (pass.shaders.empty()) continue;
 		SCOPED_TRACE(std::string(pass.name));
 		const auto source = defaults.ShaderFor(pass.shaders.front().name);
 		ASSERT_TRUE(source);

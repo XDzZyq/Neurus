@@ -162,6 +162,12 @@ public:
 	             GPUProfiler& profiler,
 	             FrameProfile& frameProfile) const;
 
+	/// @brief Records a contiguous part of the compiled order. The first part
+	/// clears frame counters; later parts append to the same profile.
+	void ExecuteRange(vk::CommandBuffer cmd, RenderCache& cache,
+	                  const RenderContext& ctx, GPUProfiler& profiler,
+	                  FrameProfile& frameProfile, size_t begin, size_t end) const;
+
 	/** @return Number of registered passes. */
 	size_t PassCount() const { return m_isCompiled ? m_compiled.size() : m_graph.NodeCount(); }
 

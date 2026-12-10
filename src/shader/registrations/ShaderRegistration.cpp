@@ -15,6 +15,7 @@
 
 #include "core/UID.hpp"
 #include "shader/ComputeShader.hpp"
+#include "shader/NeuralShader.hpp"
 #include "shader/RenderShader.hpp"
 
 namespace
@@ -29,7 +30,7 @@ bool ValidShaderPayloadTypes(const nlohmann::ordered_json& value)
 		return true;
 	for (const auto& [name, child] : value.items())
 	{
-		if ((name == "m_name" || name == "m_vertPath" || name == "m_fragPath"
+		if ((name == "m_name" || name == "m_code" || name == "m_compiledCode" || name == "m_vertPath" || name == "m_fragPath"
 			|| name == "m_compPath" || name == "path" || name == "code"
 			|| name == "shaderGraph" || name == "graphError") && !child.is_string())
 			return false;
@@ -77,14 +78,27 @@ bool ValidShaderRecord(const nlohmann::ordered_json& data)
 {
 	return data.contains("stages") && ValidShaderPayloadTypes(data);
 }
+
+bool ValidNeuralRecord(const nlohmann::ordered_json& data)
+{
+	return data.contains("m_code") && data.contains("m_compiledCode") && ValidShaderPayloadTypes(data);
+}
+
+bool UsableNeuralShader(const neurus::UID& resource)
+{
+	const auto& shader = static_cast<const neurus::NeuralShader&>(resource);
+	return !shader.GetCode().empty() || shader.IsValid();
+}
 } // namespace
 
 // --- Derived shader registration (concrete leaves only) ---
 NEURUS_REGISTER_RESOURCE_TYPE(RenderShader, 1, ValidShaderRecord, UsableShader)
 NEURUS_REGISTER_RESOURCE_TYPE(ComputeShader, 1, ValidShaderRecord, UsableComputeShader)
+NEURUS_REGISTER_RESOURCE_TYPE(NeuralShader, 1, ValidNeuralRecord, UsableNeuralShader)
 
 // --- Polymorphic relations (UID base -> shader leaves) ---
 CEREAL_REGISTER_POLYMORPHIC_RELATION(neurus::UID, neurus::RenderShader)
 CEREAL_REGISTER_POLYMORPHIC_RELATION(neurus::UID, neurus::ComputeShader)
+CEREAL_REGISTER_POLYMORPHIC_RELATION(neurus::UID, neurus::NeuralShader)
 
 CEREAL_REGISTER_DYNAMIC_INIT(neurus_shader_types)

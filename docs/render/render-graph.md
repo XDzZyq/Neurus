@@ -169,6 +169,30 @@ The scene maps each selected output to a resource key for downstream consumers. 
 
 ## Descriptors and push constants
 
+### Neural pass MVP
+
+`NeuralPass` is a scene graph node with a fixed `image` input and
+`outputImage` output. Both are render-sized, single-layer RGBA16F images. Its
+pooled `NeuralShader : ShaderData` stores editable Python and the last explicitly
+published source; the Editor sends an owned source snapshot with the graph
+request. The Shader Editor shows only Python code for this node.
+
+The current CPU backend records upstream passes and an image-to-buffer copy,
+submits that command buffer with a timeline signal, then waits for the value on
+the host. Neurus-Bridge exports the CPU buffer through DLPack. Neurus's
+`neurus.render.neural.PassExecutor` calls the `torch.nn.Module` and validates
+the H x W x 4 `float16` result. A second command buffer copies the result into
+`outputImage`, runs
+downstream passes and overlays, and carries the normal frame fence and present
+signal. Python execution errors are logged and the input image is passed
+through for that frame. One active neural node is supported in this MVP.
+
+CPU staging is temporary. The planned CUDA backend retains this graph boundary
+while exporting a linear Vulkan buffer as GPU memory and sharing external
+timeline semaphores with CUDA. Device memory and synchronization connectors
+belong in Neurus-Bridge; pass contracts and graph execution remain in Neurus.
+Metal and CPU backends can implement the same graph boundary.
+
 A pass no longer hand-writes its set layout. Renderer reflection reads the metadata copied by the shader upload request and merges binding numbers, descriptor kinds, stage masks and array counts into Vulkan bindings, including `PARTIALLY_BOUND` for the light SSBOs. Push-constant ranges derive from the same uploaded metadata. Values stay pass-owned; every current push constant is per-mesh, per-light, per-frame or per-selection. Scene pass constructors consume cached GPU shader modules and own their pipelines; graph mapping never reads mutable CPU shader IR or bytecode.
 
 The graph writes the descriptors. Compilation turns the node's connected input sockets and storage-image output sockets into `GraphImageBinding`s; `WritePassBindings` resolves each one through `PassResources`, then adds the pass's buffers (`CollectGraphBuffers`) and external images (`CollectGraphExternalImages`). A pass reads its images by port name from `PassFrame::resources`, never by `AttachmentName`.

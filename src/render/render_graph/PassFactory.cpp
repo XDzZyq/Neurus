@@ -12,6 +12,7 @@
 #include "../passes/FXAAPass.hpp"
 #include "../passes/GeometryPass.hpp"
 #include "../passes/LightingPass.hpp"
+#include "../passes/NeuralPass.hpp"
 #include "../passes/SSAOPass.hpp"
 #include "../passes/ShadowDepthPass.hpp"
 #include "../passes/ShadowIntensityPass.hpp"
@@ -148,6 +149,11 @@ std::shared_ptr<Pass> PassFactory::Acquire(std::string_view kind, std::string_vi
 		m_nodePasses.emplace(key, pass);
 	}
 	return pass;
+}
+
+std::shared_ptr<Pass> PassFactory::AcquireNeural(std::string source)
+{
+	return std::make_shared<NeuralPass>(m_device, m_physicalDevice, std::move(source));
 }
 
 GeometryPass* PassFactory::Geometry()

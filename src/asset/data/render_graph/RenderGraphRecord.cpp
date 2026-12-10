@@ -87,11 +87,11 @@ std::unique_ptr<NodeType> RestoreNode(const RenderGraphNodeRecord& saved, const 
 	if (pool && saved.shaderUid)
 	{
 		auto shader = pool->Get<const ShaderData>(*saved.shaderUid);
-		if (shader && (shader->IsValid() || saved.pass == "CustomComputePass"))
+		if (shader && (shader->IsValid() || saved.pass == "CustomComputePass" || saved.pass == "NeuralPass"))
 			node->data.shader = std::move(shader);
 	}
-	if (saved.pass == "CustomComputePass" && saved.shaderUid && !node->data.shader)
-		throw std::invalid_argument("Custom compute node '" + saved.name + "' references missing shader UID "
+	if ((saved.pass == "CustomComputePass" || saved.pass == "NeuralPass") && saved.shaderUid && !node->data.shader)
+		throw std::invalid_argument("Authored pass node '" + saved.name + "' references missing shader UID "
 		                            + std::to_string(*saved.shaderUid));
 
 	for (const auto& port : saved.inputs)
@@ -189,6 +189,7 @@ void DiagnoseShader(const RenderGraphNodeRecord& saved, const NodeType& node, in
 		report("missing or invalid shader");
 		return;
 	}
+	if (saved.pass == "NeuralPass") return;
 
 	const ShaderData* shaders[] = {node.data.shader.get()};
 	auto declared = ExtractPassPorts(saved.pass, shaders);
