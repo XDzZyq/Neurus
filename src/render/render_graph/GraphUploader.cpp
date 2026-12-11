@@ -13,6 +13,7 @@
 #include "render_api/RenderRequests.hpp"
 
 #include "asset/data/RenderGraphData.hpp"
+#include "asset/data/render_graph/DataKinds.hpp"
 #include "asset/data/render_graph/PortSource.hpp"
 
 #include "core/GraphMorphism.hpp"
@@ -104,7 +105,8 @@ RenderGraphMorphism::Policy MakePolicy(PassFactory& factory, const IPortSource& 
 		const auto& node = *source.owner;
 		// Custom passes execute the published shader's authored bindings directly;
 		// they have no specialized C++ port roles to reconcile with a built-in.
-		if (node.data.Data() || node.data.Kind() == "CustomComputePass")
+		if (node.data.Data() || node.data.Kind() == "CustomComputePass"
+		    || IsDataResourceInput(source.data))
 			return RenderGraph::PassPort::FromCPUPort(source.data);
 		const auto* ports = portCatalog.FindPassPorts(node.data.Kind());
 		if (!ports)

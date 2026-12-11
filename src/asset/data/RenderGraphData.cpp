@@ -335,7 +335,12 @@ CPUPorts WithShaderPortNames(const CPUPorts& builtin, const CPUPorts& shaderPort
 	for (const auto& port : shaderPorts.ports)
 	{
 		if (!builtin.FindRole(port))
-			result.problems.push_back("unsupported shader port '" + port.name + "'");
+		{
+			if (IsDataResourceInput(port))
+				result.Add(port);
+			else
+				result.problems.push_back("unsupported shader port '" + port.name + "'");
+		}
 	}
 	for (auto role : builtin.ports)
 	{
@@ -363,11 +368,27 @@ CPUPorts EffectivePassPorts(const CPUNode& node, const IPortSource& catalog)
 	return WithShaderPortNames(*builtin, ExtractPassPorts(pass.kind, shaders));
 }
 
+bool HasDataInputExtensions(const RenderGraphData::NodeType& node, const IPortSource& catalog)
+{
+	if (!node.data.Pass()) return false;
+	const auto* builtin = catalog.FindPassPorts(node.data.Kind());
+	if (!builtin) return false;
+	const auto extension = [&](const CPUPort& port) {
+		return IsDataResourceInput(port) && !builtin->FindRole(port);
+	};
+	if (std::ranges::any_of(node.inputs, [&](const auto& socket) { return extension(socket->data); }))
+		return true;
+	const auto ports = EffectivePassPorts(node.data, catalog);
+	return std::ranges::any_of(ports.ports, extension);
+}
+
 void ReconcilePassPorts(RenderGraphData& graph, RenderGraphData::NodeType& node, const CPUPorts& ports)
 {
 	if (!ports.problems.empty())
 		throw std::invalid_argument(node.name + ": " + ports.problems.front());
-	if (node.data.Kind() == "CustomComputePass")
+	if (node.data.Kind() == "CustomComputePass"
+	    || std::ranges::any_of(ports.ports, IsDataResourceInput)
+	    || std::ranges::any_of(node.inputs, [](const auto& socket) { return IsDataResourceInput(socket->data); }))
 	{
 		// Keep connected obsolete sockets as diagnostics, so draft interface edits
 		// cannot discard user wiring and undo can restore the original contract.
@@ -414,7 +435,10 @@ void ReconcilePassPorts(RenderGraphData& graph, RenderGraphData::NodeType& node,
 						if (endpoint.node == node.name && oldOutputs.at(key).port == socket->name)
 							endpoint.port = port->name;
 				socket->name = socket->id = port->name;
+				const auto tag = socket->data.tag;
 				socket->data = *port;
+				if (node.data.Kind() != "CustomComputePass" && port->direction == PortDirection::Output)
+					socket->data.tag = tag;
 			}
 			aliases = std::move(renamedAliases);
 		};

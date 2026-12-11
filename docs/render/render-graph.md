@@ -166,11 +166,11 @@ The mapping policy copies each authored `CPUPort` into a runtime `RenderGraph::P
 
 `OverlayEngine` keeps a second `RenderGraph` for the selection outline, copy, debug and gizmo passes. It runs after the scene graph and consumes the selected scene color, depth and object-ID resources. Picking uses the same object-ID selection.
 
-## Camera-dependent custom effects
+## Data inputs on passes
 
-A custom compute shader may declare one camera uniform at any unused binding
-in descriptor set 0. Its block name, member names, order and binary layout must
-match this declaration (the instance name may differ):
+Any render-graph pass shader may declare a camera uniform at an unused binding
+in descriptor set 0. The block name and binary layout must match this declaration;
+the instance and member names may differ:
 
 ```glsl
 layout(std140, set = 0, binding = 7) uniform CameraUBO
@@ -182,7 +182,7 @@ layout(std140, set = 0, binding = 7) uniform CameraUBO
 
 The **Camera** resource node exposes the frame's active camera as a `camera`
 output of type `CameraUBO`. The declaration above adds a `camera` input to the
-custom pass, named after the block instance. Connect the output to that input
+pass, named after the block instance. Connect the output to that input
 to bind the uniform at the declared binding:
 
 ```python
@@ -200,7 +200,18 @@ writes the buffer descriptor only for a valid connection. No script upload is
 needed. The buffer contains the current frame's `projection * view` and `view`,
 including camera movement and viewport aspect changes. Matrices
 are column-major float32, at byte offsets 0 and 64. Arrays, row-major matrices,
-different offsets and other uniform blocks are rejected before publication.
+different offsets and unregistered data blocks are rejected before publication.
+The first matrix is always `projection * view`, even if its member is named
+`proj`; the second is `view`. Built-in image, pass-owned buffer, push-constant
+and workgroup contracts remain required. A data input cannot reuse a binding
+owned by those resources. For example, Compose can add CameraUBO at binding 5.
+
+Data-resource types and their ABI live in the asset graph catalog. Port extraction,
+socket reconciliation, connection validation and runtime mapping use that catalog,
+without a pass-specific allowlist. Adding a future data-node type requires its
+catalog contract and renderer-owned resource provider; shader reflection remains
+independent of graph resource policy. Specialized passes expose every descriptor
+set consumed by their selected shader, including all per-light point-shadow sets.
 
 Version 3 saved nodes store either a `pass` kind with an optional shader or a
 `data` kind without a shader. Camera is stored as `data: "Camera"`. A node with
@@ -283,12 +294,15 @@ The scene maps each selected output to a resource key for downstream consumers. 
 
 A pass no longer hand-writes its set layout. Renderer reflection reads the metadata copied by the shader upload request and merges binding numbers, descriptor kinds, stage masks and array counts into Vulkan bindings, including `PARTIALLY_BOUND` for the light SSBOs. Push-constant ranges derive from the same uploaded metadata. Values stay pass-owned; every current push constant is per-mesh, per-light, per-frame or per-selection. Scene pass constructors consume cached GPU shader modules and own their pipelines; graph mapping never reads mutable CPU shader IR or bytecode.
 
-The graph writes the descriptors. Compilation turns image input sockets and storage-image output sockets into `GraphImageBinding`s and camera edges into buffer bindings. At execution, each camera binding resolves the connected Camera source's active-frame buffer and uses the consumer's declared binding number. `WritePassBindings` also adds pass-owned buffers (`CollectGraphBuffers`) and external images (`CollectGraphExternalImages`). A pass reads its images by port name from `PassFrame::resources`, never by `AttachmentName`.
+The graph writes the descriptors. Compilation turns image input sockets and storage-image output sockets into `GraphImageBinding`s and data edges into typed buffer bindings. At execution, each data binding resolves its connected source's active-frame buffer and uses the consumer's declared binding number. `WritePassBindings` writes all sets returned by `GraphDescriptorSets` and also adds pass-owned buffers (`CollectGraphBuffers`) and external images (`CollectGraphExternalImages`). A pass reads its images by port name from `PassFrame::resources`, never by `AttachmentName`.
 
 Two exceptions are explicit:
 
 - `ShadowIntensityPass` allocates one set per shadow-casting light and writes it inside the light loop. The topology sees one output port; `SelfManagedBindings()` keeps the graph away from bindings 0, 1 and 2.
-- `GeometryPass` builds per-mesh pipelines from user shaders with their own layouts; the graph writes its connected camera UBO.
+- `GeometryPass` uses prewarmed mesh shaders. If graph data inputs extend the
+  descriptor layout, it creates a pass-owned pipeline variant on first use and
+  retains it for the pass lifetime. Mesh overrides therefore remain compatible
+  with the graph's descriptor set. The graph writes the connected camera UBOs.
 
 Barriers remain pass-owned: a pass transitions the resources it is about to use and leaves its outputs in its own write state. Graph-owned barriers are out of scope.
 

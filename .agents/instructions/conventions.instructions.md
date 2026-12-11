@@ -165,6 +165,9 @@ responsibility shared by callers, and keep it with the family that uses it.
 - Treat `VK_ERROR_DEVICE_LOST` and `VK_ERROR_OUT_OF_DATE_KHR` as normal
   lifecycle events: print, then recover.
 - Early return on invalid state after printing the reason.
+- Explicit shader compilation failures must emit `NEURUS_ERR` with shader/stage
+  context in addition to preserving the existing compileError and request/UI
+  diagnostic. Log at the explicit compile boundary, not at every propagation step.
 
 ## Debug Printing
 

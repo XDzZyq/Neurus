@@ -1240,6 +1240,120 @@ TEST(EditorRenderGraph, ReplaysAShaderPortRenameBeforeConnectionsUsingTheNewName
 	EXPECT_EQ(neurus::project::ToRecord(editor.GetRenderGraph()), after);
 }
 
+TEST(EditorRenderGraph, ComposeCameraDraftPublishesAndRetainsWiringAcrossRenameRebindAndReplay)
+{
+	RecordingSink sink;
+	neurus::Editor editor(&sink);
+	editor.Initialize();
+	editor.NewScene();
+	auto& events = editor.GetEventQueue();
+	events.Emit(neurus::editor::intent::CreateRenderGraph{});
+	int shaderUid = -1;
+	events.Emit(neurus::editor::intent::CreateRenderGraphShader{"compose", &shaderUid});
+	const auto shader = editor.GetResourceManager().Get<neurus::ShaderData>(shaderUid);
+	ASSERT_TRUE(shader);
+	constexpr auto stage = neurus::ShaderType::COMPUTE;
+	const auto& unit = shader->GetStage(stage);
+	const auto originalSpv = unit.spv;
+	auto cameraCode = unit.code;
+	const auto main = cameraCode.find("void main()");
+	ASSERT_NE(main, std::string::npos);
+	cameraCode.insert(main,
+		"layout(set = 0, binding = 5) uniform CameraUBO\n"
+		"{\n\tmat4 viewProj;\n\tmat4 view;\n} camera;\n\n");
+	const std::string hdrRead = "vec4 hdrSample = texelFetch(gHDRColor, pixelCoord, 0);";
+	const auto read = cameraCode.find(hdrRead);
+	ASSERT_NE(read, std::string::npos);
+	cameraCode.insert(read + hdrRead.size(), "\n\thdrSample.rgb += vec3(camera.view[0][0]);");
+	sink.posted.clear();
+	std::string error;
+	events.Emit(neurus::editor::intent::SetShaderUnitCode{
+		shaderUid, static_cast<int>(stage), cameraCode, &error});
+	ASSERT_TRUE(error.empty()) << error;
+	const auto* compose = editor.GetRenderGraph().FindNode("compose");
+	ASSERT_NE(compose, nullptr);
+	const auto* draftInput = compose->FindInput("camera");
+	ASSERT_NE(draftInput, nullptr);
+	EXPECT_EQ(draftInput->data.type, "CameraUBO");
+	EXPECT_EQ(draftInput->data.binding, 5u);
+	EXPECT_FALSE(draftInput->IsConnected());
+	EXPECT_EQ(unit.spv, originalSpv);
+	EXPECT_TRUE(sink.posted.empty());
+	events.Emit(neurus::editor::intent::ConnectRenderGraph{
+		{"camera", "camera"}, {"compose", "camera"}, &error});
+	ASSERT_TRUE(error.empty()) << error;
+	EXPECT_EQ(unit.spv, originalSpv);
+
+	auto compile = [&] {
+		neurus::ShaderCompileResult result;
+		events.Emit(neurus::editor::intent::CompileShaderUnit{shaderUid, static_cast<int>(stage), 0, &result});
+		EXPECT_TRUE(result.ok) << result.error;
+	};
+	auto checkWire = [&](const neurus::RenderGraphData& graph, const std::string& name, uint32_t binding) {
+		const auto* node = graph.FindNode("compose");
+		ASSERT_NE(node, nullptr);
+		const auto* input = node->FindInput(name);
+		ASSERT_NE(input, nullptr);
+		EXPECT_EQ(input->data.type, "CameraUBO");
+		EXPECT_EQ(input->data.binding, binding);
+		ASSERT_TRUE(input->IsConnected());
+		EXPECT_EQ(input->incoming.from->owner->name, "camera");
+		EXPECT_EQ(input->incoming.from->name, "camera");
+	};
+	checkWire(editor.GetRenderGraph(), "camera", 5);
+	compile();
+	ASSERT_TRUE(unit.compileError.empty()) << unit.compileError;
+	EXPECT_NE(unit.spv, originalSpv);
+	checkWire(editor.GetRenderGraph(), "camera", 5);
+	const auto lastPublished = [&]() -> const neurus::render::CompileRenderGraphRequest* {
+		for (auto it = sink.posted.rbegin(); it != sink.posted.rend(); ++it)
+			if (const auto* request = std::get_if<neurus::render::CompileRenderGraphRequest>(&*it)) return request;
+		return nullptr;
+	};
+	const auto* published = lastPublished();
+	ASSERT_NE(published, nullptr);
+	ASSERT_TRUE(published->graph);
+	checkWire(*published->graph, "camera", 5);
+	const auto beforeRename = neurus::project::ToRecord(editor.GetRenderGraph());
+	const auto history = editor.GetHistory().undo.size();
+
+	events.Emit(neurus::editor::event::ScriptRunStarted{"Rename and rebind compose camera"});
+	auto renamedCode = cameraCode;
+	for (auto pos = renamedCode.find("camera"); pos != std::string::npos;
+	     pos = renamedCode.find("camera", pos + std::string("sceneCamera").size()))
+		renamedCode.replace(pos, std::string("camera").size(), "sceneCamera");
+	events.Emit(neurus::editor::intent::SetShaderUnitCode{
+		shaderUid, static_cast<int>(stage), renamedCode, &error});
+	ASSERT_TRUE(error.empty()) << error;
+	checkWire(editor.GetRenderGraph(), "sceneCamera", 5);
+	compile();
+	const auto binding = renamedCode.find("binding = 5");
+	ASSERT_NE(binding, std::string::npos);
+	renamedCode.replace(binding, std::string("binding = 5").size(), "binding = 7");
+	events.Emit(neurus::editor::intent::SetShaderUnitCode{
+		shaderUid, static_cast<int>(stage), renamedCode, &error});
+	ASSERT_TRUE(error.empty()) << error;
+	checkWire(editor.GetRenderGraph(), "sceneCamera", 7);
+	compile();
+	events.Emit(neurus::editor::event::ScriptRunFinished{true, &error});
+	ASSERT_TRUE(error.empty()) << error;
+	EXPECT_EQ(editor.GetHistory().undo.size(), history + 1);
+	const auto afterRename = neurus::project::ToRecord(editor.GetRenderGraph());
+	published = lastPublished();
+	ASSERT_NE(published, nullptr);
+	ASSERT_TRUE(published->graph);
+	checkWire(*published->graph, "sceneCamera", 7);
+
+	editor.GetOperations().Undo();
+	EXPECT_EQ(unit.code, cameraCode);
+	EXPECT_EQ(neurus::project::ToRecord(editor.GetRenderGraph()), beforeRename);
+	checkWire(editor.GetRenderGraph(), "camera", 5);
+	editor.GetOperations().Redo();
+	EXPECT_EQ(unit.code, renamedCode);
+	EXPECT_EQ(neurus::project::ToRecord(editor.GetRenderGraph()), afterRename);
+	checkWire(editor.GetRenderGraph(), "sceneCamera", 7);
+}
+
 TEST(EditorRenderGraph, RejectsGraphReplacementWithIncompatiblePassShader)
 {
 	neurus::Editor editor(nullptr);

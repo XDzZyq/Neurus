@@ -2,9 +2,11 @@
  * @file test_geometry_pipeline_warm.cpp
  * @brief Offscreen GPU coverage for GeometryPass per-mesh pipeline warming.
  *
- * GeometryPass::Record() only LOOKS pipelines up; EnsureMeshPipeline() is the
- * only place one is built. Both shipped scenes carry o_shaderId == 0 on every
- * mesh, so no reference image ever exercises a custom per-mesh Shader. These
+ * GeometryPass::Record() requires a prewarmed pipeline; EnsureMeshPipeline()
+ * publishes that canonical pipeline. Graph-specific layout variants can be
+ * built from warmed shaders without populating the global cache. Both shipped
+ * scenes carry o_shaderId == 0 on every mesh, so no reference image ever exercises
+ * a custom per-mesh Shader. These
  * tests are that coverage: they drive a mesh that carries a compiled custom
  * Shader through the real offscreen G-Buffer path and assert the warm/lookup
  * contract through the public PipelineCache surface and EnsureMeshPipeline's

@@ -130,6 +130,9 @@ public:
 
 std::optional<GraphOutputTag> BuiltInOutputTag(std::string_view kind, std::string_view port);
 CPUPorts EffectivePassPorts(const CPUNode& node, const IPortSource& catalog);
+
+/// True when authored or draft inputs extend the built-in contract with graph data.
+bool HasDataInputExtensions(const RenderGraphData::NodeType& node, const IPortSource& catalog);
 CPUPorts WithShaderPortNames(const CPUPorts& builtin, const CPUPorts& shaderPorts);
 void ReconcilePassPorts(RenderGraphData& graph, RenderGraphData::NodeType& node, const CPUPorts& ports);
 

@@ -25,6 +25,9 @@
 
 #include "shader/ComputeShader.hpp"
 #include "shader/RenderShader.hpp"
+#include "shader/BuiltInRenderData.hpp"
+#include "shader/ShaderLibrary.hpp"
+#include "asset/data/render_graph/CPUGraphValidation.hpp"
 
 #include "render/passes/ShadowDepthPass.hpp"
 #include "render/passes/ShadowIntensityPass.hpp"
@@ -35,6 +38,8 @@
 #include "render/HaltonSequence.hpp"
 #include "render/Barrier.hpp"
 #include "render/RenderCache.hpp"
+#include "render/UploadManager.hpp"
+#include "render/render_graph/PassBindings.hpp"
 #include "asset/data/ImageData.hpp"
 #include "scene/Camera.hpp"
 #include "scene/Light.hpp"
@@ -48,6 +53,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <iostream>
@@ -323,6 +329,109 @@ TEST_F(ShadowIntensityTest, AreaPlaneSampling_ProducesSoftShadowReference)
 	const int reference = test::CheckReferenceOrGenerate(ref, 2, 0.01);
 	if (reference == -1) GTEST_SKIP() << "Area shadow reference generated; rerun to compare.";
 	EXPECT_EQ(reference, 0);
+}
+
+TEST_F(ShadowIntensityTest, CameraGraphBufferReachesEveryLightAcrossFrameSlots)
+{
+	if (!m_hasVulkan) GTEST_SKIP() << "No Vulkan-capable GPU found.";
+	const vk::Extent2D extent{32, 32};
+	auto& pd = PhysicalDevice();
+	auto scene = test::LoadSimpleShadow(m_resources, *m_device, pd, *m_queue, m_graphicsQueueFamily);
+	auto secondLight = m_resources.Load<Light>(LightType::POINTLIGHT, 10.0f, glm::vec3(1.0f));
+	secondLight->SetPosition(glm::vec3(2.0f, 0.0f, 6.0f));
+	scene.scene->UseLight(secondLight);
+	ASSERT_EQ(scene.scene->light_list.size(), 2u);
+	EnsureMeshesUploaded(*m_renderCache, *scene.scene, *m_device, pd, *m_queue, m_graphicsQueueFamily);
+	EnsureLightShadowsUploaded(*m_renderCache, *scene.scene, *m_device, pd, *m_queue, m_graphicsQueueFamily);
+	const auto& camera = scene.scene->cam_list.begin()->second;
+	camera->ChangeCamRatio(static_cast<float>(extent.width), static_cast<float>(extent.height));
+
+	BuiltInRenderData defaults;
+	auto shader = defaults.CreatePassShader("ShadowIntensityPass", "Shadow camera binding probe");
+	auto& stage = shader->GetStage(ShaderType::COMPUTE);
+	const auto main = stage.code.find("void main()");
+	ASSERT_NE(main, std::string::npos);
+	stage.code.insert(main,
+		"layout(std140, set=0, binding=5) uniform CameraUBO { mat4 viewProj; mat4 view; } camera;\n");
+	const std::string original = "vec4(newAccum)";
+	const auto store = stage.code.find(original);
+	ASSERT_NE(store, std::string::npos);
+	// Retain baseline descriptor/push-constant uses, while giving each layer
+	// a distinct output driven primarily by the live camera matrix.
+	stage.code.replace(store, original.size(),
+		"vec4(0.4 + 0.05 * camera.view[3].z + 0.1 * float(layerIndex) + 0.001 * newAccum)");
+	ASSERT_NO_THROW(ShaderLibrary::CompileEditedUnit(stage, ShaderType::COMPUTE, "Shadow camera binding probe", false));
+	ASSERT_NO_THROW(ValidatePassShader("ShadowIntensityPass", *shader, defaults));
+	auto selected = UploadManager::UploadShader(*m_device, render::MakeUploadShaderRequest(*shader));
+	ShadowIntensityPass pass(*m_device, pd, 2, std::move(selected),
+		m_renderCache->EnsureDefaultShader("sun_shadow_eval"));
+
+	std::array<uint32_t, 2> layers{};
+	size_t lightIndex = 0;
+	for (const auto& [uid, light] : scene.scene->light_list)
+	{
+		const auto layer = m_renderCache->GetShadowIntensityLayer(uid, extent);
+		ASSERT_TRUE(layer.has_value());
+		layers[lightIndex++] = *layer;
+	}
+	ASSERT_NE(layers[0], layers[1]);
+	const vk::DeviceSize layerBytes = static_cast<vk::DeviceSize>(extent.width) * extent.height;
+	const vk::DeviceSize bytes = layerBytes * layers.size();
+	vk::raii::Buffer staging(*m_device, vk::BufferCreateInfo({}, bytes, vk::BufferUsageFlagBits::eTransferDst));
+	const auto requirements = staging.getMemoryRequirements();
+	const auto memoryType = FindMemoryType(pd, requirements.memoryTypeBits,
+		vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent);
+	ASSERT_NE(memoryType, UINT32_MAX);
+	vk::raii::DeviceMemory memory(*m_device, vk::MemoryAllocateInfo(requirements.size, memoryType));
+	staging.bindMemory(*memory, 0);
+	const RenderConfig config = ShadowReferenceConfig();
+	RenderFrameSnapshot snapshot;
+	RenderContext ctx{.width = extent.width, .height = extent.height};
+	const std::array<GraphBufferPortBinding, 1> bindings = {{{"camera", 5, vk::DescriptorType::eUniformBuffer}}};
+	float previousCameraSignal = -1.0f;
+	for (uint32_t frame = 0; frame < 3; ++frame)
+	{
+		ctx.frameIndex = frame % 2;
+		SCOPED_TRACE("frame slot " + std::to_string(ctx.frameIndex));
+		camera->SetPosition(glm::vec3(0.0f, 0.001f, 2.0f + 2.0f * static_cast<float>(frame)));
+		camera->SetTarPos(glm::vec3(0.0f));
+		PublishFrame(*m_renderCache, ctx, snapshot, scene.scene.get(), &config);
+		const float cameraSignal = 0.4f + 0.05f * camera->GetViewMatrix()[3].z;
+		if (frame) ASSERT_GT(std::abs(cameraSignal - previousCameraSignal), 0.04f);
+		previousCameraSignal = cameraSignal;
+		auto& intensity = m_renderCache->GetShadowIntensityArray(extent);
+		PassResources resources;
+		resources.SetInput("gPosition", &m_renderCache->GetAttachment(AttachmentName::Position, extent));
+		resources.SetOutput("outputShadow", &intensity);
+		resources.SetInputBuffer("camera", m_renderCache->GetCameraGPU().GetDescriptorInfo());
+		auto& cmd = BeginCmd();
+		RecordPass(*m_geometryPass, *cmd, *m_renderCache, ctx);
+		RecordPass(*m_shadowDepthPass, *cmd, *m_renderCache, ctx);
+		WritePassBindings(pass, *m_renderCache, ctx, resources, {}, bindings);
+		const auto stats = pass.Record(*cmd, PassFrame{*m_renderCache, ctx, std::move(resources), ctx.frameIndex});
+		EXPECT_EQ(stats.dispatches, 2u);
+		Barrier::Transition(*cmd, intensity, ImageState::TransferSrc);
+		for (size_t i = 0; i < layers.size(); ++i)
+		{
+			vk::BufferImageCopy copy{};
+			copy.bufferOffset = layerBytes * i;
+			copy.imageSubresource = vk::ImageSubresourceLayers(vk::ImageAspectFlagBits::eColor, 0, layers[i], 1);
+			copy.imageExtent = vk::Extent3D(extent.width, extent.height, 1);
+			cmd.copyImageToBuffer(*intensity.ImageHandle(), vk::ImageLayout::eTransferSrcOptimal, *staging, copy);
+		}
+		EndSubmitWait(cmd);
+		const auto* pixels = static_cast<const uint8_t*>(memory.mapMemory(0, bytes));
+		for (size_t i = 0; i < layers.size(); ++i)
+		{
+			const float expected = cameraSignal + 0.1f * static_cast<float>(layers[i]);
+			size_t wrongPixels = 0;
+			for (size_t pixel = 0; pixel < layerBytes; ++pixel)
+				if (std::abs(static_cast<float>(pixels[i * layerBytes + pixel]) / 255.0f - expected) > kTolerance)
+					++wrongPixels;
+			EXPECT_EQ(wrongPixels, 0u) << "shadow layer " << layers[i] << " did not consume the current camera buffer";
+		}
+		memory.unmapMemory();
+	}
 }
 
 TEST_F(ShadowIntensityTest, AreaSingleSampleMatchesTranslatedCubemapSource)

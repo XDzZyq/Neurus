@@ -1,6 +1,7 @@
 #include "render/passes/CustomComputePass.hpp"
 
 #include "asset/data/render_graph/CPUPorts.hpp"
+#include "asset/data/render_graph/DataKinds.hpp"
 #include "render/Barrier.hpp"
 #include "render/DescriptorLayout.hpp"
 #include "render/Image.hpp"
@@ -27,10 +28,8 @@ const ShaderGPU& requireComputeShader(const std::shared_ptr<const ShaderGPU>& sh
 
 	const auto& ir = selected.GetStage(ShaderType::COMPUTE).parsed;
 	const auto limits = physicalDevice.getProperties().limits;
-	if (ir.ubuffer_list.size() > 1)
-		throw std::invalid_argument("CustomComputePass supports only one CameraUBO");
 	for (const auto& block : ir.ubuffer_list)
-		if (!IsCustomComputeCameraBlock(block))
+		if (!IsDataResourceBlock(block))
 			throw std::invalid_argument("CustomComputePass has an unsupported uniform buffer");
 	if (ir.local_size_x == 0 || ir.local_size_y == 0 || ir.local_size_z != 1
 	    || ir.local_size_x > limits.maxComputeWorkGroupSize[0]
@@ -58,7 +57,9 @@ const ShaderGPU& requireComputeShader(const std::shared_ptr<const ShaderGPU>& sh
 			throw std::invalid_argument("CustomComputePass output format is not supported by the device");
 		++storageImages;
 	}
-	if (sampledImages > limits.maxPerStageDescriptorSamplers
+	if (ir.ubuffer_list.size() > limits.maxPerStageDescriptorUniformBuffers
+	    || ir.ubuffer_list.size() > limits.maxDescriptorSetUniformBuffers
+	    || sampledImages > limits.maxPerStageDescriptorSamplers
 	    || sampledImages > limits.maxPerStageDescriptorSampledImages
 	    || sampledImages > limits.maxDescriptorSetSamplers
 	    || sampledImages > limits.maxDescriptorSetSampledImages

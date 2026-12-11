@@ -611,14 +611,16 @@ void Editor::Initialize()
 			std::set<std::string> drafts;
 			for (const auto& node : ed_renderManager->Graph().nodes)
 			{
-				if (node->data.Kind() != "CustomComputePass" || !node->data.Pass()->shader) continue;
+				if (!node->data.Pass() || !node->data.Pass()->shader) continue;
+				if (node->data.Kind() != "CustomComputePass"
+				    && !HasDataInputExtensions(*node, ed_renderManager->Defaults().Ports())) continue;
 				try
 				{
 					ValidatePassShader(node->data.Kind(), *node->data.Pass()->shader, ed_renderManager->Defaults());
 				}
 				catch (const std::invalid_argument& failure)
 				{
-					NEURUS_LOG("[Editor] Keeping custom shader draft while editing connections: " << failure.what());
+					NEURUS_LOG("[Editor] Keeping shader input draft while editing connections: " << failure.what());
 					drafts.insert(node->name);
 				}
 			}

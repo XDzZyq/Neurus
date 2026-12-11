@@ -24,6 +24,7 @@
 #include "editor/operations/ShaderOperations.hpp"
 #include "asset/ResourceManager.hpp"
 #include "core/RenderConfig.hpp"
+#include "core/Log.hpp"
 #include "shader/RenderShader.hpp"
 #include "shader/ComputeShader.hpp"
 #include "asset/data/ShaderData.hpp"
@@ -755,10 +756,27 @@ TEST_F(ShaderControllerTest, UnitCompilePublishesOnlySuccessfulCode)
 		const char* code = valid ? "#version 450\nvoid main() { gl_Position = vec4(0.0); }\n" : "this is not glsl";
 		m_eventBus.Emit(editor::intent::SetShaderUnitCode{ShaderUid(), kVertex, code});
 		ShaderCompileResult result;
+		auto& logs = LogBuffer::instance();
+		const auto beforeCompile = logs.HeadSeq();
 		m_eventBus.Emit(editor::intent::CompileShaderUnit{ShaderUid(), kVertex, 0, &result});
 		EXPECT_EQ(result.ok, valid) << result.error;
 		EXPECT_EQ(result.error.empty(), valid);
 		EXPECT_EQ(published, valid ? 1 : 0);
+		EXPECT_EQ(LiveVertexUnit().compileError, result.error);
+		int failures = 0;
+		for (auto seq = beforeCompile + 1; seq <= logs.HeadSeq(); ++seq)
+		{
+			LogEntry entry;
+			if (!logs.BySeq(seq, entry)
+			    || entry.message.find("[ShaderController] Shader compile failed:") == std::string::npos)
+				continue;
+			++failures;
+			EXPECT_EQ(entry.level, LogLevel::Error);
+			EXPECT_NE(entry.message.find("shader=" + std::to_string(ShaderUid())), std::string::npos);
+			EXPECT_NE(entry.message.find("stage=" + ShaderData::TypeToString(kStage)), std::string::npos);
+			EXPECT_NE(entry.message.find(result.error), std::string::npos);
+		}
+		EXPECT_EQ(failures, valid ? 0 : 1);
 	}
 	EXPECT_FALSE(LiveVertexUnit().spv.empty());
 }

@@ -349,12 +349,29 @@ void ShadowIntensityPass::WriteSunDescriptors(uint32_t setIndex, RenderCache& ca
 // Record
 // ---------------------------------------------------------------------------
 
+uint32_t ShadowIntensityPass::FrameSetOffset(uint32_t frameIndex) const
+{
+	const auto frameSlots = static_cast<uint32_t>(p_descriptorSets.size()) / kSetsPerFrameSlot;
+	return frameSlots ? (frameIndex % frameSlots) * kSetsPerFrameSlot : 0;
+}
+
+std::vector<DescriptorSet*> ShadowIntensityPass::GraphDescriptorSets(uint32_t frameIndex)
+{
+	std::vector<DescriptorSet*> sets;
+	if (p_descriptorSets.empty()) return sets;
+	sets.reserve(kSetsPerFrameSlot);
+	const auto first = FrameSetOffset(frameIndex);
+	for (uint32_t light = 0; light < kSetsPerFrameSlot; ++light)
+		sets.push_back(&p_descriptorSets[first + light]);
+	return sets;
+}
+
 PassStats ShadowIntensityPass::Record(vk::CommandBuffer cmdBuf, const PassFrame& frame)
 {
 	PassStats stats{};
 
 	const vk::Extent2D renderExtent{frame.ctx.width, frame.ctx.height};
-	const uint32_t    frameIndex   = frame.frameIndex;
+	const uint32_t    firstSet     = FrameSetOffset(frame.frameIndex);
 
 	const RenderFrameSnapshot& snapshot = frame.ctx.Frame();
 
@@ -412,7 +429,7 @@ PassStats ShadowIntensityPass::Record(vk::CommandBuffer cmdBuf, const PassFrame&
 		p_currentLightUID = uid;
 		Barrier::Transition(cmdBuf, *lgpu->shadowDepthMap, ImageState::DepthShaderRead);
 
-		const uint32_t setIdx = frameIndex * kSetsPerFrameSlot + (lightIndex % kSetsPerFrameSlot);
+		const uint32_t setIdx = firstSet + (lightIndex % kSetsPerFrameSlot);
 
 		WriteDescriptors(setIdx, frame.cache, *position, *shadowIntensity);
 
@@ -477,7 +494,7 @@ PassStats ShadowIntensityPass::Record(vk::CommandBuffer cmdBuf, const PassFrame&
 		p_currentLightUID = uid;
 		Barrier::Transition(cmdBuf, *slgpu->shadowDepthMap, ImageState::DepthShaderRead);
 
-		const uint32_t setIdx = frameIndex * kSetsPerFrameSlot + (sunLightIndex % kSetsPerFrameSlot);
+		const uint32_t setIdx = firstSet + (sunLightIndex % kSetsPerFrameSlot);
 
 		WriteSunDescriptors(setIdx, frame.cache, *position, *shadowIntensity);
 

@@ -25,6 +25,8 @@
 #include <vulkan/vulkan_raii.hpp>
 
 #include <unordered_set>
+#include <map>
+#include <utility>
 #include <vector>
 
 namespace neurus {
@@ -60,8 +62,8 @@ public:
 	 * draws each visible mesh with its per-mesh or default pipeline, then ends
 	 * the pass.
 	 *
-	 * Looks per-mesh pipelines up and never builds one: a cache miss draws with
-	 * the pass default. EnsureMeshPipeline() owns the building, off this path.
+	 * A missing prewarmed mesh pipeline draws with the pass default. A warmed
+	 * shader may acquire a pass-owned variant when graph inputs extend set 0.
 	 *
 	 * @param cmdBuf          Command buffer in recording state.
 	 * @param cache           Render cache for MeshGPU and attachment lookups.
@@ -113,6 +115,8 @@ private:
 
 	/** @brief Builds a G-Buffer pipeline from uploaded shader modules. */
 	Pipeline CreatePerMeshPipeline(const ShaderGPU& shader);
+	/// Resolves a warmed mesh shader against this pass's descriptor layout.
+	Pipeline* ResolveMeshPipeline(RenderCache& cache, int shaderId, int version);
 	void ConfigureGBufferPipeline(PipelineBuilder& builder);
 
 	// --- Descriptor resources ---
@@ -136,6 +140,9 @@ private:
 	/// frame. Version-agnostic: only a successful EnsureMeshPipeline() clears an
 	/// entry, so a shader that keeps failing to compile does not re-report.
 	std::unordered_set<int> p_reportedMissingPipelines;
+
+	/// Retain each variant version for this pass's lifetime, including in-flight frames.
+	std::map<std::pair<int, int>, Pipeline> p_meshPipelineVariants;
 
 	// --- Dynamic rendering (G_BUFFER-specific) ---
 	void BeginPass(vk::CommandBuffer cmdBuf,

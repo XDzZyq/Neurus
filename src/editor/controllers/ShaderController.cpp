@@ -30,6 +30,7 @@
 #include "shader/ShaderGraphTranslator.hpp"
 
 #include "core/Log.hpp"
+#include "asset/data/render_graph/DataKinds.hpp"
 
 #include <algorithm>
 #include <memory>
@@ -42,6 +43,12 @@
 #include <set>
 
 namespace {
+void reportCompileError(int shaderUid, neurus::ShaderType stage, const std::string& error)
+{
+	NEURUS_ERR("[ShaderController] Shader compile failed: shader=" << shaderUid
+	           << " stage=" << neurus::ShaderData::TypeToString(stage) << ": " << error);
+}
+
 // The same container addressing is used for initial edits and history replay.
 template<class Fn>
 bool visitShaderList(neurus::ShaderStruct& parsed, neurus::ShaderSection section, int parentIndex, Fn&& fn)
@@ -308,8 +315,13 @@ void OnUnitCompile(const neurus::editor::intent::CompileShaderUnit& e,
 		                  e.unitType == 0 ? PassShaderEditSource::CompileCode : PassShaderEditSource::Structure, [](auto&) {}, error))
 		{
 			if (error && !error->empty())
+			{
+				reportCompileError(e.shaderUid, type, *error);
 				return;
+			}
 			ctx.events.Emit(neurus::editor::event::GraphFlushRequested{nullptr, error});
+			if (error && !error->empty())
+				reportCompileError(e.shaderUid, type, *error);
 			if (e.result)
 				e.result->ok = e.result->error.empty();
 			return;
@@ -334,6 +346,7 @@ void OnUnitCompile(const neurus::editor::intent::CompileShaderUnit& e,
 	{
 		unit->compileError = ex.what();
 		if (e.result != nullptr) e.result->error = ex.what();
+		reportCompileError(e.shaderUid, type, unit->compileError);
 	}
 }
 
@@ -544,6 +557,7 @@ void compileEditorShader(const ControllerContext& ctx, int shaderUid, ShaderType
 	catch (const std::exception& failure)
 	{
 		unit->compileError = failure.what();
+		reportCompileError(shaderUid, stage, unit->compileError);
 	}
 }
 
@@ -571,7 +585,9 @@ bool ReconcileStagePorts(const ControllerContext& ctx, const ShaderData& shader)
 		auto ports = EffectivePassPorts(node->data, catalog);
 		if (!ports.problems.empty())
 			throw std::invalid_argument(node->name + ": " + ports.problems.front());
-		if (node->data.Kind() == "CustomComputePass")
+		if (node->data.Kind() == "CustomComputePass"
+		    || std::ranges::any_of(ports.ports, IsDataResourceInput)
+		    || std::ranges::any_of(node->inputs, [](const auto& socket) { return IsDataResourceInput(socket->data); }))
 		{
 			changed.emplace_back(node.get(), std::move(ports));
 			continue;
@@ -1202,6 +1218,7 @@ void ShaderController::Init(ControllerContext& ctx)
 		catch (const std::exception& failure)
 		{
 			unit->compileError = failure.what();
+			reportCompileError(e.shaderUid, e.stage, unit->compileError);
 		}
 	});
 	ctx.events.Subscribe<editor::event::ShaderFieldSetRequested>([this, ctx](const auto& e) {

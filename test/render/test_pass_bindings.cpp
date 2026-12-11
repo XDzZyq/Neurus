@@ -7,7 +7,9 @@
 
 #include "asset/data/render_graph/CPUPorts.hpp"
 #include "render/passes/Pass.hpp"
+#include "render/passes/ShadowIntensityPass.hpp"
 #include "render/render_graph/RenderGraph.hpp"
+#include "shared/TestVulkanShared.hpp"
 
 #include <stdexcept>
 #include <vector>
@@ -164,4 +166,25 @@ TEST(PassBindings, CameraInputCannotBypassConnectionRequirementAsExternal)
 	auto* node = graph.AddPass(&consumer, inputs, {"viewCamera"}, "effect");
 	EXPECT_THROW(graph.Compile(), std::runtime_error);
 	EXPECT_TRUE(node->data.Pass()->bufferBindings.empty());
+}
+
+class PassBindingSetsTest : public VulkanTestShared {};
+
+TEST_F(PassBindingSetsTest, ShadowGraphBindingsCoverEveryLightInOnlyTheRequestedFrameSlot)
+{
+	if (!HasVulkan()) GTEST_SKIP() << "No Vulkan-capable GPU found.";
+	RenderCache cache(*m_device, PhysicalDevice());
+	ShadowIntensityPass pass(cache, *m_device, PhysicalDevice(), 2);
+	const auto first = pass.GraphDescriptorSets(0);
+	const auto second = pass.GraphDescriptorSets(1);
+	ASSERT_EQ(first.size(), RenderCache::MAX_SHADOW_LAYERS);
+	ASSERT_EQ(second.size(), first.size());
+	for (uint32_t light = 0; light < first.size(); ++light)
+	{
+		EXPECT_EQ(first[light], pass.GraphDescriptorSet(light));
+		EXPECT_EQ(second[light], pass.GraphDescriptorSet(RenderCache::MAX_SHADOW_LAYERS + light));
+		EXPECT_NE(first[light], second[light]);
+	}
+	EXPECT_EQ(pass.GraphDescriptorSets(2), first);
+	EXPECT_EQ(pass.GraphDescriptorSets(3), second);
 }

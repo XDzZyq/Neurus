@@ -180,6 +180,14 @@ public:
 		return nullptr;
 	}
 
+	/// @brief Every set that consumes the node's shared graph resources this frame.
+	virtual std::vector<DescriptorSet*> GraphDescriptorSets(uint32_t frameIndex)
+	{
+		if (auto* set = GraphDescriptorSet(frameIndex))
+			return {set};
+		return {};
+	}
+
 	/// @brief Sampler the graph uses for combined-image-sampler bindings.
 	virtual vk::Sampler GraphSampler() const { return {}; }
 

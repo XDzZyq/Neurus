@@ -6,6 +6,7 @@
 #include "asset/data/render_graph/CPUPorts.hpp"
 
 #include "asset/data/ShaderData.hpp"
+#include "asset/data/render_graph/DataKinds.hpp"
 #include "asset/data/render_graph/PassKinds.hpp"
 #include "asset/data/shader/ShaderInterface.hpp"
 
@@ -40,24 +41,11 @@ std::string CustomComputeProblem(const ShaderStruct& shader, const ShaderResourc
 			const auto block = std::ranges::find_if(shader.ubuffer_list, [&](const auto& value) {
 				return value.binding == static_cast<int>(*resource.binding);
 			});
-			if (block == shader.ubuffer_list.end() || !IsCustomComputeCameraBlock(*block))
-				return "compiled uniform buffer has no matching CameraUBO declaration";
-			const auto layout = resource.layout;
-			if (layout.type != spv::Op::OpTypeStruct || layout.members.size() != 2)
-				return "CameraUBO must contain exactly two column-major mat4 members";
-			for (size_t i = 0; i < layout.members.size(); ++i)
-			{
-				const auto& matrix = layout.members[i];
-				if (matrix.type != spv::Op::OpTypeMatrix || matrix.operands != std::vector<uint32_t>{4}
-				    || matrix.offset != i * 64 || matrix.matrixStride != 16 || matrix.rowMajor
-				    || matrix.members.size() != 1)
-					return "CameraUBO matrix layout must match std140 column-major mat4 at offsets 0 and 64";
-				const auto& column = matrix.members.front();
-				if (column.type != spv::Op::OpTypeVector || column.operands != std::vector<uint32_t>{4}
-				    || column.members.size() != 1 || column.members[0].type != spv::Op::OpTypeFloat
-				    || column.members[0].operands != std::vector<uint32_t>{32})
-					return "CameraUBO matrices must contain 32-bit floats";
-			}
+			if (block == shader.ubuffer_list.end() || !IsDataResourceBlock(*block))
+				return "compiled uniform buffer has no matching data-resource declaration";
+			const auto problem = DataResourceLayoutProblem(*FindDataResource(block->name), resource);
+			if (!problem.empty())
+				return problem;
 			continue;
 		}
 		if (storage != spv::StorageClass::UniformConstant)
@@ -122,26 +110,35 @@ void AddUniformPorts(CPUPorts& result, const ShaderStruct& shader)
 		if (!shader.SB_list.empty() || !shader.push_constants.empty()
 		    || !shader.spec_constants.empty())
 			result.problems.push_back("custom compute passes support images and CameraUBO only, without storage buffers or push constants");
-		if (shader.ubuffer_list.size() > 1)
-			result.problems.push_back("custom compute passes support only one CameraUBO");
 		for (const auto& block : shader.ubuffer_list)
 		{
-			if (!IsCustomComputeCameraBlock(block))
-				result.problems.push_back("custom compute CameraUBO requires mat4 viewProj followed by mat4 view");
-			bindings.insert(block.binding);
+			if (!IsDataResourceBlock(block))
+				result.problems.push_back("custom compute uniform buffers must match a supported data-resource contract");
 		}
 		if (!shader.local_size_x || !shader.local_size_y || shader.local_size_z != 1)
 			result.problems.push_back("custom compute workgroup must have positive X/Y dimensions and Z = 1");
 	}
-	if (custom || result.kind == "GeometryPass")
-		for (const auto& block : shader.ubuffer_list)
-			if (block.name == "CameraUBO" && block.binding >= 0
-			    && (!custom || IsCustomComputeCameraBlock(block)))
+	for (const auto& block : shader.ubuffer_list)
+	{
+		if (FindDataResource(block.name))
+		{
+			if (!IsDataResourceBlock(block))
+				result.problems.push_back(block.name + " declaration does not match its data-resource contract");
+			else
 				result.Add({block.varName.empty() ? block.name : block.varName,
-					PortDirection::Input, "CameraUBO", static_cast<uint32_t>(block.binding), 0});
+					PortDirection::Input, block.name, static_cast<uint32_t>(block.binding), 0});
+		}
+		if (block.binding >= 0 && !bindings.insert(block.binding).second)
+			result.problems.push_back("duplicate uniform-buffer binding " + std::to_string(block.binding));
+	}
+	for (const auto& block : shader.SB_list)
+		if (block.binding >= 0 && !bindings.insert(block.binding).second)
+			result.problems.push_back("duplicate storage-buffer binding " + std::to_string(block.binding));
 	for (const S_Uniform& uniform : shader.uniform_list)
 	{
 		const std::string type = UniformType(uniform);
+		if (uniform.binding >= 0 && !bindings.insert(uniform.binding).second)
+			result.problems.push_back("duplicate descriptor binding " + std::to_string(uniform.binding));
 		if (custom)
 		{
 			if (uniform.binding < 0 || uniform.count != 1 || uniform.name.find('[') != std::string::npos
@@ -150,8 +147,6 @@ void AddUniformPorts(CPUPorts& result, const ShaderStruct& shader)
 				result.problems.push_back("unsupported custom compute descriptor '" + uniform.name + "'");
 				continue;
 			}
-			if (!bindings.insert(uniform.binding).second)
-				result.problems.push_back("duplicate custom compute binding " + std::to_string(uniform.binding));
 			if (type == "image2D" && uniform.qualifiers != "writeonly")
 				result.problems.push_back("custom compute output '" + uniform.name + "' must be writeonly");
 		}
@@ -214,18 +209,43 @@ std::string CustomComputeShaderInterfaceProblem(const ShaderUnit& stage)
 	}
 }
 
-bool IsCustomComputeCameraBlock(const S_StructDef& block)
+bool IsDataResourceBlock(const S_StructDef& block)
 {
-	if (block.binding < 0 || block.name != "CameraUBO" || block.fields.size() != 2)
+	const auto* resource = FindDataResource(block.name);
+	if (!resource || block.binding < 0 || block.fields.size() != resource->memberTypes.size())
 		return false;
 	for (size_t i = 0; i < block.fields.size(); ++i)
 	{
 		const auto& field = block.fields[i];
 		const auto type = field.typeName.empty() ? ShaderStruct::ParseType(field.type) : field.typeName;
-		if (type != "mat4" || field.name != (i == 0 ? "viewProj" : "view"))
+		if (type != resource->memberTypes[i] || field.name.find('[') != std::string::npos)
 			return false;
 	}
 	return true;
+}
+
+std::string DataResourceLayoutProblem(const DataResourceInfo& info, const ShaderResource& resource)
+{
+	const std::string type(info.type);
+	if (!resource.binding || resource.descriptorSet != 0 || resource.storage != spv::StorageClass::Uniform)
+		return type + " must be a uniform buffer descriptor in set 0";
+	const auto& layout = resource.layout;
+	if (layout.type != spv::Op::OpTypeStruct || layout.members.size() != info.memberTypes.size())
+		return type + " must contain exactly two column-major mat4 members";
+	for (size_t i = 0; i < layout.members.size(); ++i)
+	{
+		const auto& matrix = layout.members[i];
+		if (info.memberTypes[i] != "mat4" || matrix.type != spv::Op::OpTypeMatrix
+		    || matrix.operands != std::vector<uint32_t>{4} || matrix.offset != i * 64
+		    || matrix.matrixStride != 16 || matrix.rowMajor || matrix.members.size() != 1)
+			return type + " matrix layout must match std140 column-major mat4 at offsets 0 and 64";
+		const auto& column = matrix.members.front();
+		if (column.type != spv::Op::OpTypeVector || column.operands != std::vector<uint32_t>{4}
+		    || column.members.size() != 1 || column.members[0].type != spv::Op::OpTypeFloat
+		    || column.members[0].operands != std::vector<uint32_t>{32})
+			return type + " matrices must contain 32-bit floats";
+	}
+	return {};
 }
 
 const CPUPort* CPUPorts::Find(const std::string_view name,
@@ -261,6 +281,17 @@ bool CPUPorts::SameRoles(const CPUPorts& other) const
 		if (!FindRole(port))
 			return false;
 	}
+	return true;
+}
+
+bool CPUPorts::MatchesPassRoles(const CPUPorts& required) const
+{
+	for (const auto& port : required.ports)
+		if (!FindRole(port))
+			return false;
+	for (const auto& port : ports)
+		if (!required.FindRole(port) && !IsDataResourceInput(port))
+			return false;
 	return true;
 }
 

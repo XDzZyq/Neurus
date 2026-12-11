@@ -25,9 +25,6 @@ struct PassKindInfo;
 struct S_StructDef;
 struct ShaderUnit;
 
-/// The optional engine-owned camera block accepted by custom compute passes.
-bool IsCustomComputeCameraBlock(const S_StructDef& block);
-
 /// Checks compiled resources against the graph's custom image and camera contract.
 std::string CustomComputeShaderInterfaceProblem(const ShaderUnit& stage);
 
@@ -90,6 +87,9 @@ struct CPUPorts
 	 */
 	bool SameRoles(const CPUPorts& other) const;
 
+	/// Preserves required pass roles while allowing additional typed data-resource inputs.
+	bool MatchesPassRoles(const CPUPorts& required) const;
+
 	/// @brief Includes a declaration, recording a conflict if the same port differs.
 	void Add(const CPUPort& port);
 
@@ -123,7 +123,7 @@ std::optional<GraphOutputTag> CustomComputeOutputTag(std::string_view imageForma
  *
  * Graphics: a fragment stage's pass_list entries are outputs; sampler uniforms
  * in any stage are inputs. Compute: sampler uniforms are inputs and image
- * uniforms are outputs. Geometry and custom compute CameraUBO declarations are
+ * uniforms are outputs. Catalog data-resource declarations in every pass are
  * typed inputs named after the block instance (or block name when unnamed).
  * Other buffers, plain uniforms and non-image arrays are not ports.
  * @p declaredOutputs carries outputs a pass writes without a shader

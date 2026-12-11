@@ -94,7 +94,8 @@ std::vector<CPUGraphDiagnostic> RenderManager::Diagnostics() const
 	// Restoring an absent artifact selects the same built-in fallback as publication.
 	auto effective = graph.Clone();
 	for (const auto& node : effective->nodes)
-		if (node->data.Pass() && node->data.Kind() != "CustomComputePass" && node->data.Pass()->shader && !node->data.Pass()->shader->IsValid())
+		if (node->data.Pass() && node->data.Kind() != "CustomComputePass" && node->data.Pass()->shader
+		    && !node->data.Pass()->shader->IsValid() && !HasDataInputExtensions(*node, m_renderDefaults->Ports()))
 		{
 			node->data.Pass()->shader.reset();
 			if (const auto* ports = m_renderDefaults->Ports().FindPassPorts(node->data.Kind()))
@@ -220,11 +221,10 @@ void RenderManager::Publish()
 			}
 			catch (const std::exception& error)
 			{
-				if (node->data.Kind() == "CustomComputePass")
+				if (node->data.Kind() == "CustomComputePass" || HasDataInputExtensions(*node, ports))
 				{
 					report(node->name + ": " + error.what());
-					// A failed custom effect must keep the last published graph,
-					// not silently replace the effect with the identity recipe.
+					// Keep the last published graph while shader-owned inputs are a draft.
 					return;
 				}
 				report(node->name + " uses its built-in shader: " + error.what());

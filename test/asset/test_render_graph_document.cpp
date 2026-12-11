@@ -664,6 +664,47 @@ TEST(RenderGraphDocument, SelectionRoundTripAndClonePreserveExplicitActiveNodeWi
 	EXPECT_EQ(restored->Hash(), hash);
 }
 
+TEST(RenderGraphDocument, BuiltInDataInputsReconcileWithoutLosingConnectionsOrAliases)
+{
+	neurus::BuiltInRenderData defaults;
+	auto graph = defaults.Graph()->Clone();
+	auto* compose = FindNode(*graph, "compose");
+	const auto initial = *defaults.Ports().FindPassPorts("ComposePass");
+	const auto outputTag = compose->FindOutput("outputComposed")->data.tag;
+	auto extended = initial;
+	extended.Add({"camera", neurus::PortDirection::Input, "CameraUBO", 5});
+	const auto effective = neurus::WithShaderPortNames(initial, extended);
+	ASSERT_TRUE(effective.problems.empty());
+	neurus::ReconcilePassPorts(*graph, *compose, effective);
+	EXPECT_EQ(compose->FindOutput("outputComposed")->data.tag, outputTag);
+	ASSERT_NE(compose->FindInput("camera"), nullptr);
+	EXPECT_EQ(compose->FindInput("camera")->data.binding, 5u);
+	ASSERT_TRUE(graph->Connect(FindNode(*graph, "camera")->FindOutput("camera"), compose->FindInput("camera")));
+	compose->data.inputAliases["camera"] = "Active view";
+	for (auto& port : extended.ports)
+		if (port.name == "camera") port.name = "activeCamera";
+	neurus::ReconcilePassPorts(*graph, *compose, extended);
+	ASSERT_NE(compose->FindInput("activeCamera"), nullptr);
+	EXPECT_TRUE(compose->FindInput("activeCamera")->IsConnected());
+	EXPECT_EQ(compose->data.inputAliases.at("activeCamera"), "Active view");
+	EXPECT_TRUE(compose->FindInput("gHDRColor")->IsConnected());
+	// Removing a connected draft declaration retains its edge for diagnostics and undo.
+	neurus::ReconcilePassPorts(*graph, *compose, initial);
+	ASSERT_NE(compose->FindInput("activeCamera"), nullptr);
+	EXPECT_TRUE(compose->FindInput("activeCamera")->IsConnected());
+	neurus::ReconcilePassPorts(*graph, *compose, extended);
+	EXPECT_TRUE(compose->FindInput("activeCamera")->IsConnected());
+	const auto record = Deserialize(Serialize(neurus::project::ToRecord(*graph)));
+	std::vector<std::string> problems;
+	const auto restored = neurus::project::FromRecord(record, problems);
+	ASSERT_TRUE(problems.empty());
+	EXPECT_EQ(neurus::project::ToRecord(*restored), record);
+	auto* input = compose->FindInput("activeCamera");
+	graph->Disconnect(input->incoming.from, input);
+	neurus::ReconcilePassPorts(*graph, *compose, initial);
+	EXPECT_EQ(compose->FindInput("activeCamera"), nullptr);
+}
+
 TEST(RenderGraphDocument, CustomComputeNodeRoundTripPreservesIdentityAndInactiveInputs)
 {
 	neurus::BuiltInRenderData defaults;

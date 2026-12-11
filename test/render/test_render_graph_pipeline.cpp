@@ -495,7 +495,12 @@ TEST_F(RenderGraphPipelineTest, CustomIdentityPreservesFinalColorAndDispatchesTh
 	EXPECT_EQ(restored->GetPixelData(), baseline);
 }
 
-TEST_F(RenderGraphPipelineTest, CustomCameraUniformTracksPoseAndResizedProjectionWithoutRecompilation)
+class RenderGraphCameraBindingTest : public RenderGraphPipelineTest, public testing::WithParamInterface<bool> {};
+
+INSTANTIATE_TEST_SUITE_P(PassKinds, RenderGraphCameraBindingTest, testing::Bool(),
+	[](const testing::TestParamInfo<bool>& info) { return info.param ? "Compose" : "CustomCompute"; });
+
+TEST_P(RenderGraphCameraBindingTest, CameraUniformTracksPoseAndResizedProjectionWithoutRecompilation)
 {
 	if (!HasVulkan())
 		GTEST_SKIP() << "No Vulkan-capable GPU found.";
@@ -514,6 +519,7 @@ TEST_F(RenderGraphPipelineTest, CustomCameraUniformTracksPoseAndResizedProjectio
 	editor.GetEventQueue().Emit(neurus::editor::intent::ConnectRenderGraph{
 		{name, "outputImage"}, {"", "color"}, &error});
 	ASSERT_TRUE(error.empty()) << error;
+	if (GetParam()) name = "compose";
 	const auto graph = editor.GetRenderGraphView();
 	editor.OnUIEvent(neurus::editor::intent::SelectGraphDocumentNode{
 		{graph.projectEpoch, graph.graph->GetObjectID(), graph.revision}, name});
@@ -522,7 +528,7 @@ TEST_F(RenderGraphPipelineTest, CustomCameraUniformTracksPoseAndResizedProjectio
 	editor.Edit();
 	const auto target = editor.GetActiveShaderView().target;
 	const auto stage = neurus::ShaderType::COMPUTE;
-	const std::string source = R"glsl(#version 450
+	std::string source = R"glsl(#version 450
 layout(local_size_x=8, local_size_y=4, local_size_z=1) in;
 layout(set=0, binding=0) uniform sampler2D inputImage;
 layout(set=0, binding=1, rgba16f) uniform writeonly image2D outputImage;
@@ -535,6 +541,24 @@ void main()
 	imageStore(outputImage, p, column < 4 ? camera.viewProj[column] : camera.view[column - 4]);
 }
 )glsl";
+	if (GetParam())
+	{
+		// Keep the complete built-in ABI, adding only a free data binding.
+		source = editor.GetActiveShaderView().stages.front().unit->code;
+		const auto main = source.find("void main()");
+		ASSERT_NE(main, std::string::npos);
+		source.erase(main);
+		source += R"glsl(
+layout(std140, set=0, binding=5) uniform CameraUBO { mat4 proj; mat4 view; } camera;
+void main()
+{
+	ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+	if (any(greaterThanEqual(p, imageSize(outputComposed)))) return;
+	int column = p.x % 8;
+	imageStore(outputComposed, p, column < 4 ? camera.proj[column] : camera.view[column - 4]);
+}
+)glsl";
+	}
 	editor.OnUIEvent(neurus::editor::intent::BeginEditorShaderEdit{target, stage});
 	editor.OnUIEvent(neurus::editor::intent::SetEditorShaderCode{target, stage, source});
 	editor.OnUIEvent(neurus::editor::intent::EndEditorShaderEdit{target, stage});
@@ -555,7 +579,8 @@ void main()
 		ASSERT_NO_FATAL_FAILURE(DrawOneFrame(nullptr, camera));
 		ASSERT_TRUE(m_renderer->LastGraphReport().compiled);
 		ASSERT_TRUE(m_renderer->LastGraphReport().diagnostics.empty());
-		auto& output = m_renderer->GetRenderCache().GetResource("camera_probe/outputImage", extent);
+		auto& output = m_renderer->GetRenderCache().GetResource(
+			GetParam() ? "compose/outputComposed" : "camera_probe/outputImage", extent);
 		const auto image = output.ReadImageData(*m_device, PhysicalDevice(), *m_queue, m_graphicsQueueFamily);
 		ASSERT_NE(image, nullptr);
 		ASSERT_EQ(image->GetPixelData().size(), static_cast<size_t>(extent.width) * extent.height * 8);
@@ -726,6 +751,30 @@ TEST_F(RenderGraphPipelineTest, GeometryEmissionComposesInLinearSpaceBeforeGamma
 	if (!HasVulkan()) GTEST_SKIP() << "No Vulkan-capable GPU found.";
 	ASSERT_NO_FATAL_FAILURE(CreateRenderer());
 	ASSERT_NO_FATAL_FAILURE(DrawOneFrame());
+
+	// The graph pass has an expanded descriptor layout, while mesh overrides
+	// are still prewarmed against the canonical G-Buffer layout.
+	std::shared_ptr<neurus::RenderShader> graphShader = neurus::ShaderLibrary::LoadRenderShader(
+		"geometry with camera input", "res/shaders/render/gbuffer.vert.glsl", "res/shaders/render/gbuffer.frag.glsl");
+	ASSERT_NE(graphShader, nullptr);
+	m_resources.Register(graphShader);
+	auto& graphFragment = graphShader->GetFragment();
+	graphFragment.code.insert(graphFragment.code.find("void main"),
+		"layout(std140, binding=5) uniform CameraUBO { mat4 proj; mat4 view; } fragmentCamera;\n");
+	ASSERT_NO_THROW(neurus::ShaderLibrary::CompileEditedUnit(
+		graphFragment, neurus::ShaderType::FRAGMENT, "geometry with camera input", false));
+	ASSERT_TRUE(graphShader->CompileToSpv());
+	auto document = DefaultDocument();
+	auto* geometry = FindNode(*document, "geometry");
+	auto* cameraNode = FindNode(*document, "camera");
+	ASSERT_NE(geometry, nullptr);
+	ASSERT_NE(cameraNode, nullptr);
+	geometry->data.Pass()->shader = graphShader;
+	neurus::ReconcilePassPorts(*document, *geometry,
+		neurus::EffectivePassPorts(geometry->data, m_defaults->Ports()));
+	ASSERT_TRUE(document->Connect(FindOutput(*cameraNode, "camera"), FindInput(*geometry, "fragmentCamera")));
+	m_renderer->Post(neurus::render::MakeUploadShaderRequest(*graphShader));
+	PostDocument(std::move(document));
 
 	auto data = m_resources.Load<neurus::MeshData>();
 	ASSERT_TRUE(data->LoadObjFromString(

@@ -7,6 +7,7 @@
 
 #include "asset/data/render_graph/CPUPorts.hpp"
 #include "asset/data/render_graph/DataKinds.hpp"
+#include "asset/data/render_graph/PassKinds.hpp"
 #include "asset/data/render_graph/CPUGraphValidation.hpp"
 #include "asset/data/shader/ShaderInterface.hpp"
 #include "shader/BuiltInRenderData.hpp"
@@ -14,6 +15,7 @@
 #include "shader/RenderShader.hpp"
 #include "shader/ShaderLibrary.hpp"
 
+#include <algorithm>
 #include <array>
 #include <memory>
 
@@ -367,7 +369,7 @@ TEST(CPUPorts, CustomComputeCameraRequiresExactCpuAndCompiledLayout)
 
 	for (const auto& declaration : {
 		"layout(std140, binding=7) uniform Other { mat4 viewProj; mat4 view; } camera;",
-		"layout(std140, binding=7) uniform CameraUBO { mat4 view; mat4 viewProj; } camera;",
+		"layout(std140, binding=7) uniform CameraUBO { mat4 viewProj; vec4 view; } camera;",
 		"layout(std140, row_major, binding=7) uniform CameraUBO { mat4 viewProj; mat4 view; } camera;",
 		"layout(std140, binding=7) uniform CameraUBO { mat4 viewProj; layout(offset=80) mat4 view; } camera;",
 		"layout(std140, set=1, binding=7) uniform CameraUBO { mat4 viewProj; mat4 view; } camera;",
@@ -414,4 +416,85 @@ TEST(CPUPorts, CameraInputUsesInstanceOrBlockNameAtItsDeclaredBinding)
 	ports = neurus::ExtractPassPorts("CustomComputePass", shaders);
 	ASSERT_NE(ports.Find("CameraUBO", neurus::PortDirection::Input), nullptr);
 	EXPECT_EQ(ports.Find("CameraUBO", neurus::PortDirection::Input)->type, "CameraUBO");
+}
+
+TEST(CPUPorts, EveryPassAcceptsCatalogDataInputsInEachShaderStage)
+{
+	neurus::BuiltInRenderData defaults;
+	for (const auto& kind : neurus::kPassKinds)
+	{
+		for (const auto stage : {neurus::ShaderType::VERTEX, neurus::ShaderType::FRAGMENT,
+		                         neurus::ShaderType::COMPUTE})
+		{
+			SCOPED_TRACE(std::string(kind.name) + " " + neurus::ShaderData::TypeToString(stage));
+			auto shader = defaults.CreatePassShader(kind.name, "camera resource");
+			if (!shader->HasStage(stage))
+				continue;
+			auto& unit = shader->GetStage(stage);
+			// Geometry's vertex shader already declares this resource.
+			if (std::ranges::any_of(unit.parsed.ubuffer_list, [](const auto& block) {
+				return block.name == "CameraUBO";
+			}))
+			{
+				EXPECT_NO_THROW(neurus::ValidatePassShader(kind.name, *shader, defaults));
+				continue;
+			}
+			unit.code.insert(unit.code.find("void main"),
+				"layout(std140, binding=31) uniform CameraUBO { mat4 proj; mat4 view; } activeCamera;\n");
+			ASSERT_NO_THROW(neurus::ShaderLibrary::CompileEditedUnit(unit, stage, "camera resource", false));
+			const neurus::ShaderData* shaders[] = {shader.get()};
+			const auto ports = neurus::ExtractPassPorts(std::string(kind.name), shaders);
+			EXPECT_TRUE(ports.problems.empty());
+			const auto* camera = ports.Find("activeCamera", neurus::PortDirection::Input);
+			ASSERT_NE(camera, nullptr);
+			EXPECT_EQ(camera->binding, 31u);
+			EXPECT_TRUE(neurus::IsDataResourceInput(*camera));
+			EXPECT_NO_THROW(neurus::ValidatePassShader(kind.name, *shader, defaults));
+		}
+	}
+}
+
+TEST(CPUPorts, BuiltInDataInputsKeepAbiAndPassOwnedBindingsStrict)
+{
+	neurus::BuiltInRenderData defaults;
+	auto shader = defaults.CreatePassShader("ComposePass", "camera contract");
+	auto& unit = shader->GetStage(neurus::ShaderType::COMPUTE);
+	const auto original = unit;
+	for (const auto& declaration : {
+		"layout(std140, binding=5) uniform CameraUBO { mat4 proj; vec4 view; } camera;",
+		"layout(std140, row_major, binding=5) uniform CameraUBO { mat4 proj; mat4 view; } camera;",
+		"layout(std140, binding=5) uniform CameraUBO { mat4 proj; layout(offset=80) mat4 view; } camera;",
+		"layout(std140, set=1, binding=5) uniform CameraUBO { mat4 proj; mat4 view; } camera;",
+		"layout(std140, binding=5) uniform CameraUBO { mat4 proj; mat4 view; } camera[2];",
+		"layout(std140, binding=0) uniform CameraUBO { mat4 proj; mat4 view; } camera;",
+		"layout(std140, binding=5) uniform UnknownData { mat4 proj; mat4 view; } camera;"})
+	{
+		SCOPED_TRACE(declaration);
+		unit = original;
+		unit.code.insert(unit.code.find("void main"), std::string(declaration) + "\n");
+		ASSERT_NO_THROW(neurus::ShaderLibrary::CompileEditedUnit(unit, neurus::ShaderType::COMPUTE, "bad camera", false));
+		EXPECT_THROW(neurus::ValidatePassShader("ComposePass", *shader, defaults), std::invalid_argument);
+	}
+	unit = original;
+	unit.code.insert(unit.code.find("void main"),
+		"layout(std140, binding=5) uniform CameraUBO { mat4 proj; mat4 view; } camera;\n");
+	ASSERT_NO_THROW(neurus::ShaderLibrary::CompileEditedUnit(unit, neurus::ShaderType::COMPUTE, "camera", false));
+	const auto valid = unit;
+	unit.parsed.ubuffer_list.front().binding = 6;
+	EXPECT_THROW(neurus::ValidatePassShader("ComposePass", *shader, defaults), std::invalid_argument);
+	unit = valid;
+	unit.code.replace(unit.code.find("float halfViewHeight;"), std::string("float halfViewHeight;").size(),
+	                  "vec4 halfViewHeight;");
+	// Preserve the existing scalar use while deliberately changing its push ABI.
+	unit.code.replace(unit.code.find("halfViewHeight)"), std::string("halfViewHeight)").size(), "halfViewHeight.x)");
+	ASSERT_NO_THROW(neurus::ShaderLibrary::CompileEditedUnit(unit, neurus::ShaderType::COMPUTE, "changed push", false));
+	EXPECT_THROW(neurus::ValidatePassShader("ComposePass", *shader, defaults), std::invalid_argument);
+
+	// These bindings are internal UBOs, and therefore absent from graph image ports.
+	auto ssao = defaults.CreatePassShader("SSAOPass", "internal binding collision");
+	auto& ssaoUnit = ssao->GetStage(neurus::ShaderType::COMPUTE);
+	ssaoUnit.code.insert(ssaoUnit.code.find("void main"),
+		"layout(std140, binding=4) uniform CameraUBO { mat4 proj; mat4 view; } camera;\n");
+	ASSERT_NO_THROW(neurus::ShaderLibrary::CompileEditedUnit(ssaoUnit, neurus::ShaderType::COMPUTE, "collision", false));
+	EXPECT_THROW(neurus::ValidatePassShader("SSAOPass", *ssao, defaults), std::invalid_argument);
 }
