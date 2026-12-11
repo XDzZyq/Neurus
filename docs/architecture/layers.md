@@ -3,6 +3,22 @@
 The application, renderer, editor, script, UI, asset and scene layers each own a
 distinct responsibility, and Core supplies utilities shared across all of them.
 
+## Plugin Packages (`src/plugin/`)
+
+Application owns `PluginManager`, which manages installed packages and publishes
+immutable contribution catalogs. This module has no Editor, Qt, Vulkan or CPython
+linkage. Its host-owned Python helper uses `tomllib` to normalize package metadata
+and provisions dependencies into the existing shared `lib/.venv`.
+
+UI displays catalogs and emits requests; Application routes Python contributions
+through ScriptEngine and resolves selected template IDs against the current
+catalog. Asset decodes package-local JSON, shader include closure and output tags
+into detached records. Editor receives those records, compiles and pools shaders,
+then uses graph events, controllers and operations for document edits. Renderer
+consumes the ordinary published graph.
+Imported source and includes belong to the project, so uninstalling a plugin does
+not invalidate saved graphs or undo history. See [Plugins](../script/plugins.md).
+
 ## Shared Render Contracts (`src/render_api/`)
 
 `neurus_render_api` contains owned frame snapshots, render requests and their

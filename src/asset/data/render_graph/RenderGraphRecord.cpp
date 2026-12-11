@@ -72,7 +72,8 @@ RenderGraphRecord ToRecord(const RenderGraphData& graph)
 
 namespace
 {
-std::unique_ptr<NodeType> RestoreNode(const RenderGraphNodeRecord& saved, const IResourceLookup* pool)
+std::unique_ptr<NodeType> RestoreNode(const RenderGraphNodeRecord& saved,
+	const IResourceLookup* pool, bool metadataOnly = false)
 {
 	auto node = std::make_unique<NodeType>();
 	node->name = saved.name;
@@ -87,7 +88,7 @@ std::unique_ptr<NodeType> RestoreNode(const RenderGraphNodeRecord& saved, const 
 	if (pool && saved.shaderUid)
 	{
 		auto shader = pool->Get<const ShaderData>(*saved.shaderUid);
-		if (shader && (shader->IsValid() || saved.pass == "CustomComputePass"))
+		if (shader && (metadataOnly || shader->IsValid() || saved.pass == "CustomComputePass"))
 			node->data.shader = std::move(shader);
 	}
 	if (saved.pass == "CustomComputePass" && saved.shaderUid && !node->data.shader)
@@ -110,14 +111,15 @@ std::unique_ptr<NodeType> RestoreNode(const RenderGraphNodeRecord& saved, const 
 }
 
 void RestoreTopology(RenderGraphData& graph, const RenderGraphRecord& record,
-                     std::vector<std::string>& problems, const IResourceLookup* pool)
+                     std::vector<std::string>& problems, const IResourceLookup* pool,
+	                 bool metadataOnly = false)
 {
 	graph.nodes.reserve(record.nodes.size());
 	for (const auto& saved : record.nodes)
 	{
 		if (graph.FindNode(saved.name))
 			problems.push_back("duplicate node name '" + saved.name + "'");
-		graph.AddNode(RestoreNode(saved, pool));
+		graph.AddNode(RestoreNode(saved, pool, metadataOnly));
 	}
 
 	std::vector<std::string> selected;
@@ -227,18 +229,20 @@ std::unique_ptr<RenderGraphData> FromRecord(
 	return graph;
 }
 
-bool RestoreGraph(RenderGraphData& graph, const RenderGraphRecord& record, const IResourceLookup& pool)
+bool RestoreGraph(RenderGraphData& graph, const RenderGraphRecord& record,
+	const IResourceLookup& pool, bool metadataOnly)
 {
 	std::vector<std::string> problems;
-	RestoreTopology(graph, record, problems, &pool);
+	RestoreTopology(graph, record, problems, &pool, metadataOnly);
 	const int graphUid = graph.GetObjectID();
 	for (const auto& problem : problems)
 		NEURUS_ERR("[RenderGraphData] Graph UID " << graphUid << ": " << problem);
 	if (!problems.empty())
 		return false;
 
-	for (size_t i = 0; i < graph.nodes.size(); ++i)
-		DiagnoseShader(record.nodes[i], *graph.nodes[i], graphUid);
+	if (!metadataOnly)
+		for (size_t i = 0; i < graph.nodes.size(); ++i)
+			DiagnoseShader(record.nodes[i], *graph.nodes[i], graphUid);
 	return true;
 }
 

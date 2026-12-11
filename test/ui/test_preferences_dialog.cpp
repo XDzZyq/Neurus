@@ -9,15 +9,31 @@
 #include <QtTest/QTest>
 
 #include <QCheckBox>
+#include <QAbstractButton>
+#include <QApplication>
 #include <QComboBox>
 #include <QLineEdit>
 #include <QPushButton>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QSpinBox>
 #include <QTabWidget>
+#include <QToolButton>
+#include <QMenu>
+#include "ui/UIManager.hpp"
+#include "ui/UIContext.hpp"
+#include "ui/events/UIEvents.hpp"
 
 #include "ui/panels/PreferencesDialog.hpp"
+#include "ui/panels/PluginPreferences.hpp"
+#include "ui/items/PluginRow.hpp"
 #include "ui/items/ColorButton.hpp"
 #include "ui/utils/Theme.hpp"
+
+#include <cstdint>
+#include <string>
+#include <tuple>
+#include <vector>
 
 using namespace neurus;
 
@@ -126,15 +142,179 @@ TEST(PreferencesDialogTest, OrganizesCommonScriptingAndStyleIntoSeparateTabs)
 	                         QStringLiteral("preferences.json"));
 	auto* tabs = dialog.findChild<QTabWidget*>(QStringLiteral("preferencesTabs"));
 	ASSERT_NE(tabs, nullptr);
-	ASSERT_EQ(tabs->count(), 3);
+	ASSERT_EQ(tabs->count(), 4);
 	EXPECT_EQ(tabs->widget(0)->objectName(), QStringLiteral("preferencesCommon"));
 	EXPECT_EQ(tabs->widget(1)->objectName(), QStringLiteral("preferencesScripting"));
 	EXPECT_EQ(tabs->widget(2)->objectName(), QStringLiteral("preferencesStyle"));
+	EXPECT_EQ(tabs->widget(3)->objectName(), QStringLiteral("preferencesPlugins"));
 	EXPECT_TRUE(tabs->widget(0)->isAncestorOf(dialog.findChild<QComboBox*>("preferencesLanguage")));
 	EXPECT_TRUE(tabs->widget(1)->isAncestorOf(dialog.findChild<QLineEdit*>("scriptReadRoots")));
 	EXPECT_TRUE(tabs->widget(2)->isAncestorOf(dialog.findChild<QComboBox*>("appearanceTheme")));
 	EXPECT_TRUE(tabs->widget(2)->isAncestorOf(dialog.findChild<QLineEdit*>("styleHex_active")));
 	EXPECT_LE(dialog.minimumSizeHint().width(), 680);
+}
+
+TEST(PreferencesDialogTest, PluginActionsFollowSelectionAndBusyState)
+{
+	PluginPreferences page;
+	plugin::CatalogSnapshot catalog;
+	catalog.generation = 1;
+	plugin::PluginDescriptor descriptor;
+	descriptor.nameSpace = "studio";
+	descriptor.displayName = "Studio";
+	descriptor.desiredEnabled = true;
+	descriptor.activeEnabled = true;
+	catalog.plugins.push_back(descriptor);
+	UIContext context;
+	context.plugins = &catalog;
+	page.Refresh(context);
+	auto* row = page.findChild<PluginRow*>("pluginRow");
+	ASSERT_NE(row, nullptr);
+	EXPECT_EQ(row->NameSpace(), "studio");
+	auto* toggle = row->findChild<QAbstractButton*>("pluginEnable");
+	auto* update = row->findChild<QToolButton*>("pluginUpdate");
+	auto* validate = page.findChild<QPushButton*>("pluginValidateAll");
+	ASSERT_NE(toggle, nullptr);
+	ASSERT_NE(update, nullptr);
+	ASSERT_NE(validate, nullptr);
+	EXPECT_FALSE(update->isEnabled());
+	EXPECT_EQ(update->menu(), nullptr);
+	EXPECT_EQ(update->size(), QSize(34, 32));
+	std::vector<std::tuple<std::string, std::string, std::string, std::uint64_t>> requests;
+	QObject::connect(&page, &PluginPreferences::actionRequested, &page,
+		[&requests](const std::string& action, const std::string& nameSpace,
+		            const std::string& value, std::uint64_t generation) {
+			requests.emplace_back(action, nameSpace, value, generation);
+		});
+	EXPECT_TRUE(toggle->isChecked());
+	toggle->click();
+	ASSERT_EQ(requests.size(), 1u);
+	EXPECT_EQ(std::get<0>(requests.back()), "disable");
+	EXPECT_EQ(std::get<1>(requests.back()), "studio");
+	EXPECT_EQ(std::get<2>(requests.back()), "");
+	EXPECT_EQ(std::get<3>(requests.back()), 0u);
+	context.pluginBusy = true;
+	page.Refresh(context);
+	EXPECT_FALSE(toggle->isEnabled());
+	EXPECT_FALSE(validate->isEnabled());
+	context.pluginBusy = false;
+	page.Refresh(context);
+	EXPECT_TRUE(toggle->isChecked());
+	EXPECT_FALSE(update->isEnabled());
+	EXPECT_EQ(requests.size(), 1u);
+	EXPECT_TRUE(validate->isEnabled());
+	validate->click();
+	ASSERT_EQ(requests.size(), 2u);
+	EXPECT_EQ(std::get<0>(requests.back()), "validate_all");
+	EXPECT_TRUE(std::get<1>(requests.back()).empty());
+}
+
+TEST(PreferencesDialogTest, PluginRowsAreReusedWhenCatalogChanges)
+{
+	PluginPreferences page;
+	plugin::CatalogSnapshot catalog;
+	catalog.generation = 1;
+	plugin::PluginDescriptor first;
+	first.nameSpace = "first";
+	first.displayName = "First";
+	catalog.plugins.push_back(first);
+	UIContext context;
+	context.plugins = &catalog;
+	page.Refresh(context);
+	auto* firstRow = page.findChild<PluginRow*>("pluginRow");
+	ASSERT_NE(firstRow, nullptr);
+	catalog.generation = 2;
+	catalog.plugins[0].nameSpace = "second";
+	catalog.plugins[0].displayName = "Second";
+	page.Refresh(context);
+	EXPECT_EQ(page.findChildren<PluginRow*>().size(), 1);
+	EXPECT_EQ(firstRow->NameSpace(), "second");
+	catalog.generation = 3;
+	catalog.plugins.clear();
+	page.Refresh(context);
+	EXPECT_TRUE(firstRow->isHidden());
+	catalog.generation = 4;
+	catalog.plugins.push_back(first);
+	page.Refresh(context);
+	EXPECT_EQ(page.findChildren<PluginRow*>().size(), 1);
+	EXPECT_EQ(firstRow->NameSpace(), "first");
+	EXPECT_FALSE(firstRow->isHidden());
+}
+
+TEST(PreferencesDialogTest, PluginListScrollsWithoutMovingFooter)
+{
+	PluginPreferences page;
+	page.resize(640, 260);
+	plugin::CatalogSnapshot catalog;
+	catalog.generation = 1;
+	for (int i = 0; i < 20; ++i)
+	{
+		plugin::PluginDescriptor plugin;
+		plugin.nameSpace = "provider" + std::to_string(i);
+		plugin.displayName = "Plugin " + std::to_string(i);
+		catalog.plugins.push_back(plugin);
+	}
+	UIContext context;
+	context.plugins = &catalog;
+	page.Refresh(context);
+	page.show();
+	QApplication::processEvents();
+	auto* list = page.findChild<QScrollArea*>("pluginList");
+	auto* footer = page.findChild<QPushButton*>("pluginSyncAll");
+	ASSERT_NE(list, nullptr);
+	ASSERT_NE(footer, nullptr);
+	ASSERT_GT(list->verticalScrollBar()->maximum(), 0);
+	const QRect footerBefore = footer->geometry();
+	list->verticalScrollBar()->setValue(list->verticalScrollBar()->maximum());
+	QApplication::processEvents();
+	EXPECT_EQ(footer->geometry(), footerBefore);
+	EXPECT_GT(footer->mapTo(&page, QPoint(0, 0)).y(), list->mapTo(&page, QPoint(0, 0)).y());
+	for (auto* row : page.findChildren<PluginRow*>())
+		EXPECT_EQ(row->height(), 46);
+}
+
+TEST(PreferencesDialogTest, ScriptMenuRefreshesNamespacedContributions)
+{
+	UIManager window(QStringLiteral("en"), 60, QString());
+	plugin::CatalogSnapshot catalog;
+	catalog.generation = 1;
+	plugin::PluginDescriptor descriptor;
+	descriptor.nameSpace = "studio";
+	descriptor.activeEnabled = true;
+	descriptor.contributions.push_back({plugin::ContributionKind::Script, "prepare", "Prepare", "tools:prepare", {}});
+	catalog.plugins.push_back(descriptor);
+	UIContext context;
+	context.plugins = &catalog;
+	window.Refresh(context);
+	auto* menu = window.findChild<QMenu*>("pluginScriptsMenu");
+	ASSERT_NE(menu, nullptr);
+	QMetaObject::invokeMethod(menu, "aboutToShow", Qt::DirectConnection);
+	ASSERT_EQ(menu->actions().size(), 1);
+	auto* group = menu->actions().front()->menu();
+	ASSERT_NE(group, nullptr);
+	EXPECT_EQ(group->title(), "studio");
+	ASSERT_EQ(group->actions().size(), 1);
+	std::vector<std::tuple<std::string, std::string, std::string, std::uint64_t>> requests;
+	QObject::connect(&UIEvents::instance(), &UIEvents::pluginActionRequested, &window,
+		[&requests](const std::string& action, const std::string& nameSpace,
+		            const std::string& value, std::uint64_t generation) {
+			requests.emplace_back(action, nameSpace, value, generation);
+		});
+	group->actions().front()->trigger();
+	ASSERT_EQ(requests.size(), 1u);
+	EXPECT_EQ(std::get<0>(requests.back()), "invoke_script");
+	EXPECT_EQ(std::get<1>(requests.back()), "studio");
+	EXPECT_EQ(std::get<2>(requests.back()), "prepare");
+	EXPECT_EQ(std::get<3>(requests.back()), 1u);
+	catalog.generation = 2;
+	catalog.plugins.front().activeEnabled = false;
+	window.Refresh(context);
+	// An entry in an already-open menu retains the generation it was displayed with.
+	group->actions().front()->trigger();
+	ASSERT_EQ(requests.size(), 2u);
+	EXPECT_EQ(std::get<3>(requests.back()), 1u);
+	QMetaObject::invokeMethod(menu, "aboutToShow", Qt::DirectConnection);
+	EXPECT_TRUE(menu->actions().isEmpty());
 }
 
 TEST(PreferencesDialogTest, ColorSyncIsSilentAndPaletteEditsRemainIndependent)

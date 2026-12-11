@@ -70,17 +70,19 @@ std::pair<int, ResourceRecord> readRecord(const Json& entry)
 	return {key.get<int>(), {type, std::move(name), entry.dump()}};
 }
 
-void registerRecord(ResourceManager& pool, int id, ResourceRecord& record)
+void registerRecord(ResourceManager& pool, int id, ResourceRecord& record,
+	                AssetStore assetStore)
 {
 	auto payload = std::make_shared<const std::string>(std::move(record.payload));
-	auto populate = [&pool, id, payload, type = record.type](UID& resource)
+	auto restore = [&pool, id, payload, type = record.type, assetStore]
+		(UID& resource, const IResourceLookup& lookup, bool metadataOnly)
 	{
 		try
 		{
 			std::istringstream stream(*payload);
-			ResourceInputArchive archive(stream, pool);
+			ResourceInputArchive archive(stream, lookup, assetStore, metadataOnly);
 			type->ReadBody(archive, resource);
-			if (!IsUsableResource(resource))
+			if (!metadataOnly && !IsUsableResource(resource))
 			{
 				NEURUS_ERR("[ResourceComponent] UID " << id << " is not usable; dropping it from the project");
 				return false;
@@ -94,13 +96,17 @@ void registerRecord(ResourceManager& pool, int id, ResourceRecord& record)
 			return false;
 		}
 	};
-	pool.RegisterDeferred(id, record.type->type, record.type->Create, payload, std::move(populate));
+	auto populate = [restore, &pool](UID& resource) { return restore(resource, pool, false); };
+	auto snapshot = [restore](UID& resource, const IResourceLookup& lookup)
+		{ return restore(resource, lookup, true); };
+	pool.RegisterDeferred(id, record.type->type, record.type->Create, payload,
+		std::move(populate), std::move(snapshot));
 }
 
 } // namespace
 
-ResourceComponent::ResourceComponent(ResourceManager& resources)
-	: m_resources(resources)
+ResourceComponent::ResourceComponent(ResourceManager& resources, AssetStore assetStore)
+	: m_resources(resources), m_assetStore(std::move(assetStore))
 {
 }
 
@@ -110,6 +116,11 @@ void ResourceComponent::Save(cereal::JSONOutputArchive& ar) const
 }
 
 void ResourceComponent::LoadJson(const std::string& object)
+{
+	LoadJson(object, m_assetStore);
+}
+
+void ResourceComponent::LoadJson(const std::string& object, const AssetStore& store)
 {
 	// Parse before touching the pool: a corrupt file must fail the open rather
 	// than leave the document empty.
@@ -158,7 +169,7 @@ void ResourceComponent::LoadJson(const std::string& object)
 	// Claim names in ascending UID order without loading any of the objects.
 	for (auto& [id, record] : records)
 	{
-		registerRecord(m_resources, id, record);
+		registerRecord(m_resources, id, record, store);
 		if (!record.type->name_field.empty())
 			m_resources.SetName(id, record.name);
 	}

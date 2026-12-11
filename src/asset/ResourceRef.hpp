@@ -75,7 +75,7 @@ public:
 				" requires a ResourceInputArchive");
 		auto value = input->Pool().Get<T>(uid);
 		if constexpr (Accept != nullptr)
-			if (value && !Accept(*value)) value.reset();
+			if (value && !input->MetadataOnly() && !Accept(*value)) value.reset();
 		m_value = std::move(value);
 	}
 

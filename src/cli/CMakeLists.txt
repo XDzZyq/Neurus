@@ -39,6 +39,8 @@ add_library(neurus_cli_core STATIC
 	subcommands/HistoryCommand.cpp
 	subcommands/ScriptCommand.hpp
 	subcommands/ScriptCommand.cpp
+	subcommands/PluginCommand.hpp
+	subcommands/PluginCommand.cpp
 	subcommands/SnapshotCommand.hpp
 	subcommands/SnapshotCommand.cpp
 	subcommands/UseCommand.hpp
@@ -54,6 +56,7 @@ target_link_libraries(neurus_cli_core PUBLIC
 	neurus_platform_paths
 	cli11
 	nlohmann_json
+	neurus_plugin
 )
 
 add_executable(neurus_cli main.cpp)

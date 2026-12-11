@@ -41,6 +41,7 @@
 #include "render_api/RenderRequestSink.hpp"
 #include "shader/BuiltInRenderData.hpp"
 #include "shader/ComputeShader.hpp"
+#include "shader/RenderShader.hpp"
 #include "asset/components/SceneComponent.hpp"
 #include "asset/components/ResourceComponent.hpp"
 #include "asset/data/render_graph/RenderGraphRecord.hpp"
@@ -383,6 +384,13 @@ TEST(ProjectRoundtrip, MixedPoolContentLoads)
 	scene.selections.Select(second.get(), false);
 	const auto unusedMesh = source.Load<MeshData>("res/obj/cornellbox/monkey.obj");
 	const auto unusedImage = source.Load<ImageData>("res/tex/rough.png");
+	const auto unusedShaderMesh = source.Load<Mesh>(unusedMesh);
+	const auto renderShader = source.Load<RenderShader>("UnusedMeshShader",
+		ShaderData::ResolveSourcePath("res/shaders/render/gbuffer.vert.glsl"),
+		ShaderData::ResolveSourcePath("res/shaders/render/gbuffer.frag.glsl"));
+	ASSERT_TRUE(renderShader->ParseAndGenerate());
+	ASSERT_TRUE(renderShader->CompileToSpv());
+	unusedShaderMesh->SetObjShader(renderShader);
 	ASSERT_GT(unusedMesh->GetVertexCount(), 0u);
 	ASSERT_TRUE(unusedImage->IsValid());
 
@@ -427,7 +435,25 @@ TEST(ProjectRoundtrip, MixedPoolContentLoads)
 	ASSERT_TRUE(app.SaveProject(savedCopy.path, reader, layout, error)) << error;
 #if defined(_DEBUG) || !defined(NDEBUG)
 	ExpectContentLoads(since, "save", {0, 0, 0, 0});
+	for (auto seq = since + 1; seq <= log.HeadSeq(); ++seq)
+	{
+		LogEntry entry;
+		ASSERT_TRUE(log.BySeq(seq, entry));
+		EXPECT_EQ(entry.message.find("Object has no resource pool membership"), std::string::npos);
+	}
 #endif
+	ResourceManager copiedPool;
+	project::Project copiedProject;
+	copiedProject.Register<project::ResourceComponent>(copiedPool);
+	copiedProject.Load(savedCopy.path);
+	const auto copiedGraph = copiedPool.Get<RenderGraphData>(inactiveGraph->GetObjectID());
+	ASSERT_TRUE(copiedGraph);
+	ASSERT_TRUE(copiedGraph->nodes.at(5)->data.shader);
+	EXPECT_EQ(copiedGraph->nodes.at(5)->data.shader->GetObjectID(), shader->GetObjectID());
+	const auto copiedMesh = copiedPool.Get<Mesh>(unusedShaderMesh->GetObjectID());
+	ASSERT_TRUE(copiedMesh);
+	ASSERT_TRUE(copiedMesh->o_shader);
+	EXPECT_EQ(copiedMesh->o_shader->GetObjectID(), renderShader->GetObjectID());
 	since = log.HeadSeq();
 	const auto& pool = reader.GetResourceManager();
 	const auto mesh = pool.Get<MeshData>(unusedMesh->GetObjectID());

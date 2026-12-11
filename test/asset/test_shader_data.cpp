@@ -31,6 +31,10 @@
 #include "asset/data/ShaderData.hpp"
 #include "asset/data/shader/ShaderStruct.hpp"
 #include "asset/ResourceManager.hpp"
+#include "asset/ResourceInputArchive.hpp"
+#include "asset/ResourceImport.hpp"
+#include "asset/ResourceType.hpp"
+#include "asset/AssetStore.hpp"
 #include "scene/Mesh.hpp"
 #include "shader/ComputeShader.hpp"
 #include "shader/ShaderLibrary.hpp"
@@ -45,6 +49,40 @@ constexpr char kMinimalVertex[] =
 	"#version 450\nvoid main() { gl_Position = vec4(0.0); }\n";
 constexpr char kMinimalFragment[] =
 	"#version 450\nlayout(location=0) out vec4 o;\nvoid main() { o = vec4(1.0); }\n";
+
+struct PackageShaderDirectory
+{
+	std::filesystem::path root;
+	PackageShaderDirectory()
+	{
+		const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+		root = std::filesystem::temp_directory_path() / ("neurus-shader-package-" + std::to_string(stamp));
+		std::filesystem::create_directories(root / "res/shaders/compute");
+	}
+	~PackageShaderDirectory()
+	{
+		std::error_code error;
+		std::filesystem::remove_all(root, error);
+	}
+	void Write(const std::filesystem::path& relative, const std::string& code) const
+	{
+		std::ofstream file(root / relative);
+		file << code;
+	}
+};
+
+std::string SerializedComputeSource(const std::string& path)
+{
+	neurus::ComputeShader source("PackageCompute", path);
+	const auto* type = neurus::ResourceTypeRegistration::Find("neurus::ComputeShader");
+	if (!type) throw std::runtime_error("ComputeShader resource type is not registered");
+	std::ostringstream text;
+	{
+		cereal::JSONOutputArchive archive(text);
+		type->WriteBody(archive, source);
+	}
+	return text.str();
+}
 
 } // anonymous namespace
 
@@ -158,6 +196,132 @@ TEST(ShaderDataPersistence, EmptyRenderStageCodeReloadsFromDisk)
 	}
 	EXPECT_FALSE(dst.GetStage(neurus::ShaderType::VERTEX).code.empty());
 	EXPECT_FALSE(dst.GetStage(neurus::ShaderType::VERTEX).spv.empty());
+}
+
+TEST(ShaderDataPersistence, PackageComputeSourceEmbedsIncludesAndSurvivesPackageRemoval)
+{
+	PackageShaderDirectory package;
+	const std::string relative = "res/shaders/compute/dummy.comp.glsl";
+	package.Write("res/shaders/compute/common.glsl", "// PACKAGE_INCLUDE_TOKEN\n");
+	package.Write(relative,
+		"#version 450\n#include \"common.glsl\"\n"
+		"layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;\nvoid main() {}\n");
+	const auto* type = neurus::ResourceTypeRegistration::Find("neurus::ComputeShader");
+	ASSERT_NE(type, nullptr);
+	neurus::ResourceManager pool;
+	auto resource = type->Create();
+	std::istringstream input(SerializedComputeSource(relative));
+	{
+		neurus::ResourceInputArchive archive(input, pool, neurus::AssetStore::Open(package.root));
+		ASSERT_NO_THROW(type->ReadBody(archive, *resource));
+	}
+	auto* shader = dynamic_cast<neurus::ComputeShader*>(resource.get());
+	ASSERT_NE(shader, nullptr);
+	const auto& unit = shader->GetStage(neurus::ShaderType::COMPUTE);
+	EXPECT_NE(unit.code.find("PACKAGE_INCLUDE_TOKEN"), std::string::npos);
+	EXPECT_EQ(unit.code.find("#include"), std::string::npos);
+	EXPECT_EQ(unit.path.Path(), relative);
+	EXPECT_TRUE(std::filesystem::equivalent(unit.path.Resolve(), package.root / relative));
+	EXPECT_TRUE(shader->IsValid());
+	PackageShaderDirectory project;
+	project.Write("res/shaders/compute/common.glsl", "// PROJECT_INCLUDE_TOKEN\n");
+	project.Write(relative,
+		"#version 450\n#include \"common.glsl\"\n"
+		"layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;\nvoid main() {}\n");
+	auto projectResource = type->Create();
+	std::istringstream projectInput(SerializedComputeSource(relative));
+	{
+		neurus::ResourceInputArchive archive(projectInput, pool, neurus::AssetStore::Open(project.root, true));
+		ASSERT_NO_THROW(type->ReadBody(archive, *projectResource));
+	}
+	auto* projectShader = dynamic_cast<neurus::ComputeShader*>(projectResource.get());
+	ASSERT_NE(projectShader, nullptr);
+	const auto& projectUnit = projectShader->GetStage(neurus::ShaderType::COMPUTE);
+	EXPECT_NE(projectUnit.code.find("PROJECT_INCLUDE_TOKEN"), std::string::npos);
+	EXPECT_EQ(projectUnit.code.find("PACKAGE_INCLUDE_TOKEN"), std::string::npos);
+	EXPECT_TRUE(std::filesystem::equivalent(projectUnit.path.Resolve(), project.root / relative));
+	const int sourceUid = pool.Register(resource);
+	neurus::ResourceManager destination;
+	const auto imported = neurus::ImportResources(destination, pool, sourceUid);
+	const auto importedShader = destination.Get<neurus::ComputeShader>(imported.rootUid);
+	ASSERT_NE(importedShader, nullptr);
+	const auto& importedUnit = importedShader->GetStage(neurus::ShaderType::COMPUTE);
+	EXPECT_TRUE(importedUnit.path.IsBound());
+	EXPECT_NE(importedUnit.path.Path(), relative);
+	EXPECT_NE(importedUnit.path.Resolve(), unit.path.Resolve());
+	EXPECT_TRUE(std::filesystem::exists(importedUnit.path.Resolve()));
+	EXPECT_TRUE(std::filesystem::exists(importedUnit.path.Relative("common.glsl").Resolve()));
+	EXPECT_EQ(importedUnit.code, unit.code);
+	PackageShaderDirectory firstSave;
+	PackageShaderDirectory relocated;
+	const auto firstDocument = firstSave.root / "first.neurus.json";
+	const auto relocatedDocument = relocated.root / "relocated.neurus.json";
+	neurus::project::Project firstProject;
+	firstProject.Register<neurus::project::ResourceComponent>(destination);
+	firstProject.Save(firstDocument.string());
+	neurus::ResourceManager deferred;
+	neurus::project::Project opened;
+	opened.Register<neurus::project::ResourceComponent>(deferred);
+	opened.Load(firstDocument.string());
+	EXPECT_FALSE(deferred.GetLive(imported.rootUid));
+	neurus::project::Project saveAs;
+	saveAs.Register<neurus::project::ResourceComponent>(deferred);
+	saveAs.Save(relocatedDocument.string());
+	EXPECT_FALSE(deferred.GetLive(imported.rootUid));
+
+	std::ostringstream saved;
+	{
+		cereal::JSONOutputArchive archive(saved);
+		type->WriteBody(archive, *shader);
+	}
+	const auto document = nlohmann::ordered_json::parse(saved.str());
+	EXPECT_FALSE(document["data"]["m_compPath"].get<std::string>().empty());
+	std::filesystem::remove_all(package.root);
+	std::filesystem::remove_all(firstSave.root);
+	neurus::ResourceManager moved;
+	neurus::project::Project reopenedProject;
+	reopenedProject.Register<neurus::project::ResourceComponent>(moved);
+	reopenedProject.Load(relocatedDocument.string());
+	EXPECT_FALSE(moved.GetLive(imported.rootUid));
+	const auto movedShader = moved.Get<neurus::ComputeShader>(imported.rootUid);
+	ASSERT_NE(movedShader, nullptr);
+	const auto& movedUnit = movedShader->GetStage(neurus::ShaderType::COMPUTE);
+	EXPECT_TRUE(movedUnit.path.IsBound());
+	EXPECT_TRUE(std::filesystem::exists(movedUnit.path.Resolve()));
+	EXPECT_TRUE(std::filesystem::exists(movedUnit.path.Relative("common.glsl").Resolve()));
+	movedShader->ReloadContent();
+	EXPECT_NE(movedShader->GetStage(neurus::ShaderType::COMPUTE).code.find("PACKAGE_INCLUDE_TOKEN"),
+	          std::string::npos);
+	auto reopened = type->Create();
+	std::istringstream persisted(saved.str());
+	{
+		cereal::JSONInputArchive archive(persisted);
+		ASSERT_NO_THROW(type->ReadBody(archive, *reopened));
+	}
+	auto* restored = dynamic_cast<neurus::ComputeShader*>(reopened.get());
+	ASSERT_NE(restored, nullptr);
+	EXPECT_EQ(restored->GetStage(neurus::ShaderType::COMPUTE).code, unit.code);
+	EXPECT_TRUE(restored->IsValid());
+}
+
+TEST(ShaderDataPersistence, PackageComputeSourceRejectsRootAndNestedIncludeEscapes)
+{
+	PackageShaderDirectory package;
+	const auto* type = neurus::ResourceTypeRegistration::Find("neurus::ComputeShader");
+	ASSERT_NE(type, nullptr);
+	neurus::ResourceManager pool;
+	const auto load = [&](const std::string& path) {
+		auto resource = type->Create();
+		std::istringstream input(SerializedComputeSource(path));
+		neurus::ResourceInputArchive archive(input, pool, neurus::AssetStore::Open(package.root));
+		type->ReadBody(archive, *resource);
+	};
+	EXPECT_THROW(load("../outside.comp.glsl"), std::invalid_argument);
+	package.Write("res/shaders/compute/dummy.comp.glsl",
+		"#version 450\n#include \"nested.glsl\"\n"
+		"layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;\nvoid main() {}\n");
+	package.Write("res/shaders/compute/nested.glsl", "#include \"../../../../escape.glsl\"\n");
+	EXPECT_THROW(load("res/shaders/compute/dummy.comp.glsl"), std::invalid_argument);
 }
 
 TEST(ShaderDataPersistence, MissingStageMapIsRejected)

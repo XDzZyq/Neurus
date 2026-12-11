@@ -10,6 +10,7 @@
 #include "cli/subcommands/RenderCommand.hpp"
 #include "cli/subcommands/SceneCommand.hpp"
 #include "cli/subcommands/ScriptCommand.hpp"
+#include "cli/subcommands/PluginCommand.hpp"
 #include "cli/subcommands/SnapshotCommand.hpp"
 #include "cli/subcommands/StatusCommand.hpp"
 #include "cli/subcommands/UseCommand.hpp"
@@ -55,6 +56,8 @@ std::string welcomeText(const CLI::App& app)
 
 int RunCli(const std::vector<std::string>& arguments)
 {
+	if (const auto pluginExit = RunPluginCommand(arguments))
+		return *pluginExit;
 	CLI::App app{"Neurus command-line session control"};
 	app.name(arguments.empty() ? "neurus" : arguments.front());
 	app.set_version_flag("--version", "0.1.0");
@@ -75,6 +78,7 @@ int RunCli(const std::vector<std::string>& arguments)
 	commands.push_back(std::make_unique<RenderCommand>());
 	commands.push_back(std::make_unique<HistoryCommand>());
 	commands.push_back(std::make_unique<ScriptCommand>());
+	commands.push_back(std::make_unique<PluginsCommand>());
 	commands.push_back(std::make_unique<SnapshotCommand>());
 	commands.push_back(std::make_unique<UseCommand>());
 	const GlobalOptions globals{globalFormat, globalSession};
@@ -82,6 +86,9 @@ int RunCli(const std::vector<std::string>& arguments)
 	{
 		for (auto& command : commands)
 			command->Register(app, globals);
+		// The singular family keeps the tokens after `--` opaque and is parsed
+		// before CLI11; register its description for root help and welcome text.
+		app.add_subcommand("plugin", "Invoke an installed plugin contribution.");
 
 		if (arguments.size() <= 1)
 		{

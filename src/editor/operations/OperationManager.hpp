@@ -24,6 +24,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -71,6 +72,8 @@ public:
 	/// Compile drafts already recorded in the open group before a graph query.
 	void FlushGraphDrafts(std::vector<CPUGraphDiagnostic>* diagnostics = nullptr);
 	void RejectScope(const std::string& error);
+	/// Discard imported UIDs after inverse graph edits if this scope rolls back.
+	void TrackCreatedResources(std::span<const int> uids);
 
 	/**
 	 * @brief Opens a command's edit buffer, so all of its writes land as one entry.
@@ -82,6 +85,8 @@ public:
 	 * @param label History label for the command; empty means "Command".
 	 */
 	void BeginCommandScope(std::string label = {});
+	/// True while a caller already owns the undo group (for example a script run).
+	bool HasOpenScope() const { return op_phase == Phase::Script; }
 
 	/// @brief Commits the buffered command edits as one composite entry.
 	std::string EndCommandScope(bool success = true);
@@ -157,6 +162,7 @@ private:
 
 	/// Ops recorded while a script scope is open; committed as one ScriptRunOp.
 	std::vector<std::unique_ptr<Operation>> op_scriptOps;
+	std::vector<int> op_createdResources; ///< Imported resources owned by the open scope until commit.
 
 	/// History label of the open script run; empty means "Run Script".
 	std::string op_scriptName;

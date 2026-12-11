@@ -487,6 +487,15 @@ void RenderGraphController::Init(ControllerContext& ctx)
 		if (e.createdId)
 			*e.createdId = std::move(id);
 	});
+	SubscribeGraphEdit<editor::intent::AddRenderGraphNodeRecord>(ctx, [&ctx](const auto& e) {
+		auto& graph = Document(ctx);
+		CheckPosition(e.node.x, e.node.y);
+		const auto index = graph.nodes.size();
+		ctx.events.Emit(editor::event::GraphNodeMembershipSetRequested{
+			graph.GetObjectID(), e.node, index, true, e.selected, e.active});
+		ctx.ops.Submit(std::make_unique<GraphNodeOp>(graph.GetObjectID(), e.node, index, true,
+		                                            e.selected, e.active));
+	});
 	SubscribeGraphEdit<editor::intent::RemoveRenderGraphNode>(ctx, [&ctx](const auto& e) { RemoveNode(ctx, e.node); });
 	SubscribeGraphEdit<editor::intent::RenameRenderGraphNode>(ctx, [&ctx](const auto& e) {
 		const auto& graph = Document(ctx);

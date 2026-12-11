@@ -44,7 +44,7 @@ bool ComputeShader::ParseAndGenerate()
 		: ShaderParser::ParseShaderStructure(*source);
 	if (!parsed.ast.error.empty() || parsed.IsEmpty())
 	{
-		sh_errorMessage = "Failed to parse compute shader: " + unit.path;
+		sh_errorMessage = "Failed to parse compute shader: " + unit.path.Path();
 		NEURUS_ERR("[ComputeShader] " << sh_errorMessage);
 		return false;
 	}
@@ -60,9 +60,9 @@ bool ComputeShader::ParseAndGenerate()
 
 void ComputeShader::ReloadContent()
 {
-	if (sh_compPath.empty()) return;
-
-	sh_stages[ShaderType::COMPUTE].path = sh_compPath;
+	auto& unit = sh_stages[ShaderType::COMPUTE];
+	if (unit.path.empty()) unit.path = sh_compPath;
+	if (unit.path.empty()) return;
 	ParseAndGenerate();
 }
 

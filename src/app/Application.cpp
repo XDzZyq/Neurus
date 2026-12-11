@@ -332,7 +332,7 @@ int Application::Run()
 		app_core->SetSessionName(*app_args.session);
 		app_session = std::make_unique<SessionServer>(
 			*this, app_qtApp->applicationVersion().toStdString(), app_editorCommands.get(),
-			this, this);
+			this, this, this);
 		std::string sessionError;
 		if (!app_session->Start(app_core->SessionName(), app_core->ProjectPath(), sessionError))
 		{
@@ -576,7 +576,9 @@ void Application::InitEditor()
 {
 	// Every Editor request now goes through the thread's Post, which also wakes
 	// the thread: a request posted while no frame is coming is still serviced.
-	app_editor = std::make_unique<neurus::Editor>(app_renderThread.get(), app_core->RenderDefaults());
+	app_core->InitializePlugins(plugin::DefaultPluginPaths());
+	app_editor = std::make_unique<neurus::Editor>(
+		app_renderThread.get(), app_core->RenderDefaults(), app_core->Plugins());
 	app_editor->Initialize();
 
 	// The script engine lives in app_core, which the constructor created: its

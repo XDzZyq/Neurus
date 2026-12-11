@@ -3,6 +3,7 @@
 #include "command/ICommandExecutor.hpp"
 #include "command/IEditorCommands.hpp"
 #include "command/IScriptCommands.hpp"
+#include "command/IPluginCommands.hpp"
 #include "command/ISnapshotCommands.hpp"
 #include "command/ISessionState.hpp"
 
@@ -36,6 +37,9 @@ public:
 	                       command::IScriptCommands* script = nullptr,
 	                       command::ISnapshotCommands* snapshot = nullptr);
 
+	/** @brief Attach the application-owned plugin adapter after construction. */
+	void SetPluginCommands(command::IPluginCommands* plugins) { m_plugins = plugins; }
+
 	command::CommandResult Execute(const command::CommandRequest& request) override;
 
 	/// @return True after an accepted close; the app should shut down.
@@ -57,6 +61,7 @@ private:
 	command::IEditorCommands* m_editor = nullptr;
 	command::IScriptCommands* m_script = nullptr;
 	command::ISnapshotCommands* m_snapshot = nullptr;
+	command::IPluginCommands* m_plugins = nullptr;
 	bool                    m_closeRequested = false;
 };
 

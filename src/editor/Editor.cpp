@@ -201,9 +201,11 @@ int PoolShader(neurus::ResourceManager& resources,
 
 } // anonymous namespace
 
-Editor::Editor(render::RenderRequestSink* renderer, std::shared_ptr<const BuiltInRenderData> renderDefaults)
+Editor::Editor(render::RenderRequestSink* renderer, std::shared_ptr<const BuiltInRenderData> renderDefaults,
+	           plugin::PluginManager* plugins)
 	: ed_scene(std::make_unique<Scene>())
 	, ed_resources(std::make_unique<ResourceManager>())
+	, ed_plugins(plugins)
 	, ed_operations(ed_eventBus)
 	, ed_renderer(renderer)
 {
@@ -331,6 +333,15 @@ void Editor::Initialize()
 		const auto commitError = ed_operations.EndCommandScope(error.empty());
 		if (error.empty()) error = commitError;
 		ed_renderManager->SetGraphEditError(std::move(error));
+	});
+	ed_eventBus.Subscribe<editor::intent::AddPreparedPassTemplate>([this](const auto& e) {
+		OnAddPreparedPassTemplate(e);
+	});
+	ed_eventBus.Subscribe<editor::intent::AddGraphDocumentTemplate>([this](const auto& e) {
+		OnAddGraphDocumentTemplate(e);
+	});
+	ed_eventBus.Subscribe<editor::intent::ApplyGraphDocumentTemplate>([this](const auto& e) {
+		OnApplyGraphDocumentTemplate(e);
 	});
 	ed_eventBus.Subscribe<editor::intent::MoveGraphDocumentNode>([this, matchesGraph](const auto& request) {
 		if (!matchesGraph(request.target))
@@ -969,7 +980,8 @@ void Editor::UpdateScriptContext(ScriptContext& ctx)
 	ctx.graphProvider = [this]() {
 		ed_eventBus.Emit(editor::event::GraphFlushRequested{});
 		const auto& authored = ed_renderManager->GraphData();
-		ScriptGraphView view{ &ed_renderManager->Graph(), std::nullopt, ed_projectEpoch };
+		ScriptGraphView view{ &ed_renderManager->Graph(), std::nullopt, ed_projectEpoch,
+		                     GetRenderGraphView().revision };
 		if (authored)
 		{
 			const int id = authored->GetObjectID();

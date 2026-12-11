@@ -6,13 +6,14 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
 #include <utility>
 #include <vector>
 
-namespace neurus::project { struct RenderGraphNodeRecord; }
+namespace neurus::project { struct RenderGraphNodeRecord; struct PreparedPassTemplate; }
 
 namespace neurus {
 
@@ -43,6 +44,38 @@ struct AddGraphDocumentNode
 {
 	GraphDocumentTarget target;
 	float x, y;
+};
+
+/// Instantiates an installed pass contribution into the captured document.
+struct AddGraphDocumentTemplate
+{
+	GraphDocumentTarget target;
+	std::string qualifiedId;
+	std::string id;
+	std::uint64_t catalogGeneration = 0;
+	float x = 0, y = 0;
+	std::string* createdId = nullptr;
+	std::string* error = nullptr;
+};
+
+/// Replaces the authored graph content while retaining its document identity.
+struct ApplyGraphDocumentTemplate
+{
+	GraphDocumentTarget target;
+	std::string qualifiedId;
+	std::uint64_t catalogGeneration = 0;
+	std::string* error = nullptr;
+};
+
+/// Detached data used inside Editor after resolving an installed contribution.
+struct AddPreparedPassTemplate
+{
+	GraphDocumentTarget target;
+	std::shared_ptr<const project::PreparedPassTemplate> prepared;
+	std::string id;
+	float x = 0, y = 0;
+	std::string* createdId = nullptr;
+	std::string* error = nullptr;
 };
 
 struct SelectGraphDocumentNode
@@ -154,6 +187,15 @@ struct AddRenderGraphNode
 	std::string* createdId;
 	std::string* error = nullptr;
 	std::optional<std::pair<float, float>> position;
+};
+/// Adds a saved node with its exact sockets, layout, aliases and shader identity.
+/// The record is borrowed for synchronous Editor dispatch only.
+struct AddRenderGraphNodeRecord
+{
+	const project::RenderGraphNodeRecord& node;
+	bool selected = false;
+	bool active = false;
+	std::string* error = nullptr;
 };
 struct RemoveRenderGraphNode
 {

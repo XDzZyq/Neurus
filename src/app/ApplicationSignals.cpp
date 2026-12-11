@@ -287,6 +287,10 @@ void Application::NewFrameSignals(neurus::UIEvents& uiEvents)
 	                     const neurus::HistoryView history = app_editor->GetHistory();
 
 	                     neurus::UIContext ctx;
+	                     RefreshPlugins();
+	                     const auto plugins = app_core->Plugins() ? app_core->Plugins()->Snapshot() : plugin::CatalogSnapshot{};
+	                     ctx.plugins = &plugins;
+	                     ctx.pluginBusy = app_pluginOperation.valid();
 	                     ctx.scene = &app_editor->GetScene();
 	                     ctx.config = &app_editor->GetRenderConfig();
 	                     ctx.renderGraph = app_editor->GetRenderGraphView();
@@ -319,6 +323,11 @@ void Application::NewFrameSignals(neurus::UIEvents& uiEvents)
 
 void Application::PanelSignals(neurus::UIEvents& uiEvents)
 {
+	QObject::connect(&uiEvents, &UIEvents::pluginActionRequested,
+		[this](const std::string& action, const std::string& name, const std::string& value,
+		       std::uint64_t generation) {
+			OnPluginAction(action, name, value, generation);
+		});
 	// --- UIEvents → Editor (via ConnectUIEvent → OnUIEvent → EventQueue) ---
 	// --- Project file signals → Application (app-level persistence) ---
 	QObject::connect(&uiEvents, &neurus::UIEvents::projectNewRequested,
@@ -464,6 +473,8 @@ void Application::PanelSignals(neurus::UIEvents& uiEvents)
 	{
 		ConnectUIEvent(graphPanel, &neurus::ShaderGraphEditor::createRequested);
 		ConnectUIEvent(graphPanel, &neurus::ShaderGraphEditor::nodeAddRequested);
+		ConnectUIEvent(graphPanel, &neurus::ShaderGraphEditor::templateAddRequested);
+		ConnectUIEvent(graphPanel, &neurus::ShaderGraphEditor::templateApplyRequested);
 		ConnectUIEvent(graphPanel, &neurus::ShaderGraphEditor::nodeMoveRequested);
 		ConnectUIEvent(graphPanel, &neurus::ShaderGraphEditor::nodeResizeRequested);
 		ConnectUIEvent(graphPanel, &neurus::ShaderGraphEditor::selectionRequested);

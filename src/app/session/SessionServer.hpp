@@ -17,6 +17,7 @@ namespace neurus::command
 {
 class IEditorCommands;
 class IScriptCommands;
+class IPluginCommands;
 class ISnapshotCommands;
 }
 
@@ -44,7 +45,8 @@ public:
 	SessionServer(command::ISessionState& state, std::string appVersion,
 	              command::IEditorCommands* editor = nullptr,
 	              command::IScriptCommands* script = nullptr,
-	              command::ISnapshotCommands* snapshot = nullptr);
+	              command::ISnapshotCommands* snapshot = nullptr,
+	              command::IPluginCommands* plugins = nullptr);
 	~SessionServer();
 
 	SessionServer(const SessionServer&) = delete;
@@ -80,6 +82,7 @@ private:
 	command::IScriptCommands*                m_scriptCommands = nullptr;
 	command::ISnapshotCommands*              m_snapshotCommands = nullptr;
 	ipc::SessionRegistry                     m_registry;
+	command::IPluginCommands*                m_pluginCommands = nullptr;
 	std::string                              m_session;
 	std::string                              m_token;
 	std::unique_ptr<SessionCommandExecutor>  m_executor;

@@ -34,6 +34,7 @@
 #pragma once
 
 #include "asset/data/ShaderData.hpp"
+#include "asset/ResourceInputArchive.hpp"
 
 #include <cereal/types/vector.hpp>
 
@@ -153,10 +154,15 @@ public:
 		   cereal::make_nvp("stages", sh_stages));
 		if constexpr (Archive::is_loading::value)
 		{
-			if (sh_stages[ShaderType::COMPUTE].code.empty() && !sh_stages[ShaderType::COMPUTE].graphAuthored)
+			if (!ShouldLoadResourceContent(ar)) return;
+			auto& unit = sh_stages[ShaderType::COMPUTE];
+			if (unit.path.empty()) unit.path = sh_compPath;
+			if (unit.code.empty() && !unit.graphAuthored)
 			{
 				ReloadContent();
 			}
+			else if (!unit.graphAuthored && unit.code.find("#include") != std::string::npos)
+				unit.code = ExpandSourceIncludes(unit.path, unit.code);
 			CompileToSpv();
 		}
 	}
@@ -194,7 +200,7 @@ public:
 	const std::vector<Default>& GetDefaults() const { return sh_defaults; }
 
 private:
-	std::string sh_compPath;          ///< Path to the original GLSL source file
+	AssetPath sh_compPath;           ///< Path to the original GLSL source file
 	std::vector<Default> sh_defaults; ///< Per-instance default uniform configs
 };
 

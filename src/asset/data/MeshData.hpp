@@ -1,5 +1,8 @@
 #pragma once
 
+#include "asset/data/AssetPath.hpp"
+#include "asset/ResourceInputArchive.hpp"
+
 #include <cstdint>
 #include <string>
 #include <unordered_map>
@@ -42,7 +45,7 @@ public:
 	 * @brief Stores the source path and loads the OBJ immediately.
 	 * @param path OBJ file path.
 	 */
-	explicit MeshData(const std::string& path);
+	explicit MeshData(AssetPath path);
 
 	// Non-copyable / non-movable (UID identity).
 	MeshData(const MeshData&) = delete;
@@ -82,9 +85,7 @@ public:
 	{
 		ar(cereal::base_class<UID>(this), CEREAL_NVP(m_path));
 		if constexpr (Archive::is_loading::value)
-		{
-			ReloadContent();
-		}
+			if (ShouldLoadResourceContent(ar)) ReloadContent();
 	}
 
 	/** @brief Read-only access to the parsed mesh data. */
@@ -100,7 +101,7 @@ public:
 	 * @brief Returns the source OBJ path (serialized, relative to asset dir).
 	 * @return Const reference to the stored path (empty for procedural data).
 	 */
-	const std::string& GetPath() const { return m_path; }
+	const std::string& GetPath() const { return m_path.Path(); }
 
 	/** @brief Get number of unique vertices in the interleaved array. */
 	size_t GetVertexCount() const;
@@ -109,7 +110,7 @@ public:
 	size_t GetIndexCount() const;
 
 private:
-	std::string m_path;       ///< Source OBJ path (relative to asset dir; serialized)
+	AssetPath m_path;         ///< Source OBJ reference and its owning asset context.
 	ByteArray me_meshData;
 
 	// --- Parsing helpers ---

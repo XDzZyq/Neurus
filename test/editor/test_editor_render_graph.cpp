@@ -6,6 +6,7 @@
 #include <gtest/gtest.h>
 
 #include <cereal/archives/json.hpp>
+#include <nlohmann/json.hpp>
 
 #include "editor/Editor.hpp"
 #include "editor/contexts/RenderGraphView.hpp"
@@ -22,9 +23,11 @@
 #include "asset/data/RenderGraphData.hpp"
 #include "asset/data/ShaderData.hpp"
 #include "asset/data/render_graph/CPUGraphValidation.hpp"
+#include "asset/data/render_graph/GraphTemplate.hpp"
 #include "asset/data/render_graph/RenderGraphRecord.hpp"
 #include "render_api/RenderRequestSink.hpp"
 #include "render_api/RenderRequests.hpp"
+#include "plugin/PluginManager.hpp"
 #include "scene/Mesh.hpp"
 #include "shader/BuiltInRenderData.hpp"
 #include "shader/ComputeShader.hpp"
@@ -32,6 +35,9 @@
 #include "shader/registrations/ShaderRegistration.hpp"
 
 #include <algorithm>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
 #include <limits>
 #include <memory>
 #include <sstream>
@@ -107,6 +113,235 @@ TEST(EditorRenderGraph, NewScenePublishesNullWithoutPoolingDefaults)
 	const auto* request = sink.LastGraphRequest();
 	ASSERT_NE(request, nullptr);
 	EXPECT_FALSE(request->graph);
+}
+
+TEST(EditorRenderGraph, PluginPassTemplateImportsIndependentEditableShadersAndIncludes)
+{
+	const auto root = std::filesystem::temp_directory_path() /
+		("neurus_plugin_pass_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+	struct RemoveRoot { std::filesystem::path path; ~RemoveRoot() { std::error_code ignored; std::filesystem::remove_all(path, ignored); } } cleanup{root};
+	std::filesystem::create_directories(root / "shaders");
+	{
+		std::ofstream(root / "pass.json") << R"({"schema_version":1,"kind":"CustomComputePass","shader":{"compute":"shaders/tint.comp.glsl"},"outputs":{"outputImage":{"format":"rgba16f","extent":"render","layers":"one"}}})";
+		std::ofstream(root / "shaders/common.glsl") << "const float PLUGIN_VALUE = 1.0;\n";
+		std::ofstream(root / "shaders/tint.comp.glsl") << R"(#version 450
+#include "common.glsl"
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+layout(binding = 0) uniform sampler2D inputImage;
+layout(rgba16f, binding = 1) uniform writeonly image2D outputImage;
+void main() { ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+if (any(greaterThanEqual(pixel, imageSize(outputImage)))) return;
+imageStore(outputImage, pixel, texelFetch(inputImage, pixel, 0)); }
+)";
+	}
+	neurus::Editor editor(nullptr);
+	editor.Initialize();
+	editor.NewScene();
+	editor.GetEventQueue().Emit(neurus::editor::intent::CreateRenderGraph{});
+	const auto prepared = std::make_shared<const neurus::project::PreparedPassTemplate>(
+		neurus::project::LoadPassTemplate({root, root / "pass.json"}, "Neurus:tint"));
+	for (int insertion = 0; insertion < 2; ++insertion)
+	{
+		const auto view = editor.GetRenderGraphView();
+		std::string error;
+		editor.GetEventQueue().Emit(neurus::editor::intent::AddPreparedPassTemplate{
+			{view.projectEpoch, view.graph ? view.graph->GetObjectID() : 0, view.revision},
+			prepared, {}, float(insertion * 20), 0, nullptr, &error});
+		ASSERT_TRUE(error.empty()) << error;
+	}
+	const auto& graph = editor.GetRenderGraph();
+	const auto* first = graph.FindNode("tint");
+	const auto* second = graph.FindNode("tint_2");
+	ASSERT_NE(first, nullptr);
+	ASSERT_NE(second, nullptr);
+	ASSERT_TRUE(first->data.shader);
+	ASSERT_TRUE(second->data.shader);
+	EXPECT_NE(first->data.shader.id(), second->data.shader.id());
+	const auto& unit = first->data.shader->GetStage(neurus::ShaderType::COMPUTE);
+	EXPECT_TRUE(unit.path.empty());
+	EXPECT_NE(unit.code.find("PLUGIN_VALUE"), std::string::npos);
+	EXPECT_EQ(unit.code.find("#include"), std::string::npos);
+	std::filesystem::remove_all(root);
+	editor.GetOperations().Undo();
+	EXPECT_NE(editor.GetRenderGraph().FindNode("tint"), nullptr);
+	EXPECT_EQ(editor.GetRenderGraph().FindNode("tint_2"), nullptr);
+	editor.GetOperations().Redo();
+	EXPECT_NE(editor.GetRenderGraph().FindNode("tint_2"), nullptr);
+	const auto saved = SaveOptionalRenderState(editor);
+	neurus::Editor reopened(nullptr);
+	reopened.Initialize();
+	LoadOptionalRenderState(reopened, saved); // The plugin files were removed above.
+	const auto* restored = reopened.GetRenderGraph().FindNode("tint");
+	ASSERT_NE(restored, nullptr);
+	ASSERT_TRUE(restored->data.shader);
+	EXPECT_NE(restored->data.shader->GetStage(neurus::ShaderType::COMPUTE).code.find("PLUGIN_VALUE"),
+	          std::string::npos);
+}
+
+TEST(EditorRenderGraph, StaleTemplateDocumentLeavesGraphAndHistoryUntouched)
+{
+	neurus::Editor editor(nullptr);
+	editor.Initialize();
+	editor.NewScene();
+	auto prepared = std::make_shared<neurus::project::PreparedPassTemplate>();
+	prepared->qualifiedId = "Neurus:tint";
+	const auto view = editor.GetRenderGraphView();
+	const auto history = editor.GetHistory().undo.size();
+	std::string error;
+	editor.GetEventQueue().Emit(neurus::editor::intent::AddPreparedPassTemplate{
+		{view.projectEpoch, 0, view.revision + 1}, prepared, {}, 0, 0, nullptr, &error});
+	EXPECT_NE(error.find("changed"), std::string::npos);
+	EXPECT_EQ(editor.GetHistory().undo.size(), history);
+	EXPECT_FALSE(editor.GetRenderManager().GraphData());
+	// Public requests reject stale document targets before consulting the catalog.
+	error.clear();
+	editor.GetEventQueue().Emit(neurus::editor::intent::AddGraphDocumentTemplate{
+		{view.projectEpoch, 0, view.revision + 1}, "Neurus:tint", {}, 0, 0, 0, nullptr, &error});
+	EXPECT_NE(error.find("changed"), std::string::npos);
+	const auto previousError = editor.GetRenderGraphView().editError;
+	editor.GetEventQueue().Emit(neurus::editor::intent::AddGraphDocumentTemplate{
+		{view.projectEpoch + 1, 0, view.revision}, "Neurus:tint"});
+	editor.GetEventQueue().Emit(neurus::editor::intent::ApplyGraphDocumentTemplate{
+		{view.projectEpoch, 1, view.revision}, "Neurus:preview"});
+	EXPECT_EQ(editor.GetRenderGraphView().editError, previousError);
+	EXPECT_EQ(editor.GetHistory().undo.size(), history);
+	EXPECT_FALSE(editor.GetRenderManager().GraphData());
+}
+
+TEST(EditorRenderGraph, PluginGraphTemplateReplacesAndRestoresAuthoredGraph)
+{
+	const auto root = std::filesystem::path(__FILE__).parent_path().parent_path() /
+	                  "fixtures/plugin_templates";
+	ASSERT_TRUE(std::filesystem::is_regular_file(root / "render_graphs/preview.neurus.json"));
+	const auto store = std::filesystem::temp_directory_path() /
+		("neurus_template_catalog_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+	struct RemoveStore { std::filesystem::path path; ~RemoveStore() { std::error_code ignored; std::filesystem::remove_all(path, ignored); } } cleanup{store};
+	const std::string digest(64, 'a');
+	const auto package = store / "Neurus" / "versions" / "1.0" / digest;
+	for (const auto& path : {"passes/tint.json", "render_graphs/preview.neurus.json",
+	                         "res/shaders/common.glsl", "res/shaders/tint.comp.glsl"})
+	{
+		std::filesystem::create_directories((package / path).parent_path());
+		std::filesystem::copy_file(root / path, package / path);
+	}
+	const nlohmann::json manifest = {
+		{"name", "Neurus"}, {"namespace", "Neurus"}, {"version", "1.0"},
+		{"display_name", "Neurus"}, {"manifest_digest", digest}, {"python_root", "res/python"},
+		{"dependencies", nlohmann::json::array()},
+		{"contributions", nlohmann::json::array({
+			{{"kind", "pass"}, {"id", "tint"}, {"source", "passes/tint.json"}},
+			{{"kind", "render_graph"}, {"id", "preview"}, {"source", "render_graphs/preview.neurus.json"}}
+		})}
+	};
+	std::ofstream(package / "manifest.json") << manifest.dump();
+	std::filesystem::create_directories(store);
+	std::ofstream(store / "registry.json") << nlohmann::json{
+		{"schema_version", 1}, {"generation", 5},
+		{"plugins", {{"Neurus", {{"manifest", manifest}, {"generation", 5}, {"enabled", true}}}}}
+	}.dump();
+	neurus::plugin::PluginManager plugins({store, {}, {}, store / "environment", {}});
+	neurus::Editor passEditor(nullptr, {}, &plugins);
+	passEditor.Initialize();
+	passEditor.NewScene();
+	const auto passView = passEditor.GetRenderGraphView();
+	std::string staleError;
+	passEditor.GetEventQueue().Emit(neurus::editor::intent::AddGraphDocumentTemplate{
+		{passView.projectEpoch, 0, passView.revision}, "Neurus:tint", {}, 4, 0, 0, nullptr, &staleError});
+	EXPECT_NE(staleError.find("stale"), std::string::npos);
+	EXPECT_FALSE(passEditor.GetRenderManager().GraphData());
+	std::string passError;
+	passEditor.GetEventQueue().Emit(neurus::editor::intent::AddGraphDocumentTemplate{
+		{passView.projectEpoch, 0, passView.revision}, "Neurus:tint", {}, 5, 0, 0, nullptr, &passError});
+	ASSERT_TRUE(passError.empty()) << passError;
+	ASSERT_NE(passEditor.GetRenderGraph().FindNode("tint"), nullptr);
+	const auto passScopeView = passEditor.GetRenderGraphView();
+	passEditor.GetOperations().BeginScriptScope("Rejected pass import");
+	passEditor.GetEventQueue().Emit(neurus::editor::intent::AddGraphDocumentTemplate{
+		{passScopeView.projectEpoch, passScopeView.graph->GetObjectID(), passScopeView.revision},
+		"Neurus:tint", {}, 5, 20, 0, nullptr, &passError});
+	ASSERT_TRUE(passError.empty()) << passError;
+	const auto* secondPass = passEditor.GetRenderGraph().FindNode("tint_2");
+	ASSERT_NE(secondPass, nullptr);
+	ASSERT_TRUE(secondPass->data.shader);
+	const int rejectedPassShaderUid = secondPass->data.shader.id();
+	passEditor.GetOperations().EndScriptScope(false);
+	EXPECT_EQ(passEditor.GetRenderGraph().FindNode("tint_2"), nullptr);
+	EXPECT_FALSE(passEditor.GetResourceManager().Contains(rejectedPassShaderUid));
+	neurus::Editor editor(nullptr, {}, &plugins);
+	editor.Initialize();
+	editor.NewScene();
+	editor.GetEventQueue().Emit(neurus::editor::intent::CreateRenderGraph{});
+	const auto view = editor.GetRenderGraphView();
+	std::string error;
+	editor.GetEventQueue().Emit(neurus::editor::intent::ApplyGraphDocumentTemplate{
+		{view.projectEpoch, view.graph->GetObjectID(), view.revision}, "Neurus:preview", 5, &error});
+	ASSERT_TRUE(error.empty()) << error;
+	ASSERT_EQ(editor.GetRenderGraph().nodes.size(), 8u);
+	EXPECT_EQ(editor.GetRenderGraph().sceneOutputs.at("color").node, "fxaa");
+	const auto firstRecord = neurus::project::ToRecord(editor.GetRenderGraph());
+	ASSERT_EQ(firstRecord.nodes.size(), 8u);
+	EXPECT_EQ(firstRecord.nodes[0].alias, "Geometry");
+	EXPECT_EQ(firstRecord.nodes[6].x, 1500.0f);
+	ASSERT_EQ(firstRecord.nodes[6].inputs.size(), 1u);
+	EXPECT_EQ(firstRecord.nodes[6].inputs[0].name, "inputImage");
+	ASSERT_EQ(firstRecord.nodes[6].outputs.size(), 1u);
+	EXPECT_EQ(firstRecord.nodes[6].outputs[0].name, "outputImage");
+	const auto* firstTint = editor.GetRenderGraph().FindNode("tint");
+	ASSERT_NE(firstTint, nullptr);
+	ASSERT_TRUE(firstTint->data.shader);
+	const int firstShaderUid = firstTint->data.shader.id();
+	const auto& firstSource = firstTint->data.shader->GetStage(neurus::ShaderType::COMPUTE).code;
+	EXPECT_NE(firstSource.find("ApplyTint"), std::string::npos);
+	EXPECT_EQ(firstSource.find("#include"), std::string::npos);
+	ASSERT_EQ(editor.GetHistory().undo.size(), 2u);
+	const int graphUid = editor.GetRenderGraph().GetObjectID();
+	editor.GetOperations().Undo();
+	EXPECT_EQ(editor.GetRenderGraph().nodes.size(), 7u);
+	EXPECT_EQ(editor.GetRenderGraph().GetObjectID(), graphUid);
+	editor.GetOperations().Redo();
+	EXPECT_EQ(editor.GetRenderGraph().nodes.size(), 8u);
+	EXPECT_EQ(editor.GetRenderGraph().GetObjectID(), graphUid);
+	const auto secondView = editor.GetRenderGraphView();
+	editor.GetEventQueue().Emit(neurus::editor::intent::ApplyGraphDocumentTemplate{
+		{secondView.projectEpoch, graphUid, secondView.revision}, "Neurus:preview", 5, &error});
+	ASSERT_TRUE(error.empty()) << error;
+	const auto* secondTint = editor.GetRenderGraph().FindNode("tint");
+	ASSERT_NE(secondTint, nullptr);
+	ASSERT_TRUE(secondTint->data.shader);
+	const int secondShaderUid = secondTint->data.shader.id();
+	EXPECT_NE(secondShaderUid, firstShaderUid);
+	EXPECT_EQ(editor.GetRenderGraph().GetObjectID(), graphUid);
+	ASSERT_EQ(editor.GetHistory().undo.size(), 3u);
+	editor.GetOperations().Undo();
+	const auto* restoredTint = editor.GetRenderGraph().FindNode("tint");
+	ASSERT_NE(restoredTint, nullptr);
+	ASSERT_TRUE(restoredTint->data.shader);
+	EXPECT_EQ(restoredTint->data.shader.id(), firstShaderUid);
+	EXPECT_EQ(neurus::project::ToRecord(editor.GetRenderGraph()).nodes[0].alias, "Geometry");
+	editor.GetOperations().Redo();
+	EXPECT_EQ(editor.GetRenderGraph().FindNode("tint")->data.shader.id(), secondShaderUid);
+	const auto beforeRejectedImport = editor.GetHistory().undo.size();
+	const auto scopeView = editor.GetRenderGraphView();
+	editor.GetOperations().BeginScriptScope("Rejected graph import");
+	editor.GetEventQueue().Emit(neurus::editor::intent::ApplyGraphDocumentTemplate{
+		{scopeView.projectEpoch, graphUid, scopeView.revision}, "Neurus:preview", 5, &error});
+	ASSERT_TRUE(error.empty()) << error;
+	const auto* rejectedTint = editor.GetRenderGraph().FindNode("tint");
+	ASSERT_NE(rejectedTint, nullptr);
+	ASSERT_TRUE(rejectedTint->data.shader);
+	const int rejectedGraphShaderUid = rejectedTint->data.shader.id();
+	EXPECT_NE(rejectedGraphShaderUid, secondShaderUid);
+	editor.GetOperations().EndScriptScope(false);
+	EXPECT_EQ(editor.GetRenderGraph().FindNode("tint")->data.shader.id(), secondShaderUid);
+	EXPECT_FALSE(editor.GetResourceManager().Contains(rejectedGraphShaderUid));
+	EXPECT_EQ(editor.GetHistory().undo.size(), beforeRejectedImport);
+	const auto saved = SaveOptionalRenderState(editor);
+	std::filesystem::remove_all(package);
+	neurus::Editor reopened(nullptr);
+	reopened.Initialize();
+	LoadOptionalRenderState(reopened, saved);
+	EXPECT_EQ(reopened.GetRenderGraph().nodes.size(), 8u);
+	EXPECT_NE(reopened.GetRenderGraph().FindNode("tint"), nullptr);
 }
 
 TEST(EditorRenderGraph, GraphViewTracksAuthoringUndoAndProjectReplacement)

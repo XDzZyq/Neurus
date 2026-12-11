@@ -26,6 +26,7 @@
 
 namespace neurus
 {
+namespace plugin { struct CatalogSnapshot; }
 
 class RenderConfig;      // src/core/RenderConfig.hpp - Vulkan-free
 class Scene;             // src/scene/Scene.hpp
@@ -75,6 +76,10 @@ struct UIContext
 
 	/** @brief The Script Console ring buffer, or nullptr. Set by the Application. */
 	const ScriptConsoleBuffer* scriptConsole = nullptr;
+	/// Immutable application-owned plugin catalog, valid for this refresh.
+	const plugin::CatalogSnapshot* plugins = nullptr;
+	/// True while the application is applying a plugin lifecycle action.
+	bool pluginBusy = false;
 
 	// --- Null policy for the Editor half ---
 

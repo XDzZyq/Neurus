@@ -9,6 +9,7 @@
 #pragma once
 
 #include "asset/Serializable.hpp"
+#include "asset/AssetStore.hpp"
 
 #include <string>
 
@@ -23,14 +24,16 @@ namespace neurus::project
 class ResourceComponent : public Serializable
 {
 public:
-	explicit ResourceComponent(ResourceManager& resources);
+	explicit ResourceComponent(ResourceManager& resources, AssetStore assetStore = {});
 
 	const char* Key() const noexcept override { return "m_resources"; }
 	void Save(cereal::JSONOutputArchive& ar) const override;
 	void LoadJson(const std::string& object) override;
+	void LoadJson(const std::string& object, const AssetStore& store) override;
 
 private:
 	ResourceManager& m_resources;
+	AssetStore m_assetStore;
 };
 
 } // namespace neurus::project

@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "kind": "CustomComputePass",
+  "shader": { "compute": "res/shaders/tint.comp.glsl" },
+  "outputs": {
+    "outputImage": { "format": "rgba16f", "extent": "render", "layers": "one" }
+  }
+}

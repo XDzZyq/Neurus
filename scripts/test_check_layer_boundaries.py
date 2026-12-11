@@ -38,6 +38,14 @@ class LayerBoundariesTest(unittest.TestCase):
         result, errors = self.check('#include "platform/NativeWindow.hpp"\n')
         self.assertEqual(result, 0, errors)
 
+    def test_plugin_lifecycle_is_cpu_only_and_independent_of_editor(self):
+        self.write("editor/Editor.hpp", "// concrete Editor\n")
+        for header in ['"editor/Editor.hpp"', '<QWidget>', '<vulkan/vulkan.hpp>']:
+            with self.subTest(header=header):
+                result, errors = self.check(f'#include {header}\n', "plugin")
+                self.assertEqual(result, 1)
+                self.assertIn("plugin must", errors)
+
     def test_ui_qt_includes_are_allowed(self):
         result, errors = self.check("#include <QWidget>\n")
         self.assertEqual(result, 0, errors)

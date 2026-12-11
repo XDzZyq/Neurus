@@ -1,12 +1,29 @@
 #pragma once
 
 #include <filesystem>
+#include <chrono>
+#include <cstddef>
 #include <optional>
 #include <string>
 #include <vector>
 
 namespace neurus
 {
+
+struct ProcessResult
+{
+	int exitCode = -1;
+	bool timedOut = false;
+	std::string output;
+	std::string error;
+};
+
+/// Runs an executable directly, captures bounded output, and terminates its process
+/// group on timeout. Arguments are UTF-8 tokens, never shell source. Launch errors throw.
+ProcessResult RunCapturedProcess(const std::filesystem::path& executable,
+                                const std::vector<std::string>& arguments,
+                                std::chrono::milliseconds timeout,
+                                std::size_t maxOutputBytes = 4 * 1024 * 1024);
 
 /**
  * @brief Finds the Neurus application executable.
