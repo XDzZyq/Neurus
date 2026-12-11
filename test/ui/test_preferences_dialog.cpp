@@ -22,6 +22,7 @@
 #include <QMenu>
 #include "ui/UIManager.hpp"
 #include "ui/UIContext.hpp"
+#include "ui/events/UIEvents.hpp"
 
 #include "ui/panels/PreferencesDialog.hpp"
 #include "ui/panels/PluginPreferences.hpp"
@@ -294,7 +295,7 @@ TEST(PreferencesDialogTest, ScriptMenuRefreshesNamespacedContributions)
 	EXPECT_EQ(group->title(), "studio");
 	ASSERT_EQ(group->actions().size(), 1);
 	std::vector<std::tuple<std::string, std::string, std::string, std::uint64_t>> requests;
-	QObject::connect(&window, &UIManager::pluginActionRequested, &window,
+	QObject::connect(&UIEvents::instance(), &UIEvents::pluginActionRequested, &window,
 		[&requests](const std::string& action, const std::string& nameSpace,
 		            const std::string& value, std::uint64_t generation) {
 			requests.emplace_back(action, nameSpace, value, generation);
@@ -308,6 +309,10 @@ TEST(PreferencesDialogTest, ScriptMenuRefreshesNamespacedContributions)
 	catalog.generation = 2;
 	catalog.plugins.front().activeEnabled = false;
 	window.Refresh(context);
+	// An entry in an already-open menu retains the generation it was displayed with.
+	group->actions().front()->trigger();
+	ASSERT_EQ(requests.size(), 2u);
+	EXPECT_EQ(std::get<3>(requests.back()), 1u);
 	QMetaObject::invokeMethod(menu, "aboutToShow", Qt::DirectConnection);
 	EXPECT_TRUE(menu->actions().isEmpty());
 }

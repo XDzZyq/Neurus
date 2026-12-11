@@ -18,9 +18,7 @@
 
 #include <cstdint>
 #include <functional>
-#include <memory>
 #include <optional>
-#include <string_view>
 #include <vector>
 
 namespace neurus
@@ -31,7 +29,6 @@ class RenderConfig;
 class IResourceLookup;
 class RenderGraphData;
 struct CPUGraphDiagnostic;
-namespace project { struct PreparedPassTemplate; struct PreparedGraphTemplate; }
 
 /// @brief The current effective graph and the identity of its optional project resource.
 struct ScriptGraphView
@@ -58,9 +55,6 @@ struct ScriptContext
 	std::function<std::vector<CPUGraphDiagnostic>()> graphDiagnostics;
 	/// Re-query optional config after writes within the same script run.
 	std::function<const RenderConfig*()> configProvider;
-	/// Resolve installed contribution data before sending an Editor operation.
-	std::function<std::shared_ptr<const project::PreparedPassTemplate>(std::string_view)> preparePassTemplate;
-	std::function<std::shared_ptr<const project::PreparedGraphTemplate>(std::string_view)> prepareGraphTemplate;
 };
 
 }  // namespace neurus

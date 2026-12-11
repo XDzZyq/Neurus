@@ -67,14 +67,7 @@ struct ApplyGraphDocumentTemplate
 	std::string* error = nullptr;
 };
 
-/// A package or catalog failure before a template reaches Editor.
-struct ReportGraphTemplateError
-{
-	GraphDocumentTarget target;
-	std::string message;
-};
-
-/// Prepared data from Application's immutable catalog, ready for Editor pool admission.
+/// Detached data used inside Editor after resolving an installed contribution.
 struct AddPreparedPassTemplate
 {
 	GraphDocumentTarget target;

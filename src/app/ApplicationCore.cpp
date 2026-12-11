@@ -12,7 +12,6 @@
 #include "asset/components/ResourceComponent.hpp"
 #include "asset/components/SceneComponent.hpp"
 #include "asset/components/UIComponent.hpp"
-#include "asset/data/render_graph/GraphTemplate.hpp"
 #include "command/Commands.hpp"
 #include "core/Log.hpp"
 #include "editor/Editor.hpp"
@@ -227,52 +226,6 @@ void ApplicationCore::InitializePlugins(const plugin::PluginPaths& paths)
 	m_plugins = std::make_unique<plugin::PluginManager>(paths);
 }
 
-std::shared_ptr<const project::PreparedPassTemplate> ApplicationCore::PreparePassTemplate(
-	std::string_view qualifiedId, std::uint64_t catalogGeneration)
-{
-	if (!m_plugins) throw std::runtime_error("Plugin catalog is not initialized");
-	m_plugins->Refresh();
-	const auto separator = qualifiedId.find(':');
-	if (separator == 0 || separator == std::string_view::npos || separator + 1 == qualifiedId.size())
-		throw std::invalid_argument("Pass template ID must be provider:id");
-	if (catalogGeneration && catalogGeneration != m_plugins->Snapshot().generation)
-		throw std::invalid_argument("Plugin template selection is stale");
-	const auto resolved = m_plugins->Find(std::string(qualifiedId.substr(0, separator)),
-		plugin::ContributionKind::Pass, std::string(qualifiedId.substr(separator + 1)));
-	if (!resolved) throw std::invalid_argument("Plugin pass template is unavailable");
-	const auto source = plugin::PluginManager::ResolveAssetPath(
-		resolved->plugin.packageRoot, resolved->contribution.source);
-	return std::make_shared<const project::PreparedPassTemplate>(project::LoadPassTemplate(
-		{resolved->plugin.packageRoot, source}, std::string(qualifiedId)));
-}
-
-std::shared_ptr<const project::PreparedGraphTemplate> ApplicationCore::PrepareGraphTemplate(
-	std::string_view qualifiedId, std::uint64_t catalogGeneration)
-{
-	if (!m_plugins) throw std::runtime_error("Plugin catalog is not initialized");
-	m_plugins->Refresh();
-	const auto separator = qualifiedId.find(':');
-	if (separator == 0 || separator == std::string_view::npos || separator + 1 == qualifiedId.size())
-		throw std::invalid_argument("Graph template ID must be provider:id");
-	const auto generation = m_plugins->Snapshot().generation;
-	if (catalogGeneration && catalogGeneration != generation)
-		throw std::invalid_argument("Plugin template selection is stale");
-	const auto resolved = m_plugins->Find(std::string(qualifiedId.substr(0, separator)),
-		plugin::ContributionKind::RenderGraph, std::string(qualifiedId.substr(separator + 1)));
-	if (!resolved) throw std::invalid_argument("Plugin graph template is unavailable");
-	const auto source = plugin::PluginManager::ResolveAssetPath(
-		resolved->plugin.packageRoot, resolved->contribution.source);
-	return std::make_shared<const project::PreparedGraphTemplate>(project::LoadGraphTemplate(
-		{resolved->plugin.packageRoot, source}, std::string(qualifiedId),
-		[this, generation](std::string_view id) { return *PreparePassTemplate(id, generation); }));
-}
-
-void ApplicationCore::InstallTemplateSources(ScriptContext& context)
-{
-	context.preparePassTemplate = [this](std::string_view id) { return PreparePassTemplate(id); };
-	context.prepareGraphTemplate = [this](std::string_view id) { return PrepareGraphTemplate(id); };
-}
-
 command::CommandResult ApplicationCore::InvokePluginScript(const std::string& nameSpace,
 	                                                        const std::string& scriptId,
 	                                                        Editor& editor,
@@ -309,7 +262,6 @@ command::CommandResult ApplicationCore::InvokePluginScript(const std::string& na
 	}
 	ScriptContext context;
 	editor.UpdateScriptContext(context);
-	InstallTemplateSources(context);
 	const ScriptEntryResult outcome = m_script->InvokeEntry(entry, &context);
 	if (!outcome.ok)
 		return command::CommandResult::Failure(command::CommandErrorCode::ScriptError,
@@ -378,7 +330,6 @@ command::CommandResult ApplicationCore::ExecutePluginCommand(
 		policy.readRoots.push_back(Utf8Path(descriptor->packageRoot));
 		ScriptContext context;
 		editor.UpdateScriptContext(context);
-		InstallTemplateSources(context);
 		ScriptConsoleBuffer& stream = m_script->Console();
 		const std::uint64_t lastSeq = stream.Size() ? stream.At(stream.Size() - 1).seq : 0;
 		const ScriptEntryResult outcome = m_script->RunPluginTests(tests, &context, &policy);
@@ -457,7 +408,6 @@ command::CommandResult ApplicationCore::ExecutePluginCommand(
 	const std::uint64_t lastSeq = stream.Size() > 0 ? stream.At(stream.Size() - 1).seq : 0;
 	ScriptContext context;
 	editor.UpdateScriptContext(context);
-	InstallTemplateSources(context);
 	const ScriptEntryResult outcome = m_script->InvokeEntry(entry, &context, &policy);
 	std::string output;
 	std::string error;
@@ -853,7 +803,6 @@ command::CommandResult ApplicationCore::ExecuteScript(const command::CommandRequ
 
 	ScriptContext context;
 	editor.UpdateScriptContext(context);
-	InstallTemplateSources(context);
 
 	std::string result;
 	bool runOk = false;

@@ -1,6 +1,8 @@
 #include "UIManager.hpp"
 #include "Icons.hpp"
-#include "items/PluginScriptsMenu.hpp"
+#include "menu/HistoryMenu.hpp"
+#include "menu/PluginScriptsMenu.hpp"
+#include "menu/UIMenu.hpp"
 #include "panels/LogPanel.hpp"
 #include "panels/ShaderGraphEditor.hpp"
 #include "panels/Outliner.hpp"
@@ -20,7 +22,6 @@
 
 #include "core/Log.hpp"
 #include "ui/events/UIEvents.hpp"
-#include "editor/operations/HistoryView.hpp"
 
 #include <QApplication>
 #include <QAction>
@@ -163,25 +164,8 @@ int UIManager::getViewportHeight() const
 
 void UIManager::Refresh(const UIContext& ctx)
 {
-	win_pluginScripts->Refresh(ctx.plugins);
-	// Cache the latest undo/redo labels so the Edit submenus can display the
-	// stacks on demand (the snapshot pointer is only valid for this call).
-	if (const auto* history = ctx.history)
-	{
-		win_undoLabels.clear();
-		for (const auto& label : history->undo)
-			win_undoLabels.push_back(QString::fromStdString(label));
-
-		win_redoLabels.clear();
-		for (const auto& label : history->redo)
-			win_redoLabels.push_back(QString::fromStdString(label));
-
-		// Grey out an empty submenu, matching how Undo/Redo normally disable.
-		if (win_undoMenu)
-			win_undoMenu->menuAction()->setEnabled(!win_undoLabels.isEmpty());
-		if (win_redoMenu)
-			win_redoMenu->menuAction()->setEnabled(!win_redoLabels.isEmpty());
-	}
+	for (QMenu* menu : win_menus)
+		qobject_cast<UIMenu*>(menu)->Refresh(ctx);
 
 	for (auto& [type, widget] : win_panels)
 	{
@@ -190,69 +174,22 @@ void UIManager::Refresh(const UIContext& ctx)
 	}
 	if (win_preferencesDialog) win_preferencesDialog->Refresh(ctx);
 }
-
-// =========================================================================
-// Edit menu Undo/Redo submenus — populate the stack list before showing
-// =========================================================================
-
-void UIManager::PopulateUndoMenu()
-{
-	for (QAction* item : win_undoItems)
-	{
-		win_undoMenu->removeAction(item);
-		delete item;
-	}
-	win_undoItems.clear();
-
-	// Newest first: the top row is the next Ctrl+Z target. View-only (disabled).
-	for (auto it = win_undoLabels.crbegin(); it != win_undoLabels.crend(); ++it)
-	{
-		auto* item = new QAction(*it, win_undoMenu);
-		item->setEnabled(false);
-		win_undoMenu->addAction(item);
-		win_undoItems.push_back(item);
-	}
-}
-
-void UIManager::PopulateRedoMenu()
-{
-	for (QAction* item : win_redoItems)
-	{
-		win_redoMenu->removeAction(item);
-		delete item;
-	}
-	win_redoItems.clear();
-
-	// Replay order: the top row is the next Ctrl+Y target. View-only (disabled).
-	for (const QString& label : win_redoLabels)
-	{
-		auto* item = new QAction(label, win_redoMenu);
-		item->setEnabled(false);
-		win_redoMenu->addAction(item);
-		win_redoItems.push_back(item);
-	}
-}
-
 // =========================================================================
 // Menus
 // =========================================================================
 
 void UIManager::CreateMenus()
 {
-	auto& i18n = I18n::instance();
-
-	// Translated-menu helpers: create a menu/action with the current-language
-	// text and register (action, key) so RetranslateAll() can re-apply texts
-	// on language switches.
-	auto addMenu = [this, &i18n](auto* parent, const char* key) -> QMenu* {
-		auto* menu = parent->addMenu(i18n.translate(key));
-		win_menuItems.emplace_back(menu->menuAction(), key);
+	// Every menu owns its translated actions and participates in the common
+	// refresh/retranslation pass.
+	auto addMenu = [this](auto* parent, const char* key) -> UIMenu* {
+		auto* menu = new UIMenu(key, parent);
+		parent->addMenu(menu);
+		win_menus.push_back(menu);
 		return menu;
 	};
-	auto trAction = [this, &i18n](auto* parent, const char* key) -> QAction* {
-		auto* action = parent->addAction(i18n.translate(key));
-		win_menuItems.emplace_back(action, key);
-		return action;
+	auto trAction = [](UIMenu* parent, const char* key) -> QAction* {
+		return parent->AddTranslatedAction(key);
 	};
 
 	auto* fileMenu = addMenu(menuBar(), N_("&File"));
@@ -327,36 +264,16 @@ void UIManager::CreateMenus()
 	});
 
 	auto* editMenu = addMenu(menuBar(), N_("&Edit"));
-	win_pluginScripts = new PluginScriptsMenu(editMenu);
-	win_pluginScripts->setTitle(i18n.translate(N_("Scripts")));
-	editMenu->addMenu(win_pluginScripts);
-	win_menuItems.emplace_back(win_pluginScripts->menuAction(), "Scripts");
-	connect(win_pluginScripts, &PluginScriptsMenu::actionRequested,
-	        this, &UIManager::pluginActionRequested);
+	auto* pluginScripts = new PluginScriptsMenu(editMenu);
+	editMenu->addMenu(pluginScripts);
+	win_menus.push_back(pluginScripts);
 
-	// Undo/Redo are expandable submenus that reveal their stacks. The trigger
-	// actions live on the window so Ctrl+Z / Ctrl+Y work without a menu action.
-	auto* undoTrigger = new QAction(this);
-	undoTrigger->setShortcut(QKeySequence::Undo);
-	connect(undoTrigger, &QAction::triggered, []() {
-		neurus::UIEvents::instance().requestUndo();
-	});
-	addAction(undoTrigger);
-
-	auto* redoTrigger = new QAction(this);
-	// QKeySequence::Redo maps to Ctrl+Y on Windows; also bind Ctrl+Shift+Z so
-	// the common cross-platform redo chord works everywhere (Issue #43).
-	redoTrigger->setShortcuts({ QKeySequence::Redo, QKeySequence("Ctrl+Shift+Z") });
-	connect(redoTrigger, &QAction::triggered, []() {
-		neurus::UIEvents::instance().requestRedo();
-	});
-	addAction(redoTrigger);
-
-	win_undoMenu = addMenu(editMenu, N_("&Undo"));
-	connect(win_undoMenu, &QMenu::aboutToShow, this, &UIManager::PopulateUndoMenu);
-
-	win_redoMenu = addMenu(editMenu, N_("&Redo"));
-	connect(win_redoMenu, &QMenu::aboutToShow, this, &UIManager::PopulateRedoMenu);
+	auto* undoMenu = new HistoryMenu(HistoryMenu::Direction::Undo, this, editMenu);
+	editMenu->addMenu(undoMenu);
+	win_menus.push_back(undoMenu);
+	auto* redoMenu = new HistoryMenu(HistoryMenu::Direction::Redo, this, editMenu);
+	editMenu->addMenu(redoMenu);
+	win_menus.push_back(redoMenu);
 
 	editMenu->addSeparator();
 
@@ -686,11 +603,9 @@ void UIManager::CreateDocks()
 
 void UIManager::RetranslateAll()
 {
-	auto& i18n = I18n::instance();
-
 	// --- Menu bar ---
-	for (const auto& [action, key] : win_menuItems)
-		action->setText(i18n.translate(key));
+	for (QMenu* menu : win_menus)
+		qobject_cast<UIMenu*>(menu)->Retranslate();
 
 	// --- Dock titles + per-panel texts ---
 	for (const auto& [type, widget] : win_panels)
@@ -721,7 +636,10 @@ void UIManager::OpenPreferences()
 			win_currentLanguage, win_targetFps, win_scriptPreferences,
 			win_preferencesPath, this);
 		connect(win_preferencesDialog->PluginsPage(), &PluginPreferences::actionRequested,
-		        this, &UIManager::pluginActionRequested);
+		        this, [](const std::string& action, const std::string& nameSpace,
+		                 const std::string& value, std::uint64_t generation) {
+			UIEvents::instance().requestPluginAction(action, nameSpace, value, generation);
+		});
 
 		// Dialog changes update the local cache and are routed on the UIEvents
 		// bus so they get applied and persisted.

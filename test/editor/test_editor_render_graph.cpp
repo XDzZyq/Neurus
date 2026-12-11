@@ -6,6 +6,7 @@
 #include <gtest/gtest.h>
 
 #include <cereal/archives/json.hpp>
+#include <nlohmann/json.hpp>
 
 #include "editor/Editor.hpp"
 #include "editor/contexts/RenderGraphView.hpp"
@@ -26,6 +27,7 @@
 #include "asset/data/render_graph/RenderGraphRecord.hpp"
 #include "render_api/RenderRequestSink.hpp"
 #include "render_api/RenderRequests.hpp"
+#include "plugin/PluginManager.hpp"
 #include "scene/Mesh.hpp"
 #include "shader/BuiltInRenderData.hpp"
 #include "shader/ComputeShader.hpp"
@@ -204,15 +206,17 @@ TEST(EditorRenderGraph, StaleTemplateDocumentLeavesGraphAndHistoryUntouched)
 	EXPECT_NE(error.find("changed"), std::string::npos);
 	EXPECT_EQ(editor.GetHistory().undo.size(), history);
 	EXPECT_FALSE(editor.GetRenderManager().GraphData());
-	const neurus::GraphDocumentTarget target{view.projectEpoch, 0, view.revision};
-	editor.GetEventQueue().Emit(neurus::editor::intent::ReportGraphTemplateError{
-		target, "Plugin template selection is stale"});
-	EXPECT_EQ(editor.GetRenderGraphView().editError, "Plugin template selection is stale");
-	editor.GetEventQueue().Emit(neurus::editor::intent::ReportGraphTemplateError{
-		{view.projectEpoch + 1, 0, view.revision}, "Wrong project"});
-	editor.GetEventQueue().Emit(neurus::editor::intent::ReportGraphTemplateError{
-		{view.projectEpoch, 1, view.revision}, "Wrong graph"});
-	EXPECT_EQ(editor.GetRenderGraphView().editError, "Plugin template selection is stale");
+	// Public requests reject stale document targets before consulting the catalog.
+	error.clear();
+	editor.GetEventQueue().Emit(neurus::editor::intent::AddGraphDocumentTemplate{
+		{view.projectEpoch, 0, view.revision + 1}, "Neurus:tint", {}, 0, 0, 0, nullptr, &error});
+	EXPECT_NE(error.find("changed"), std::string::npos);
+	const auto previousError = editor.GetRenderGraphView().editError;
+	editor.GetEventQueue().Emit(neurus::editor::intent::AddGraphDocumentTemplate{
+		{view.projectEpoch + 1, 0, view.revision}, "Neurus:tint"});
+	editor.GetEventQueue().Emit(neurus::editor::intent::ApplyGraphDocumentTemplate{
+		{view.projectEpoch, 1, view.revision}, "Neurus:preview"});
+	EXPECT_EQ(editor.GetRenderGraphView().editError, previousError);
 	EXPECT_EQ(editor.GetHistory().undo.size(), history);
 	EXPECT_FALSE(editor.GetRenderManager().GraphData());
 }
@@ -222,19 +226,55 @@ TEST(EditorRenderGraph, PluginGraphTemplateReplacesAndRestoresAuthoredGraph)
 	const auto root = std::filesystem::path(__FILE__).parent_path().parent_path() /
 	                  "fixtures/plugin_templates";
 	ASSERT_TRUE(std::filesystem::is_regular_file(root / "render_graphs/preview.json"));
-	neurus::Editor editor(nullptr);
+	const auto store = std::filesystem::temp_directory_path() /
+		("neurus_template_catalog_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+	struct RemoveStore { std::filesystem::path path; ~RemoveStore() { std::error_code ignored; std::filesystem::remove_all(path, ignored); } } cleanup{store};
+	const std::string digest(64, 'a');
+	const auto package = store / "Neurus" / "versions" / "1.0" / digest;
+	for (const auto& path : {"passes/tint.json", "render_graphs/preview.json",
+	                         "res/shaders/common.glsl", "res/shaders/tint.comp.glsl"})
+	{
+		std::filesystem::create_directories((package / path).parent_path());
+		std::filesystem::copy_file(root / path, package / path);
+	}
+	const nlohmann::json manifest = {
+		{"name", "Neurus"}, {"namespace", "Neurus"}, {"version", "1.0"},
+		{"display_name", "Neurus"}, {"manifest_digest", digest}, {"python_root", "res/python"},
+		{"dependencies", nlohmann::json::array()},
+		{"contributions", nlohmann::json::array({
+			{{"kind", "pass"}, {"id", "tint"}, {"source", "passes/tint.json"}},
+			{{"kind", "render_graph"}, {"id", "preview"}, {"source", "render_graphs/preview.json"}}
+		})}
+	};
+	std::ofstream(package / "manifest.json") << manifest.dump();
+	std::filesystem::create_directories(store);
+	std::ofstream(store / "registry.json") << nlohmann::json{
+		{"schema_version", 1}, {"generation", 5},
+		{"plugins", {{"Neurus", {{"manifest", manifest}, {"generation", 5}, {"enabled", true}}}}}
+	}.dump();
+	neurus::plugin::PluginManager plugins({store, {}, {}, store / "environment", {}});
+	neurus::Editor passEditor(nullptr, {}, &plugins);
+	passEditor.Initialize();
+	passEditor.NewScene();
+	const auto passView = passEditor.GetRenderGraphView();
+	std::string staleError;
+	passEditor.GetEventQueue().Emit(neurus::editor::intent::AddGraphDocumentTemplate{
+		{passView.projectEpoch, 0, passView.revision}, "Neurus:tint", {}, 4, 0, 0, nullptr, &staleError});
+	EXPECT_NE(staleError.find("stale"), std::string::npos);
+	EXPECT_FALSE(passEditor.GetRenderManager().GraphData());
+	std::string passError;
+	passEditor.GetEventQueue().Emit(neurus::editor::intent::AddGraphDocumentTemplate{
+		{passView.projectEpoch, 0, passView.revision}, "Neurus:tint", {}, 5, 0, 0, nullptr, &passError});
+	ASSERT_TRUE(passError.empty()) << passError;
+	ASSERT_NE(passEditor.GetRenderGraph().FindNode("tint"), nullptr);
+	neurus::Editor editor(nullptr, {}, &plugins);
 	editor.Initialize();
 	editor.NewScene();
 	editor.GetEventQueue().Emit(neurus::editor::intent::CreateRenderGraph{});
-	const auto prepared = std::make_shared<const neurus::project::PreparedGraphTemplate>(
-		neurus::project::LoadGraphTemplate({root, root / "render_graphs/preview.json"}, "Neurus:preview",
-			[root](std::string_view id) {
-				return neurus::project::LoadPassTemplate({root, root / "passes/tint.json"}, std::string(id));
-			}));
 	const auto view = editor.GetRenderGraphView();
 	std::string error;
-	editor.GetEventQueue().Emit(neurus::editor::intent::ApplyPreparedGraphTemplate{
-		{view.projectEpoch, view.graph->GetObjectID(), view.revision}, prepared, &error});
+	editor.GetEventQueue().Emit(neurus::editor::intent::ApplyGraphDocumentTemplate{
+		{view.projectEpoch, view.graph->GetObjectID(), view.revision}, "Neurus:preview", 5, &error});
 	ASSERT_TRUE(error.empty()) << error;
 	ASSERT_EQ(editor.GetRenderGraph().nodes.size(), 8u);
 	EXPECT_EQ(editor.GetRenderGraph().sceneOutputs.at("color").node, "fxaa");

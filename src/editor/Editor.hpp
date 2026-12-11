@@ -31,6 +31,7 @@ class MeshData;
 class RenderGraphData;
 class RenderManager;
 class BuiltInRenderData;
+namespace plugin { class PluginManager; }
 namespace render { class RenderRequestSink; }
 class Scene;
 namespace editor::intent { struct CreateMeshShader; }
@@ -39,6 +40,8 @@ namespace editor::intent { struct ImportShader; }
 namespace editor::intent { struct ImportMesh; }
 namespace editor::intent { struct AddPreparedPassTemplate; }
 namespace editor::intent { struct ApplyPreparedGraphTemplate; }
+namespace editor::intent { struct AddGraphDocumentTemplate; }
+namespace editor::intent { struct ApplyGraphDocumentTemplate; }
 namespace editor::intent { struct AddCamera; }
 namespace editor::intent { struct DuplicateObject; }
 struct ScriptContext;   // script/ScriptContext.hpp - Vulkan/Qt-free script view
@@ -66,8 +69,10 @@ public:	/**
 	 *                  the sink matches the frame the snapshot describes (see
 	 *                  RenderRequestSink.hpp).
 	 * @param renderDefaults Shared CPU defaults. Standalone editors may use a local provider.
+	 * @param plugins Borrowed catalog owner, kept alive for every template event dispatch.
 	 */
-	explicit Editor(render::RenderRequestSink* renderer, std::shared_ptr<const BuiltInRenderData> renderDefaults = {});
+	explicit Editor(render::RenderRequestSink* renderer, std::shared_ptr<const BuiltInRenderData> renderDefaults = {},
+	                plugin::PluginManager* plugins = nullptr);
 	~Editor();
 
 	Editor(const Editor&) = delete;
@@ -352,6 +357,8 @@ private:
 	void OnImportShader(const editor::intent::ImportShader& e); // pool only
 	void OnAddPreparedPassTemplate(const editor::intent::AddPreparedPassTemplate& e);
 	void OnApplyPreparedGraphTemplate(const editor::intent::ApplyPreparedGraphTemplate& e);
+	void OnAddGraphDocumentTemplate(const editor::intent::AddGraphDocumentTemplate& e);
+	void OnApplyGraphDocumentTemplate(const editor::intent::ApplyGraphDocumentTemplate& e);
 	void OnSceneObjectGpuUpload(int objectUid);
 
 	/**
@@ -407,6 +414,7 @@ private:
 	 * context so its config exists before any controller can ask for it.
 	 */
 	std::unique_ptr<RenderManager> ed_renderManager;
+	plugin::PluginManager* ed_plugins = nullptr; ///< Borrowed during event dispatch; unused by destruction.
 	std::optional<std::pair<ShaderEditorTarget, std::string>> ed_shaderCreateError;
 
 	bool                  ed_dirty = false;

@@ -57,6 +57,16 @@ TEST_F(ScriptGraphTest, ConsoleQueueCommitsAndReportsRejectedGraphEdits)
 	EXPECT_TRUE(Run("assert g.outputs['color'].source.node == 'compose'")) << engine.LastRunMessage();
 }
 
+TEST_F(ScriptGraphTest, TemplateRequestsReachEditorCatalogResolution)
+{
+	EXPECT_FALSE(Run("g.add_template('Neurus:tint')"));
+	EXPECT_NE(engine.LastRunMessage().find("Plugin catalog is not initialized"), std::string::npos);
+	EXPECT_FALSE(Run("g.apply_template('Neurus:preview')"));
+	EXPECT_NE(engine.LastRunMessage().find("Plugin catalog is not initialized"), std::string::npos);
+	EXPECT_FALSE(editor.GetRenderManager().GraphData());
+	EXPECT_TRUE(editor.GetHistory().undo.empty());
+}
+
 TEST_F(ScriptGraphTest, BypassAndRestoreUsesSocketViewsAndOneUndoEntry)
 {
 	ASSERT_TRUE(Run(R"PY(

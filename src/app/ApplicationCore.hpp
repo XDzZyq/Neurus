@@ -6,7 +6,6 @@
 #include <cstdint>
 #include <memory>
 #include <string>
-#include <string_view>
 #include <vector>
 
 namespace neurus
@@ -16,8 +15,6 @@ class BuiltInRenderData;
 class Editor;
 struct Preferences;
 class ScriptEngine;
-struct ScriptContext;
-namespace project { struct PreparedPassTemplate; struct PreparedGraphTemplate; }
 namespace plugin { class PluginManager; struct PluginPaths; }
 
 /**
@@ -105,11 +102,6 @@ public:
 	void InitializePlugins(const plugin::PluginPaths& paths);
 	plugin::PluginManager* Plugins() { return m_plugins.get(); }
 	const plugin::PluginManager* Plugins() const { return m_plugins.get(); }
-	/// Resolve and decode immutable template data before it crosses into Editor.
-	std::shared_ptr<const project::PreparedPassTemplate> PreparePassTemplate(
-		std::string_view qualifiedId, std::uint64_t catalogGeneration = 0);
-	std::shared_ptr<const project::PreparedGraphTemplate> PrepareGraphTemplate(
-		std::string_view qualifiedId, std::uint64_t catalogGeneration = 0);
 
 	/** @brief Invoke a menu contribution with the trusted host UI policy. */
 	command::CommandResult InvokePluginScript(const std::string& nameSpace,
@@ -135,7 +127,6 @@ public:
 	void SetSessionName(std::string name) { m_sessionName = std::move(name); }
 
 private:
-	void InstallTemplateSources(ScriptContext& context);
 	/// Directory the script sandbox roots default to: the project directory.
 	std::string ScriptProjectRoot() const;
 

@@ -251,10 +251,11 @@ these tags agree with the shader's CPU ports.
 
 The graph editor's **Shift+A → Plugins → Provider → Pass** menu and
 `neurus.render.graph.add_template("Neurus:tint", id="tint")` use the same Editor
-import path. Application resolves the provider and contribution, then Asset decodes
-the portable template into detached records. Editor receives those records and
-imports shader resources before sending ordinary graph intents. Plugin paths and
-catalog lookup callbacks are not stored in Editor. The portable format uses local
+import path through the same typed Editor intents. Application wires the catalog
+dependency and forwards UI events. Editor resolves the provider and contribution;
+Asset decodes the portable template into detached records and resolves paths
+relative to the owning package. Editor imports shader resources before sending
+ordinary graph intents through controllers and operations. The portable format uses local
 names and relative paths; it is normalized before project UIDs are allocated,
 rather than treated as a saved project archive containing existing UIDs.
 Selection is tied to a catalog generation and graph document

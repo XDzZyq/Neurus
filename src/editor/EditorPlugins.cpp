@@ -3,10 +3,12 @@
 #include "asset/data/RenderGraphData.hpp"
 #include "asset/data/render_graph/CPUGraphValidation.hpp"
 #include "asset/data/render_graph/GraphTemplate.hpp"
+#include "core/Log.hpp"
 #include "editor/RenderManager.hpp"
 #include "editor/events/GraphEvents.hpp"
 #include "editor/events/OperationEvents.hpp"
 #include "editor/events/ShaderEvents.hpp"
+#include "plugin/PluginManager.hpp"
 #include "shader/BuiltInRenderData.hpp"
 #include "shader/ComputeShader.hpp"
 #include "shader/ShaderParser.hpp"
@@ -16,6 +18,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -44,7 +47,100 @@ int poolShader(ResourceManager& resources, const std::shared_ptr<ShaderData>& sh
 	return uid;
 }
 
+project::PreparedPassTemplate preparePassTemplate(plugin::PluginManager& plugins,
+	std::string_view qualifiedId, std::uint64_t catalogGeneration)
+{
+	plugins.Refresh();
+	const auto separator = qualifiedId.find(':');
+	if (separator == 0 || separator == std::string_view::npos || separator + 1 == qualifiedId.size())
+		throw std::invalid_argument("Pass template ID must be provider:id");
+	if (catalogGeneration && catalogGeneration != plugins.Snapshot().generation)
+		throw std::invalid_argument("Plugin template selection is stale");
+	const auto resolved = plugins.Find(std::string(qualifiedId.substr(0, separator)),
+		plugin::ContributionKind::Pass, std::string(qualifiedId.substr(separator + 1)));
+	if (!resolved) throw std::invalid_argument("Plugin pass template is unavailable");
+	const auto source = plugin::PluginManager::ResolveAssetPath(
+		resolved->plugin.packageRoot, resolved->contribution.source);
+	return project::LoadPassTemplate({resolved->plugin.packageRoot, source}, std::string(qualifiedId));
+}
+
+project::PreparedGraphTemplate prepareGraphTemplate(plugin::PluginManager& plugins,
+	std::string_view qualifiedId, std::uint64_t catalogGeneration)
+{
+	plugins.Refresh();
+	const auto separator = qualifiedId.find(':');
+	if (separator == 0 || separator == std::string_view::npos || separator + 1 == qualifiedId.size())
+		throw std::invalid_argument("Graph template ID must be provider:id");
+	const auto generation = plugins.Snapshot().generation;
+	if (catalogGeneration && catalogGeneration != generation)
+		throw std::invalid_argument("Plugin template selection is stale");
+	const auto resolved = plugins.Find(std::string(qualifiedId.substr(0, separator)),
+		plugin::ContributionKind::RenderGraph, std::string(qualifiedId.substr(separator + 1)));
+	if (!resolved) throw std::invalid_argument("Plugin graph template is unavailable");
+	const auto source = plugin::PluginManager::ResolveAssetPath(
+		resolved->plugin.packageRoot, resolved->contribution.source);
+	return project::LoadGraphTemplate({resolved->plugin.packageRoot, source}, std::string(qualifiedId),
+		[&plugins, generation](std::string_view id) { return preparePassTemplate(plugins, id, generation); });
+}
+
+void requireTemplateTarget(const RenderGraphView& view, const GraphDocumentTarget& target,
+	                       const char* action)
+{
+	if (target.projectEpoch != view.projectEpoch
+	    || target.graphUid != (view.graph ? view.graph->GetObjectID() : 0)
+	    || target.revision != view.revision)
+		throw std::invalid_argument(std::string("Render graph document changed before template ") + action);
+}
+
 } // namespace
+
+void Editor::OnAddGraphDocumentTemplate(const editor::intent::AddGraphDocumentTemplate& e)
+{
+	try
+	{
+		requireTemplateTarget(GetRenderGraphView(), e.target, "insertion");
+		if (!ed_plugins) throw std::runtime_error("Plugin catalog is not initialized");
+		auto prepared = std::make_shared<const project::PreparedPassTemplate>(
+			preparePassTemplate(*ed_plugins, e.qualifiedId, e.catalogGeneration));
+		OnAddPreparedPassTemplate({e.target, std::move(prepared), e.id, e.x, e.y, e.createdId, e.error});
+	}
+	catch (const std::exception& failure)
+	{
+		NEURUS_ERR("[Editor] Pass template: " << failure.what());
+		if (e.error) *e.error = failure.what();
+		else
+		{
+			const auto view = GetRenderGraphView();
+			if (e.target.projectEpoch == view.projectEpoch
+			    && e.target.graphUid == (view.graph ? view.graph->GetObjectID() : 0))
+				ed_renderManager->SetGraphEditError(failure.what());
+		}
+	}
+}
+
+void Editor::OnApplyGraphDocumentTemplate(const editor::intent::ApplyGraphDocumentTemplate& e)
+{
+	try
+	{
+		requireTemplateTarget(GetRenderGraphView(), e.target, "application");
+		if (!ed_plugins) throw std::runtime_error("Plugin catalog is not initialized");
+		auto prepared = std::make_shared<const project::PreparedGraphTemplate>(
+			prepareGraphTemplate(*ed_plugins, e.qualifiedId, e.catalogGeneration));
+		OnApplyPreparedGraphTemplate({e.target, std::move(prepared), e.error});
+	}
+	catch (const std::exception& failure)
+	{
+		NEURUS_ERR("[Editor] Graph template: " << failure.what());
+		if (e.error) *e.error = failure.what();
+		else
+		{
+			const auto view = GetRenderGraphView();
+			if (e.target.projectEpoch == view.projectEpoch
+			    && e.target.graphUid == (view.graph ? view.graph->GetObjectID() : 0))
+				ed_renderManager->SetGraphEditError(failure.what());
+		}
+	}
+}
 
 void Editor::OnAddPreparedPassTemplate(const editor::intent::AddPreparedPassTemplate& e)
 {

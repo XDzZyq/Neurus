@@ -201,9 +201,11 @@ int PoolShader(neurus::ResourceManager& resources,
 
 } // anonymous namespace
 
-Editor::Editor(render::RenderRequestSink* renderer, std::shared_ptr<const BuiltInRenderData> renderDefaults)
+Editor::Editor(render::RenderRequestSink* renderer, std::shared_ptr<const BuiltInRenderData> renderDefaults,
+	           plugin::PluginManager* plugins)
 	: ed_scene(std::make_unique<Scene>())
 	, ed_resources(std::make_unique<ResourceManager>())
+	, ed_plugins(plugins)
 	, ed_operations(ed_eventBus)
 	, ed_renderer(renderer)
 {
@@ -338,12 +340,11 @@ void Editor::Initialize()
 	ed_eventBus.Subscribe<editor::intent::ApplyPreparedGraphTemplate>([this](const auto& e) {
 		OnApplyPreparedGraphTemplate(e);
 	});
-	ed_eventBus.Subscribe<editor::intent::ReportGraphTemplateError>([this](const auto& e) {
-		const auto view = GetRenderGraphView();
-		if (e.target.projectEpoch != view.projectEpoch
-		    || e.target.graphUid != (view.graph ? view.graph->GetObjectID() : 0))
-			return;
-		ed_renderManager->SetGraphEditError(e.message);
+	ed_eventBus.Subscribe<editor::intent::AddGraphDocumentTemplate>([this](const auto& e) {
+		OnAddGraphDocumentTemplate(e);
+	});
+	ed_eventBus.Subscribe<editor::intent::ApplyGraphDocumentTemplate>([this](const auto& e) {
+		OnApplyGraphDocumentTemplate(e);
 	});
 	ed_eventBus.Subscribe<editor::intent::MoveGraphDocumentNode>([this, matchesGraph](const auto& request) {
 		if (!matchesGraph(request.target))

@@ -323,7 +323,7 @@ void Application::NewFrameSignals(neurus::UIEvents& uiEvents)
 
 void Application::PanelSignals(neurus::UIEvents& uiEvents)
 {
-	QObject::connect(app_mainWindow.get(), &UIManager::pluginActionRequested,
+	QObject::connect(&uiEvents, &UIEvents::pluginActionRequested,
 		[this](const std::string& action, const std::string& name, const std::string& value,
 		       std::uint64_t generation) {
 			OnPluginAction(action, name, value, generation);
@@ -473,37 +473,8 @@ void Application::PanelSignals(neurus::UIEvents& uiEvents)
 	{
 		ConnectUIEvent(graphPanel, &neurus::ShaderGraphEditor::createRequested);
 		ConnectUIEvent(graphPanel, &neurus::ShaderGraphEditor::nodeAddRequested);
-		QObject::connect(graphPanel, &neurus::ShaderGraphEditor::templateAddRequested,
-			[this](const editor::intent::AddGraphDocumentTemplate& request) {
-				try
-				{
-					auto prepared = app_core->PreparePassTemplate(request.qualifiedId, request.catalogGeneration);
-					app_editor->OnUIEvent(editor::intent::AddPreparedPassTemplate{
-						request.target, std::move(prepared), request.id, request.x, request.y,
-						request.createdId, request.error});
-				}
-				catch (const std::exception& error)
-				{
-					if (request.error) *request.error = error.what();
-					app_editor->OnUIEvent(editor::intent::ReportGraphTemplateError{request.target, error.what()});
-					NEURUS_ERR("[Plugin] " << error.what());
-				}
-			});
-		QObject::connect(graphPanel, &neurus::ShaderGraphEditor::templateApplyRequested,
-			[this](const editor::intent::ApplyGraphDocumentTemplate& request) {
-				try
-				{
-					auto prepared = app_core->PrepareGraphTemplate(request.qualifiedId, request.catalogGeneration);
-					app_editor->OnUIEvent(editor::intent::ApplyPreparedGraphTemplate{
-						request.target, std::move(prepared), request.error});
-				}
-				catch (const std::exception& error)
-				{
-					if (request.error) *request.error = error.what();
-					app_editor->OnUIEvent(editor::intent::ReportGraphTemplateError{request.target, error.what()});
-					NEURUS_ERR("[Plugin] " << error.what());
-				}
-			});
+		ConnectUIEvent(graphPanel, &neurus::ShaderGraphEditor::templateAddRequested);
+		ConnectUIEvent(graphPanel, &neurus::ShaderGraphEditor::templateApplyRequested);
 		ConnectUIEvent(graphPanel, &neurus::ShaderGraphEditor::nodeMoveRequested);
 		ConnectUIEvent(graphPanel, &neurus::ShaderGraphEditor::nodeResizeRequested);
 		ConnectUIEvent(graphPanel, &neurus::ShaderGraphEditor::selectionRequested);

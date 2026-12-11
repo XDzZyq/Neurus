@@ -27,10 +27,12 @@ the contracts below. Only Editor and its controllers mutate the scene.
   shader include closure and graph output tags.
 - **Plugin** (`src/plugin/`): Application-owned package lifecycle and immutable
   contribution catalogs; no Qt, Vulkan, Editor or CPython linkage. UI consumes
-  descriptor snapshots. Application validates catalog generations and resolves
-  template IDs into detached Asset records at the UI or Script boundary. Editor
-  never reads plugin paths or JSON; it compiles and pools project-owned shader
-  resources, then emits graph intents through controllers and operations.
+  descriptor snapshots. Application injects the catalog owner into Editor and
+  forwards template UI intents through `ConnectUIEvent`. UI and Script use the
+  same Editor intents. Editor validates catalog generations and resolves declared
+  template sources; Asset decodes JSON and package-relative shader paths. Editor
+  compiles and pools project-owned shader resources, then emits graph intents
+  through controllers and operations.
   Plugin lifecycle code never mutates documents or uploads GPU resources.
   All plugins share the configured `lib/.venv`; dependency writes and embedded
   runtime leases use the same environment lock. Explicit deferred requests apply

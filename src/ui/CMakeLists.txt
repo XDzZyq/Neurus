@@ -35,8 +35,12 @@ add_library(neurus_ui STATIC
 	items/OutlinerRow.cpp
 	items/PluginRow.hpp
 	items/PluginRow.cpp
-	items/PluginScriptsMenu.hpp
-	items/PluginScriptsMenu.cpp
+	menu/UIMenu.hpp
+	menu/UIMenu.cpp
+	menu/HistoryMenu.hpp
+	menu/HistoryMenu.cpp
+	menu/PluginScriptsMenu.hpp
+	menu/PluginScriptsMenu.cpp
 	items/ProfilingRow.hpp
 	items/ProfilingRow.cpp
 	items/Vec3Spin.hpp

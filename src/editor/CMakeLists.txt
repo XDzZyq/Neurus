@@ -76,6 +76,7 @@ target_link_libraries(neurus_editor PUBLIC
 	neurus_scene
 	neurus_asset
 	neurus_render_api
+	neurus_plugin
 	stb
 )
 

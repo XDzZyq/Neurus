@@ -158,7 +158,9 @@ int HeadlessApplication::Run()
 		app_renderer->SetUploadManager(app_uploader.get());
 
 		// --- Editor ---
-		app_editor = std::make_unique<Editor>(app_renderThread.get(), app_core->RenderDefaults());
+		app_core->InitializePlugins(plugin::DefaultPluginPaths());
+		app_editor = std::make_unique<Editor>(
+			app_renderThread.get(), app_core->RenderDefaults(), app_core->Plugins());
 		app_editor->Initialize();
 		app_editor->HandleViewportResize(glm::uvec2(app_args.width, app_args.height),
 		                               glm::uvec2(app_args.width, app_args.height));
@@ -175,7 +177,6 @@ int HeadlessApplication::Run()
 		else
 			preload = SplitPackageList(EnvironmentValue("NEURUS_SCRIPT_PRELOAD"));
 
-		app_core->InitializePlugins(plugin::DefaultPluginPaths());
 		app_core->InitializeScripting(*app_editor, preload);
 
 		// --- Document ---
