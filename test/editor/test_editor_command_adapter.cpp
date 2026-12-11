@@ -343,10 +343,20 @@ TEST_F(EditorCommandAdapterTest, ObjectDuplicateCopiesMeshAndCamera)
 	ASSERT_NE(camera, nullptr);
 
 	mesh->SetPosition(glm::vec3(4.0f, 5.0f, 6.0f));
+	mesh->is_viewport = false;
+	mesh->is_rendered = false;
+	camera->is_viewport = false;
+	camera->is_rendered = false;
 	const std::size_t meshCount = m_editor->GetScene().mesh_list.size();
 	const auto meshCopy = m_adapter->Execute(
 		{kObjectDuplicate, {{"uid", mesh->GetObjectID()}, {"rename", "Mesh Copy"}}});
 	ASSERT_TRUE(meshCopy.ok) << meshCopy.message;
+	const int meshCopyUid = meshCopy.details["object"]["uid"];
+	ASSERT_NE(meshCopyUid, mesh->GetObjectID());
+	const auto* copiedMesh = m_editor->GetScene().GetObjectID(meshCopyUid);
+	ASSERT_NE(copiedMesh, nullptr);
+	EXPECT_FALSE(copiedMesh->is_viewport);
+	EXPECT_FALSE(copiedMesh->is_rendered);
 	EXPECT_EQ(meshCopy.details["object"]["name"], "Mesh Copy");
 	EXPECT_EQ(meshCopy.details["object"]["position"][0], 4.0f);
 	EXPECT_EQ(m_editor->GetScene().mesh_list.size(), meshCount + 1);
@@ -355,6 +365,13 @@ TEST_F(EditorCommandAdapterTest, ObjectDuplicateCopiesMeshAndCamera)
 	const auto cameraCopy = m_adapter->Execute(
 		{kObjectDuplicate, {{"uid", camera->GetObjectID()}}});
 	ASSERT_TRUE(cameraCopy.ok) << cameraCopy.message;
+	const int cameraCopyUid = cameraCopy.details["object"]["uid"];
+	ASSERT_NE(cameraCopyUid, camera->GetObjectID());
+	ASSERT_NE(cameraCopyUid, meshCopyUid);
+	const auto* copiedCamera = m_editor->GetScene().GetObjectID(cameraCopyUid);
+	ASSERT_NE(copiedCamera, nullptr);
+	EXPECT_FALSE(copiedCamera->is_viewport);
+	EXPECT_FALSE(copiedCamera->is_rendered);
 	EXPECT_EQ(cameraCopy.details["object"]["type"], "camera");
 	EXPECT_EQ(cameraCopy.details["object"]["name"], std::string("Camera Copy"));
 	EXPECT_EQ(m_editor->GetScene().cam_list.size(), cameraCount + 1);

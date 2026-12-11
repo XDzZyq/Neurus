@@ -6,6 +6,7 @@
 #include <gtest/gtest.h>
 
 #include "asset/data/render_graph/CPUPorts.hpp"
+#include "asset/data/render_graph/DataKinds.hpp"
 #include "asset/data/render_graph/CPUGraphValidation.hpp"
 #include "asset/data/shader/ShaderInterface.hpp"
 #include "shader/BuiltInRenderData.hpp"
@@ -381,8 +382,10 @@ TEST(CPUPorts, CustomComputeCameraRequiresExactCpuAndCompiledLayout)
 TEST(CPUPorts, CameraResourceHasNoShaderAndUsesTypedLogicalOutput)
 {
 	neurus::BuiltInRenderData defaults;
-	const auto* ports = defaults.Ports().FindPassPorts("Camera");
-	ASSERT_NE(ports, nullptr);
+	EXPECT_EQ(defaults.Ports().FindPassPorts("Camera"), nullptr);
+	const auto* data = neurus::FindDataKind("Camera");
+	ASSERT_NE(data, nullptr);
+	const auto* ports = &data->ports;
 	EXPECT_TRUE(ports->Inputs().empty());
 	ASSERT_EQ(ports->Outputs().size(), 1u);
 	EXPECT_EQ(ports->Outputs()[0].name, "camera");

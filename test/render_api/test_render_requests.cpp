@@ -119,9 +119,9 @@ TEST(RenderRequestValues, CompiledGraphRequestStripsShaderReferencesAndKeepsIden
 	shader->BumpVersion();
 
 	RenderGraphData document;
-	auto* node = document.AddNode("compose", CPUNode{.pass = "ComposePass"});
+	auto* node = document.AddNode("compose", CPUNode{PassNode{"ComposePass"}});
 	ASSERT_NE(node, nullptr);
-	node->data.shader = shader;
+	node->data.Pass()->shader = shader;
 
 	const std::uint64_t originalHash = document.Hash();
 	const int uid = shader->GetObjectID();
@@ -131,7 +131,7 @@ TEST(RenderRequestValues, CompiledGraphRequestStripsShaderReferencesAndKeepsIden
 
 	ASSERT_TRUE(request.graph);
 	ASSERT_EQ(request.graph->nodes.size(), 1u);
-	EXPECT_FALSE(request.graph->nodes.front()->data.shader);
+	EXPECT_FALSE(request.graph->nodes.front()->data.Pass()->shader);
 	EXPECT_NE(request.graph->nodes.front().get(), document.nodes.front().get());
 	ASSERT_EQ(request.shaders.size(), 1u);
 	ASSERT_TRUE(request.shaders.contains("compose"));
@@ -139,7 +139,7 @@ TEST(RenderRequestValues, CompiledGraphRequestStripsShaderReferencesAndKeepsIden
 	EXPECT_EQ(request.shaders.at("compose").version, version);
 	EXPECT_EQ(request.hash, originalHash);
 	// The original document keeps its reference; only the clone was stripped.
-	EXPECT_TRUE(document.nodes.front()->data.shader);
+	EXPECT_TRUE(document.nodes.front()->data.Pass()->shader);
 
 	// Later source edits cannot reach the request clone.
 	shader->BumpVersion();

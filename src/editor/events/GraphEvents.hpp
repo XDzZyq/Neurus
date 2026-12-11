@@ -147,6 +147,11 @@ struct GraphCommitRequested
 	bool requireCompiledDrafts = false;
 };
 
+/// Facts emitted only after successful document mutation, including replay.
+struct GraphDocumentChanged {};
+struct GraphResourceCreated { int uid; };
+struct ShaderArtifactChanged { int uid; bool portsChanged = false; };
+
 } // namespace editor::event
 
 namespace editor::intent {

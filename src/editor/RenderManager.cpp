@@ -86,7 +86,7 @@ std::vector<CPUGraphDiagnostic> RenderManager::Diagnostics() const
 {
 	const auto& graph = Graph();
 	const bool hasUncompiled = std::ranges::any_of(graph.nodes, [](const auto& node) {
-		return node->data.shader && !node->data.shader->IsValid();
+		return node->data.Pass() && node->data.Pass()->shader && !node->data.Pass()->shader->IsValid();
 	});
 	if (!hasUncompiled)
 		return ValidateCPUGraph(graph, *m_renderDefaults);
@@ -94,10 +94,10 @@ std::vector<CPUGraphDiagnostic> RenderManager::Diagnostics() const
 	// Restoring an absent artifact selects the same built-in fallback as publication.
 	auto effective = graph.Clone();
 	for (const auto& node : effective->nodes)
-		if (node->data.pass != "CustomComputePass" && node->data.shader && !node->data.shader->IsValid())
+		if (node->data.Pass() && node->data.Kind() != "CustomComputePass" && node->data.Pass()->shader && !node->data.Pass()->shader->IsValid())
 		{
-			node->data.shader.reset();
-			if (const auto* ports = m_renderDefaults->Ports().FindPassPorts(node->data.pass))
+			node->data.Pass()->shader.reset();
+			if (const auto* ports = m_renderDefaults->Ports().FindPassPorts(node->data.Kind()))
 				ReconcilePassPorts(*effective, *node, *ports);
 		}
 	return ValidateCPUGraph(*effective, *m_renderDefaults);
@@ -169,7 +169,7 @@ void RenderManager::DiscardCreation(int uid)
 		if (const auto graph = std::dynamic_pointer_cast<RenderGraphData>(object))
 		{
 			for (const auto& node : graph->nodes)
-				if (node->data.shader && node->data.shader.id() == uid)
+				if (node->data.Pass() && node->data.Pass()->shader && node->data.Pass()->shader.id() == uid)
 					return;
 		}
 		else if (const auto mesh = std::dynamic_pointer_cast<Mesh>(object))
@@ -210,16 +210,17 @@ void RenderManager::Publish()
 
 	for (const auto& node : graph->nodes)
 	{
-		if (node->data.shader)
+		if (!node->data.Pass()) continue;
+		if (node->data.Pass()->shader)
 		{
 			try
 			{
-				ValidatePassShader(node->data.pass, *node->data.shader, *m_renderDefaults);
+				ValidatePassShader(node->data.Kind(), *node->data.Pass()->shader, *m_renderDefaults);
 				continue;
 			}
 			catch (const std::exception& error)
 			{
-				if (node->data.pass == "CustomComputePass")
+				if (node->data.Kind() == "CustomComputePass")
 				{
 					report(node->name + ": " + error.what());
 					// A failed custom effect must keep the last published graph,
@@ -227,13 +228,13 @@ void RenderManager::Publish()
 					return;
 				}
 				report(node->name + " uses its built-in shader: " + error.what());
-				node->data.shader.reset();
+				node->data.Pass()->shader.reset();
 			}
 		}
 
 		// Saved sockets may use custom shader names. Match built-in sockets
 		// by their binding or location so the clone keeps its connections.
-		if (const auto* builtin = ports.FindPassPorts(node->data.pass))
+		if (const auto* builtin = ports.FindPassPorts(node->data.Kind()))
 		{
 			try
 			{
@@ -264,7 +265,8 @@ void RenderManager::Publish()
 	std::unordered_set<int> uploaded;
 	for (const auto& node : graph->nodes)
 	{
-		if (const auto& shader = node->data.shader;
+		if (!node->data.Pass()) continue;
+		if (const auto& shader = node->data.Pass()->shader;
 		    shader && uploaded.insert(shader->GetObjectID()).second)
 			m_sink->Post(render::MakeUploadShaderRequest(*shader));
 	}
@@ -279,7 +281,7 @@ bool RenderManager::ReferencesShader(const int uid) const
 		return false;
 	for (const auto& node : m_graph->nodes)
 	{
-		if (node->data.shader && node->data.shader.id() == uid)
+		if (node->data.Pass() && node->data.Pass()->shader && node->data.Pass()->shader.id() == uid)
 			return true;
 	}
 	return false;

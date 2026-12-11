@@ -242,7 +242,8 @@ void RegisterGraphBindings(py::module_& render)
 		}, &SocketProxy::SetTag);
 	py::class_<NodeProxy>(render, "GraphNode")
 		.def_property_readonly("name", [](const NodeProxy& n) { return n.Get().name; })
-		.def_property_readonly("kind", [](const NodeProxy& n) { return n.Get().data.pass; })
+		.def_property_readonly("kind", [](const NodeProxy& n) { return n.Get().data.Kind(); })
+		.def_property_readonly("category", [](const NodeProxy& n) { return n.Get().data.Data() ? "data" : "pass"; })
 		.def_property_readonly("inputs", [](const NodeProxy& n) { return NodeSockets(n, n.Get().inputs, SocketKind::Input); })
 		.def_property_readonly("outputs", [](const NodeProxy& n) { return NodeSockets(n, n.Get().outputs, SocketKind::Output); })
 		.def_property("output_tags", [](const NodeProxy& n) {
@@ -256,9 +257,9 @@ void RegisterGraphBindings(py::module_& render)
 				SocketProxy{n, name, SocketKind::Output}.SetTag(tag);
 		})
 		.def_property("shader", [](const NodeProxy& n) -> std::optional<ShaderProxy> {
-			const auto& shader = n.Get().data.shader;
-			if (shader)
-				return ShaderProxy(shader->GetObjectID(), n.graph.view);
+			const auto* pass = n.Get().data.Pass();
+			if (pass && pass->shader)
+				return ShaderProxy(pass->shader->GetObjectID(), n.graph.view);
 			return std::nullopt;
 		}, [](const NodeProxy& n, const std::optional<ShaderProxy>& shader) {
 			n.graph.RequireEditable();

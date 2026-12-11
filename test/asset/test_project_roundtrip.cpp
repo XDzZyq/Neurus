@@ -395,7 +395,7 @@ TEST(ProjectRoundtrip, MixedPoolContentLoads)
 	ASSERT_TRUE(shader->ParseAndGenerate());
 	ASSERT_TRUE(shader->CompileToSpv());
 	ASSERT_EQ(inactiveGraph->nodes.at(5)->name, "compose");
-	inactiveGraph->nodes.at(5)->data.shader = shader;
+	inactiveGraph->nodes.at(5)->data.Pass()->shader = shader;
 	std::string error, layout;
 	ASSERT_TRUE(app.SaveProject(projectFile.path, writer, layout, error)) << error;
 
@@ -442,7 +442,7 @@ TEST(ProjectRoundtrip, MixedPoolContentLoads)
 	const auto loadedShader = pool.Get<ComputeShader>(shader->GetObjectID());
 	ASSERT_TRUE(loadedShader);
 	EXPECT_FALSE(loadedShader->GetStage(ShaderType::COMPUTE).spv.empty());
-	EXPECT_EQ(graph->nodes.at(5)->data.shader.get(), loadedShader.get());
+	EXPECT_EQ(graph->nodes.at(5)->data.Pass()->shader.get(), loadedShader.get());
 #if defined(_DEBUG) || !defined(NDEBUG)
 	ExpectContentLoads(since, "lookup", {0, 1, 1, 1});
 #endif

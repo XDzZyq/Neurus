@@ -21,7 +21,7 @@
 #include "render/SharedQueue.hpp"
 #include "render/UploadManager.hpp"
 #include "render/passes/GeometryPass.hpp"
-#include "render/passes/CameraPass.hpp"
+#include "render/render_graph/RenderGraph.hpp"
 #include "asset/ResourceManager.hpp"
 #include "asset/data/render_graph/PortSource.hpp"
 #include "scene/Camera.hpp"
@@ -382,8 +382,8 @@ protected:
 			neurus::test::BuildTestImageBindings(ports, pass);
 		// Standalone pass tests supply the Camera resource explicitly. Production
 		// only resolves this buffer through the node's actual incoming edge.
-		const neurus::CameraPass cameraSource;
-		const auto camera = cameraSource.GraphOutputBuffer("camera", cache);
+		const neurus::RenderGraph::DataBody cameraSource{"Camera"};
+		const auto camera = cameraSource.OutputBuffer("camera", cache);
 		std::vector<neurus::GraphBufferPortBinding> bufferBindings;
 		if (camera.buffer)
 		{

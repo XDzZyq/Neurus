@@ -42,7 +42,7 @@ TEST_F(PassFactoryTest, AllRegisteredKindsExist)
 	EXPECT_NE(factory.Find("ComposePass"), nullptr);
 	EXPECT_NE(factory.Find("FXAAPass"), nullptr);
 	EXPECT_NE(factory.Find("CustomComputePass"), nullptr);
-	EXPECT_NE(factory.Find("Camera"), nullptr);
+	EXPECT_EQ(factory.Find("Camera"), nullptr); // Data sources are not executable passes.
 
 	EXPECT_EQ(factory.Find("NopePass"), nullptr);
 }

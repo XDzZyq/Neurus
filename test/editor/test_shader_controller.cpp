@@ -14,6 +14,7 @@
 #include <cereal/types/polymorphic.hpp>
 
 #include "editor/controllers/ShaderController.hpp"
+#include "editor/GraphEditCoordinator.hpp"
 #include "editor/operations/ShaderEditOperations.hpp"
 #include "editor/events/EventBus.hpp"
 #include "editor/events/ShaderEvents.hpp"
@@ -105,6 +106,7 @@ protected:
 	EventQueue m_eventBus;
 	Scene m_scene; // real scene so event UIDs resolve at dispatch/replay
 	OperationManager m_operations{ m_eventBus };
+	GraphEditCoordinator m_graphEdits{m_eventBus};
 	ResourceManager m_resources;
 	RenderConfig m_config;
 	ControllerContext m_ctx{ m_eventBus, m_resources, m_operations,

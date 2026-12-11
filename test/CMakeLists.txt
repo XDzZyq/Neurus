@@ -351,6 +351,7 @@ target_link_libraries(neurus_cpu_test PRIVATE
 target_include_directories(neurus_cpu_test PRIVATE
 	${CMAKE_SOURCE_DIR}/src
 	${CMAKE_SOURCE_DIR}/test
+	${Vulkan_INCLUDE_DIRS} # SPIR-V format declarations; no Vulkan loader linkage.
 )
 target_compile_definitions(neurus_cpu_test PRIVATE
 	TEST_SOURCE_DIR="${CMAKE_SOURCE_DIR}"

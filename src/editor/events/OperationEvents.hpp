@@ -6,6 +6,20 @@ namespace neurus {
 
 namespace editor::event {
 
+/// Synchronous transaction boundaries; domain owners validate from mutation facts.
+struct OperationScopeStarted {};
+struct OperationReplayStarted {};
+struct OperationReplayFailed {};
+struct OperationCommitRequested
+{
+	bool grouped = false;
+	bool historyReplay = false;
+};
+struct OperationCommitFinished {};
+struct OperationRollbackStarted {};
+struct OperationRollbackFinished {};
+struct OperationHistoryCleared {};
+
 /// A synchronous request failed. An enclosing group retains its first error.
 struct OperationRejected
 {

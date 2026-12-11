@@ -3,6 +3,7 @@
 #include "asset/data/RenderGraphData.hpp"
 #include "asset/data/ShaderData.hpp"
 #include "asset/data/render_graph/PassKinds.hpp"
+#include "asset/data/render_graph/DataKinds.hpp"
 #include "core/Log.hpp"
 #include "core/IResourceLookup.hpp"
 
@@ -26,8 +27,12 @@ RenderGraphNodeRecord ToRecord(const NodeType& node)
 {
 	RenderGraphNodeRecord saved;
 	saved.name      = node.name;
-	saved.pass      = node.data.pass;
-	saved.shaderUid = node.data.shader.identity();
+	if (const auto* pass = node.data.Pass())
+	{
+		saved.pass = pass->kind;
+		saved.shaderUid = pass->shader.identity();
+	}
+	else saved.data = node.data.Data()->kind;
 	saved.x         = node.data.x;
 	saved.y         = node.data.y;
 	saved.width     = node.data.width;
@@ -73,20 +78,35 @@ RenderGraphRecord ToRecord(const RenderGraphData& graph)
 
 namespace
 {
+void UpgradeNodePayload(RenderGraphNodeRecord& node)
+{
+	if (!node.pass.empty() && !node.data.empty())
+		throw std::invalid_argument("A graph node cannot have both pass and data payloads");
+	if (node.pass == "Camera")
+	{
+		node.data = std::move(node.pass);
+		node.pass.clear();
+	}
+}
+
 RenderGraphRecord UpgradeRecord(const RenderGraphRecord& source, const IResourceLookup* pool)
 {
-	if (source.version != 1 && source.version != 2)
+	if (source.version != 1 && source.version != 2 && source.version != 3)
 		throw std::invalid_argument("Unsupported render graph record version " + std::to_string(source.version));
 	auto record = source;
-	if (record.version == 2) return record;
-	record.version = 2;
+	if (record.version < 3)
+		for (auto& node : record.nodes)
+			UpgradeNodePayload(node);
+	const bool legacyCamera = record.version == 1;
+	record.version = 3;
+	if (!legacyCamera) return record;
 
 	std::set<std::string> names;
 	std::string cameraName;
 	for (const auto& node : record.nodes)
 	{
 		names.insert(node.name);
-		if (cameraName.empty() && node.pass == "Camera") cameraName = node.name;
+		if (cameraName.empty() && node.data == "Camera") cameraName = node.name;
 	}
 	std::vector<RenderGraphEdgeRecord> cameraEdges;
 	for (auto& node : record.nodes)
@@ -121,7 +141,7 @@ RenderGraphRecord UpgradeRecord(const RenderGraphRecord& source, const IResource
 			cameraName = "camera_" + std::to_string(suffix);
 		RenderGraphNodeRecord camera;
 		camera.name = cameraName;
-		camera.pass = "Camera";
+		camera.data = "Camera";
 		camera.x = -340.0f;
 		camera.alias = "Camera";
 		camera.outputAliases = {{"camera", "Camera"}};
@@ -139,12 +159,17 @@ RenderGraphRecord UpgradeRecord(const RenderGraphRecord& source, const IResource
 
 std::unique_ptr<NodeType> RestoreNode(const RenderGraphNodeRecord& saved, const IResourceLookup* pool)
 {
-	if (saved.pass == "Camera" && saved.shaderUid)
-		throw std::invalid_argument("Camera node '" + saved.name + "' cannot have a shader");
+	if (saved.pass.empty() == saved.data.empty())
+		throw std::invalid_argument("A graph node requires exactly one pass or data payload");
+	if (!saved.data.empty() && !FindDataKind(saved.data))
+		throw std::invalid_argument("Unknown graph data kind: " + saved.data);
+	if (!saved.data.empty() && saved.shaderUid)
+		throw std::invalid_argument("Data node '" + saved.name + "' cannot have a shader");
 	auto node = std::make_unique<NodeType>();
 	node->name = saved.name;
 	node->id = saved.name;
-	node->data.pass = saved.pass;
+	node->data.payload = saved.data.empty() ? std::variant<PassNode, DataNode>{PassNode{saved.pass, {}}}
+	                                       : std::variant<PassNode, DataNode>{DataNode{saved.data}};
 	node->data.x = saved.x;
 	node->data.y = saved.y;
 	node->data.width = saved.width;
@@ -155,9 +180,9 @@ std::unique_ptr<NodeType> RestoreNode(const RenderGraphNodeRecord& saved, const 
 	{
 		auto shader = pool->Get<const ShaderData>(*saved.shaderUid);
 		if (shader && (shader->IsValid() || saved.pass == "CustomComputePass"))
-			node->data.shader = std::move(shader);
+			node->data.Pass()->shader = std::move(shader);
 	}
-	if (saved.pass == "CustomComputePass" && saved.shaderUid && !node->data.shader)
+	if (saved.pass == "CustomComputePass" && saved.shaderUid && !node->data.Pass()->shader)
 		throw std::invalid_argument("Custom compute node '" + saved.name + "' references missing shader UID "
 		                            + std::to_string(*saved.shaderUid));
 
@@ -251,13 +276,13 @@ void DiagnoseShader(const RenderGraphNodeRecord& saved, const NodeType& node, in
 		NEURUS_ERR("[RenderGraphData] Graph UID " << graphUid << ", node '" << node.name
 		           << "', shader UID " << *saved.shaderUid << ": " << message);
 	};
-	if (!node.data.shader)
+	if (!node.data.Pass()->shader)
 	{
 		report("missing or invalid shader");
 		return;
 	}
 
-	const ShaderData* shaders[] = {node.data.shader.get()};
+	const ShaderData* shaders[] = {node.data.Pass()->shader.get()};
 	auto declared = ExtractPassPorts(saved.pass, shaders);
 	if (const auto* kind = FindPassKind(saved.pass))
 		AddDeclaredPassPorts(declared, *kind);
@@ -283,7 +308,11 @@ void DiagnoseShader(const RenderGraphNodeRecord& saved, const NodeType& node, in
 
 std::unique_ptr<NodeType> FromRecord(const RenderGraphNodeRecord& saved, const IResourceLookup& pool)
 {
-	return RestoreNode(saved, &pool);
+	// History stores individual node records without the enclosing graph version.
+	// Normalize their legacy payload too, without synthesizing any connections.
+	auto upgraded = saved;
+	UpgradeNodePayload(upgraded);
+	return RestoreNode(upgraded, &pool);
 }
 
 std::unique_ptr<RenderGraphData> FromRecord(

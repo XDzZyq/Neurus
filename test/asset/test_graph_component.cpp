@@ -174,7 +174,7 @@ TEST_F(GraphComponent, NullShaderReferencesAreOmittedAndLoadAsDefaults)
 	ASSERT_TRUE(selected);
 	ASSERT_EQ(selected->nodes.size(), graph->nodes.size());
 	for (const auto& node : selected->nodes)
-		EXPECT_FALSE(node->data.shader);
+		EXPECT_TRUE(!node->data.Pass() || !node->data.Pass()->shader);
 }
 
 TEST_F(GraphComponent, CustomComputeInvalidInlineSourceSurvivesPoolAndGraphReload)
@@ -184,8 +184,8 @@ TEST_F(GraphComponent, CustomComputeInvalidInlineSourceSurvivesPoolAndGraphReloa
 	const auto shader = catalog.CreatePassShader("CustomComputePass", "EditableCustom");
 	pool.Register(shader);
 	neurus::CPUNode data;
-	data.pass = "CustomComputePass";
-	data.shader = shader;
+	data.Pass()->kind = "CustomComputePass";
+	data.Pass()->shader = shader;
 	auto* custom = graph->AddNode("custom", data);
 	neurus::ReconcilePassPorts(*graph, *custom, neurus::EffectivePassPorts(data, catalog.Ports()));
 	ASSERT_TRUE(graph->Connect(graph->nodes[6]->outputs.front().get(), custom->inputs.front().get()));
@@ -199,7 +199,7 @@ TEST_F(GraphComponent, CustomComputeInvalidInlineSourceSurvivesPoolAndGraphReloa
 	const auto loaded = resources.Get<neurus::ComputeShader>(shader->GetObjectID());
 	ASSERT_TRUE(loaded);
 	EXPECT_FALSE(loaded->IsValid());
-	EXPECT_EQ(selected->nodes.back()->data.shader.get(), loaded.get());
+	EXPECT_EQ(selected->nodes.back()->data.Pass()->shader.get(), loaded.get());
 	EXPECT_EQ(neurus::project::ToRecord(*selected), expected);
 	auto& unit = loaded->GetStage(neurus::ShaderType::COMPUTE);
 	EXPECT_EQ(unit.code, "unfinished custom compute source");
@@ -230,7 +230,7 @@ TEST_F(GraphComponent, InactiveGraphResolvesShadersStoredLaterInPool)
 	ASSERT_TRUE(shader->ParseAndGenerate());
 	ASSERT_TRUE(shader->CompileToSpv());
 	auto* compose = graph->nodes[5].get();
-	compose->data.shader = shader;
+	compose->data.Pass()->shader = shader;
 	auto* second = graph->AddNode("compose_again", compose->data);
 	for (const auto& input : compose->inputs)
 		second->AddInput(input->name)->data = input->data;
@@ -258,19 +258,19 @@ TEST_F(GraphComponent, InactiveGraphResolvesShadersStoredLaterInPool)
 	const auto loadedShader = restored.Get<neurus::ComputeShader>(shader->GetObjectID());
 	ASSERT_TRUE(loadedShader);
 	ASSERT_EQ(loaded->nodes.size(), 9u);
-	EXPECT_EQ(loaded->nodes[5]->data.shader.get(), loadedShader.get());
-	EXPECT_EQ(loaded->nodes[8]->data.shader.get(), loadedShader.get());
+	EXPECT_EQ(loaded->nodes[5]->data.Pass()->shader.get(), loadedShader.get());
+	EXPECT_EQ(loaded->nodes[8]->data.Pass()->shader.get(), loadedShader.get());
 	EXPECT_TRUE(neurus::ValidateCPUGraph(*loaded, ports).empty());
-	EXPECT_FALSE(loaded->nodes[4]->data.shader);
+	EXPECT_FALSE(loaded->nodes[4]->data.Pass()->shader);
 }
 
 TEST_F(GraphComponent, ReportsSocketMismatchWithoutChangingSavedGraph)
 {
 	neurus::ResourceManager pool;
 	const auto graph = pool.Load<neurus::RenderGraphData>(catalog.Ports());
-	const auto shader = catalog.CreatePassShader(graph->nodes.at(5)->data.pass, "ArchivedCompose");
+	const auto shader = catalog.CreatePassShader(graph->nodes.at(5)->data.Kind(), "ArchivedCompose");
 	pool.Register(shader);
-	graph->nodes[5]->data.shader = shader;
+	graph->nodes[5]->data.Pass()->shader = shader;
 	graph->nodes[5]->inputs.front()->data.binding = 29;
 	const auto graphUid = graph->GetObjectID();
 	const auto socketName = graph->nodes[5]->inputs.front()->name;
@@ -282,8 +282,8 @@ TEST_F(GraphComponent, ReportsSocketMismatchWithoutChangingSavedGraph)
 	const auto loaded = resources.Get<neurus::RenderGraphData>(graphUid);
 	ASSERT_TRUE(loaded);
 	EXPECT_EQ(loaded->nodes[5]->inputs.front()->data.binding, 29u);
-	ASSERT_TRUE(loaded->nodes[5]->data.shader);
-	EXPECT_EQ(loaded->nodes[5]->data.shader->GetObjectID(), shader->GetObjectID());
+	ASSERT_TRUE(loaded->nodes[5]->data.Pass()->shader);
+	EXPECT_EQ(loaded->nodes[5]->data.Pass()->shader->GetObjectID(), shader->GetObjectID());
 
 	bool diagnosed = false;
 	for (auto seq = first; seq <= log.HeadSeq(); ++seq)
@@ -300,9 +300,9 @@ TEST_F(GraphComponent, LookingUpDeferredGraphRestoresItsShader)
 {
 	neurus::ResourceManager source;
 	const auto graph = source.Load<neurus::RenderGraphData>(catalog.Ports());
-	const auto shader = catalog.CreatePassShader(graph->nodes.at(5)->data.pass, "ArchivedCompose");
+	const auto shader = catalog.CreatePassShader(graph->nodes.at(5)->data.Kind(), "ArchivedCompose");
 	source.Register(shader);
-	graph->nodes[5]->data.shader = shader;
+	graph->nodes[5]->data.Pass()->shader = shader;
 
 	neurus::ResourceManager restored;
 	neurus::project::ResourceComponent(restored)
@@ -315,7 +315,7 @@ TEST_F(GraphComponent, LookingUpDeferredGraphRestoresItsShader)
 	ASSERT_EQ(loadedGraph->nodes.size(), graph->nodes.size());
 	const auto loadedShader = restored.Get<neurus::ShaderData>(shader->GetObjectID());
 	ASSERT_TRUE(loadedShader);
-	EXPECT_EQ(loadedGraph->nodes[5]->data.shader.get(), loadedShader.get());
+	EXPECT_EQ(loadedGraph->nodes[5]->data.Pass()->shader.get(), loadedShader.get());
 	EXPECT_EQ(neurus::project::ToRecord(*loadedGraph), neurus::project::ToRecord(*graph));
 }
 

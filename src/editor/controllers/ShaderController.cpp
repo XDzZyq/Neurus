@@ -209,10 +209,11 @@ bool EditPassStage(const neurus::ControllerContext& ctx, int uid, int stage, neu
 	{
 		auto draft = live;
 		write(draft);
-		auto edit = std::make_unique<neurus::SetPassShaderStageOp>(
-			uid, static_cast<neurus::ShaderType>(stage), live, draft, source);
-		ctx.events.Emit(neurus::editor::event::PassShaderStageSetRequested{uid, static_cast<neurus::ShaderType>(stage), draft, false});
-		ctx.ops.Submit(std::move(edit));
+		auto record = std::make_shared<neurus::ShaderDraft>(neurus::ShaderDraft{
+			uid, static_cast<neurus::ShaderType>(stage), live, draft, source});
+		ctx.events.Emit(neurus::editor::event::PassShaderStageSetRequested{uid, static_cast<neurus::ShaderType>(stage), draft, false, false});
+		ctx.events.Emit(neurus::editor::event::ShaderDraftQueued{record});
+		ctx.ops.Submit(std::make_unique<neurus::SetPassShaderStageOp>(std::move(record)));
 	}
 	catch (const std::exception& failure)
 	{
@@ -533,8 +534,10 @@ void compileEditorShader(const ControllerContext& ctx, int shaderUid, ShaderType
 	const auto before = *unit;
 	try
 	{
-		ctx.ops.Submit(std::make_unique<SetPassShaderStageOp>(shaderUid, stage, before, before,
-			fromStructure ? PassShaderEditSource::Structure : PassShaderEditSource::CompileCode));
+		auto record = std::make_shared<ShaderDraft>(ShaderDraft{shaderUid, stage, before, before,
+			fromStructure ? PassShaderEditSource::Structure : PassShaderEditSource::CompileCode});
+		ctx.events.Emit(editor::event::ShaderDraftQueued{record});
+		ctx.ops.Submit(std::make_unique<SetPassShaderStageOp>(std::move(record)));
 		unit->compileError.clear();
 		unit->compileDirty = false;
 	}
@@ -562,13 +565,13 @@ bool ReconcileStagePorts(const ControllerContext& ctx, const ShaderData& shader)
 	std::vector<std::pair<RenderGraphData::NodeType*, CPUPorts>> changed;
 	for (const auto& node : graph->nodes)
 	{
-		if (node->data.shader.get() != &shader)
+		if (!node->data.Pass() || node->data.Pass()->shader.get() != &shader)
 			continue;
 		const auto& catalog = ctx.render->Defaults().Ports();
 		auto ports = EffectivePassPorts(node->data, catalog);
 		if (!ports.problems.empty())
 			throw std::invalid_argument(node->name + ": " + ports.problems.front());
-		if (node->data.pass == "CustomComputePass")
+		if (node->data.Kind() == "CustomComputePass")
 		{
 			changed.emplace_back(node.get(), std::move(ports));
 			continue;
@@ -729,7 +732,7 @@ void applyUnitEdit(const neurus::ControllerContext& ctx, int uid, int stage, Pas
 		write(*live);
 		ctx.events.Emit(neurus::editor::event::PassShaderDraftCompileRequested{uid, type, source, before, changed, portsChanged});
 		if (changed)
-			ctx.events.Emit(neurus::editor::event::GraphCommitRequested{portsChanged, {uid}});
+			ctx.events.Emit(neurus::editor::event::ShaderArtifactChanged{uid, portsChanged});
 	}
 	catch (...)
 	{
@@ -782,7 +785,7 @@ void CompileDraft(const ControllerContext& ctx, const editor::event::PassShaderD
 		if (ctx.render)
 		{
 			const auto& nodes = ctx.render->Graph().nodes;
-			const auto use = std::ranges::find_if(nodes, [&](const auto& n) { return n->data.shader.get() == &shader; });
+			const auto use = std::ranges::find_if(nodes, [&](const auto& n) { return n->data.Pass() && n->data.Pass()->shader.get() == &shader; });
 			if (use != nodes.end()) node = (*use)->name;
 		}
 		const auto port = ShaderData::TypeToString(e.stage);
@@ -848,6 +851,8 @@ void SetPassShaderStage(const ControllerContext& ctx, const editor::event::PassS
 			throw;
 		}
 	}
+	if (event.artifactChanged)
+		ctx.events.Emit(editor::event::ShaderArtifactChanged{event.shaderUid, event.portsChanged});
 }
 
 } // namespace

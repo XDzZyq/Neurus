@@ -1,5 +1,6 @@
 #include "Editor.hpp"
 #include "RenderManager.hpp"
+#include "editor/GraphEditCoordinator.hpp"
 #include "asset/data/render_graph/CPUGraphValidation.hpp"
 
 #include "editor/events/InputEvents.hpp"
@@ -209,6 +210,7 @@ Editor::Editor(render::RenderRequestSink* renderer, std::shared_ptr<const BuiltI
 {
 	ed_renderManager = std::make_unique<RenderManager>(*ed_resources, renderer, std::move(renderDefaults));
 	ed_ctx.render = ed_renderManager.get();
+	ed_graphEdits = std::make_unique<GraphEditCoordinator>(ed_eventBus);
 }
 
 Editor::~Editor()
@@ -388,7 +390,7 @@ void Editor::Initialize()
 	ed_eventBus.Subscribe<editor::event::GraphFlushRequested>([this](const editor::event::GraphFlushRequested& request) {
 		try
 		{
-			ed_operations.FlushGraphDrafts(request.diagnostics);
+			ed_graphEdits->FlushDrafts(request.diagnostics);
 		}
 		catch (const std::exception& failure)
 		{
@@ -400,22 +402,22 @@ void Editor::Initialize()
 	});
 	ed_eventBus.Subscribe<editor::intent::PublishRenderGraph>([this](const editor::intent::PublishRenderGraph& request) {
 		std::vector<CPUGraphDiagnostic> diagnostics;
-		ed_operations.FlushGraphDrafts(&diagnostics);
+		ed_graphEdits->FlushDrafts(&diagnostics);
 		const auto graphDiagnostics = ed_renderManager->Diagnostics();
 		diagnostics.insert(diagnostics.end(), graphDiagnostics.begin(), graphDiagnostics.end());
 		for (const auto& node : ed_renderManager->Graph().nodes)
 		{
-			if (!node->data.shader) continue;
+			if (!node->data.Pass() || !node->data.Pass()->shader) continue;
 			for (const auto stage : {ShaderType::VERTEX, ShaderType::FRAGMENT, ShaderType::COMPUTE})
 			{
-				const auto* unit = node->data.shader->FindStage(stage);
+				const auto* unit = node->data.Pass()->shader->FindStage(stage);
 				if (unit && unit->compileDirty)
 					diagnostics.push_back({node->name, ShaderData::TypeToString(stage),
 						"Shader source has uncompiled edits; call compile() before publishing"});
 			}
 		}
 		if (request.diagnostics) *request.diagnostics = diagnostics;
-		if (diagnostics.empty()) ed_operations.RequestGraphPublication();
+		if (diagnostics.empty()) ed_graphEdits->RequestPublication();
 	});
 	ed_eventBus.Subscribe<editor::intent::Undo>([this](const editor::intent::Undo&) {
 		ed_eventBus.Emit(editor::event::ShaderEditingFinishRequested{});
@@ -595,9 +597,9 @@ void Editor::Initialize()
 		if (change.requireCompiledDrafts)
 			for (const auto& node : ed_renderManager->Graph().nodes)
 			{
-				if (!node->data.shader) continue;
+				if (!node->data.Pass() || !node->data.Pass()->shader) continue;
 				for (const auto stage : {ShaderType::VERTEX, ShaderType::FRAGMENT, ShaderType::COMPUTE})
-					if (const auto* unit = node->data.shader->FindStage(stage); unit && unit->compileDirty)
+					if (const auto* unit = node->data.Pass()->shader->FindStage(stage); unit && unit->compileDirty)
 						diagnostics.push_back({node->name, ShaderData::TypeToString(stage),
 							"Shader source has uncompiled edits; call compile() before publishing"});
 			}
@@ -609,10 +611,10 @@ void Editor::Initialize()
 			std::set<std::string> drafts;
 			for (const auto& node : ed_renderManager->Graph().nodes)
 			{
-				if (node->data.pass != "CustomComputePass" || !node->data.shader) continue;
+				if (node->data.Kind() != "CustomComputePass" || !node->data.Pass()->shader) continue;
 				try
 				{
-					ValidatePassShader(node->data.pass, *node->data.shader, ed_renderManager->Defaults());
+					ValidatePassShader(node->data.Kind(), *node->data.Pass()->shader, ed_renderManager->Defaults());
 				}
 				catch (const std::invalid_argument& failure)
 				{
@@ -1457,7 +1459,7 @@ int Editor::DuplicateObject(int sourceUid, const std::string& name, std::string&
 			error = "No pooled object with uid " + std::to_string(sourceUid) + ".";
 			return 0;
 		}
-		int uid = 0;
+		int copyUid = 0;
 		if (auto* camera = dynamic_cast<Camera*>(source.get()))
 		{
 			auto copy = ed_resources->Load<Camera>(
@@ -1466,7 +1468,7 @@ int Editor::DuplicateObject(int sourceUid, const std::string& name, std::string&
 			copy->SetRotation(camera->GetRotation());
 			copy->SetScale(camera->GetScale());
 			copy->SetTarPos(camera->cam_tar);
-			uid = copy->GetObjectID();
+			copyUid = copy->GetObjectID();
 		}
 		else if (auto* light = dynamic_cast<Light*>(source.get()))
 		{
@@ -1479,9 +1481,7 @@ int Editor::DuplicateObject(int sourceUid, const std::string& name, std::string&
 			copy->SetCutoff(light->spot_cutoff);
 			copy->SetOuterCutoff(light->spot_outer_cutoff);
 			copy->SetRatio(light->area_ratio);
-			copy->is_viewport = light->is_viewport;
-			copy->is_rendered = light->is_rendered;
-			uid = copy->GetObjectID();
+			copyUid = copy->GetObjectID();
 		}
 		else if (auto* mesh = dynamic_cast<Mesh*>(source.get()))
 		{
@@ -1496,7 +1496,7 @@ int Editor::DuplicateObject(int sourceUid, const std::string& name, std::string&
 			copy->is_closure = mesh->is_closure;
 			copy->o_material = mesh->o_material;
 			copy->o_shader = mesh->o_shader;
-			uid = copy->GetObjectID();
+			copyUid = copy->GetObjectID();
 		}
 		else
 		{
@@ -1504,18 +1504,20 @@ int Editor::DuplicateObject(int sourceUid, const std::string& name, std::string&
 			return 0;
 		}
 
-		auto pooled = ed_resources->Get<ObjectID>(uid);
+		auto pooled = ed_resources->Get<ObjectID>(copyUid);
 		if (!pooled)
 		{
 			error = "The duplicate resource is missing.";
 			return 0;
 		}
 		const std::string resolvedName = name.empty() ? source->o_name + " Copy" : name;
-		const std::string unique = ed_resources->SetName(uid, resolvedName);
+		pooled->is_viewport = source->is_viewport;
+		pooled->is_rendered = source->is_rendered;
+		const std::string unique = ed_resources->SetName(copyUid, resolvedName);
 		pooled->o_name = unique.empty() ? resolvedName : unique;
 
-		ed_eventBus.Emit(editor::event::SceneObjectAddRequested{uid});
-		return uid;
+		ed_eventBus.Emit(editor::event::SceneObjectAddRequested{copyUid});
+		return copyUid;
 	}
 	catch (const std::exception& e) {
 		error = e.what();

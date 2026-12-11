@@ -109,7 +109,7 @@ TEST(RenderGraphDocument, DefaultGraph)
 	{
 		EXPECT_EQ(node->id, node->name);
 		EXPECT_TRUE(positions.emplace(node->data.x, node->data.y).second) << node->name;
-		EXPECT_EQ(node->data.shader.get(), nullptr);
+		EXPECT_TRUE(!node->data.Pass() || !node->data.Pass()->shader);
 		EXPECT_FALSE(node->data.alias.empty());
 		EXPECT_EQ(node->data.inputAliases.size(), node->inputs.size());
 		EXPECT_EQ(node->data.outputAliases.size(), node->outputs.size());
@@ -527,7 +527,7 @@ TEST(RenderGraphDocument, SavedShaderUidResolvesToOwnedPoolResource)
 	stage.code = "restored content";
 	stage.spv = {1, 2, 3};
 	RenderGraphData graph(ports);
-	graph.nodes[3]->data.shader = shader;
+	graph.nodes[3]->data.Pass()->shader = shader;
 	const auto saved = Serialize(neurus::project::ToRecord(graph));
 	const auto record = Deserialize(saved);
 	EXPECT_EQ(record.nodes[3].shaderUid, shader->GetObjectID());
@@ -537,8 +537,8 @@ TEST(RenderGraphDocument, SavedShaderUidResolvesToOwnedPoolResource)
 	const auto restored = neurus::project::FromRecord(record, problems, &resources);
 	EXPECT_TRUE(problems.empty());
 	ASSERT_EQ(restored->nodes.size(), graph.nodes.size());
-	EXPECT_EQ(restored->nodes[3]->data.shader.get(), shader.get());
-	EXPECT_EQ(restored->nodes[0]->data.shader.get(), nullptr);
+	EXPECT_EQ(restored->nodes[3]->data.Pass()->shader.get(), shader.get());
+	EXPECT_EQ(restored->nodes[0]->data.Pass()->shader.get(), nullptr);
 	EXPECT_EQ(restored->Hash(), graph.Hash());
 	EXPECT_EQ(neurus::project::ToRecord(*restored), record);
 }
@@ -559,14 +559,14 @@ TEST(RenderGraphDocument, MissingWrongTypeAndInvalidShadersSelectDefaults)
 	EXPECT_TRUE(problems.empty());
 	ASSERT_EQ(restored->nodes.size(), 8u);
 	for (const auto& node : restored->nodes)
-		EXPECT_EQ(node->data.shader.get(), nullptr);
+		EXPECT_TRUE(!node->data.Pass() || !node->data.Pass()->shader);
 	for (const auto& node : neurus::project::ToRecord(*restored).nodes)
 		EXPECT_FALSE(node.shaderUid);
 	EXPECT_EQ(resources.Get<TestShader>(invalid->GetObjectID()), invalid);
 
 	const auto withoutPool = neurus::project::FromRecord(record, problems);
 	for (const auto& node : withoutPool->nodes)
-		EXPECT_EQ(node->data.shader.get(), nullptr);
+		EXPECT_TRUE(!node->data.Pass() || !node->data.Pass()->shader);
 }
 
 TEST(RenderGraphDocument, SceneOutputsRoundTripAndExplicitEmptyOutputsStayEmpty)
@@ -592,7 +592,7 @@ TEST(RenderGraphDocument, MissingCustomShaderPreservesSavedSocketsAndEdges)
 	const auto ports = neurus::test::MakeRealPortSource();
 	RenderGraphData graph(ports);
 	auto* compose = FindNode(graph, "compose");
-	compose->data.shader = resources.Load<TestShader>();
+	compose->data.Pass()->shader = resources.Load<TestShader>();
 	compose->data.alias = "Final composition";
 	compose->data.inputAliases[compose->inputs.front()->name] = "Lighting";
 	compose->data.outputAliases[compose->outputs.front()->name] = "Composed color";
@@ -614,7 +614,7 @@ TEST(RenderGraphDocument, MissingCustomShaderPreservesSavedSocketsAndEdges)
 	auto* fxaa = FindNode(*recovered, "fxaa");
 	ASSERT_TRUE(fxaa->inputs.front()->incoming.from);
 	EXPECT_EQ(fxaa->inputs.front()->incoming.from->name, "customOutput");
-	EXPECT_EQ(FindNode(*recovered, "compose")->data.shader.get(), nullptr);
+	EXPECT_EQ(FindNode(*recovered, "compose")->data.Pass()->shader.get(), nullptr);
 	EXPECT_EQ(FindNode(*recovered, "compose")->data.alias, "Final composition");
 	EXPECT_EQ(FindNode(*recovered, "compose")->data.inputAliases.at("customInput"), "Lighting");
 	EXPECT_EQ(FindNode(*recovered, "compose")->data.outputAliases.at("customOutput"), "Composed color");
@@ -669,11 +669,11 @@ TEST(RenderGraphDocument, CustomComputeNodeRoundTripPreservesIdentityAndInactive
 	neurus::BuiltInRenderData defaults;
 	auto graph = defaults.Graph()->Clone();
 	neurus::CPUNode data;
-	data.pass = "CustomComputePass";
+	data.Pass()->kind = "CustomComputePass";
 	data.x = 2100;
 	data.y = 125;
 	auto* custom = graph->AddNode("custom", data);
-	neurus::ReconcilePassPorts(*graph, *custom, *defaults.Ports().FindPassPorts(data.pass));
+	neurus::ReconcilePassPorts(*graph, *custom, *defaults.Ports().FindPassPorts(data.Kind()));
 	EXPECT_FALSE(graph->ActiveNodes().contains("custom"));
 	EXPECT_TRUE(neurus::ValidateCPUGraph(*graph, defaults).empty());
 	ASSERT_TRUE(graph->Connect(FindNode(*graph, "fxaa")->outputs.front().get(), custom->inputs.front().get()));
@@ -694,9 +694,9 @@ TEST(RenderGraphDocument, CustomComputeReconciliationPreservesConnectedDraftSock
 	neurus::BuiltInRenderData defaults;
 	auto graph = defaults.Graph()->Clone();
 	neurus::CPUNode data;
-	data.pass = "CustomComputePass";
+	data.Pass()->kind = "CustomComputePass";
 	auto* custom = graph->AddNode("custom", data);
-	const auto initial = *defaults.Ports().FindPassPorts(data.pass);
+	const auto initial = *defaults.Ports().FindPassPorts(data.Kind());
 	neurus::ReconcilePassPorts(*graph, *custom, initial);
 	ASSERT_TRUE(graph->Connect(FindNode(*graph, "fxaa")->outputs.front().get(), custom->inputs.front().get()));
 	graph->sceneOutputs["color"] = {"custom", "outputImage"};
@@ -724,15 +724,15 @@ TEST(RenderGraphDocument, CustomComputeKeepsInvalidAssignedShaderAndRejectsMissi
 	const auto shader = resources.Load<TestShader>();
 	auto graph = defaults.Graph()->Clone();
 	neurus::CPUNode data;
-	data.pass = "CustomComputePass";
-	data.shader = shader;
+	data.Pass()->kind = "CustomComputePass";
+	data.Pass()->shader = shader;
 	auto* custom = graph->AddNode("custom", data);
-	neurus::ReconcilePassPorts(*graph, *custom, *defaults.Ports().FindPassPorts(data.pass));
+	neurus::ReconcilePassPorts(*graph, *custom, *defaults.Ports().FindPassPorts(data.Kind()));
 	auto record = Deserialize(Serialize(neurus::project::ToRecord(*graph)));
 	std::vector<std::string> problems;
 	const auto restored = neurus::project::FromRecord(record, problems, &resources);
 	ASSERT_TRUE(problems.empty());
-	EXPECT_EQ(FindNode(*restored, "custom")->data.shader.get(), shader.get());
+	EXPECT_EQ(FindNode(*restored, "custom")->data.Pass()->shader.get(), shader.get());
 	record.nodes.back().shaderUid = 2147483647;
 	EXPECT_THROW(neurus::project::FromRecord(record, problems, &resources), std::invalid_argument);
 }
@@ -770,6 +770,9 @@ TEST(RenderGraphDocument, CameraEdgesAreRequiredAndRejectImages)
 	auto* camera = FindNode(graph, "camera");
 	ASSERT_NE(geometry, nullptr);
 	ASSERT_NE(camera, nullptr);
+	ASSERT_NE(camera->data.Data(), nullptr);
+	EXPECT_EQ(camera->data.Pass(), nullptr);
+	EXPECT_EQ(camera->data.Data()->kind, "Camera");
 	auto* input = geometry->FindInput("camera");
 	ASSERT_NE(input, nullptr);
 	ASSERT_TRUE(input->IsConnected());
@@ -790,7 +793,7 @@ TEST(RenderGraphDocument, CameraEdgesAreRequiredAndRejectImages)
 	ASSERT_TRUE(graph.Connect(geometry->FindOutput("gPosition"), color));
 	graph.Disconnect(input->incoming.from, input);
 	neurus::CPUNode imageData;
-	imageData.pass = "FXAAPass";
+	imageData.Pass()->kind = "FXAAPass";
 	auto* imageNode = graph.AddNode("imageSource", imageData);
 	auto* image = imageNode->AddOutput("outputFXAA");
 	image->data = FindNode(graph, "fxaa")->FindOutput("outputFXAA")->data;
@@ -802,7 +805,7 @@ TEST(RenderGraphDocument, LegacyCameraMigrationRunsOnceAndPreservesNewDisconnect
 {
 	const auto ports = neurus::test::MakeRealPortSource();
 	auto old = neurus::project::ToRecord(RenderGraphData(ports));
-	std::erase_if(old.nodes, [](const auto& node) { return node.pass == "Camera"; });
+	std::erase_if(old.nodes, [](const auto& node) { return node.data == "Camera"; });
 	std::erase_if(old.edges, [](const auto& edge) { return edge.from == "camera"; });
 	for (auto& node : old.nodes)
 		if (node.pass == "GeometryPass")
@@ -823,7 +826,7 @@ TEST(RenderGraphDocument, LegacyCameraMigrationRunsOnceAndPreservesNewDisconnect
 	ASSERT_NE(input, nullptr);
 	ASSERT_TRUE(input->IsConnected());
 	EXPECT_EQ(input->incoming.from->owner->name, "camera");
-	EXPECT_EQ(neurus::project::ToRecord(*migrated).version, 2u);
+	EXPECT_EQ(neurus::project::ToRecord(*migrated).version, 3u);
 	migrated->Disconnect(input->incoming.from, input);
 	const auto saved = Deserialize(Serialize(neurus::project::ToRecord(*migrated)));
 	const auto restored = neurus::project::FromRecord(saved, problems);
@@ -854,7 +857,7 @@ TEST(RenderGraphDocument, LegacyCameraMigrationPreservesOccupiedNamesAndLeavesCu
 	ASSERT_TRUE(input->IsConnected());
 	EXPECT_EQ(input->incoming.from->owner->name, "camera_1");
 	EXPECT_FALSE(FindNode(*migrated, "camera")->FindInput("cameraInput")->IsConnected());
-	EXPECT_EQ(FindNode(*migrated, "camera")->data.pass, "CustomComputePass");
+	EXPECT_EQ(FindNode(*migrated, "camera")->data.Kind(), "CustomComputePass");
 }
 
 TEST(RenderGraphDocument, CameraNodesRejectShaderAssignmentsInSavedDocuments)
@@ -864,6 +867,75 @@ TEST(RenderGraphDocument, CameraNodesRejectShaderAssignmentsInSavedDocuments)
 	record.nodes.back().shaderUid = 42;
 	std::vector<std::string> problems;
 	EXPECT_THROW(neurus::project::FromRecord(record, problems), std::invalid_argument);
+}
+
+TEST(RenderGraphDocument, VersionTwoCameraBecomesDataWithoutReconnectingDrafts)
+{
+	const auto ports = neurus::test::MakeRealPortSource();
+	auto record = neurus::project::ToRecord(RenderGraphData(ports));
+	record.version = 2;
+	auto& camera = record.nodes.back();
+	ASSERT_EQ(camera.data, "Camera");
+	camera.pass = std::move(camera.data);
+	camera.data.clear();
+	std::erase_if(record.edges, [](const auto& edge) { return edge.from == "camera"; });
+	std::vector<std::string> problems;
+	const auto graph = neurus::project::FromRecord(Deserialize(Serialize(record)), problems);
+	ASSERT_TRUE(problems.empty());
+	ASSERT_NE(FindNode(*graph, "camera")->data.Data(), nullptr);
+	EXPECT_EQ(FindNode(*graph, "camera")->data.Pass(), nullptr);
+	EXPECT_FALSE(FindNode(*graph, "geometry")->FindInput("camera")->IsConnected());
+	const auto current = neurus::project::ToRecord(*graph);
+	EXPECT_EQ(current.version, 3u);
+	EXPECT_EQ(current.nodes.back().data, "Camera");
+	EXPECT_TRUE(current.nodes.back().pass.empty());
+	EXPECT_FALSE(current.nodes.back().shaderUid);
+	const auto json = nlohmann::ordered_json::parse(Serialize(current));
+	EXPECT_EQ(json["graph"]["nodes"].back()["data"], "Camera");
+	EXPECT_FALSE(json["graph"]["nodes"].back().contains("pass"));
+	EXPECT_EQ(Deserialize(json.dump()), current);
+}
+
+TEST(RenderGraphDocument, RejectsUnknownOrAmbiguousDataPayloads)
+{
+	neurus::ResourceManager pool;
+	RenderGraphNodeRecord node;
+	node.name = "resource";
+	node.data = "UnknownResource";
+	EXPECT_THROW(neurus::project::FromRecord(node, pool), std::invalid_argument);
+	node.data = "Camera";
+	node.pass = "CustomComputePass";
+	EXPECT_THROW(neurus::project::FromRecord(node, pool), std::invalid_argument);
+	node.pass.clear();
+	node.shaderUid = 42;
+	EXPECT_THROW(neurus::project::FromRecord(node, pool), std::invalid_argument);
+}
+
+TEST(RenderGraphDocument, LegacyStandaloneCameraRecordRestoresDataWithoutConnections)
+{
+	neurus::ResourceManager pool;
+	const auto ports = neurus::test::MakeRealPortSource();
+	const RenderGraphData graph(ports);
+	auto current = neurus::project::ToRecord(*FindNode(graph, "camera"));
+	current.name = "saved_camera";
+	current.x = 31.0f;
+	current.y = 72.0f;
+	current.alias = "Saved camera";
+	auto legacy = current;
+	legacy.pass = std::move(legacy.data);
+	legacy.data.clear();
+	const auto restored = neurus::project::FromRecord(legacy, pool);
+	ASSERT_NE(restored->data.Data(), nullptr);
+	EXPECT_EQ(restored->data.Pass(), nullptr);
+	EXPECT_EQ(restored->data.Kind(), "Camera");
+	EXPECT_TRUE(restored->inputs.empty());
+	ASSERT_EQ(restored->outputs.size(), 1u);
+	EXPECT_EQ(restored->outputs.front()->data.type, "CameraUBO");
+	EXPECT_TRUE(restored->outputs.front()->targets.empty());
+	EXPECT_EQ(neurus::project::ToRecord(*restored), current);
+	EXPECT_FALSE(neurus::project::ToRecord(*restored).shaderUid);
+	legacy.shaderUid = 42;
+	EXPECT_THROW(neurus::project::FromRecord(legacy, pool), std::invalid_argument);
 }
 
 TEST(RenderGraphDocument, LegacyCameraMigrationUsesDefaultsWhenTheSavedShaderHasNoArtifact)
@@ -884,7 +956,7 @@ TEST(RenderGraphDocument, LegacyCameraMigrationUsesDefaultsWhenTheSavedShaderHas
 	const auto migrated = neurus::project::FromRecord(legacy, problems, &resources);
 	ASSERT_TRUE(problems.empty());
 	const auto* node = FindNode(*migrated, "geometry");
-	EXPECT_FALSE(node->data.shader);
+	EXPECT_TRUE(!node->data.Pass() || !node->data.Pass()->shader);
 	ASSERT_NE(node->FindInput("camera"), nullptr);
 	EXPECT_EQ(node->FindInput("camera")->data.binding, 0u);
 	EXPECT_EQ(node->FindInput("discardedCamera"), nullptr);

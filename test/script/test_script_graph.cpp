@@ -61,6 +61,8 @@ TEST_F(ScriptGraphTest, BypassAndRestoreUsesSocketViewsAndOneUndoEntry)
 {
 	ASSERT_TRUE(Run(R"PY(
 assert g.uid is None and len(g.nodes) == 8 and len(g.edges) == 18
+assert g.nodes["camera"].category == "data" and g.nodes["camera"].shader is None
+assert g.nodes["geometry"].category == "pass"
 assert g.outputs["color"].source.node == "fxaa" and not g.validate()
 g.create()
 compose = g.nodes["compose"]
@@ -313,7 +315,7 @@ g.connect(node.outputs["outputImage"], g.outputs["color"])
 shader = node.create_shader()
 original = shader.compute.code
 )PY")) << engine.LastRunMessage();
-	const auto& passShader = editor.GetRenderGraph().FindNode("custom")->data.shader;
+	const auto& passShader = editor.GetRenderGraph().FindNode("custom")->data.Pass()->shader;
 	const auto bytes = passShader->GetStage(ShaderType::COMPUTE).spv;
 	const auto history = editor.GetHistory().undo.size();
 	EXPECT_FALSE(Run(R"PY(

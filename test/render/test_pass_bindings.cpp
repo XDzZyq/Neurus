@@ -6,7 +6,6 @@
 #include <gtest/gtest.h>
 
 #include "asset/data/render_graph/CPUPorts.hpp"
-#include "render/passes/CameraPass.hpp"
 #include "render/passes/Pass.hpp"
 #include "render/render_graph/RenderGraph.hpp"
 
@@ -56,7 +55,7 @@ TEST(PassBindings, BuildsImageInputsAndOutputs)
 	ASSERT_TRUE(graph.Connect(source, "source", node, "gIn"));
 	graph.Compile();
 
-	const auto& bindings = node->data.imageBindings;
+	const auto& bindings = node->data.Pass()->imageBindings;
 
 	ASSERT_EQ(bindings.size(), 2u);
 
@@ -86,7 +85,7 @@ TEST(PassBindings, UnconnectedExternalInputHasNoGraphBinding)
 	auto* node = graph.AddPass(&pass, ports, {"gIn"});
 	graph.Compile();
 
-	const auto& bindings = node->data.imageBindings;
+	const auto& bindings = node->data.Pass()->imageBindings;
 
 	ASSERT_EQ(bindings.size(), 1u);
 	EXPECT_EQ(bindings[0].port, "gOut");
@@ -108,7 +107,7 @@ TEST(PassBindings, DefaultPassHasNoSelfManagedBindings)
 	ASSERT_TRUE(graph.Connect(source, "source", node, "gIn"));
 	graph.Compile();
 
-	const auto& bindings = node->data.imageBindings;
+	const auto& bindings = node->data.Pass()->imageBindings;
 
 	ASSERT_EQ(bindings.size(), 1u);
 	EXPECT_EQ(bindings[0].port, "gIn");
@@ -120,21 +119,21 @@ TEST(PassBindings, CameraSourceBuildsUniformBufferPlanAtAuthoredBinding)
 	outputs.ports = {{"camera", PortDirection::Output, "CameraUBO", 0, 0}};
 	CPUPorts inputs;
 	inputs.ports = {{"viewCamera", PortDirection::Input, "CameraUBO", 7, 0}};
-	CameraPass camera;
 	PlainPass consumer;
 	RenderGraph graph;
-	auto* source = graph.AddPass(&camera, outputs, {}, "camera");
+	auto* source = graph.AddDataSource("Camera", "camera");
 	auto* node = graph.AddPass(&consumer, inputs, {}, "effect");
 	ASSERT_TRUE(graph.Connect(source, "camera", node, "viewCamera"));
 	ASSERT_NO_THROW(graph.Compile());
-	const auto& bindings = node->data.bufferBindings;
+	const auto& bindings = node->data.Pass()->bufferBindings;
 	ASSERT_EQ(bindings.size(), 1u);
 	EXPECT_EQ(bindings.front().port, "viewCamera");
 	EXPECT_EQ(bindings.front().binding, 7u);
 	EXPECT_EQ(bindings.front().type, vk::DescriptorType::eUniformBuffer);
-	EXPECT_TRUE(node->data.imageBindings.empty());
-	EXPECT_TRUE(source->data.imageBindings.empty());
-	EXPECT_TRUE(source->data.bufferBindings.empty());
+	EXPECT_TRUE(node->data.Pass()->imageBindings.empty());
+	EXPECT_EQ(source->data.Pass(), nullptr);
+	ASSERT_NE(source->data.Data(), nullptr);
+	EXPECT_EQ(graph.PassCount(), 1u);
 	ASSERT_EQ(graph.CompiledOrder().size(), 2u);
 	EXPECT_EQ(graph.CompiledOrder().front(), source);
 }
@@ -153,7 +152,7 @@ TEST(PassBindings, CameraSocketRequiresARealBufferProducer)
 	ASSERT_TRUE(graph.Connect(source, "camera", node, "viewCamera"));
 	// Matching socket labels alone cannot provide a descriptor buffer.
 	EXPECT_THROW(graph.Compile(), std::runtime_error);
-	EXPECT_TRUE(node->data.bufferBindings.empty());
+	EXPECT_TRUE(node->data.Pass()->bufferBindings.empty());
 }
 
 TEST(PassBindings, CameraInputCannotBypassConnectionRequirementAsExternal)
@@ -164,5 +163,5 @@ TEST(PassBindings, CameraInputCannotBypassConnectionRequirementAsExternal)
 	RenderGraph graph;
 	auto* node = graph.AddPass(&consumer, inputs, {"viewCamera"}, "effect");
 	EXPECT_THROW(graph.Compile(), std::runtime_error);
-	EXPECT_TRUE(node->data.bufferBindings.empty());
+	EXPECT_TRUE(node->data.Pass()->bufferBindings.empty());
 }

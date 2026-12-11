@@ -23,9 +23,13 @@ namespace neurus {
 class ShaderData;
 struct PassKindInfo;
 struct S_StructDef;
+struct ShaderUnit;
 
 /// The optional engine-owned camera block accepted by custom compute passes.
 bool IsCustomComputeCameraBlock(const S_StructDef& block);
+
+/// Checks compiled resources against the graph's custom image and camera contract.
+std::string CustomComputeShaderInterfaceProblem(const ShaderUnit& stage);
 
 /**
  * @brief Direction of one resource port in the graph.

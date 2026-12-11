@@ -258,7 +258,7 @@ void PruneObsoleteSocket(const ControllerContext& ctx, const GraphEndpoint& endp
 	if (endpoint.node.empty()) return;
 	const auto& graph = Document(ctx);
 	const auto& node = FindNode(graph, endpoint.node);
-	if (node.data.pass != "CustomComputePass") return;
+	if (node.data.Kind() != "CustomComputePass") return;
 	const auto ports = EffectivePassPorts(node.data, ctx.render->Defaults().Ports());
 	if (!ports.problems.empty()) return;
 	const auto prune = [&](const auto& sockets) {
@@ -318,11 +318,11 @@ void ChangeNodeMembership(const ControllerContext& ctx, const editor::event::Gra
 	if (e.index > graph.nodes.size())
 		throw std::invalid_argument("Invalid graph node position in history");
 	auto node = project::FromRecord(e.node, ctx.resources);
-	if (e.node.shaderUid && !node->data.shader)
+	if (e.node.shaderUid && (!node->data.Pass() || !node->data.Pass()->shader))
 		throw std::invalid_argument("Missing or invalid pooled shader UID " + std::to_string(*e.node.shaderUid));
 	// The saved custom node is an authored draft; publication validates its shader.
-	if (node->data.shader && node->data.pass != "CustomComputePass")
-		ValidatePassShader(node->data.pass, *node->data.shader, ctx.render->Defaults());
+	if (node->data.Pass() && node->data.Pass()->shader && node->data.Kind() != "CustomComputePass")
+		ValidatePassShader(node->data.Kind(), *node->data.Pass()->shader, ctx.render->Defaults());
 	graph.nodes.insert(graph.nodes.begin() + e.index, std::move(node));
 	if (e.selected)
 	{
@@ -362,7 +362,7 @@ void RemoveNode(const ControllerContext& ctx, const std::string& name)
 
 std::optional<editor::event::GraphShaderSockets> ShaderSockets(const NodeType& node)
 {
-	if (node.data.pass != "CustomComputePass") return {};
+	if (node.data.Kind() != "CustomComputePass") return {};
 	editor::event::GraphShaderSockets sockets;
 	for (const auto& input : node.inputs) sockets.inputs.push_back(input->data);
 	for (const auto& output : node.outputs) sockets.outputs.push_back(output->data);
@@ -373,21 +373,21 @@ void ChangeNodeShader(const ControllerContext& ctx, const editor::event::GraphNo
 {
 	auto& graph = Document(ctx, e.graphUid);
 	auto& node = FindNode(graph, e.node);
-	if (node.data.pass == "Camera" && e.shaderUid)
-		throw std::invalid_argument("Camera source nodes do not accept shaders");
+	if (!node.data.Pass())
+		throw std::invalid_argument("Data source nodes do not accept shaders");
 	auto data = node.data;
-	data.shader = nullptr;
+	data.Pass()->shader = nullptr;
 	if (e.shaderUid)
 	{
-		data.shader = ctx.resources.Get<const ShaderData>(e.shaderUid);
-		if (!data.shader)
+		data.Pass()->shader = ctx.resources.Get<const ShaderData>(e.shaderUid);
+		if (!data.Pass()->shader)
 			throw std::invalid_argument("Unknown pooled shader UID " + std::to_string(e.shaderUid));
 	}
-	if (e.sockets && data.pass == "CustomComputePass")
+	if (e.sockets && data.Kind() == "CustomComputePass")
 	{
 		// History restores authored declarations even when the pooled shader is an invalid draft.
 		CPUPorts ports;
-		ports.kind = data.pass;
+		ports.kind = data.Kind();
 		ports.ports = e.sockets->inputs;
 		ports.ports.insert(ports.ports.end(), e.sockets->outputs.begin(), e.sockets->outputs.end());
 		ReconcilePassPorts(graph, node, ports);
@@ -408,11 +408,11 @@ void ChangeNodeShader(const ControllerContext& ctx, const editor::event::GraphNo
 	}
 	else
 	{
-		if (data.shader)
-			ValidatePassShader(data.pass, *data.shader, ctx.render->Defaults());
+		if (data.Pass()->shader)
+			ValidatePassShader(data.Kind(), *data.Pass()->shader, ctx.render->Defaults());
 		ReconcilePassPorts(graph, node, EffectivePassPorts(data, ctx.render->Defaults().Ports()));
 	}
-	node.data.shader = std::move(data.shader);
+	node.data.Pass()->shader = std::move(data.Pass()->shader);
 }
 
 } // namespace
@@ -423,10 +423,22 @@ void RenderGraphController::Init(ControllerContext& ctx)
 	ctx.events.Subscribe<editor::event::GraphNodePositionSetRequested>([&ctx](const auto& e) { MoveNode(ctx, e); });
 	ctx.events.Subscribe<editor::event::GraphNodeWidthSetRequested>([&ctx](const auto& e) { ResizeNode(ctx, e); });
 	ctx.events.Subscribe<editor::event::GraphAliasSetRequested>([&ctx](const auto& e) { SetAlias(ctx, e); });
-	ctx.events.Subscribe<editor::event::GraphProducerSetRequested>([&ctx](const auto& e) { ChangeProducer(ctx, e); });
-	ctx.events.Subscribe<editor::event::GraphNodeMembershipSetRequested>([&ctx](const auto& e) { ChangeNodeMembership(ctx, e); });
-	ctx.events.Subscribe<editor::event::GraphSocketMembershipSetRequested>([&ctx](const auto& e) { ChangeSocketMembership(ctx, e); });
-	ctx.events.Subscribe<editor::event::GraphNodeShaderSetRequested>([&ctx](const auto& e) { ChangeNodeShader(ctx, e); });
+	ctx.events.Subscribe<editor::event::GraphProducerSetRequested>([&ctx](const auto& e) {
+		ChangeProducer(ctx, e);
+		ctx.events.Emit(editor::event::GraphDocumentChanged{});
+	});
+	ctx.events.Subscribe<editor::event::GraphNodeMembershipSetRequested>([&ctx](const auto& e) {
+		ChangeNodeMembership(ctx, e);
+		ctx.events.Emit(editor::event::GraphDocumentChanged{});
+	});
+	ctx.events.Subscribe<editor::event::GraphSocketMembershipSetRequested>([&ctx](const auto& e) {
+		ChangeSocketMembership(ctx, e);
+		ctx.events.Emit(editor::event::GraphDocumentChanged{});
+	});
+	ctx.events.Subscribe<editor::event::GraphNodeShaderSetRequested>([&ctx](const auto& e) {
+		ChangeNodeShader(ctx, e);
+		ctx.events.Emit(editor::event::GraphDocumentChanged{});
+	});
 	ctx.events.Subscribe<editor::event::GraphNodeRenameRequested>([&ctx](const auto& e) {
 		auto& graph = Document(ctx, e.graphUid);
 		auto& node = FindNode(graph, e.from);
@@ -439,9 +451,11 @@ void RenderGraphController::Init(ControllerContext& ctx)
 		for (auto& [name, source] : graph.sceneOutputs)
 			if (source.node == e.from)
 				source.node = e.to;
+		ctx.events.Emit(editor::event::GraphDocumentChanged{});
 	});
 	ctx.events.Subscribe<editor::event::GraphOutputTagSetRequested>([&ctx](const auto& e) {
 		Output(Document(ctx, e.graphUid), e.output).data.tag = e.tag;
+		ctx.events.Emit(editor::event::GraphDocumentChanged{});
 	});
 
 	SubscribeGraphEdit<editor::intent::AddRenderGraphNode>(ctx, [&ctx](const auto& e) {
@@ -465,7 +479,7 @@ void RenderGraphController::Init(ControllerContext& ctx)
 		else
 		{
 			const auto& defaults = ctx.render->Defaults().Graph()->nodes;
-			const auto found = std::ranges::find_if(defaults, [&](const auto& n) { return n->data.pass == e.kind; });
+			const auto found = std::ranges::find_if(defaults, [&](const auto& n) { return n->data.Kind() == e.kind; });
 			if (found == defaults.end())
 				throw std::invalid_argument("Unknown pass kind '" + e.kind + "'");
 			node = project::ToRecord(**found);
@@ -511,34 +525,38 @@ void RenderGraphController::Init(ControllerContext& ctx)
 	SubscribeGraphEdit<editor::intent::SetRenderGraphShader>(ctx, [&ctx](const auto& e) {
 		const auto& graph = Document(ctx);
 		const auto& node = FindNode(graph, e.node);
+		if (!node.data.Pass())
+			throw std::invalid_argument("Data source nodes do not accept shaders");
 		const auto shader = e.uid ? ctx.resources.Get<ShaderData>(*e.uid) : nullptr;
 		if (e.uid && !shader)
 			throw std::invalid_argument("Unknown pooled shader UID " + std::to_string(*e.uid));
-		if (node.data.shader.get() == shader.get())
+		if (node.data.Pass()->shader.get() == shader.get())
 			return;
-		const int before = node.data.shader.id();
+		const int before = node.data.Pass()->shader.id();
 		const int after = e.uid.value_or(0);
 		const auto beforeSockets = ShaderSockets(node);
 		ctx.events.Emit(editor::event::GraphNodeShaderSetRequested{graph.GetObjectID(), e.node, after});
-		ctx.ops.Submit(std::make_unique<SetGraphShaderOp>(graph.GetObjectID(), e.node, before, after, false,
+		ctx.ops.Submit(std::make_unique<SetGraphShaderOp>(graph.GetObjectID(), e.node, before, after,
 		                                              beforeSockets, ShaderSockets(node)));
 	});
 	SubscribeGraphEdit<editor::intent::CreateRenderGraph>(ctx, [&ctx](const auto&) {
 		if (!ctx.render->GraphData())
 		{
 			auto graph = ctx.render->CreateGraph(false);
+			ctx.events.Emit(editor::event::GraphResourceCreated{graph->GetObjectID()});
+			ctx.events.Emit(editor::event::GraphDocumentChanged{});
 			ctx.ops.Submit(std::make_unique<CreateRenderGraphOp>(graph->GetObjectID()));
 		}
 	});
 	SubscribeGraphEdit<editor::intent::CreateRenderGraphShader>(ctx, [&ctx](const auto& request) {
 		const auto& graph = Document(ctx);
 		const auto& node = FindNode(graph, request.node);
-		if (node.data.pass == "Camera")
-			throw std::invalid_argument("Camera source nodes do not have shaders");
-		if (!node.data.shader)
+		if (!node.data.Pass())
+			throw std::invalid_argument("Data source nodes do not have shaders");
+		if (!node.data.Pass()->shader)
 		{
 			const auto beforeSockets = ShaderSockets(node);
-			auto shader = ctx.render->Defaults().CreatePassShader(node.data.pass, node.name + " Shader");
+			auto shader = ctx.render->Defaults().CreatePassShader(node.data.Kind(), node.name + " Shader");
 			ctx.render->RegisterShader(shader);
 			const int uid = shader->GetObjectID();
 			try
@@ -550,11 +568,12 @@ void RenderGraphController::Init(ControllerContext& ctx)
 				ctx.render->DiscardCreation(uid);
 				throw;
 			}
-			ctx.ops.Submit(std::make_unique<SetGraphShaderOp>(graph.GetObjectID(), node.name, 0, uid, true,
+			ctx.events.Emit(editor::event::GraphResourceCreated{uid});
+			ctx.ops.Submit(std::make_unique<SetGraphShaderOp>(graph.GetObjectID(), node.name, 0, uid,
 			                                              beforeSockets, ShaderSockets(node)));
 		}
 		if (request.uid)
-			*request.uid = node.data.shader.id();
+			*request.uid = node.data.Pass()->shader.id();
 	});
 
 	ctx.events.Subscribe<editor::event::GraphCreationDiscardRequested>([&ctx](const auto& e) { ctx.render->DiscardCreation(e.uid); });
@@ -577,6 +596,7 @@ void RenderGraphController::Init(ControllerContext& ctx)
 				throw std::runtime_error("Cannot undo graph creation without its active resource");
 			ctx.render->ResetGraph(false);
 		}
+		ctx.events.Emit(editor::event::GraphDocumentChanged{});
 	});
 }
 

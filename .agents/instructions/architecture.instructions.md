@@ -124,6 +124,11 @@ See [layer responsibilities](../../docs/architecture/layers.md) and
 
 ## Controllers and undo
 
+- `OperationManager` is a generic history engine. It must not depend on render
+  graphs, shaders, scene models or concrete domain operations, nor inspect their
+  fields to decide compilation, publication or rollback. Domain coordination
+  belongs to explicitly owned Editor components observing mutation facts and
+  generic operation lifecycle events. Operations remain replay records.
 - A controller handles a typed event, makes the live CPU edit, and submits a
   reversible description through `ControllerContext::ops` (`IOperationSink`).
   Only the operation system may call `Operation::Apply`. Only
@@ -146,6 +151,13 @@ See [layer responsibilities](../../docs/architecture/layers.md) and
   and [operations](../../docs/editor/operations.md#overview).
 
 ## GPU uploads
+
+Shader reflection reports generic resources, interfaces and memory layouts; it
+must not include render-graph types or enforce graph-specific resource policy.
+RenderGraph owns the interpretation of those facts as ports and supported
+bindings. Graph nodes distinguish executable `PassNode` payloads from `DataNode`
+resource sources. Only pass nodes own shader selections; data sources such as
+Camera must not inherit the renderer's `Pass` interface.
 
 Before implementing an upload, trace the current Mesh or RenderGraph path from
 CPU preparation through the typed request to its renderer consumer. Use Mesh

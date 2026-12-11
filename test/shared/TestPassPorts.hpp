@@ -77,9 +77,6 @@ inline FakePortSource MakeRealPortSource()
 	           ExtractPassPorts("GeometryPass", geometryShaders, geometryDeclared));
 
 	const std::span<const ShaderData* const> noShaders;
-	auto cameraPorts = ExtractPassPorts("Camera", noShaders);
-	AddDeclaredPassPorts(cameraPorts, *FindPassKind("Camera"));
-	source.Set("Camera", std::move(cameraPorts));
 	auto shadowDepthPorts = ExtractPassPorts("ShadowDepthPass", noShaders);
 	AddDeclaredPassPorts(shadowDepthPorts, *FindPassKind("ShadowDepthPass"));
 	source.Set("ShadowDepthPass", std::move(shadowDepthPorts));

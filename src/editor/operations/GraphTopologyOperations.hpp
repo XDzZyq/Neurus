@@ -244,10 +244,10 @@ class SetGraphShaderOp : public GraphOperation
 {
 public:
 	SetGraphShaderOp() = default;
-	SetGraphShaderOp(int uid, std::string node, int before, int after, bool created = false,
+	SetGraphShaderOp(int uid, std::string node, int before, int after,
 	                 std::optional<editor::event::GraphShaderSockets> beforeSockets = {},
 	                 std::optional<editor::event::GraphShaderSockets> afterSockets = {})
-		: m_uid(uid), m_node(std::move(node)), m_before(before), m_after(after), m_created(created),
+		: m_uid(uid), m_node(std::move(node)), m_before(before), m_after(after),
 		  m_beforeSockets(std::move(beforeSockets)), m_afterSockets(std::move(afterSockets)) {}
 
 	void Apply(OperationContext& ctx) override
@@ -257,9 +257,8 @@ public:
 	}
 	std::unique_ptr<Operation> Inverse() const override
 	{
-		return std::make_unique<SetGraphShaderOp>(m_uid, m_node, m_after, m_before, false, m_afterSockets, m_beforeSockets);
+		return std::make_unique<SetGraphShaderOp>(m_uid, m_node, m_after, m_before, m_afterSockets, m_beforeSockets);
 	}
-	std::optional<int> CreatedResource() const override { return m_created ? std::optional{m_after} : std::nullopt; }
 	std::string Label() const override { return "Set Graph Node Shader"; }
 	template<class Archive> void serialize(Archive& ar)
 	{
@@ -272,7 +271,6 @@ private:
 	int m_uid = 0;
 	std::string m_node;
 	int m_before = 0, m_after = 0;
-	bool m_created = false; // Only used while this edit is uncommitted.
 	std::optional<editor::event::GraphShaderSockets> m_beforeSockets, m_afterSockets;
 };
 

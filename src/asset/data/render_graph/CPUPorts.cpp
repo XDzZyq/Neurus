@@ -7,15 +7,102 @@
 
 #include "asset/data/ShaderData.hpp"
 #include "asset/data/render_graph/PassKinds.hpp"
+#include "asset/data/shader/ShaderInterface.hpp"
+
+#include <glslang/SPIRV/spirv.hpp11>
 
 #include <algorithm>
 #include <array>
+#include <exception>
 #include <set>
 #include <utility>
 
 namespace neurus {
 
 namespace {
+
+std::string CustomComputeProblem(const ShaderStruct& shader, const ShaderResourceInterface& compiled)
+{
+	if (!compiled.hasEntryPoint)
+		return "compiled shader has no compute entry point";
+	if (compiled.workgroupSize != std::array<uint32_t, 3>{shader.local_size_x, shader.local_size_y, shader.local_size_z})
+		return "edited workgroup size does not match compiled shader; compile the shader first";
+	std::set<uint32_t> compiledBindings;
+	for (const auto& resource : compiled.resources)
+	{
+		const auto storage = resource.storage;
+		if (!resource.binding || resource.descriptorSet != 0)
+			return "custom compute supports only image descriptors and CameraUBO in set 0";
+		if (!compiledBindings.insert(*resource.binding).second)
+			return "duplicate compiled custom compute binding";
+		if (storage == spv::StorageClass::Uniform)
+		{
+			const auto block = std::ranges::find_if(shader.ubuffer_list, [&](const auto& value) {
+				return value.binding == static_cast<int>(*resource.binding);
+			});
+			if (block == shader.ubuffer_list.end() || !IsCustomComputeCameraBlock(*block))
+				return "compiled uniform buffer has no matching CameraUBO declaration";
+			const auto layout = resource.layout;
+			if (layout.type != spv::Op::OpTypeStruct || layout.members.size() != 2)
+				return "CameraUBO must contain exactly two column-major mat4 members";
+			for (size_t i = 0; i < layout.members.size(); ++i)
+			{
+				const auto& matrix = layout.members[i];
+				if (matrix.type != spv::Op::OpTypeMatrix || matrix.operands != std::vector<uint32_t>{4}
+				    || matrix.offset != i * 64 || matrix.matrixStride != 16 || matrix.rowMajor
+				    || matrix.members.size() != 1)
+					return "CameraUBO matrix layout must match std140 column-major mat4 at offsets 0 and 64";
+				const auto& column = matrix.members.front();
+				if (column.type != spv::Op::OpTypeVector || column.operands != std::vector<uint32_t>{4}
+				    || column.members.size() != 1 || column.members[0].type != spv::Op::OpTypeFloat
+				    || column.members[0].operands != std::vector<uint32_t>{32})
+					return "CameraUBO matrices must contain 32-bit floats";
+			}
+			continue;
+		}
+		if (storage != spv::StorageClass::UniformConstant)
+			return "custom compute supports only image descriptors and CameraUBO in set 0";
+		const auto uniform = std::ranges::find_if(shader.uniform_list, [&](const S_Uniform& value) {
+			return value.binding >= 0 && static_cast<uint32_t>(value.binding) == *resource.binding;
+		});
+		if (uniform == shader.uniform_list.end())
+			return "compiled descriptor has no matching shader port; compile the shader first";
+		const auto type = uniform->actualType.empty() ? ShaderStruct::ParseType(uniform->type) : uniform->actualType;
+		auto layout = resource.layout;
+		const bool sampled = type == "sampler2D";
+		if (sampled)
+		{
+			if (layout.type != spv::Op::OpTypeSampledImage || layout.members.size() != 1)
+				return "compiled input is not a non-array sampler2D";
+			auto imageType = layout.members.front();
+			layout = std::move(imageType);
+		}
+		else if (type != "image2D" || !resource.nonReadable || resource.nonWritable)
+			return "compiled output must be a writeonly image2D";
+		const auto& image = layout.operands;
+		if (layout.type != spv::Op::OpTypeImage || image.size() < 6
+		    || image[0] != static_cast<uint32_t>(spv::Dim::Dim2D) || image[1] != 0
+		    || image[2] != 0 || image[3] != 0 || image[4] != (sampled ? 1u : 2u)
+		    || layout.members.size() != 1 || layout.members[0].type != spv::Op::OpTypeFloat
+		    || layout.members[0].operands != std::vector<uint32_t>{32})
+			return "compiled image does not match the custom 2D color image contract";
+		if (!sampled && uniform->imageFormat != "rgba16f" && uniform->imageFormat != "rgba8")
+			return "unsupported custom compute storage image format";
+		const auto format = sampled ? spv::ImageFormat::Unknown : uniform->imageFormat == "rgba16f"
+		                  ? spv::ImageFormat::Rgba16f : spv::ImageFormat::Rgba8;
+		if (image[5] != static_cast<uint32_t>(format))
+			return "edited image format does not match compiled shader; compile the shader first";
+	}
+	for (const auto& uniform : shader.uniform_list)
+	{
+		if (uniform.binding < 0 || !compiledBindings.contains(static_cast<uint32_t>(uniform.binding)))
+			return "shader port '" + uniform.name + "' has no matching compiled descriptor; compile the shader first";
+	}
+	for (const auto& block : shader.ubuffer_list)
+		if (block.binding < 0 || !compiledBindings.contains(static_cast<uint32_t>(block.binding)))
+			return "CameraUBO has no matching compiled descriptor; compile the shader first";
+	return {};
+}
 
 /// @brief The GLSL type string of a uniform declaration.
 std::string UniformType(const S_Uniform& uniform)
@@ -114,6 +201,18 @@ void AddFragmentOutputs(CPUPorts& result, const ShaderStruct& shader)
 }
 
 } // anonymous namespace
+
+std::string CustomComputeShaderInterfaceProblem(const ShaderUnit& stage)
+{
+	try
+	{
+		return CustomComputeProblem(stage.parsed, ReflectShaderResources(stage.spv, ShaderType::COMPUTE));
+	}
+	catch (const std::exception& failure)
+	{
+		return std::string("Cannot reflect custom compute interface: ") + failure.what();
+	}
+}
 
 bool IsCustomComputeCameraBlock(const S_StructDef& block)
 {

@@ -820,8 +820,8 @@ TEST(NodeEditorPanelTest, MissingProjectGraphOffersCreationForTheDisplayedProjec
 TEST(NodeEditorPanelTest, ShowsDocumentWiresAndSceneOutputsAndRefreshesOnEdit)
 {
 	neurus::RenderGraphData graph;
-	auto* source = graph.AddNode("first", {"GeometryPass"});
-	auto* target = graph.AddNode("second", {"FXAAPass"});
+	auto* source = graph.AddNode("first", neurus::CPUNode::ForKind("GeometryPass"));
+	auto* target = graph.AddNode("second", neurus::CPUNode::ForKind("FXAAPass"));
 	target->data.x = 250.f;
 	target->data.y = -30.f;
 	auto* albedo = source->AddOutput("gAlbedo");

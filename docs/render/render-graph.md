@@ -10,7 +10,7 @@ normal loading rules. Present malformed display metadata is rejected.
 
 The CPU document, `RenderGraphData`, derives from `UID` and `Graph<CPUPort, CPUNode>`. The editor keeps the authored graph in the resource pool. The built-in default and published snapshots use the same type and stay outside the pool.
 
-- a node payload, `CPUNode`, holds the pass kind, a `PassShaderRef` and the graph-editor position and width. `Graph::Node::name` is the document id. Hover over either card side and drag to change its width; the layout edit is undoable and does not compile the graph.
+- a node payload, `CPUNode`, holds either a `PassNode` (pass kind and shader selection) or a `DataNode` (resource-source kind). Layout and aliases are shared editor metadata. Only pass nodes can select or create shaders. `Graph::Node::name` is the document id. Hover over either card side and drag to change its width; the layout edit is undoable and does not compile the graph.
 - a socket payload, `CPUPort`, mirrors one shader port (name, direction, GLSL type, binding, location), and an output additionally carries a `GraphOutputTag`;
 - an edge is an ordinary `Graph` connection, so there is no string reference between nodes. The saved form keys each edge by node name and port.
 
@@ -53,12 +53,18 @@ The renderer uploads the document through `GraphUploader` (`src/render/render_gr
 
 1. Shader uploads populate the GPU cache before graph compilation.
 2. The uploader rejects a published clone that still carries a CPU shader reference, then runs the GPU-only guard: every published `{uid, version}` must name a resident upload of the same version, type and stage set as the pass's built-in shader. The CPU port, descriptor and push-constant contracts were checked before publication.
-3. The morphism policy uses `PassFactory` to obtain a pass instance from the selected shader UID or the built-in recipe. It returns a pass body for each node and a runtime port for each socket. The morphism adds those payloads to the graph and connects the mapped sockets.
+3. The morphism policy maps pass nodes through `PassFactory`, using the selected shader UID or built-in recipe, and maps data nodes to resource providers. Data nodes do not instantiate a `Pass`. The morphism adds each node payload and runtime socket to the graph and connects the mapped sockets.
 4. The morphism checks that the mapping is total and preserves edge endpoints. `RenderGraph::Compile()` caches the execution order and binding plan.
 
 A failure leaves the previous graph drawing and is reported through `LastGraphReport()`. The renderer tracks a compile key made from the published topology hash and shader cache generation. An upload under the same shader UID refreshes the graph even without a new document, but a changed version needs a matching republished request: the guard rejects a document whose published version no longer matches the resident upload. The public scene outputs select the live subgraph. Connecting Compose directly to scene color bypasses FXAA. Reconnecting the FXAA output restores it. Both edits retain all eight default nodes and their internal connections.
 
 ## The runtime graph
+
+Pass nodes own executable GPU work. Data nodes expose renderer-owned resources
+through typed sockets and take part in dependency validation and binding, but
+do not dispatch work or create pass profiling entries. Camera is a data source
+for the active frame's uniform buffer. Additional resource-source kinds belong
+in the data-node catalog and provider path, not in the pass factory.
 
 ### Custom compute nodes
 
@@ -196,74 +202,18 @@ including camera movement and viewport aspect changes. Matrices
 are column-major float32, at byte offsets 0 and 64. Arrays, row-major matrices,
 different offsets and other uniform blocks are rejected before publication.
 
-Saved graph records without a version are read as version 1 and upgraded to
-version 2 by adding the Camera source and geometry camera sockets and edges.
-Existing node names, ordering and connections are preserved; a unique source
-name is chosen when `camera` is occupied. Custom pass inputs remain explicit
-authoring choices. Version 2 records and individual node history restores preserve
-intentionally disconnected camera sockets so they can be diagnosed and repaired.
+Version 3 saved nodes store either a `pass` kind with an optional shader or a
+`data` kind without a shader. Camera is stored as `data: "Camera"`. A node with
+both payloads, or a data node with a shader, is rejected.
 
-### Screen-space reflection example
-
-`res/shaders/compute/ssr.comp.glsl` is a working custom compute effect that uses
-both CameraUBO matrices. Install it in a default graph with
-`res/scripts/ssr.py`. The script creates an editable `ssr` node and publishes all
-connections in one undo step:
-
-```mermaid
-flowchart LR
-    camera[Camera] -->|camera: CameraUBO, binding 7| ssr[SSR custom compute]
-    geometry[Geometry] -->|position, normal, material, albedo| ssr
-    lighting[Lighting] -->|linear HDR color| ssr
-    ssr -->|reflected HDR color| compose[Compose]
-    compose --> fxaa[FXAA]
-```
-
-| SSR input | Producer | Binding |
-|---|---|---|
-| `sceneColor` | `lighting.outputImage` | 0 |
-| `worldPosition` | `geometry.gPosition` | 1 |
-| `viewNormal` | `geometry.gNormal` | 2 |
-| `metallicRoughness` | `geometry.gMetallicRoughness` | 3 |
-| `albedo` | `geometry.gAlbedo` | 4 |
-| `camera` | `camera.camera` | 7 |
-
-The `outputImage` storage image at binding 5 feeds `compose.gHDRColor`, before
-gamma correction. The shader reflects the camera-to-surface direction about
-the view-space normal, rotates the ray into world space with `camera.view`,
-and projects samples using `camera.viewProj`. It compares ray depth against
-visible G-buffer positions, refines front-to-back crossings, and blends sampled
-HDR radiance using Fresnel and confidence. Background pixels and missed rays
-retain their input color and alpha. Camera motion, FOV and viewport changes
-update the connected buffer each frame without recompilation.
-
-For a visible demonstration, start this checkout's app with `--session ssr-check`
-and run these commands from the repository root:
-
-```text
-neurus --session ssr-check project new --force
-neurus --session ssr-check script run --file res/scripts/ssr_scene.py
-neurus --session ssr-check script run --file res/scripts/ssr.py
-```
-
-The scene script hides existing meshes, adds a floor with metallic 1.0 and
-roughness 0.06, a red panel and
-blue sphere, and configures a camera and the default project's lighting. Its
-edits are undoable. To compare without SSR while keeping the node, reconnect
-`lighting.outputImage` to `compose.gHDRColor`; reconnect `ssr.outputImage` to
-restore it. Move `SSR Camera`, change its FOV or resize the viewport to check
-that the reflections follow the camera. The automated GPU test also compares
-reflected regions with independent ray/plane intersections after these changes.
-
-This is a bounded single-layer SSR example: 96 march steps, six crossing
-refinements and a maximum ray length of 12 world units. It rejects self-hits and
-back faces, and fades near screen edges, rough surfaces and the distance limit.
-It cannot recover off-screen or occluded surfaces; thin geometry can be missed,
-and no temporal filtering or rough-reflection convolution is provided. It
-samples lighting before Compose adds emission, so it does not reflect that
-later emission contribution. Quality constants are editable in the shader.
-Activation is controlled by graph wiring; the existing `render set --ssr`
-configuration values do not install or enable this example.
+Saved graph records without a version are read as version 1. Their implicit
+geometry camera binding is migrated once by adding the Camera data source and
+geometry camera sockets and edges. Existing node names, ordering and connections
+are preserved; a unique source name is chosen when `camera` is occupied.
+Version 2 records migrate the old Camera pass representation to a data payload
+without adding connections. Version 2/3 records and individual node history
+restores preserve intentionally disconnected camera sockets. This migration is
+only a file-format conversion; runtime binding always requires an explicit edge.
 
 ## G-buffer and screen coordinates
 

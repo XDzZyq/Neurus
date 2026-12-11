@@ -27,6 +27,7 @@
 #include <QtNodes/internal/NodeGraphicsObject.hpp>
 
 #include "editor/Editor.hpp"
+#include "editor/GraphEditCoordinator.hpp"
 #include "editor/events/GraphEvents.hpp"
 #include "editor/events/OperationEvents.hpp"
 #include "asset/data/RenderGraphData.hpp"
@@ -138,6 +139,7 @@ protected:
     EventQueue m_bus;
     Scene m_scene;
     OperationManager m_operations{m_bus};
+    GraphEditCoordinator m_graphEdits{m_bus};
     ResourceManager m_resources;
     RenderConfig m_config;
     ControllerContext m_ctx{m_bus, m_resources, m_operations,

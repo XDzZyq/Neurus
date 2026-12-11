@@ -186,21 +186,6 @@ public:
 	/// @brief Bindings this pass writes itself (the per-light shadow sets).
 	virtual std::vector<uint32_t> SelfManagedBindings() const { return {}; }
 
-	/// @brief Buffer resource type supplied by an output, or empty for non-buffer ports.
-	virtual std::string_view GraphBufferOutputType(std::string_view port) const
-	{
-		(void)port;
-		return {};
-	}
-
-	/// @brief Resolves a resource-source output for a connected consumer this frame.
-	virtual vk::DescriptorBufferInfo GraphOutputBuffer(std::string_view port, const RenderCache& cache) const
-	{
-		(void)port;
-		(void)cache;
-		return {};
-	}
-
 	/// @brief Buffers the graph writes into this pass's descriptor set.
 	virtual void CollectGraphBuffers(RenderCache& cache, uint32_t frameIndex,
 	                                 std::vector<GraphBufferBinding>& out) const

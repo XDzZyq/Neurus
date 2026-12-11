@@ -47,23 +47,24 @@ QStringList RenderGraphCanvasModel::Rebuild(const RenderGraphView& view, Abstrac
 		auto& node = m_nodes.emplace_back();
 		node.name = QString::fromStdString(pass->name);
 		node.alias = QString::fromStdString(pass->data.alias);
-		node.pass = QString::fromStdString(pass->data.pass);
+		node.pass = QString::fromStdString(pass->data.Kind());
 		node.active = active.contains(pass->name);
+		node.data = pass->data.Data() != nullptr;
 		node.savedWidth = pass->data.width;
 		std::optional<ShaderType> shaderType;
-		if (pass->data.shader)
-			shaderType = pass->data.shader->GetType();
-		else if (const auto* kind = FindPassKind(pass->data.pass); kind && !kind->shaders.empty())
+		if (pass->data.Pass() && pass->data.Pass()->shader)
+			shaderType = pass->data.Pass()->shader->GetType();
+		else if (const auto* kind = FindPassKind(pass->data.Kind()); kind && !kind->shaders.empty())
 			shaderType = kind->shaders.front().computePath.empty() ? ShaderType::VERTEX : ShaderType::COMPUTE;
 		if (shaderType)
 			node.icon = Icons::GetIcon(*shaderType == ShaderType::COMPUTE
 				? "render_graph:compute_node" : "render_graph:render_node");
-		else if (pass->data.pass == "Camera")
+		else if (pass->data.Kind() == "Camera")
 			node.icon = Icons::GetIcon("scene:camera");
 		const auto* ports = view.catalog ? &view.catalog->Ports() : nullptr;
-		const auto* builtin = ports ? ports->FindPassPorts(pass->data.pass) : nullptr;
-		const auto external = ports ? ports->ExternalInputs(pass->data.pass) : std::vector<std::string>{};
-		const auto custom = builtin && pass->data.pass == "CustomComputePass"
+		const auto* builtin = ports ? ports->FindPassPorts(pass->data.Kind()) : nullptr;
+		const auto external = ports ? ports->ExternalInputs(pass->data.Kind()) : std::vector<std::string>{};
+		const auto custom = builtin && pass->data.Kind() == "CustomComputePass"
 		                  ? std::optional{EffectivePassPorts(pass->data, *ports)} : std::nullopt;
 		for (const auto& input : pass->inputs)
 		{
