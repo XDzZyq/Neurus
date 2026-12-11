@@ -182,7 +182,7 @@ TEST_F(GraphUploaderTest, UnknownPassIsNamed)
 		GTEST_SKIP() << "No Vulkan-capable GPU found.";
 
 	auto document = DefaultDocument();
-	FindNode(*document, "ssao")->data.pass = "NopePass";
+	FindNode(*document, "ssao")->data.Pass()->kind = "NopePass";
 
 	neurus::GraphUploadResult upload = Compile(std::move(document));
 
@@ -196,7 +196,7 @@ TEST_F(GraphUploaderTest, UncompiledSelectedShaderIsNamed)
 		GTEST_SKIP() << "No Vulkan-capable GPU found.";
 
 	auto document = DefaultDocument();
-	FindNode(*document, "lighting")->data.shader = m_resources.Load<neurus::ComputeShader>("uncompiled");
+	FindNode(*document, "lighting")->data.Pass()->shader = m_resources.Load<neurus::ComputeShader>("uncompiled");
 
 	neurus::GraphUploadResult upload = Compile(std::move(document));
 
@@ -215,7 +215,7 @@ TEST_F(GraphUploaderTest, CustomGeometryShaderPreservesPassDepthOutput)
 	m_cache->UseShader(neurus::UploadManager::UploadShader(*m_device, request));
 
 	auto document = DefaultDocument();
-	FindNode(*document, "geometry")->data.shader = shader;
+	FindNode(*document, "geometry")->data.Pass()->shader = shader;
 	const auto upload = Compile(std::move(document));
 	ASSERT_TRUE(upload.errors.empty()) << upload.errors.front().message;
 	ASSERT_NE(upload.graph, nullptr);
@@ -252,7 +252,7 @@ TEST_F(GraphUploaderTest, UploadedShaderRenamesSocketByRoleAndPreservesItsUsers)
 
 	auto document = DefaultDocument();
 	auto* compose = FindNode(*document, "compose");
-	compose->data.shader = shader;
+	compose->data.Pass()->shader = shader;
 	document->sceneOutputs["color"] = {"compose", "outputComposed"};
 	const auto stale = document->Clone();
 	const auto staleErrors = neurus::ValidateCPUGraph(*stale, m_defaults->Ports());
@@ -360,7 +360,7 @@ TEST_F(GraphUploaderTest, PublishedRequestSurvivesSourcePoolAndDocumentLifetime)
 	neurus::render::CompileRenderGraphRequest request;
 	{
 		auto document = DefaultDocument();
-		FindNode(*document, "geometry")->data.shader = shader;
+		FindNode(*document, "geometry")->data.Pass()->shader = shader;
 		request = neurus::render::MakeCompileRenderGraphRequest(*document);
 	}
 	ASSERT_NE(request.graph, nullptr);
@@ -389,7 +389,7 @@ TEST_F(GraphUploaderTest, VersionMismatchBetweenRequestAndResidentShaderIsNamed)
 		*m_device, neurus::render::MakeUploadShaderRequest(*shader)));
 
 	auto document = DefaultDocument();
-	FindNode(*document, "geometry")->data.shader = shader;
+	FindNode(*document, "geometry")->data.Pass()->shader = shader;
 	const auto request = neurus::render::MakeCompileRenderGraphRequest(*document);
 
 	// A newer resident upload must not silently satisfy an older published
@@ -434,7 +434,7 @@ void main()
 		neurus::render::MakeUploadShaderRequest(*shader)));
 
 	auto document = DefaultDocument();
-	auto* custom = document->AddNode("custom", neurus::CPUNode{"CustomComputePass", shader});
+	auto* custom = document->AddNode("custom", neurus::CPUNode{neurus::PassNode{"CustomComputePass", shader}});
 	neurus::ReconcilePassPorts(*document, *custom, neurus::EffectivePassPorts(custom->data, m_defaults->Ports()));
 	ASSERT_EQ(custom->inputs.size(), 2u);
 	ASSERT_EQ(custom->outputs.size(), 2u);
@@ -454,11 +454,11 @@ void main()
 	EXPECT_EQ((*runtime)->inputs[0]->name, "firstInput");
 	EXPECT_EQ((*runtime)->inputs[0]->data.name, "firstInput");
 	EXPECT_EQ((*runtime)->outputs[0]->data.name, "resultColor");
-	ASSERT_EQ((*runtime)->data.imageBindings.size(), 4u);
-	EXPECT_EQ((*runtime)->data.imageBindings[0].binding, 2u);
-	EXPECT_EQ((*runtime)->data.imageBindings[1].binding, 5u);
-	EXPECT_EQ((*runtime)->data.imageBindings[2].binding, 7u);
-	EXPECT_EQ((*runtime)->data.imageBindings[3].binding, 9u);
+	ASSERT_EQ((*runtime)->data.Pass()->imageBindings.size(), 4u);
+	EXPECT_EQ((*runtime)->data.Pass()->imageBindings[0].binding, 2u);
+	EXPECT_EQ((*runtime)->data.Pass()->imageBindings[1].binding, 5u);
+	EXPECT_EQ((*runtime)->data.Pass()->imageBindings[2].binding, 7u);
+	EXPECT_EQ((*runtime)->data.Pass()->imageBindings[3].binding, 9u);
 	ASSERT_NE(m_cache->GetResourceTag("custom/resultColor"), nullptr);
 	ASSERT_NE(m_cache->GetResourceTag("custom/secondaryColor"), nullptr);
 	EXPECT_EQ(m_cache->GetResourceTag("custom/resultColor")->format, neurus::GraphFormat::Rgba16f);
@@ -482,7 +482,7 @@ TEST_F(GraphUploaderTest, CustomPipelineFailureKeepsPreviousResourcePlan)
 	m_cache->UseShader(neurus::UploadManager::UploadShader(*m_device, shaderUpload));
 
 	auto document = DefaultDocument();
-	auto* custom = document->AddNode("custom", neurus::CPUNode{"CustomComputePass", shader});
+	auto* custom = document->AddNode("custom", neurus::CPUNode{neurus::PassNode{"CustomComputePass", shader}});
 	neurus::ReconcilePassPorts(*document, *custom, neurus::EffectivePassPorts(custom->data, m_defaults->Ports()));
 	document->Connect(FindNode(*document, "fxaa")->outputs.front().get(), custom->inputs.front().get());
 	document->sceneOutputs["color"] = {"custom", "outputImage"};

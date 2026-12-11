@@ -21,6 +21,7 @@
 #include "render_api/RenderRequests.hpp"
 
 #include <array>
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <stdexcept>
@@ -159,6 +160,49 @@ Pipeline GeometryPass::CreatePerMeshPipeline(const ShaderGPU& shader)
 	return builder.BuildGraphicsPipeline(*p_device);
 }
 
+Pipeline* GeometryPass::ResolveMeshPipeline(RenderCache& cache, int shaderId, int version)
+{
+	auto* warmed = cache.GetPipelineCache().GetPipeline(shaderId, version);
+	if (!warmed)
+		return nullptr;
+	const auto shader = cache.GetShader(shaderId);
+	if (!shader || shader->GetVersion() != version
+	    || !shader->HasStage(ShaderType::VERTEX) || !shader->HasStage(ShaderType::FRAGMENT))
+		return nullptr;
+	const auto key = std::pair{shaderId, version};
+	if (const auto found = p_meshPipelineVariants.find(key); found != p_meshPipelineVariants.end())
+		return &found->second;
+
+	const std::array<const ShaderGPU*, 1> selected = {shader.get()};
+	const std::array<const ShaderGPU*, 1> expected = {p_shader.get()};
+	const auto required = ReflectDescriptorLayout(selected).bindings;
+	const auto& available = p_cameraLayout.bindings();
+	const bool compatible = std::ranges::all_of(required, [&](const auto& binding) {
+		return std::ranges::any_of(available, [&](const auto& candidate) {
+			return candidate.binding == binding.binding && candidate.descriptorType == binding.descriptorType
+			    && candidate.descriptorCount == binding.descriptorCount
+			    && (candidate.stageFlags & binding.stageFlags) == binding.stageFlags;
+		});
+	});
+	if (!compatible || PushConstantRangeFromShaders(selected, vk::ShaderStageFlagBits::eAll).size
+	    != PushConstantRangeFromShaders(expected, vk::ShaderStageFlagBits::eAll).size)
+	{
+		if (p_reportedMissingPipelines.insert(shaderId).second)
+			NEURUS_ERR("[GeometryPass] Rejected warmed mesh shader " << shaderId
+			           << ": uploaded bindings or push constants exceed the selected G-Buffer contract");
+		return nullptr;
+	}
+	if (required == available)
+		return warmed;
+
+	// Global pipelines use the canonical G-Buffer layout. Descriptor sets with
+	// additional graph resources require a pipeline built with this pass's layout.
+	auto variant = CreatePerMeshPipeline(*shader);
+	if (!*variant.pipeline)
+		return nullptr;
+	return &p_meshPipelineVariants.emplace(key, std::move(variant)).first->second;
+}
+
 // ---------------------------------------------------------------------------
 // Per-mesh pipeline warm (render thread, before recording)
 // ---------------------------------------------------------------------------
@@ -223,11 +267,9 @@ PassStats GeometryPass::Record(vk::CommandBuffer cmdBuf, const PassFrame& frame)
 		return stats;
 	}
 
-	// The graph writes the camera UBO into set 0 before this call. Bailing out
-	// when no frame has published a camera keeps a draw from reading an
-	// unwritten buffer.
-	const CameraGPU& camera = frame.cache.GetCameraGPU();
-	if (!camera.IsValid())
+	// The graph resolves the connected Camera output and writes its descriptor.
+	const auto* camera = frame.resources.InputBuffer("camera");
+	if (!camera || !camera->buffer)
 	{
 		return stats;
 	}
@@ -287,13 +329,9 @@ PassStats GeometryPass::Record(vk::CommandBuffer cmdBuf, const PassFrame& frame)
 				const int shaderId = inst.shaderObjectId;
 				const int version  = inst.shaderVersion;
 
-				// Lookup only: compiling reads the live Shader's SPIR-V, which is
-				// the warm's job on the Editor thread. The id and version come
-				// from the owned frame snapshot, so this read touches nothing the
-				// Editor may be mutating. A miss means the shader has not
-				// compiled, and the mesh draws with the pass default.
-				Pipeline* customPipeline =
-				    frame.cache.GetPipelineCache().GetPipeline(shaderId, version);
+				// Only warmed, uploaded versions may draw. Graph-specific layout
+				// variants consume immutable GPU shaders and remain owned by this pass.
+				Pipeline* customPipeline = ResolveMeshPipeline(frame.cache, shaderId, version);
 				if (!customPipeline)
 				{
 					if (p_reportedMissingPipelines.insert(shaderId).second)
@@ -441,18 +479,6 @@ PassIO GeometryPass::GetIO() const
 std::vector<const ShaderGPU*> GeometryPass::GetShaders() const
 {
 	return {p_shader.get()};
-}
-
-void GeometryPass::CollectGraphBuffers(RenderCache& cache, uint32_t frameIndex,
-                                        std::vector<GraphBufferBinding>& out) const
-{
-	(void)frameIndex;
-	const CameraGPU& camera = cache.GetCameraGPU();
-	if (camera.IsValid())
-	{
-		out.push_back({0, camera.GetDescriptorInfo(),
-		               vk::DescriptorType::eUniformBuffer});
-	}
 }
 
 } // namespace neurus

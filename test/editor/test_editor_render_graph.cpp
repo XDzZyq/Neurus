@@ -87,6 +87,55 @@ neurus::RenderConfig NonDefaultConfig()
 
 } // anonymous namespace
 
+TEST(EditorRenderGraph, SavedCameraHistoryReplaysAsDataWithoutAddingConnections)
+{
+	neurus::Editor editor(nullptr);
+	editor.Initialize();
+	editor.NewScene();
+	auto& events = editor.GetEventQueue();
+	events.Emit(neurus::editor::intent::CreateRenderGraph{});
+	std::string error;
+	events.Emit(neurus::editor::intent::AddRenderGraphNode{
+		"Camera", "unused_camera", nullptr, &error, std::pair{17.f, 29.f}});
+	ASSERT_TRUE(error.empty()) << error;
+	const auto& graph = editor.GetRenderGraph();
+	const auto* camera = graph.FindNode("unused_camera");
+	ASSERT_NE(camera, nullptr);
+	const auto expected = neurus::project::ToRecord(*camera);
+	const auto edges = graph.Connections().size();
+	events.Emit(neurus::editor::event::GraphNodeSelectionRequested{graph.GetObjectID(), "unused_camera"});
+	editor.GetOperations().Clear();
+	events.Emit(neurus::editor::intent::RemoveRenderGraphNode{"unused_camera", &error});
+	ASSERT_TRUE(error.empty()) << error;
+	ASSERT_EQ(graph.FindNode("unused_camera"), nullptr);
+
+	std::ostringstream saved;
+	{
+		cereal::JSONOutputArchive archive(saved);
+		neurus::project::HistoryComponent(editor.GetOperations()).Save(archive);
+	}
+
+	neurus::Editor reopened(nullptr);
+	reopened.Initialize();
+	LoadOptionalRenderState(reopened, SaveOptionalRenderState(editor));
+	neurus::project::HistoryComponent(reopened.GetOperations()).LoadJson(saved.str());
+	ASSERT_TRUE(reopened.GetOperations().CanUndo());
+	reopened.GetOperations().Undo();
+	const auto& restoredGraph = reopened.GetRenderGraph();
+	const auto* restored = restoredGraph.FindNode("unused_camera");
+	ASSERT_NE(restored, nullptr);
+	ASSERT_NE(restored->data.Data(), nullptr);
+	EXPECT_EQ(restored->data.Pass(), nullptr);
+	EXPECT_EQ(neurus::project::ToRecord(*restored), expected);
+	EXPECT_EQ(restoredGraph.Connections().size(), edges);
+	EXPECT_EQ(restoredGraph.selections.GetActiveObject(), "unused_camera");
+	EXPECT_TRUE(neurus::ValidateCPUGraph(restoredGraph, reopened.GetRenderManager().Defaults()).empty());
+	reopened.GetOperations().Redo();
+	EXPECT_EQ(restoredGraph.FindNode("unused_camera"), nullptr);
+	EXPECT_EQ(restoredGraph.Connections().size(), edges);
+	EXPECT_TRUE(neurus::ValidateCPUGraph(restoredGraph, reopened.GetRenderManager().Defaults()).empty());
+}
+
 TEST(EditorRenderGraph, NewScenePublishesNullWithoutPoolingDefaults)
 {
 	RecordingSink sink;
@@ -96,7 +145,7 @@ TEST(EditorRenderGraph, NewScenePublishesNullWithoutPoolingDefaults)
 	EXPECT_EQ(editor.GetRenderConfig(), neurus::RenderConfig{});
 	EXPECT_FALSE(editor.GetRenderConfigData());
 	EXPECT_FALSE(editor.GetRenderManager().GraphData());
-	ASSERT_EQ(editor.GetRenderGraph().nodes.size(), 7u);
+	ASSERT_EQ(editor.GetRenderGraph().nodes.size(), 8u);
 
 	editor.GetResourceManager().ForEachUID([](const std::shared_ptr<neurus::UID>& resource)
 	{
@@ -170,20 +219,20 @@ TEST(EditorRenderGraph, LayoutGestureIsOneUndoableDocumentChangeWithoutGraphComp
 	sink.posted.clear();
 	editor.ClearDirty();
 
-	ASSERT_FALSE(before.nodes.empty());
-	ASSERT_EQ(before.nodes.back().name, "fxaa");
-	ASSERT_TRUE(before.nodes.back().x != 0.f || before.nodes.back().y != 0.f);
+	const auto fxaa = std::ranges::find(before.nodes, "fxaa", &neurus::project::RenderGraphNodeRecord::name);
+	ASSERT_NE(fxaa, before.nodes.end());
+	const auto index = static_cast<size_t>(fxaa - before.nodes.begin());
+	ASSERT_TRUE(fxaa->x != 0.f || fxaa->y != 0.f);
 	const neurus::editor::intent::MoveGraphDocumentNode move{target, "fxaa", 0.f, 0.f};
 	editor.OnUIEvent(move);
 	editor.Edit();
 	const auto after = neurus::project::ToRecord(graph);
 	ASSERT_EQ(after.nodes.size(), before.nodes.size());
-	ASSERT_FALSE(after.nodes.empty());
-	ASSERT_EQ(after.nodes.back().name, "fxaa");
-	for (size_t i = 0; i + 1 < after.nodes.size(); ++i)
-		EXPECT_EQ(after.nodes[i], before.nodes[i]);
-	EXPECT_EQ(after.nodes.back().x, 0.f);
-	EXPECT_EQ(after.nodes.back().y, 0.f);
+	ASSERT_EQ(after.nodes[index].name, "fxaa");
+	for (size_t i = 0; i < after.nodes.size(); ++i)
+		if (i != index) EXPECT_EQ(after.nodes[i], before.nodes[i]);
+	EXPECT_EQ(after.nodes[index].x, 0.f);
+	EXPECT_EQ(after.nodes[index].y, 0.f);
 	EXPECT_TRUE(editor.IsDirty());
 	EXPECT_EQ(editor.GetHistory().undo.size(), history + 1);
 	EXPECT_NE(editor.GetRenderGraphView().revision, view.revision);
@@ -238,7 +287,8 @@ TEST(EditorRenderGraph, DisplayAliasesPersistAndUndoWithoutChangingBindingsOrCom
 			{view.projectEpoch, graph.GetObjectID(), view.revision}, item, alias});
 		editor.Edit();
 	};
-	const auto& fxaa = *graph.nodes.back();
+	ASSERT_NE(graph.FindNode("fxaa"), nullptr);
+	const auto& fxaa = *graph.FindNode("fxaa");
 	const auto input = fxaa.inputs.front()->name;
 	const auto output = fxaa.outputs.front()->name;
 	rename({"fxaa", {}, {}}, "Final antialiasing");
@@ -374,13 +424,13 @@ TEST(EditorRenderGraph, GraphComponentResolvesBeforeFinishLoadPublishes)
 	auto& render = editor.GetRenderManager();
 	auto& resources = editor.GetResourceManager();
 	auto graph = resources.Load<neurus::RenderGraphData>(render.Defaults().Ports());
-	graph->RemoveNode(graph->nodes.back().get());
+	graph->RemoveNode(graph->FindNode("fxaa"));
 	graph->sceneOutputs["color"] = {"compose", "outputComposed"};
 	sink.posted.clear();
 	neurus::project::GraphComponent(render.GraphData(), resources, render.Problems())
 		.LoadJson("{\"proj_render_graph\":{\"uid\":" + std::to_string(graph->GetObjectID()) + "}}");
 	ASSERT_TRUE(editor.GetRenderManager().GraphData());
-	EXPECT_EQ(editor.GetRenderGraph().nodes.size(), 6u);
+	EXPECT_EQ(editor.GetRenderGraph().nodes.size(), 7u);
 	EXPECT_TRUE(sink.posted.empty());
 	const neurus::RenderConfig expected = NonDefaultConfig();
 	editor.EditRenderConfig() = expected;
@@ -390,7 +440,7 @@ TEST(EditorRenderGraph, GraphComponentResolvesBeforeFinishLoadPublishes)
 	EXPECT_EQ(editor.GetRenderConfig(), expected);
 	EXPECT_EQ(editor.BuildSnapshot().Settings(), expected);
 
-	EXPECT_EQ(editor.GetRenderGraph().nodes.size(), 6u);
+	EXPECT_EQ(editor.GetRenderGraph().nodes.size(), 7u);
 	EXPECT_EQ(editor.GetRenderGraph().nodes[5]->name, "compose");
 	EXPECT_FALSE(editor.IsDirty());
 
@@ -432,7 +482,7 @@ TEST(EditorRenderGraph, FinishLoadWithoutGraphPreservesDeserializedConfig)
 
 	EXPECT_EQ(editor.GetRenderConfig(), expected);
 	EXPECT_EQ(editor.BuildSnapshot().Settings(), expected);
-	EXPECT_EQ(editor.GetRenderGraph().nodes.size(), 7u);
+	EXPECT_EQ(editor.GetRenderGraph().nodes.size(), 8u);
 	EXPECT_NE(sink.LastGraphRequest(), nullptr);
 	EXPECT_FALSE(editor.IsDirty());
 }
@@ -443,7 +493,7 @@ TEST(EditorRenderGraph, ResetConfigPreservesGraphAndDoesNotPublish)
 	neurus::Editor editor(&sink);
 	editor.NewScene();
 	auto graph = editor.GetRenderGraph().Clone();
-	graph->RemoveNode(graph->nodes.back().get());
+	graph->RemoveNode(graph->FindNode("fxaa"));
 	graph->sceneOutputs["color"] = {"compose", "outputComposed"};
 	editor.SetRenderGraph(std::move(graph));
 	neurus::RenderManager& render = editor.GetRenderManager();
@@ -466,7 +516,7 @@ TEST(EditorRenderGraph, ResetGraphPreservesConfig)
 	neurus::Editor editor(&sink);
 	editor.NewScene();
 	auto graph = editor.GetRenderGraph().Clone();
-	graph->RemoveNode(graph->nodes.back().get());
+	graph->RemoveNode(graph->FindNode("fxaa"));
 	graph->sceneOutputs["color"] = {"compose", "outputComposed"};
 	editor.SetRenderGraph(std::move(graph));
 	const neurus::RenderConfig expected = NonDefaultConfig();
@@ -477,7 +527,7 @@ TEST(EditorRenderGraph, ResetGraphPreservesConfig)
 
 	EXPECT_EQ(editor.GetRenderConfig(), expected);
 	EXPECT_EQ(editor.BuildSnapshot().Settings(), expected);
-	EXPECT_EQ(editor.GetRenderGraph().nodes.size(), 7u);
+	EXPECT_EQ(editor.GetRenderGraph().nodes.size(), 8u);
 	EXPECT_FALSE(editor.GetRenderManager().GraphData());
 	EXPECT_TRUE(editor.GetRenderConfigData());
 	const neurus::render::CompileRenderGraphRequest* request = sink.LastGraphRequest();
@@ -627,7 +677,7 @@ TEST(EditorRenderGraph, EditsAndPublicationPreserveOnePooledGraphIdentity)
 	EXPECT_EQ(resource, render.CreateGraph());
 
 	auto topology = render.Graph().Clone();
-	topology->RemoveNode(topology->nodes.back().get());
+	topology->RemoveNode(topology->FindNode("fxaa"));
 	topology->sceneOutputs["color"] = {"compose", "outputComposed"};
 	const auto previous = sink.LastGraphRequest()->graph;
 	const auto poolSize = editor.GetResourceManager().Size();
@@ -635,12 +685,12 @@ TEST(EditorRenderGraph, EditsAndPublicationPreserveOnePooledGraphIdentity)
 	editor.SetRenderGraph(std::move(topology));
 	EXPECT_TRUE(editor.IsDirty());
 	EXPECT_EQ(resource, render.GraphData());
-	EXPECT_EQ(sink.LastGraphRequest()->graph->nodes.size(), 6u);
+	EXPECT_EQ(sink.LastGraphRequest()->graph->nodes.size(), 7u);
 	const auto published = sink.LastGraphRequest()->graph;
 	EXPECT_EQ(neurus::project::ToRecord(*published), neurus::project::ToRecord(editor.GetRenderGraph()));
 	EXPECT_EQ(published->GetObjectID(), -1);
 	EXPECT_EQ(editor.GetResourceManager().Size(), poolSize);
-	EXPECT_EQ(previous->nodes.size(), 7u);
+	EXPECT_EQ(previous->nodes.size(), 8u);
 	EXPECT_EQ(previous->sceneOutputs.at("color").node, "fxaa");
 	EXPECT_EQ(published->sceneOutputs.at("color").node, "compose");
 }
@@ -668,7 +718,7 @@ TEST(EditorRenderGraph, PublicationRetainsShaderIdentityAndUploadsBeforeMapping)
 	ASSERT_TRUE(shader->ParseAndGenerate());
 	ASSERT_TRUE(shader->CompileToSpv());
 	auto graph = editor.GetRenderGraph().Clone();
-	graph->nodes[5]->data.shader = shader;
+	graph->nodes[5]->data.Pass()->shader = shader;
 	sink.posted.clear();
 	editor.SetRenderGraph(std::move(graph));
 	ASSERT_EQ(sink.posted.size(), 2u);
@@ -682,7 +732,7 @@ TEST(EditorRenderGraph, PublicationRetainsShaderIdentityAndUploadsBeforeMapping)
 	ASSERT_TRUE(firstRequest->graph);
 	const auto first = firstRequest->graph;
 	// The render thread receives a plain identity, never a live CPU reference.
-	EXPECT_FALSE(first->nodes[5]->data.shader);
+	EXPECT_FALSE(first->nodes[5]->data.Pass()->shader);
 	EXPECT_EQ(firstRequest->shaders.at("compose").uid, shader->GetObjectID());
 	EXPECT_EQ(firstRequest->shaders.at("compose").version, shader->GetVersion());
 	EXPECT_NE(first.get(), editor.GetRenderManager().GraphData().get());
@@ -699,7 +749,7 @@ TEST(EditorRenderGraph, PublicationRetainsShaderIdentityAndUploadsBeforeMapping)
 	const auto* secondRequest = sink.LastGraphRequest();
 	ASSERT_NE(secondRequest, nullptr);
 	ASSERT_TRUE(secondRequest->graph);
-	EXPECT_FALSE(secondRequest->graph->nodes[5]->data.shader);
+	EXPECT_FALSE(secondRequest->graph->nodes[5]->data.Pass()->shader);
 	EXPECT_EQ(secondRequest->shaders.at("compose").version, shader->GetVersion());
 
 	// Publication carries no CPU reference: the project may drop the shader while
@@ -709,7 +759,7 @@ TEST(EditorRenderGraph, PublicationRetainsShaderIdentityAndUploadsBeforeMapping)
 	const std::weak_ptr<const neurus::ShaderData> lifetime = shader;
 	shader.reset();
 	EXPECT_TRUE(lifetime.expired());
-	EXPECT_FALSE(first->nodes[5]->data.shader);
+	EXPECT_FALSE(first->nodes[5]->data.Pass()->shader);
 }
 
 TEST(EditorRenderGraph, PublicationUploadsValidSelectionAndFallsBackOnPortMismatch)
@@ -723,9 +773,9 @@ TEST(EditorRenderGraph, PublicationUploadsValidSelectionAndFallsBackOnPortMismat
 	ASSERT_TRUE(shader->CompileToSpv());
 	// Use direct stored data to exercise publication independently of controller validation.
 	const auto graph = render.CreateGraph();
-	graph->nodes[5]->data.shader = shader;
+	graph->nodes[5]->data.Pass()->shader = shader;
 	// The compose shader changes the FXAA port contract, so that node falls back.
-	graph->nodes[6]->data.shader = shader;
+	graph->nodes[6]->data.Pass()->shader = shader;
 	sink.posted.clear();
 	render.Publish();
 	ASSERT_EQ(sink.posted.size(), 2u);
@@ -771,7 +821,7 @@ TEST(EditorRenderGraph, ReopenPreservesAuthoredSocketsAndPublishesBuiltInShaderF
 	const auto authored = render.CreateGraph(false);
 	ASSERT_TRUE(authored);
 	auto& compose = *authored->nodes.at(5);
-	compose.data.shader = shader;
+	compose.data.Pass()->shader = shader;
 	auto& input = *compose.inputs.at(0);
 	auto& output = *compose.outputs.at(0);
 	ASSERT_TRUE(input.IsConnected());
@@ -786,8 +836,8 @@ TEST(EditorRenderGraph, ReopenPreservesAuthoredSocketsAndPublishesBuiltInShaderF
 	const auto& restored = render.GraphData();
 	ASSERT_TRUE(restored);
 	const auto& restoredCompose = *restored->nodes.at(5);
-	ASSERT_TRUE(restoredCompose.data.shader);
-	EXPECT_EQ(restoredCompose.data.shader.id(), shaderId);
+	ASSERT_TRUE(restoredCompose.data.Pass()->shader);
+	EXPECT_EQ(restoredCompose.data.Pass()->shader.id(), shaderId);
 	EXPECT_EQ(restoredCompose.inputs.at(0)->name, "gInput");
 	EXPECT_EQ(restoredCompose.outputs.at(0)->name, "outputFXAA");
 
@@ -795,7 +845,7 @@ TEST(EditorRenderGraph, ReopenPreservesAuthoredSocketsAndPublishesBuiltInShaderF
 	ASSERT_NE(request, nullptr);
 	ASSERT_TRUE(request->graph);
 	const auto& published = *request->graph->nodes.at(5);
-	EXPECT_FALSE(published.data.shader);
+	EXPECT_FALSE(published.data.Pass()->shader);
 	EXPECT_EQ(published.inputs.at(0)->name, "gHDRColor");
 	EXPECT_EQ(published.outputs.at(0)->name, "outputComposed");
 	ASSERT_TRUE(published.inputs.at(0)->IsConnected());
@@ -814,14 +864,14 @@ TEST(EditorRenderGraph, ComputeCompileNotificationRepublishesReferencedShaderWit
 	ASSERT_TRUE(shader->ParseAndGenerate());
 	ASSERT_TRUE(shader->CompileToSpv());
 	auto graph = editor.GetRenderGraph().Clone();
-	graph->nodes[5]->data.shader = shader;
+	graph->nodes[5]->data.Pass()->shader = shader;
 	editor.SetRenderGraph(std::move(graph));
 	sink.posted.clear();
 	editor.GetEventQueue().Emit(neurus::editor::event::ShaderCompiled{shader->GetObjectID()});
 	ASSERT_EQ(sink.posted.size(), 2u);
 	ASSERT_TRUE(std::holds_alternative<neurus::render::UploadShaderRequest>(sink.posted.front()));
 	ASSERT_TRUE(std::holds_alternative<neurus::render::CompileRenderGraphRequest>(sink.posted.back()));
-	ASSERT_TRUE(sink.LastGraphRequest()->graph->nodes[5]->data.shader == nullptr);
+	ASSERT_TRUE(sink.LastGraphRequest()->graph->nodes[5]->data.Pass()->shader == nullptr);
 	ASSERT_TRUE(sink.LastGraphRequest()->shaders.contains("compose"));
 }
 
@@ -836,7 +886,7 @@ TEST(EditorRenderGraph, GraphOnlyVertexShaderDoesNotWarmAMeshPipeline)
 	ASSERT_TRUE(shader->ParseAndGenerate());
 	ASSERT_TRUE(shader->CompileToSpv());
 	auto graph = editor.GetRenderGraph().Clone();
-	graph->nodes[0]->data.shader = shader;
+	graph->nodes[0]->data.Pass()->shader = shader;
 	editor.SetRenderGraph(std::move(graph));
 	sink.posted.clear();
 	editor.GetEventQueue().Emit(neurus::editor::event::ShaderCompiled{shader->GetObjectID()});
@@ -858,7 +908,7 @@ TEST(EditorRenderGraph, SharedMeshAndGraphShaderUploadsBeforeMappingAndPipelineW
 	auto mesh = editor.GetResourceManager().Load<neurus::Mesh>();
 	mesh->o_shader = shader;
 	auto graph = editor.GetRenderGraph().Clone();
-	graph->nodes[0]->data.shader = shader;
+	graph->nodes[0]->data.Pass()->shader = shader;
 	editor.SetRenderGraph(std::move(graph));
 	sink.posted.clear();
 	editor.GetEventQueue().Emit(neurus::editor::event::ShaderCompiled{shader->GetObjectID()});
@@ -927,7 +977,7 @@ TEST(EditorRenderGraph, BuiltInGraphNodesHoldNoShader)
 	neurus::BuiltInRenderData defaults;
 	ASSERT_TRUE(defaults.Graph());
 	for (const auto& node : defaults.Graph()->nodes)
-		EXPECT_FALSE(node->data.shader) << node->name;
+		EXPECT_TRUE(!node->data.Pass() || !node->data.Pass()->shader) << node->name;
 }
 
 TEST(EditorRenderGraph, FailedScriptDiscardsGraphCreationAndPooledShader)
@@ -999,7 +1049,7 @@ TEST(EditorRenderGraph, BypassAndRenamePublishOnceAndUndoTogether)
 	std::string error;
 	bus.Emit(neurus::editor::event::ScriptRunFinished{true, &error});
 	ASSERT_TRUE(error.empty()) << error;
-	EXPECT_EQ(editor.GetRenderGraph().nodes.size(), 7u);
+	EXPECT_EQ(editor.GetRenderGraph().nodes.size(), 8u);
 	const auto& selected = editor.GetRenderGraph().sceneOutputs.at("color");
 	EXPECT_EQ(selected.node, "finish");
 	auto count = std::count_if(sink.posted.begin(), sink.posted.end(), [](const auto& request) {
@@ -1035,11 +1085,11 @@ TEST(EditorRenderGraph, IndependentPassShadersCanBeSharedAndCleared)
 	ASSERT_TRUE(diagnostic.empty()) << diagnostic;
 
 	bus.Emit(neurus::editor::intent::SetRenderGraphShader{"other", first});
-	EXPECT_EQ(editor.GetRenderGraph().nodes.back()->data.shader, editor.GetRenderGraph().nodes[5]->data.shader);
+	EXPECT_EQ(editor.GetRenderGraph().nodes.back()->data.Pass()->shader, editor.GetRenderGraph().nodes[5]->data.Pass()->shader);
 	bus.Emit(neurus::editor::intent::SetRenderGraphShader{"other", {}});
-	EXPECT_FALSE(editor.GetRenderGraph().nodes.back()->data.shader);
+	EXPECT_FALSE(editor.GetRenderGraph().nodes.back()->data.Pass()->shader);
 	editor.GetOperations().Undo();
-	EXPECT_EQ(editor.GetRenderGraph().nodes.back()->data.shader, editor.GetRenderGraph().nodes[5]->data.shader);
+	EXPECT_EQ(editor.GetRenderGraph().nodes.back()->data.Pass()->shader, editor.GetRenderGraph().nodes[5]->data.Pass()->shader);
 }
 
 TEST(EditorRenderGraph, StageCodeDraftsWaitForExplicitCompile)
@@ -1131,7 +1181,7 @@ TEST(EditorRenderGraph, SavedRedoRecreatesGraphAndEditedShaderWithOriginalIdenti
 	EXPECT_EQ(graph->GetObjectID(), graphUid);
 	const auto restoredShader = reopened.GetResourceManager().Get<neurus::ShaderData>(shaderUid);
 	ASSERT_TRUE(restoredShader);
-	EXPECT_EQ(graph->nodes[5]->data.shader.get(), restoredShader.get());
+	EXPECT_EQ(graph->nodes[5]->data.Pass()->shader.get(), restoredShader.get());
 	EXPECT_EQ(restoredShader->GetStage(stage).code, code);
 	EXPECT_TRUE(restoredShader->IsValid());
 }
@@ -1190,6 +1240,120 @@ TEST(EditorRenderGraph, ReplaysAShaderPortRenameBeforeConnectionsUsingTheNewName
 	EXPECT_EQ(neurus::project::ToRecord(editor.GetRenderGraph()), after);
 }
 
+TEST(EditorRenderGraph, ComposeCameraDraftPublishesAndRetainsWiringAcrossRenameRebindAndReplay)
+{
+	RecordingSink sink;
+	neurus::Editor editor(&sink);
+	editor.Initialize();
+	editor.NewScene();
+	auto& events = editor.GetEventQueue();
+	events.Emit(neurus::editor::intent::CreateRenderGraph{});
+	int shaderUid = -1;
+	events.Emit(neurus::editor::intent::CreateRenderGraphShader{"compose", &shaderUid});
+	const auto shader = editor.GetResourceManager().Get<neurus::ShaderData>(shaderUid);
+	ASSERT_TRUE(shader);
+	constexpr auto stage = neurus::ShaderType::COMPUTE;
+	const auto& unit = shader->GetStage(stage);
+	const auto originalSpv = unit.spv;
+	auto cameraCode = unit.code;
+	const auto main = cameraCode.find("void main()");
+	ASSERT_NE(main, std::string::npos);
+	cameraCode.insert(main,
+		"layout(set = 0, binding = 5) uniform CameraUBO\n"
+		"{\n\tmat4 viewProj;\n\tmat4 view;\n} camera;\n\n");
+	const std::string hdrRead = "vec4 hdrSample = texelFetch(gHDRColor, pixelCoord, 0);";
+	const auto read = cameraCode.find(hdrRead);
+	ASSERT_NE(read, std::string::npos);
+	cameraCode.insert(read + hdrRead.size(), "\n\thdrSample.rgb += vec3(camera.view[0][0]);");
+	sink.posted.clear();
+	std::string error;
+	events.Emit(neurus::editor::intent::SetShaderUnitCode{
+		shaderUid, static_cast<int>(stage), cameraCode, &error});
+	ASSERT_TRUE(error.empty()) << error;
+	const auto* compose = editor.GetRenderGraph().FindNode("compose");
+	ASSERT_NE(compose, nullptr);
+	const auto* draftInput = compose->FindInput("camera");
+	ASSERT_NE(draftInput, nullptr);
+	EXPECT_EQ(draftInput->data.type, "CameraUBO");
+	EXPECT_EQ(draftInput->data.binding, 5u);
+	EXPECT_FALSE(draftInput->IsConnected());
+	EXPECT_EQ(unit.spv, originalSpv);
+	EXPECT_TRUE(sink.posted.empty());
+	events.Emit(neurus::editor::intent::ConnectRenderGraph{
+		{"camera", "camera"}, {"compose", "camera"}, &error});
+	ASSERT_TRUE(error.empty()) << error;
+	EXPECT_EQ(unit.spv, originalSpv);
+
+	auto compile = [&] {
+		neurus::ShaderCompileResult result;
+		events.Emit(neurus::editor::intent::CompileShaderUnit{shaderUid, static_cast<int>(stage), 0, &result});
+		EXPECT_TRUE(result.ok) << result.error;
+	};
+	auto checkWire = [&](const neurus::RenderGraphData& graph, const std::string& name, uint32_t binding) {
+		const auto* node = graph.FindNode("compose");
+		ASSERT_NE(node, nullptr);
+		const auto* input = node->FindInput(name);
+		ASSERT_NE(input, nullptr);
+		EXPECT_EQ(input->data.type, "CameraUBO");
+		EXPECT_EQ(input->data.binding, binding);
+		ASSERT_TRUE(input->IsConnected());
+		EXPECT_EQ(input->incoming.from->owner->name, "camera");
+		EXPECT_EQ(input->incoming.from->name, "camera");
+	};
+	checkWire(editor.GetRenderGraph(), "camera", 5);
+	compile();
+	ASSERT_TRUE(unit.compileError.empty()) << unit.compileError;
+	EXPECT_NE(unit.spv, originalSpv);
+	checkWire(editor.GetRenderGraph(), "camera", 5);
+	const auto lastPublished = [&]() -> const neurus::render::CompileRenderGraphRequest* {
+		for (auto it = sink.posted.rbegin(); it != sink.posted.rend(); ++it)
+			if (const auto* request = std::get_if<neurus::render::CompileRenderGraphRequest>(&*it)) return request;
+		return nullptr;
+	};
+	const auto* published = lastPublished();
+	ASSERT_NE(published, nullptr);
+	ASSERT_TRUE(published->graph);
+	checkWire(*published->graph, "camera", 5);
+	const auto beforeRename = neurus::project::ToRecord(editor.GetRenderGraph());
+	const auto history = editor.GetHistory().undo.size();
+
+	events.Emit(neurus::editor::event::ScriptRunStarted{"Rename and rebind compose camera"});
+	auto renamedCode = cameraCode;
+	for (auto pos = renamedCode.find("camera"); pos != std::string::npos;
+	     pos = renamedCode.find("camera", pos + std::string("sceneCamera").size()))
+		renamedCode.replace(pos, std::string("camera").size(), "sceneCamera");
+	events.Emit(neurus::editor::intent::SetShaderUnitCode{
+		shaderUid, static_cast<int>(stage), renamedCode, &error});
+	ASSERT_TRUE(error.empty()) << error;
+	checkWire(editor.GetRenderGraph(), "sceneCamera", 5);
+	compile();
+	const auto binding = renamedCode.find("binding = 5");
+	ASSERT_NE(binding, std::string::npos);
+	renamedCode.replace(binding, std::string("binding = 5").size(), "binding = 7");
+	events.Emit(neurus::editor::intent::SetShaderUnitCode{
+		shaderUid, static_cast<int>(stage), renamedCode, &error});
+	ASSERT_TRUE(error.empty()) << error;
+	checkWire(editor.GetRenderGraph(), "sceneCamera", 7);
+	compile();
+	events.Emit(neurus::editor::event::ScriptRunFinished{true, &error});
+	ASSERT_TRUE(error.empty()) << error;
+	EXPECT_EQ(editor.GetHistory().undo.size(), history + 1);
+	const auto afterRename = neurus::project::ToRecord(editor.GetRenderGraph());
+	published = lastPublished();
+	ASSERT_NE(published, nullptr);
+	ASSERT_TRUE(published->graph);
+	checkWire(*published->graph, "sceneCamera", 7);
+
+	editor.GetOperations().Undo();
+	EXPECT_EQ(unit.code, cameraCode);
+	EXPECT_EQ(neurus::project::ToRecord(editor.GetRenderGraph()), beforeRename);
+	checkWire(editor.GetRenderGraph(), "camera", 5);
+	editor.GetOperations().Redo();
+	EXPECT_EQ(unit.code, renamedCode);
+	EXPECT_EQ(neurus::project::ToRecord(editor.GetRenderGraph()), afterRename);
+	checkWire(editor.GetRenderGraph(), "sceneCamera", 7);
+}
+
 TEST(EditorRenderGraph, RejectsGraphReplacementWithIncompatiblePassShader)
 {
 	neurus::Editor editor(nullptr);
@@ -1200,7 +1364,7 @@ TEST(EditorRenderGraph, RejectsGraphReplacementWithIncompatiblePassShader)
 	ASSERT_TRUE(shader->ParseAndGenerate());
 	ASSERT_TRUE(shader->CompileToSpv());
 	auto graph = render.Graph().Clone();
-	graph->nodes[5]->data.shader = shader;
+	graph->nodes[5]->data.Pass()->shader = shader;
 	EXPECT_FALSE(render.SetGraph(std::move(graph)));
 	EXPECT_FALSE(render.GraphData());
 	EXPECT_FALSE(render.Problems().empty());
@@ -1217,13 +1381,13 @@ TEST(EditorRenderGraph, LoadingIncompatiblePooledShaderPreservesAuthoredReferenc
 	ASSERT_TRUE(shader->CompileToSpv());
 	const int shaderUid = shader->GetObjectID();
 	auto graph = render.CreateGraph(false);
-	graph->nodes[5]->data.shader = shader;
+	graph->nodes[5]->data.Pass()->shader = shader;
 	LoadOptionalRenderState(editor, SaveOptionalRenderState(editor));
 	ASSERT_TRUE(render.GraphData());
-	EXPECT_EQ(render.Graph().nodes.size(), 7u);
+	EXPECT_EQ(render.Graph().nodes.size(), 8u);
 	const auto restoredShader = editor.GetResourceManager().Get<neurus::ShaderData>(shaderUid);
 	ASSERT_TRUE(restoredShader);
-	EXPECT_EQ(render.Graph().nodes[5]->data.shader.get(), restoredShader.get());
+	EXPECT_EQ(render.Graph().nodes[5]->data.Pass()->shader.get(), restoredShader.get());
 	EXPECT_FALSE(render.Diagnostics().empty());
 }
 
@@ -1410,7 +1574,7 @@ TEST(EditorRenderGraph, QueuedCreateUsesDisplayedProjectAndRecordsOneUndoEntry)
 	editor.Edit();
 	const auto authored = editor.GetRenderGraphView();
 	ASSERT_EQ(authored.graph, &editor.GetRenderGraph());
-	EXPECT_EQ(authored.graph->nodes.size(), 7u);
+	EXPECT_EQ(authored.graph->nodes.size(), 8u);
 	ASSERT_EQ(editor.GetOperations().GetUndoStack().size(), 1u);
 	editor.GetOperations().Undo();
 	EXPECT_EQ(editor.GetRenderGraphView().graph, nullptr);
@@ -1427,13 +1591,13 @@ TEST(EditorRenderGraph, AddCustomNodeMaterializesPositionsAndSelectsInOneUndoSte
 		{view.projectEpoch, 0, view.revision}, 123.0f, -45.0f});
 	editor.Edit();
 	const auto& graph = editor.GetRenderGraph();
-	ASSERT_EQ(graph.nodes.size(), 8u);
+	ASSERT_EQ(graph.nodes.size(), 9u);
 	const auto& node = *graph.nodes.back();
 	EXPECT_EQ(node.name, "empty_pass");
-	EXPECT_EQ(node.data.pass, "CustomComputePass");
+	EXPECT_EQ(node.data.Kind(), "CustomComputePass");
 	EXPECT_EQ(node.data.x, 123.0f);
 	EXPECT_EQ(node.data.y, -45.0f);
-	EXPECT_FALSE(node.data.shader);
+	EXPECT_FALSE(node.data.Pass()->shader);
 	ASSERT_EQ(node.inputs.size(), 1u);
 	ASSERT_EQ(node.outputs.size(), 1u);
 	EXPECT_EQ(node.inputs.front()->name, "inputImage");
@@ -1490,7 +1654,7 @@ TEST(EditorRenderGraph, AddCustomNodeRejectsStaleTargetsAndInvalidPositions)
 	editor.OnUIEvent(add);
 	editor.OnUIEvent(add);
 	editor.Edit();
-	EXPECT_EQ(editor.GetRenderGraph().nodes.size(), 8u);
+	EXPECT_EQ(editor.GetRenderGraph().nodes.size(), 9u);
 	EXPECT_EQ(editor.GetOperations().GetUndoStack().size(), 1u);
 }
 
@@ -1609,7 +1773,7 @@ TEST(EditorRenderGraph, ObsoleteCustomInputDisconnectRestoresSocketAndWireOnUndo
 	EXPECT_EQ(node.inputs.size(), 1u);
 }
 
-TEST(EditorRenderGraph, CustomShaderCompileUndoRetainsTemporarilyRemovedSocketAlias)
+TEST(EditorRenderGraph, CustomCodeUndoRetainsTemporarilyRemovedSocketAlias)
 {
 	neurus::Editor editor(nullptr);
 	editor.Initialize();
@@ -1629,10 +1793,37 @@ TEST(EditorRenderGraph, CustomShaderCompileUndoRetainsTemporarilyRemovedSocketAl
 	ASSERT_EQ(node.inputs.size(), 1u);
 	EXPECT_EQ(node.data.inputAliases.at("extraInput"), "Second color");
 	editor.GetOperations().Undo();
+	EXPECT_EQ(node.inputs.size(), 1u); // Compile undo retains the current source draft's sockets.
+	editor.GetOperations().Undo();
 	EXPECT_EQ(neurus::project::ToRecord(node), before);
 	editor.GetOperations().Redo();
 	EXPECT_EQ(node.inputs.size(), 1u);
 	EXPECT_EQ(node.data.inputAliases.at("extraInput"), "Second color");
+}
+
+TEST(EditorRenderGraph, ExplicitPublicationWaitsForSuccessfulScriptCompletion)
+{
+	RecordingSink sink;
+	neurus::Editor editor(&sink);
+	editor.Initialize();
+	editor.NewScene();
+	auto& events = editor.GetEventQueue();
+	events.Emit(neurus::editor::intent::CreateRenderGraph{});
+	const auto history = editor.GetHistory().undo.size();
+	editor.ClearDirty();
+	sink.posted.clear();
+	std::vector<neurus::CPUGraphDiagnostic> diagnostics;
+	for (const bool success : {false, true})
+	{
+		editor.GetOperations().BeginScriptScope("Publish graph");
+		events.Emit(neurus::editor::intent::PublishRenderGraph{&diagnostics});
+		EXPECT_TRUE(diagnostics.empty());
+		EXPECT_TRUE(sink.posted.empty());
+		EXPECT_TRUE(editor.GetOperations().EndScriptScope(success).empty());
+		EXPECT_EQ(sink.LastGraphRequest() != nullptr, success);
+		EXPECT_EQ(editor.GetHistory().undo.size(), history);
+		EXPECT_FALSE(editor.IsDirty());
+	}
 }
 
 TEST(EditorRenderGraph, RemovingInvalidCustomDraftRestoresNodeAndWiresOnUndo)
@@ -1665,7 +1856,7 @@ TEST(EditorRenderGraph, ClearingInvalidCustomDraftRestoresSavedSocketsAfterHisto
 	const auto before = neurus::project::ToRecord(editor.GetRenderGraph());
 	events.Emit(neurus::editor::intent::SetRenderGraphShader{"custom", std::nullopt});
 	const auto& node = *editor.GetRenderGraph().nodes.back();
-	ASSERT_FALSE(node.data.shader);
+	ASSERT_FALSE(node.data.Pass()->shader);
 	ASSERT_EQ(node.inputs.size(), 1u);
 	const auto cleared = neurus::project::ToRecord(editor.GetRenderGraph());
 	const auto history = editor.GetHistory().undo.size();
@@ -1708,5 +1899,46 @@ TEST(EditorRenderGraph, RejectedCustomDraftShaderClearRestoresAssignmentAndWirin
 	events.Emit(neurus::editor::intent::SetRenderGraphShader{"custom", std::nullopt, &error});
 	EXPECT_FALSE(error.empty());
 	EXPECT_EQ(editor.GetHistory().undo.size(), history);
+	EXPECT_EQ(neurus::project::ToRecord(editor.GetRenderGraph()), before);
+}
+
+TEST(EditorRenderGraph, CameraSourceCreationIsUndoableAndRejectsShaderAuthoring)
+{
+	neurus::Editor editor(nullptr);
+	editor.Initialize();
+	editor.NewScene();
+	const auto initial = editor.GetRenderGraphView();
+	editor.OnUIEvent(neurus::editor::intent::AddGraphDocumentNode{
+		{initial.projectEpoch, 0, initial.revision}, -120.0f, 75.0f, "Camera"});
+	editor.Edit();
+	const auto* node = editor.GetRenderGraph().FindNode("camera_2");
+	ASSERT_NE(node, nullptr);
+	EXPECT_EQ(node->data.Kind(), "Camera");
+	EXPECT_EQ(node->data.x, -120.0f);
+	EXPECT_EQ(node->data.y, 75.0f);
+	EXPECT_TRUE(node->inputs.empty());
+	ASSERT_EQ(node->outputs.size(), 1u);
+	EXPECT_EQ(node->outputs.front()->data.type, "CameraUBO");
+	EXPECT_FALSE(editor.GetActiveShaderView().canCreate);
+	EXPECT_TRUE(editor.GetActiveShaderView().stages.empty());
+	const auto before = neurus::project::ToRecord(editor.GetRenderGraph());
+	const auto history = editor.GetHistory().undo.size();
+	editor.OnUIEvent(neurus::editor::intent::CreateEditorShader{editor.GetActiveShaderView().target});
+	editor.Edit();
+	EXPECT_EQ(editor.GetHistory().undo.size(), history);
+
+	std::string error;
+	editor.GetEventQueue().Emit(neurus::editor::intent::CreateRenderGraphShader{"camera_2", nullptr, &error});
+	EXPECT_FALSE(error.empty());
+	auto shader = editor.GetResourceManager().Load<neurus::ComputeShader>();
+	error.clear();
+	editor.GetEventQueue().Emit(neurus::editor::intent::SetRenderGraphShader{
+		"camera_2", shader->GetObjectID(), &error});
+	EXPECT_FALSE(error.empty());
+	EXPECT_EQ(editor.GetHistory().undo.size(), history);
+	EXPECT_EQ(neurus::project::ToRecord(editor.GetRenderGraph()), before);
+	editor.GetOperations().Undo();
+	EXPECT_EQ(editor.GetRenderGraphView().graph, nullptr);
+	editor.GetOperations().Redo();
 	EXPECT_EQ(neurus::project::ToRecord(editor.GetRenderGraph()), before);
 }

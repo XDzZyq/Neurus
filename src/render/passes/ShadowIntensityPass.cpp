@@ -349,12 +349,29 @@ void ShadowIntensityPass::WriteSunDescriptors(uint32_t setIndex, RenderCache& ca
 // Record
 // ---------------------------------------------------------------------------
 
+uint32_t ShadowIntensityPass::FrameSetOffset(uint32_t frameIndex) const
+{
+	const auto frameSlots = static_cast<uint32_t>(p_descriptorSets.size()) / kSetsPerFrameSlot;
+	return frameSlots ? (frameIndex % frameSlots) * kSetsPerFrameSlot : 0;
+}
+
+std::vector<DescriptorSet*> ShadowIntensityPass::GraphDescriptorSets(uint32_t frameIndex)
+{
+	std::vector<DescriptorSet*> sets;
+	if (p_descriptorSets.empty()) return sets;
+	sets.reserve(kSetsPerFrameSlot);
+	const auto first = FrameSetOffset(frameIndex);
+	for (uint32_t light = 0; light < kSetsPerFrameSlot; ++light)
+		sets.push_back(&p_descriptorSets[first + light]);
+	return sets;
+}
+
 PassStats ShadowIntensityPass::Record(vk::CommandBuffer cmdBuf, const PassFrame& frame)
 {
 	PassStats stats{};
 
 	const vk::Extent2D renderExtent{frame.ctx.width, frame.ctx.height};
-	const uint32_t    frameIndex   = frame.frameIndex;
+	const uint32_t    firstSet     = FrameSetOffset(frame.frameIndex);
 
 	const RenderFrameSnapshot& snapshot = frame.ctx.Frame();
 
@@ -402,22 +419,17 @@ PassStats ShadowIntensityPass::Record(vk::CommandBuffer cmdBuf, const PassFrame&
 		    ls.type != LightType::SPOTLIGHT &&
 		    ls.type != LightType::AREALIGHT) continue;
 
-		p_currentLightUID = uid;
-
-		{
-			LightGPU* lgpu = frame.cache.GetLightGPU(uid);
-			if (!lgpu || !lgpu->shadowDepthMap) continue;
-			auto& shadowCube = *lgpu->shadowDepthMap;
-			Barrier::Transition(cmdBuf, shadowCube, ImageState::DepthShaderRead);
-		}
-
+		LightGPU* lgpu = frame.cache.GetLightGPU(uid);
+		if (!lgpu || !lgpu->shadowDepthMap) continue;
 		// Lights past MAX_SHADOW_LAYERS have no layer (UpdateLighting stamps their
 		// shadowMapIndex = -1). Record nothing for them; lightIndex must not
 		// advance, so the next recorded light reuses the free descriptor slot.
 		const std::optional<uint32_t> layer = frame.cache.GetShadowIntensityLayer(uid, renderExtent);
 		if (!layer) continue;
+		p_currentLightUID = uid;
+		Barrier::Transition(cmdBuf, *lgpu->shadowDepthMap, ImageState::DepthShaderRead);
 
-		const uint32_t setIdx = frameIndex * kSetsPerFrameSlot + (lightIndex % kSetsPerFrameSlot);
+		const uint32_t setIdx = firstSet + (lightIndex % kSetsPerFrameSlot);
 
 		WriteDescriptors(setIdx, frame.cache, *position, *shadowIntensity);
 
@@ -473,21 +485,16 @@ PassStats ShadowIntensityPass::Record(vk::CommandBuffer cmdBuf, const PassFrame&
 		if (!ls.visibleInViewport || !ls.rendered) continue;
 		if (ls.type != LightType::SUNLIGHT) continue;
 
-		p_currentLightUID = uid;
-
-		{
-			LightGPU* slgpu = frame.cache.GetLightGPU(uid);
-			if (!slgpu || !slgpu->shadowDepthMap) continue;
-			auto& sunShadowMap = *slgpu->shadowDepthMap;
-			Barrier::Transition(cmdBuf, sunShadowMap, ImageState::DepthShaderRead);
-		}
-
+		LightGPU* slgpu = frame.cache.GetLightGPU(uid);
+		if (!slgpu || !slgpu->shadowDepthMap) continue;
 		// Same overflow rule as the point loop: a sun past MAX_SHADOW_LAYERS has
 		// no layer, so nothing is recorded and sunLightIndex stays put.
 		const std::optional<uint32_t> layer = frame.cache.GetShadowIntensityLayer(uid, renderExtent);
 		if (!layer) continue;
+		p_currentLightUID = uid;
+		Barrier::Transition(cmdBuf, *slgpu->shadowDepthMap, ImageState::DepthShaderRead);
 
-		const uint32_t setIdx = frameIndex * kSetsPerFrameSlot + (sunLightIndex % kSetsPerFrameSlot);
+		const uint32_t setIdx = firstSet + (sunLightIndex % kSetsPerFrameSlot);
 
 		WriteSunDescriptors(setIdx, frame.cache, *position, *shadowIntensity);
 

@@ -165,7 +165,7 @@ neurus object set --name NAME|--uid N [--rename NAME] [--position X,Y,Z]
                    [--material true|false] [--intensity I]
                    [--environment-rotation DEG]
 neurus object load -f PATH [--name NAME]
-neurus object add --type camera [--name NAME] [--position X,Y,Z]
+neurus object add --type camera|point-light|sun-light|spot-light|area-light [--name NAME] [--position X,Y,Z]
                    [--target X,Y,Z] [--fov DEG] [--active true|false]
 neurus object duplicate --name NAME|--uid N [--rename NAME] [--type TYPE]
 neurus object delete --name NAME|--uid N|--uids N,N,... [--type TYPE]
@@ -194,6 +194,13 @@ neurus --format human|json
 document command accepts `--session`, so several agents can target different
 sessions from different terminals. Every `script` subcommand accepts
 `--timeout SECS` (default 300, see the timeout note above).
+
+With `--format json` or `--format=json`, argument parsing failures also return
+the `ok: false` / `error` JSON envelope on stdout, with code `INVALID_ARGUMENT`
+and process exit code 2. This includes invalid enum values, numeric conversion,
+missing required arguments and unknown options, even when `--format` follows
+the invalid argument. A global format takes precedence over a local format.
+Human diagnostics and successful `--help` / `--version` output stay unchanged.
 
 - `open` allocates a name when none is given, claims it, spawns the application
   detached with `--session` and optional `--project`, then polls
@@ -232,8 +239,10 @@ sessions from different terminals. Every `script` subcommand accepts
 - `object` reads and writes scene objects. The root form with a property flag
   is the read shorthand; `get` accepts the same target and property flags and
   prints the same subset, or the whole object when none is given. `set`, `add`,
-  `duplicate`, `load` and `delete` are explicit. `add` currently creates cameras
-  only; adding and duplicating lights stay disabled until issue #60 is fixed.
+  `duplicate`, `load` and `delete` are explicit. `add` creates cameras or point,
+  sun, spot and area lights; `duplicate` copies meshes, cameras and lights.
+  Lights beyond the four-layer shadow budget still illuminate the scene but
+  cast no shadow; existing eligible casters retain their layers.
   Transform and property writes go through the same typed events as the panels,
   so they are undoable and visible to the next frame. A multi-property `set`, an
   `add` with properties, and a `duplicate` are each one undo entry.
@@ -319,8 +328,8 @@ runs:
 - `object.get` - full object record by name or UID.
 - `object.set` - rename, transform, visibility and type-specific properties.
 - `object.load` - load an OBJ mesh and add it to the scene.
-- `object.add` - create a camera (lights are disabled until issue #60 is fixed).
-- `object.duplicate` - copy a mesh or camera.
+- `object.add` - create a camera, point light, sun light, spot light or area light.
+- `object.duplicate` - copy a mesh, camera or light.
 - `object.delete` - remove one or more objects from the scene.
 - `render.graph.status` - effective graph source, UID, counts, scene outputs and validation diagnostics.
 - `render.get` - pipeline, anti-aliasing, AO, shadow, SSR and quality settings.

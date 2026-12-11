@@ -7,8 +7,11 @@
 
 #include "asset/data/render_graph/CPUPorts.hpp"
 #include "render/passes/Pass.hpp"
+#include "render/passes/ShadowIntensityPass.hpp"
 #include "render/render_graph/RenderGraph.hpp"
+#include "shared/TestVulkanShared.hpp"
 
+#include <stdexcept>
 #include <vector>
 
 using namespace neurus;
@@ -54,7 +57,7 @@ TEST(PassBindings, BuildsImageInputsAndOutputs)
 	ASSERT_TRUE(graph.Connect(source, "source", node, "gIn"));
 	graph.Compile();
 
-	const auto& bindings = node->data.imageBindings;
+	const auto& bindings = node->data.Pass()->imageBindings;
 
 	ASSERT_EQ(bindings.size(), 2u);
 
@@ -84,7 +87,7 @@ TEST(PassBindings, UnconnectedExternalInputHasNoGraphBinding)
 	auto* node = graph.AddPass(&pass, ports, {"gIn"});
 	graph.Compile();
 
-	const auto& bindings = node->data.imageBindings;
+	const auto& bindings = node->data.Pass()->imageBindings;
 
 	ASSERT_EQ(bindings.size(), 1u);
 	EXPECT_EQ(bindings[0].port, "gOut");
@@ -106,8 +109,82 @@ TEST(PassBindings, DefaultPassHasNoSelfManagedBindings)
 	ASSERT_TRUE(graph.Connect(source, "source", node, "gIn"));
 	graph.Compile();
 
-	const auto& bindings = node->data.imageBindings;
+	const auto& bindings = node->data.Pass()->imageBindings;
 
 	ASSERT_EQ(bindings.size(), 1u);
 	EXPECT_EQ(bindings[0].port, "gIn");
+}
+
+TEST(PassBindings, CameraSourceBuildsUniformBufferPlanAtAuthoredBinding)
+{
+	CPUPorts outputs;
+	outputs.ports = {{"camera", PortDirection::Output, "CameraUBO", 0, 0}};
+	CPUPorts inputs;
+	inputs.ports = {{"viewCamera", PortDirection::Input, "CameraUBO", 7, 0}};
+	PlainPass consumer;
+	RenderGraph graph;
+	auto* source = graph.AddDataSource("Camera", "camera");
+	auto* node = graph.AddPass(&consumer, inputs, {}, "effect");
+	ASSERT_TRUE(graph.Connect(source, "camera", node, "viewCamera"));
+	ASSERT_NO_THROW(graph.Compile());
+	const auto& bindings = node->data.Pass()->bufferBindings;
+	ASSERT_EQ(bindings.size(), 1u);
+	EXPECT_EQ(bindings.front().port, "viewCamera");
+	EXPECT_EQ(bindings.front().binding, 7u);
+	EXPECT_EQ(bindings.front().type, vk::DescriptorType::eUniformBuffer);
+	EXPECT_TRUE(node->data.Pass()->imageBindings.empty());
+	EXPECT_EQ(source->data.Pass(), nullptr);
+	ASSERT_NE(source->data.Data(), nullptr);
+	EXPECT_EQ(graph.PassCount(), 1u);
+	ASSERT_EQ(graph.CompiledOrder().size(), 2u);
+	EXPECT_EQ(graph.CompiledOrder().front(), source);
+}
+
+TEST(PassBindings, CameraSocketRequiresARealBufferProducer)
+{
+	CPUPorts outputs;
+	outputs.ports = {{"camera", PortDirection::Output, "CameraUBO", 0, 0}};
+	CPUPorts inputs;
+	inputs.ports = {{"viewCamera", PortDirection::Input, "CameraUBO", 7, 0}};
+	PlainPass impostor;
+	PlainPass consumer;
+	RenderGraph graph;
+	auto* source = graph.AddPass(&impostor, outputs, {}, "impostor");
+	auto* node = graph.AddPass(&consumer, inputs, {}, "effect");
+	ASSERT_TRUE(graph.Connect(source, "camera", node, "viewCamera"));
+	// Matching socket labels alone cannot provide a descriptor buffer.
+	EXPECT_THROW(graph.Compile(), std::runtime_error);
+	EXPECT_TRUE(node->data.Pass()->bufferBindings.empty());
+}
+
+TEST(PassBindings, CameraInputCannotBypassConnectionRequirementAsExternal)
+{
+	CPUPorts inputs;
+	inputs.ports = {{"viewCamera", PortDirection::Input, "CameraUBO", 7, 0}};
+	PlainPass consumer;
+	RenderGraph graph;
+	auto* node = graph.AddPass(&consumer, inputs, {"viewCamera"}, "effect");
+	EXPECT_THROW(graph.Compile(), std::runtime_error);
+	EXPECT_TRUE(node->data.Pass()->bufferBindings.empty());
+}
+
+class PassBindingSetsTest : public VulkanTestShared {};
+
+TEST_F(PassBindingSetsTest, ShadowGraphBindingsCoverEveryLightInOnlyTheRequestedFrameSlot)
+{
+	if (!HasVulkan()) GTEST_SKIP() << "No Vulkan-capable GPU found.";
+	RenderCache cache(*m_device, PhysicalDevice());
+	ShadowIntensityPass pass(cache, *m_device, PhysicalDevice(), 2);
+	const auto first = pass.GraphDescriptorSets(0);
+	const auto second = pass.GraphDescriptorSets(1);
+	ASSERT_EQ(first.size(), RenderCache::MAX_SHADOW_LAYERS);
+	ASSERT_EQ(second.size(), first.size());
+	for (uint32_t light = 0; light < first.size(); ++light)
+	{
+		EXPECT_EQ(first[light], pass.GraphDescriptorSet(light));
+		EXPECT_EQ(second[light], pass.GraphDescriptorSet(RenderCache::MAX_SHADOW_LAYERS + light));
+		EXPECT_NE(first[light], second[light]);
+	}
+	EXPECT_EQ(pass.GraphDescriptorSets(2), first);
+	EXPECT_EQ(pass.GraphDescriptorSets(3), second);
 }

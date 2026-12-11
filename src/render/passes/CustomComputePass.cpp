@@ -1,6 +1,7 @@
 #include "render/passes/CustomComputePass.hpp"
 
 #include "asset/data/render_graph/CPUPorts.hpp"
+#include "asset/data/render_graph/DataKinds.hpp"
 #include "render/Barrier.hpp"
 #include "render/DescriptorLayout.hpp"
 #include "render/Image.hpp"
@@ -27,6 +28,9 @@ const ShaderGPU& requireComputeShader(const std::shared_ptr<const ShaderGPU>& sh
 
 	const auto& ir = selected.GetStage(ShaderType::COMPUTE).parsed;
 	const auto limits = physicalDevice.getProperties().limits;
+	for (const auto& block : ir.ubuffer_list)
+		if (!IsDataResourceBlock(block))
+			throw std::invalid_argument("CustomComputePass has an unsupported uniform buffer");
 	if (ir.local_size_x == 0 || ir.local_size_y == 0 || ir.local_size_z != 1
 	    || ir.local_size_x > limits.maxComputeWorkGroupSize[0]
 	    || ir.local_size_y > limits.maxComputeWorkGroupSize[1]
@@ -53,13 +57,15 @@ const ShaderGPU& requireComputeShader(const std::shared_ptr<const ShaderGPU>& sh
 			throw std::invalid_argument("CustomComputePass output format is not supported by the device");
 		++storageImages;
 	}
-	if (sampledImages > limits.maxPerStageDescriptorSamplers
+	if (ir.ubuffer_list.size() > limits.maxPerStageDescriptorUniformBuffers
+	    || ir.ubuffer_list.size() > limits.maxDescriptorSetUniformBuffers
+	    || sampledImages > limits.maxPerStageDescriptorSamplers
 	    || sampledImages > limits.maxPerStageDescriptorSampledImages
 	    || sampledImages > limits.maxDescriptorSetSamplers
 	    || sampledImages > limits.maxDescriptorSetSampledImages
 	    || storageImages > limits.maxPerStageDescriptorStorageImages
 	    || storageImages > limits.maxDescriptorSetStorageImages
-	    || sampledImages + storageImages > limits.maxPerStageResources)
+	    || sampledImages + storageImages + ir.ubuffer_list.size() > limits.maxPerStageResources)
 		throw std::invalid_argument("CustomComputePass image bindings exceed device limits");
 	return selected;
 }
@@ -99,6 +105,13 @@ void CustomComputePass::BuildPipeline(const vk::raii::Device& device, const std:
 
 PassStats CustomComputePass::Record(vk::CommandBuffer cmdBuf, const PassFrame& frame)
 {
+	for (const auto& block : m_shader->GetStage(ShaderType::COMPUTE).parsed.ubuffer_list)
+	{
+		const auto& name = block.varName.empty() ? block.name : block.varName;
+		const auto* camera = frame.resources.InputBuffer(name);
+		if (!camera || !camera->buffer)
+			throw std::runtime_error("CustomComputePass camera input '" + name + "' is unavailable");
+	}
 	const vk::Extent2D extent{frame.ctx.width, frame.ctx.height};
 	const uint32_t gx = extent.width / m_localSize[0] + (extent.width % m_localSize[0] != 0);
 	const uint32_t gy = extent.height / m_localSize[1] + (extent.height % m_localSize[1] != 0);

@@ -19,6 +19,17 @@ void PassResources::SetOutput(std::string name, Image* image)
 	m_outputs.insert_or_assign(std::move(name), image);
 }
 
+void PassResources::SetInputBuffer(std::string name, vk::DescriptorBufferInfo buffer)
+{
+	m_inputBuffers.insert_or_assign(std::move(name), buffer);
+}
+
+const vk::DescriptorBufferInfo* PassResources::InputBuffer(const std::string_view port) const
+{
+	const auto it = m_inputBuffers.find(std::string(port));
+	return it == m_inputBuffers.end() ? nullptr : &it->second;
+}
+
 Image* PassResources::Input(const std::string_view port) const
 {
 	const auto it = m_inputs.find(std::string(port));

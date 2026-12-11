@@ -154,7 +154,7 @@ Per-light shadow maps are managed via `RenderCache::GetShadowMap(lightUID, light
 
 Spot-light shadows follow the point-light cubemap path and share the same shadow-map atlas.
 
-The shadow intensity array (R8_UNORM, layered 2D_ARRAY) is created via `RenderCache::GetShadowIntensityArray(extent)` with per-light layer indices assigned via `RenderCache::GetShadowIntensityLayer(lightUID, extent)`.
+The shadow intensity array (R8_UNORM, layered 2D_ARRAY) is created via `RenderCache::GetShadowIntensityArray(extent)`. `UpdateLighting` assigns its four layers only to eligible casters, retaining existing assignments and filling free slots by UID. `GetShadowIntensityLayer(lightUID, extent)` looks up that assignment; its lazy allocation fallback is limited to standalone pass contexts before any lighting upload. `LightUpload::castsShadow` travels beside the GPU struct, preserving the SSBO layout. Non-casters and overflow lights have `shadowMapIndex = -1`.
 
 | Attachment | Format | Clear Value | Purpose |
 |---|---|---|---|

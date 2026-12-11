@@ -22,6 +22,7 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#include <variant>
 
 namespace neurus {
 
@@ -31,17 +32,36 @@ class IPortSource;
 class ShaderData;
 
 /**
- * @brief Node payload of the CPU graph: one pass instance plus its editor state.
+ * @brief Executable render pass payload, including its selected shader.
  *
  * The node's document id is its graph `id`, mirrored from `name` for the
  * graph editor and script API. A pass kind names a factory entry; @c shader owns the
- * selected CPU shader (null selects the kind's default recipe). Position and width are
- * editor layout that the renderer never reads.
+ * selected CPU shader (null selects the kind's default recipe).
  */
+struct PassNode
+{
+	std::string kind;
+	PassShaderRef shader;
+	bool operator==(const PassNode&) const = default;
+};
+
+/// A typed resource source has no shader or executable pass state.
+struct DataNode
+{
+	std::string kind;
+	bool operator==(const DataNode&) const = default;
+};
+
+/// Shared document layout surrounds distinct executable and resource payloads.
 struct CPUNode
 {
-	std::string pass;
-	PassShaderRef shader;
+	std::variant<PassNode, DataNode> payload;
+	static CPUNode ForKind(std::string kind);
+	const std::string& Kind() const { return std::visit([](const auto& node) -> const std::string& { return node.kind; }, payload); }
+	PassNode* Pass() { return std::get_if<PassNode>(&payload); }
+	const PassNode* Pass() const { return std::get_if<PassNode>(&payload); }
+	DataNode* Data() { return std::get_if<DataNode>(&payload); }
+	const DataNode* Data() const { return std::get_if<DataNode>(&payload); }
 	float       x = 0.0f;
 	float       y = 0.0f;
 	float       width = 0.0f;
@@ -110,6 +130,9 @@ public:
 
 std::optional<GraphOutputTag> BuiltInOutputTag(std::string_view kind, std::string_view port);
 CPUPorts EffectivePassPorts(const CPUNode& node, const IPortSource& catalog);
+
+/// True when authored or draft inputs extend the built-in contract with graph data.
+bool HasDataInputExtensions(const RenderGraphData::NodeType& node, const IPortSource& catalog);
 CPUPorts WithShaderPortNames(const CPUPorts& builtin, const CPUPorts& shaderPorts);
 void ReconcilePassPorts(RenderGraphData& graph, RenderGraphData::NodeType& node, const CPUPorts& ports);
 

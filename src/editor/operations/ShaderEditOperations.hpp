@@ -76,6 +76,7 @@ public:
 	SetShaderCodeOp() = default;
 	SetShaderCodeOp(int uid, ShaderType stage, std::string before, std::string after)
 		: m_uid(uid), m_stage(stage), m_before(std::move(before)), m_after(std::move(after)) {}
+	FailurePolicy OnFailure() const override { return FailurePolicy::Reapply; }
 	void Apply(OperationContext& ctx) override
 	{
 		ctx.events.Emit(editor::event::ShaderCodeSetRequested{m_uid, m_stage, m_after});

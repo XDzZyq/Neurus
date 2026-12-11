@@ -27,6 +27,8 @@
 #include <QtNodes/internal/NodeGraphicsObject.hpp>
 
 #include "editor/Editor.hpp"
+#include "core/Log.hpp"
+#include "editor/GraphEditCoordinator.hpp"
 #include "editor/events/GraphEvents.hpp"
 #include "editor/events/OperationEvents.hpp"
 #include "asset/data/RenderGraphData.hpp"
@@ -138,6 +140,7 @@ protected:
     EventQueue m_bus;
     Scene m_scene;
     OperationManager m_operations{m_bus};
+    GraphEditCoordinator m_graphEdits{m_bus};
     ResourceManager m_resources;
     RenderConfig m_config;
     ControllerContext m_ctx{m_bus, m_resources, m_operations,
@@ -1003,6 +1006,8 @@ TEST(ShaderEditorPanelViewTest, GraphShaderCreateDraftSwitchAndExplicitCompileUs
 	select("compose");
 	EXPECT_EQ(code->getCode(), "#version 450\nvoid main() { invalid; }");
 	ASSERT_TRUE(compile->isEnabled());
+	auto& logs = LogBuffer::instance();
+	const auto beforeCompile = logs.HeadSeq();
 	QTest::mouseClick(compile, Qt::LeftButton);
 	editor.Edit();
 	refresh();
@@ -1011,6 +1016,20 @@ TEST(ShaderEditorPanelViewTest, GraphShaderCreateDraftSwitchAndExplicitCompileUs
 	EXPECT_TRUE(compile->isEnabled());
 	EXPECT_EQ(shader->GetStage(ShaderType::COMPUTE).spv, originalSpv);
 	EXPECT_EQ(shader->GetStage(ShaderType::COMPUTE).code, "#version 450\nvoid main() { invalid; }");
+	int failures = 0;
+	for (auto seq = beforeCompile + 1; seq <= logs.HeadSeq(); ++seq)
+	{
+		LogEntry entry;
+		if (!logs.BySeq(seq, entry)
+		    || entry.message.find("[ShaderController] Shader compile failed:") == std::string::npos)
+			continue;
+		++failures;
+		EXPECT_EQ(entry.level, LogLevel::Error);
+		EXPECT_NE(entry.message.find("shader=" + std::to_string(target.shaderUid)), std::string::npos);
+		EXPECT_NE(entry.message.find("stage=" + ShaderData::TypeToString(ShaderType::COMPUTE)), std::string::npos);
+		EXPECT_NE(entry.message.find(shader->GetStage(ShaderType::COMPUTE).compileError), std::string::npos);
+	}
+	EXPECT_EQ(failures, 1);
 	std::string tinted = originalCode;
 	// Tint the final color read, not the earlier emission accumulation assignment.
 	const auto position = tinted.rfind("hdrSample.rgb");

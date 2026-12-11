@@ -8,6 +8,7 @@
 #include "asset/data/ShaderData.hpp"
 
 #include "asset/data/render_graph/PassKinds.hpp"
+#include "asset/data/render_graph/DataKinds.hpp"
 #include "asset/data/render_graph/PortSource.hpp"
 
 #include <algorithm>
@@ -17,6 +18,14 @@
 #include <vector>
 
 namespace neurus {
+
+CPUNode CPUNode::ForKind(std::string kind)
+{
+	CPUNode node;
+	if (FindDataKind(kind)) node.payload = DataNode{std::move(kind)};
+	else node.payload = PassNode{std::move(kind), {}};
+	return node;
+}
 
 using NodeType  = RenderGraphData::NodeType;
 using InSocket  = RenderGraphData::SocketInT;
@@ -31,6 +40,7 @@ std::optional<GraphOutputTag> BuiltInOutputTag(std::string_view kind, std::strin
 		GraphOutputTag tag;
 	};
 	static constexpr Output tags[] = {
+		{"Camera", "camera", {GraphFormat::None, GraphUsage::Logical}},
 		{"GeometryPass", "gPosition", {GraphFormat::Rgba16f,    GraphUsage::ColorSampled}},
 		{"GeometryPass", "gNormal", {GraphFormat::Rgba16f,    GraphUsage::ColorSampled}},
 		{"GeometryPass", "gAlbedo", {GraphFormat::Rgba8Srgb,  GraphUsage::ColorSampled}},
@@ -61,15 +71,15 @@ RenderGraphData::RenderGraphData(const IPortSource& ports)
 	const auto addNode = [this, &ports](
 		const std::string& name, const std::string& pass, float x, float y) -> NodeType*
 	{
-		const CPUPorts* passPorts = ports.FindPassPorts(pass);
+		const auto* dataKind = FindDataKind(pass);
+		const CPUPorts* passPorts = dataKind ? &dataKind->ports : ports.FindPassPorts(pass);
 		if (!passPorts)
 		{
 			throw std::runtime_error(
 				"No ports for built-in pass '" + pass + "'");
 		}
 
-		CPUNode data;
-		data.pass = pass;
+		CPUNode data = CPUNode::ForKind(pass);
 		data.x = x;
 		data.y = y;
 		NodeType* node = AddNode(name, data);
@@ -110,6 +120,7 @@ RenderGraphData::RenderGraphData(const IPortSource& ports)
 	// Layout and display aliases belong to the default document, alongside its topology.
 	NodeType* geometry = addNode("geometry", "GeometryPass", 0, 0);
 	geometry->data.alias = "Geometry";
+	geometry->data.inputAliases = {{"camera", "Camera"}};
 	geometry->data.outputAliases = {
 		{"gPosition", "Position"}, {"gNormal", "Normal"}, {"gAlbedo", "Base Color"},
 		{"gMetallicRoughness", "Metallic / Roughness"}, {"gObjectID", "Object ID"}, {"depth", "Depth"},
@@ -151,6 +162,10 @@ RenderGraphData::RenderGraphData(const IPortSource& ports)
 	fxaa->data.alias = "Anti-aliasing (FXAA)";
 	fxaa->data.inputAliases = {{"gInput", "Color"}};
 	fxaa->data.outputAliases = {{"outputFXAA", "Color"}};
+	NodeType* camera = addNode("camera", "Camera", -340, 0);
+	camera->data.alias = "Camera";
+	camera->data.outputAliases = {{"camera", "Camera"}};
+	connect(*camera, "camera", *geometry, "camera");
 
 	// Geometry fans out to SSAO, shadow intensity and lighting.
 	connect(*geometry, "gPosition", *ssao, "gPosition");
@@ -211,11 +226,12 @@ std::uint64_t RenderGraphData::Hash() const
 	{
 		hashByte(0x02);
 		hashString(node->name);
-		hashString(node->data.pass);
-		if (const auto& shader = node->data.shader)
+		hashString(node->data.Kind());
+		hashString(node->data.Data() ? "data" : "pass");
+		if (const auto* pass = node->data.Pass(); pass && pass->shader)
 		{
 			hashByte(0x08);
-			hashString(std::to_string(shader->GetObjectID()));
+			hashString(std::to_string(pass->shader->GetObjectID()));
 		}
 		else
 		{
@@ -319,7 +335,12 @@ CPUPorts WithShaderPortNames(const CPUPorts& builtin, const CPUPorts& shaderPort
 	for (const auto& port : shaderPorts.ports)
 	{
 		if (!builtin.FindRole(port))
-			result.problems.push_back("unsupported shader port '" + port.name + "'");
+		{
+			if (IsDataResourceInput(port))
+				result.Add(port);
+			else
+				result.problems.push_back("unsupported shader port '" + port.name + "'");
+		}
 	}
 	for (auto role : builtin.ports)
 	{
@@ -332,22 +353,42 @@ CPUPorts WithShaderPortNames(const CPUPorts& builtin, const CPUPorts& shaderPort
 
 CPUPorts EffectivePassPorts(const CPUNode& node, const IPortSource& catalog)
 {
-	const auto* builtin = catalog.FindPassPorts(node.pass);
-	if (!builtin)
-		throw std::invalid_argument("unknown pass kind '" + node.pass + "'");
-	if (!node.shader)
-		return *builtin;
-	const ShaderData* shaders[] = {node.shader.get()};
-	if (node.pass == "CustomComputePass")
-		return ExtractPassPorts(node.pass, shaders);
-	return WithShaderPortNames(*builtin, ExtractPassPorts(node.pass, shaders));
+	if (const auto* data = node.Data())
+	{
+		const auto* kind = FindDataKind(data->kind);
+		if (!kind) throw std::invalid_argument("unknown data kind '" + data->kind + "'");
+		return kind->ports;
+	}
+	const auto& pass = *node.Pass();
+	const auto* builtin = catalog.FindPassPorts(pass.kind);
+	if (!builtin) throw std::invalid_argument("unknown pass kind '" + pass.kind + "'");
+	if (!pass.shader) return *builtin;
+	const ShaderData* shaders[] = {pass.shader.get()};
+	if (pass.kind == "CustomComputePass") return ExtractPassPorts(pass.kind, shaders);
+	return WithShaderPortNames(*builtin, ExtractPassPorts(pass.kind, shaders));
+}
+
+bool HasDataInputExtensions(const RenderGraphData::NodeType& node, const IPortSource& catalog)
+{
+	if (!node.data.Pass()) return false;
+	const auto* builtin = catalog.FindPassPorts(node.data.Kind());
+	if (!builtin) return false;
+	const auto extension = [&](const CPUPort& port) {
+		return IsDataResourceInput(port) && !builtin->FindRole(port);
+	};
+	if (std::ranges::any_of(node.inputs, [&](const auto& socket) { return extension(socket->data); }))
+		return true;
+	const auto ports = EffectivePassPorts(node.data, catalog);
+	return std::ranges::any_of(ports.ports, extension);
 }
 
 void ReconcilePassPorts(RenderGraphData& graph, RenderGraphData::NodeType& node, const CPUPorts& ports)
 {
 	if (!ports.problems.empty())
 		throw std::invalid_argument(node.name + ": " + ports.problems.front());
-	if (node.data.pass == "CustomComputePass")
+	if (node.data.Kind() == "CustomComputePass"
+	    || std::ranges::any_of(ports.ports, IsDataResourceInput)
+	    || std::ranges::any_of(node.inputs, [](const auto& socket) { return IsDataResourceInput(socket->data); }))
 	{
 		// Keep connected obsolete sockets as diagnostics, so draft interface edits
 		// cannot discard user wiring and undo can restore the original contract.
@@ -394,7 +435,10 @@ void ReconcilePassPorts(RenderGraphData& graph, RenderGraphData::NodeType& node,
 						if (endpoint.node == node.name && oldOutputs.at(key).port == socket->name)
 							endpoint.port = port->name;
 				socket->name = socket->id = port->name;
+				const auto tag = socket->data.tag;
 				socket->data = *port;
+				if (node.data.Kind() != "CustomComputePass" && port->direction == PortDirection::Output)
+					socket->data.tag = tag;
 			}
 			aliases = std::move(renamedAliases);
 		};

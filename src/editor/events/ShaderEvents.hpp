@@ -10,6 +10,7 @@
 #pragma once
 
 #include <string>
+#include <memory>
 #include <cstddef>
 #include <vector>
 #include <variant>
@@ -356,8 +357,11 @@ struct ShaderUnitCodeSetRequested
 } // namespace editor::event
 
 enum class PassShaderEditSource { Code, Structure, CompileCode };
+struct ShaderDraft;
 
 namespace editor::event {
+
+struct ShaderDraftQueued { std::shared_ptr<ShaderDraft> draft; };
 
 /// Compile the live draft for one stage. A changed result borrows the compiled stage.
 struct PassShaderDraftCompileRequested
@@ -378,6 +382,7 @@ struct PassShaderStageSetRequested
 	ShaderType stage;
 	const ShaderUnit& unit;
 	bool portsChanged;
+	bool artifactChanged = true;
 };
 
 /** @brief Sets a stage's parsed IR, shared by forward editing and history. */

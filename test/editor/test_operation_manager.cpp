@@ -13,6 +13,7 @@
 
 #include <memory>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 #include "glm/glm.hpp"
@@ -20,6 +21,7 @@
 #include "editor/controllers/ObjectController.hpp"
 #include "editor/controllers/SceneController.hpp"
 #include "editor/events/EventBus.hpp"
+#include "editor/events/OperationEvents.hpp"
 #include "editor/events/SceneEvents.hpp"
 #include "editor/Input.hpp"
 #include "asset/ResourceManager.hpp"
@@ -45,7 +47,110 @@ namespace {
  */
 constexpr int kScriptUid = 9001;
 
+struct ValueChanged
+{
+	int value;
+	Operation::FailurePolicy policy;
+};
+
+/// A domain-free absolute transition for lifecycle and compensation tests.
+class ValueOperation : public Operation
+{
+public:
+	ValueOperation(int before, int after, FailurePolicy policy)
+		: m_before(before), m_after(after), m_policy(policy) {}
+	void Apply(OperationContext& ctx) override { ctx.events.Emit(ValueChanged{m_after, m_policy}); }
+	std::unique_ptr<Operation> Inverse() const override
+	{
+		return std::make_unique<ValueOperation>(m_after, m_before, m_policy);
+	}
+	FailurePolicy OnFailure() const override { return m_policy; }
+	std::string Label() const override { return "Change Value"; }
+private:
+	int m_before, m_after;
+	FailurePolicy m_policy;
+};
+
 } // anonymous namespace
+
+TEST(OperationLifecycle, RejectedStandaloneMutationCompensatesUnderReplayGuard)
+{
+	EventQueue events;
+	OperationManager operations(events);
+	int value = 0;
+	bool reject = true;
+	std::vector<std::string> boundaries;
+	events.Subscribe<ValueChanged>([&](const auto& e) {
+		const int before = std::exchange(value, e.value);
+		operations.Submit(std::make_unique<ValueOperation>(before, value, e.policy));
+	});
+	events.Subscribe<editor::event::OperationCommitRequested>([&](const auto&) {
+		boundaries.push_back("prepare");
+		if (reject) throw std::invalid_argument("invalid domain state");
+	});
+	events.Subscribe<editor::event::OperationRollbackStarted>([&](const auto&) { boundaries.push_back("rollback"); });
+	events.Subscribe<editor::event::OperationRollbackFinished>([&](const auto&) { boundaries.push_back("restored"); });
+	EXPECT_THROW(events.Emit(ValueChanged{7, Operation::FailurePolicy::Rollback}), std::invalid_argument);
+	EXPECT_EQ(value, 0);
+	EXPECT_FALSE(operations.CanUndo());
+	EXPECT_EQ(boundaries, (std::vector<std::string>{"prepare", "rollback", "restored"}));
+	reject = false;
+	events.Emit(ValueChanged{9, Operation::FailurePolicy::Retain});
+	EXPECT_EQ(operations.GetUndoStack().size(), 1u);
+	operations.Undo();
+	EXPECT_EQ(value, 0);
+}
+
+TEST(OperationLifecycle, RejectedGroupCompensatesAtomicChangesAndRestoresRetainedValues)
+{
+	EventQueue events;
+	OperationManager operations(events);
+	int value = 0;
+	bool reject = true;
+	events.Subscribe<ValueChanged>([&](const auto& e) {
+		const int before = std::exchange(value, e.value);
+		operations.Submit(std::make_unique<ValueOperation>(before, value, e.policy));
+	});
+	events.Subscribe<editor::event::OperationCommitRequested>([&](const auto& e) {
+		if (e.grouped && reject) throw std::invalid_argument("group rejected");
+	});
+	operations.BeginScriptScope("Retained draft");
+	events.Emit(ValueChanged{1, Operation::FailurePolicy::Reapply});
+	events.Emit(ValueChanged{2, Operation::FailurePolicy::Rollback});
+	events.Emit(ValueChanged{3, Operation::FailurePolicy::Reapply});
+	EXPECT_EQ(operations.EndScriptScope(), "group rejected");
+	EXPECT_EQ(value, 3);
+	ASSERT_EQ(operations.GetUndoStack().size(), 1u);
+	reject = false;
+	operations.Undo();
+	EXPECT_EQ(value, 0);
+	operations.Redo();
+	EXPECT_EQ(value, 3);
+}
+
+TEST(OperationLifecycle, ReplayPublicationFailureCompensatesWithoutRecording)
+{
+	EventQueue events;
+	OperationManager operations(events);
+	int value = 0;
+	int compensation = 0;
+	events.Subscribe<ValueChanged>([&](const auto& e) {
+		const int before = std::exchange(value, e.value);
+		operations.Submit(std::make_unique<ValueOperation>(before, value, e.policy));
+	});
+	events.Subscribe<editor::event::OperationCommitRequested>([](const auto& e) {
+		if (e.historyReplay) throw std::invalid_argument("publication rejected");
+	});
+	events.Subscribe<editor::event::OperationRollbackFinished>([&](const auto&) { ++compensation; });
+	events.Emit(ValueChanged{4, Operation::FailurePolicy::Rollback});
+	operations.Undo();
+	EXPECT_EQ(value, 4);
+	EXPECT_EQ(compensation, 1);
+	EXPECT_FALSE(operations.CanUndo());
+	EXPECT_FALSE(operations.CanRedo());
+	events.Emit(ValueChanged{5, Operation::FailurePolicy::Retain});
+	EXPECT_EQ(operations.GetUndoStack().size(), 1u);
+}
 
 class OperationManagerTest : public ::testing::Test
 {

@@ -5,6 +5,13 @@ description: Implement and review Neurus changes that affect layer boundaries, c
 
 # Neurus development
 
+## Worktree location
+
+Always place Neurus worktrees under the primary repository's `.agents/worktrees/`
+directory. Resolve the primary checkout when starting in an existing worktree;
+keep each checkout's build output with it. Follow the
+[workspace conventions](../../instructions/git-workflow.instructions.md#lessons-learned).
+
 ## First, trace the existing pattern and data path
 
 Before designing a change, find the closest working feature in the owning layer.

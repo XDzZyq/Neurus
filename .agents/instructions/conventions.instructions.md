@@ -11,6 +11,15 @@ short working reference.
 - Vulkan-HPP `vk::raii` for automatic resource management - never a raw
   `vkDestroy*` call.
 
+## Compatibility
+
+- Target the current API and saved-data format. Do not add backward-compatibility
+  code, old-format readers, legacy fallbacks or automatic migrations unless the
+  user explicitly requests that support.
+- Update affected saved projects, plugin assets and test fixtures directly when
+  a format changes. Keep tests for the current contract instead of retaining
+  migration tests for superseded formats.
+
 ## Formatting (Blender C/C++ Guidelines)
 
 - Indentation: tabs.
@@ -156,6 +165,9 @@ responsibility shared by callers, and keep it with the family that uses it.
 - Treat `VK_ERROR_DEVICE_LOST` and `VK_ERROR_OUT_OF_DATE_KHR` as normal
   lifecycle events: print, then recover.
 - Early return on invalid state after printing the reason.
+- Explicit shader compilation failures must emit `NEURUS_ERR` with shader/stage
+  context in addition to preserving the existing compileError and request/UI
+  diagnostic. Log at the explicit compile boundary, not at every propagation step.
 
 ## Debug Printing
 

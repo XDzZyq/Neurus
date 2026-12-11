@@ -60,7 +60,9 @@ TEST_F(ScriptGraphTest, ConsoleQueueCommitsAndReportsRejectedGraphEdits)
 TEST_F(ScriptGraphTest, BypassAndRestoreUsesSocketViewsAndOneUndoEntry)
 {
 	ASSERT_TRUE(Run(R"PY(
-assert g.uid is None and len(g.nodes) == 7 and len(g.edges) == 17
+assert g.uid is None and len(g.nodes) == 8 and len(g.edges) == 18
+assert g.nodes["camera"].category == "data" and g.nodes["camera"].shader is None
+assert g.nodes["geometry"].category == "pass"
 assert g.outputs["color"].source.node == "fxaa" and not g.validate()
 g.create()
 compose = g.nodes["compose"]
@@ -238,13 +240,111 @@ assert not g.validate()
 )PY")) << engine.LastRunMessage();
 	ASSERT_EQ(editor.GetHistory().undo.size(), 1u);
 	editor.GetOperations().Undo();
-	EXPECT_TRUE(Run("assert g.uid is None and len(g.nodes) == 7")) << engine.LastRunMessage();
+	EXPECT_TRUE(Run("assert g.uid is None and len(g.nodes) == 8")) << engine.LastRunMessage();
 	editor.GetOperations().Redo();
 	EXPECT_TRUE(Run(R"PY(
 assert g.outputs["color"].source.node == "custom"
 assert g.nodes["custom"].shader.uid == shader.uid
 assert not g.validate()
 )PY")) << engine.LastRunMessage();
+}
+
+TEST_F(ScriptGraphTest, ActiveCustomInterfaceEditsCanBeWiredAndPublishedInOneScript)
+{
+	ASSERT_TRUE(Run(R"PY(
+g.create()
+node = g.add("CustomComputePass", id="custom")
+g.connect(g.nodes["fxaa"].outputs["outputFXAA"], node.inputs["inputImage"])
+g.connect(node.outputs["outputImage"], g.outputs["color"])
+shader = node.create_shader()
+original = shader.compute.code
+)PY")) << engine.LastRunMessage();
+	const auto history = editor.GetHistory().undo.size();
+	ASSERT_TRUE(Run(R"PY(
+shader.compute.code = original.replace("void main", "layout(binding = 2) uniform sampler2D extraInput;\nvoid main")
+assert "extraInput" in node.inputs
+assert node.inputs["inputImage"].source.node == "fxaa"
+assert any(d.node == "custom" and d.port == "extraInput" for d in g.publish())
+g.connect(g.nodes["compose"].outputs["outputComposed"], node.inputs["extraInput"])
+shader.compute.compile()
+assert not g.publish()
+)PY")) << engine.LastRunMessage();
+	EXPECT_EQ(editor.GetHistory().undo.size(), history + 1);
+	editor.GetOperations().Undo();
+	ASSERT_TRUE(Run(R"PY(
+assert shader.compute.code == original
+assert list(node.inputs) == ["inputImage"]
+assert node.inputs["inputImage"].source.node == "fxaa"
+)PY")) << engine.LastRunMessage();
+	editor.GetOperations().Redo();
+	EXPECT_TRUE(Run("assert node.inputs['extraInput'].source.node == 'compose' and not g.publish()"))
+		<< engine.LastRunMessage();
+}
+
+TEST_F(ScriptGraphTest, RejectedPublicationRetainsTheSourceAndSocketDraft)
+{
+	ASSERT_TRUE(Run(R"PY(
+g.create()
+node = g.add("CustomComputePass", id="custom")
+g.connect(g.nodes["fxaa"].outputs["outputFXAA"], node.inputs["inputImage"])
+g.connect(node.outputs["outputImage"], g.outputs["color"])
+shader = node.create_shader()
+original = shader.compute.code
+)PY")) << engine.LastRunMessage();
+	ASSERT_TRUE(Run(R"PY(
+shader.compute.code = original.replace("void main", "layout(binding = 2) uniform sampler2D extraInput;\nvoid main")
+diagnostics = g.publish()
+assert diagnostics
+assert "extraInput" in node.inputs
+assert "extraInput" in shader.compute.code
+)PY")) << engine.LastRunMessage();
+	EXPECT_TRUE(Run("assert 'extraInput' in node.inputs and 'extraInput' in shader.compute.code"))
+		<< engine.LastRunMessage();
+	editor.GetOperations().Undo();
+	EXPECT_TRUE(Run("assert shader.compute.code == original and list(node.inputs) == ['inputImage']"))
+		<< engine.LastRunMessage();
+}
+
+TEST_F(ScriptGraphTest, FailedScriptRetainsSourceEditsMadeAfterAnIntermediateCompile)
+{
+	ASSERT_TRUE(Run(R"PY(
+g.create()
+node = g.add("CustomComputePass", id="custom")
+g.connect(g.nodes["fxaa"].outputs["outputFXAA"], node.inputs["inputImage"])
+g.connect(node.outputs["outputImage"], g.outputs["color"])
+shader = node.create_shader()
+original = shader.compute.code
+)PY")) << engine.LastRunMessage();
+	const auto& passShader = editor.GetRenderGraph().FindNode("custom")->data.Pass()->shader;
+	const auto bytes = passShader->GetStage(ShaderType::COMPUTE).spv;
+	const auto history = editor.GetHistory().undo.size();
+	EXPECT_FALSE(Run(R"PY(
+source_a = original.replace("void main", "layout(binding = 2) uniform sampler2D inputA;\nvoid main")
+source_b = original.replace("void main", "layout(binding = 3) uniform sampler2D inputB;\nvoid main")
+shader.compute.code = source_a
+g.connect(g.nodes["compose"].outputs["outputComposed"], node.inputs["inputA"])
+shader.compute.compile()
+assert not g.publish()
+shader.compute.code = source_b
+raise RuntimeError("discard the intermediate graph publication")
+)PY"));
+	EXPECT_EQ(editor.GetHistory().undo.size(), history + 1);
+	EXPECT_EQ(passShader->GetStage(ShaderType::COMPUTE).spv, bytes);
+	EXPECT_TRUE(passShader->GetStage(ShaderType::COMPUTE).compileDirty);
+	ASSERT_TRUE(Run(R"PY(
+assert shader.compute.code == source_b
+assert set(node.inputs) == {"inputImage", "inputB"}
+assert node.inputs["inputImage"].source.node == "fxaa"
+assert node.inputs["inputB"].source is None
+assert g.outputs["color"].source.node == "custom"
+)PY")) << engine.LastRunMessage();
+	editor.GetOperations().Undo();
+	ASSERT_TRUE(Run("assert shader.compute.code == original and list(node.inputs) == ['inputImage']"))
+		<< engine.LastRunMessage();
+	editor.GetOperations().Redo();
+	EXPECT_TRUE(Run("assert shader.compute.code == source_b and set(node.inputs) == {'inputImage', 'inputB'}"))
+		<< engine.LastRunMessage();
+	EXPECT_EQ(passShader->GetStage(ShaderType::COMPUTE).spv, bytes);
 }
 
 } // namespace

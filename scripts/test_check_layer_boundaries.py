@@ -105,6 +105,42 @@ class LayerBoundariesTest(unittest.TestCase):
         self.assertEqual(result, 1)
         self.assertIn("render must not include editor internals", errors)
 
+    def test_shader_data_cannot_include_graph_policy(self):
+        self.write("asset/data/render_graph/CPUPorts.hpp", "// graph contracts\n")
+        for source in ["asset/data/shader/ShaderInterface.cpp", "asset/data/ShaderData.cpp"]:
+            for header in ["asset/data/render_graph/CPUPorts.hpp", "CPUPorts.hpp",
+                           "asset/data/RenderGraphData.hpp"]:
+                with self.subTest(source=source, header=header):
+                    self.write(source, f'#include "{header}"\n')
+                    result, errors = self.check("", "asset/data")
+                    self.assertEqual(result, 1)
+                    self.assertIn("shader reflection must not depend on render graph policy", errors)
+                    self.write(source, "")
+
+    def test_graph_policy_can_consume_shader_reflection(self):
+        result, errors = self.check('#include "asset/data/shader/ShaderInterface.hpp"\n',
+                                    "asset/data/render_graph")
+        self.assertEqual(result, 0, errors)
+
+    def test_history_manager_rejects_domain_dependencies(self):
+        self.write("editor/operations/GraphOperation.hpp", "// graph edit\n")
+        for header in ["editor/operations/GraphOperation.hpp", "GraphOperation.hpp",
+                       "editor/operations/ShaderEditOperations.hpp", "editor/events/GraphEvents.hpp",
+                       "editor/GraphEditCoordinator.hpp", "asset/data/RenderGraphData.hpp"]:
+            with self.subTest(header=header):
+                self.write("editor/operations/OperationManager.cpp", f'#include "{header}"\n')
+                result, errors = self.check("", "editor/operations")
+                self.assertEqual(result, 1)
+                self.assertIn("OperationManager must depend only on generic history and replay contracts", errors)
+
+    def test_history_manager_can_use_generic_lifecycle_and_record_contracts(self):
+        self.write("editor/operations/OperationManager.cpp",
+                   '#include "editor/operations/Operation.hpp"\n'
+                   '#include "editor/operations/ScriptOperations.hpp"\n'
+                   '#include "editor/events/OperationEvents.hpp"\n')
+        result, errors = self.check("", "editor/operations")
+        self.assertEqual(result, 0, errors)
+
     def test_ui_and_script_can_use_their_editor_contracts(self):
         self.write("editor/events/SceneEvents.hpp", "// event values\n")
         for layer, extra in [("ui", "editor/operations/HistoryView.hpp"),

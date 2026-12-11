@@ -79,7 +79,7 @@ print("gamma", neurus.render.config.gamma)
 
 ### Editing the render graph
 
-Read the effective graph through `neurus.render.graph`. Its `nodes` dictionary maps IDs to pass instances. `edges` lists connections between nodes. The `color`, `depth` and `object_id` entries in `outputs` are scene destinations. Read `socket.source` to find the connected producer and `graph.validate()` for diagnostics with `node`, `port` and `message` fields. Reading a built-in graph leaves its UID unset.
+Read the effective graph through `neurus.render.graph`. Its `nodes` dictionary maps IDs to pass or data nodes. `node.category` is `"pass"` or `"data"`; `node.kind` identifies the concrete kind, such as `GeometryPass` or `Camera`. `edges` lists connections between nodes. The `color`, `depth` and `object_id` entries in `outputs` are scene destinations. Read `socket.source` to find the connected producer and `graph.validate()` for diagnostics with `node`, `port` and `message` fields. Reading a built-in graph leaves its UID unset.
 
 Create the editable graph once, then select a different producer for the scene color. The existing FXAA node and its input wire stay available for later use.
 
@@ -91,9 +91,9 @@ compose = g.nodes["compose"]
 g.connect(compose.outputs["outputComposed"], g.outputs["color"])
 ```
 
-To enable FXAA again, connect `g.nodes["fxaa"].outputs["outputFXAA"]` to `g.outputs["color"]`. A connection replaces any previous producer. Use `disconnect(destination)` to clear a connection. Use `add(kind, id="...")`, `rename(old, new)` and `remove(id)` to change pass instances. Reacquire node and socket handles after removing or renaming their node or opening another project.
+To enable FXAA again, connect `g.nodes["fxaa"].outputs["outputFXAA"]` to `g.outputs["color"]`. A connection replaces any previous producer. Use `disconnect(destination)` to clear a connection. Use `add(kind, id="...")`, `rename(old, new)` and `remove(id)` to change nodes. Reacquire node and socket handles after removing or renaming their node or opening another project.
 
-A node's `shader` is `None` while it uses the built-in recipe. `create_shader()` copies the recipe's primary shader into the project pool, assigns it and returns the pooled shader. Calling it again returns the assigned shader. Assign another compatible pooled shader to share edits across nodes, or assign `None` to restore the built-in. For example, this script tints geometry red while preserving the background.
+A pass node's `shader` is `None` while it uses the built-in recipe. `create_shader()` copies the recipe's primary shader into the project pool, assigns it and returns the pooled shader. Calling it again returns the assigned shader. Assign another compatible pooled shader to share edits across nodes, or assign `None` to restore the built-in. Data nodes always report `shader is None` and reject shader assignment or creation. For example, this script tints geometry red while preserving the background.
 
 ```python
 import neurus
@@ -103,11 +103,31 @@ shader = compose.create_shader()
 shader.compute.code = shader.compute.code.replace(
     "vec4(composed, 1.)", "vec4(composed * vec3(1.0, 0.05, 0.05), 1.0)"
 )
+shader.compute.compile()
 ```
 
-Assigning stage `code` or `parsed` compiles a graph shader automatically. A compatible shader port rename carries connected wires, output tags and scene endpoints with it. To edit an output's allocation tag, read `tag = socket.tag`, change a field such as `tag.extent` using a `neurus.render.GraphExtent` value, then assign `socket.tag = tag`.
+Assigning stage `code` updates the CPU source and graph sockets immediately when
+the source parses, while retaining the last compiled artifact. Call
+`shader.compute.compile()` explicitly after editing code. Incomplete source stays
+editable and retains the last parseable socket interface. Assigning `parsed`
+requests structure compilation as part of the current script group. A compatible
+shader port rename carries connected wires, output tags and scene endpoints with
+it. To edit an output's allocation tag, read `tag = socket.tag`, change a field
+such as `tag.extent` using a `neurus.render.GraphExtent` value, then assign
+`socket.tag = tag`.
 
-Related graph and pass-shader writes in a script share one undo entry. A script can add a pass and wire its sockets in any order that produces a valid final graph. A script exception, invalid shader or invalid final graph discards those edits. Undo and redo restore the graph and affected shader contents together.
+An active custom node can acquire a new input in one script: assign its source,
+connect the new socket in `node.inputs`, compile the stage, then call
+`diagnostics = graph.publish()`. The returned list contains `node`, `port`, and
+`message` fields; an empty list means the compiled document is ready for
+publication when the script completes successfully. A rejected publication keeps
+the editable source and sockets and the last working GPU graph. Publication never
+sends an intermediate graph while the script is still running. Script groups
+with topology or compilation changes still require a valid final graph; source
+drafts alone may remain incomplete. `graph.validate()` remains available for
+inspection without requesting publication.
+
+Related graph and pass-shader writes in a script share one undo entry. A script can add a pass and wire its sockets in any order that produces a valid final graph. A script exception, invalid shader or invalid final graph discards topology and compilation transactions. Ordinary source drafts remain editable with matching sockets and the previous bytecode, including text written after an intermediate compile. Undo and redo restore the retained edits together.
 
 Add a custom compute node with `CustomComputePass`. It starts with an identity
 shader recipe and no pooled shader asset:
@@ -125,6 +145,10 @@ shader = effect.create_shader()
 
 Custom compute shaders may declare set-0 `sampler2D` inputs and `writeonly
 image2D` outputs in `rgba16f` or `rgba8`, at render extent with one layer. Their
+optional `CameraUBO` input must be connected to a Camera node's `camera` output
+before publication, for example
+`g.connect(g.nodes["camera"].outputs["camera"], effect.inputs["camera"])`.
+The input name follows the uniform block instance name. Their
 ports follow their own shader declarations, and their dispatch follows the
 compiled local size (`local_size_z = 1`). See
 [custom compute nodes](../render/render-graph.md#custom-compute-nodes) for the
@@ -139,6 +163,37 @@ reads the live scene, so a value can never be captured and go stale.
 exposes both facets. A camera overrides `position`/`rotation` because its
 transform is a look-at pose, and the environment's `rotation` is its
 environment-map angle.
+
+Camera inspection exposes `target` (world-space look-at point), `up` (the
+camera's orthonormal up direction in world space), `view`, `projection` and
+`aspect` as read-only properties. `up` is derived from the view matrix; the
+look-at construction uses world `+Z` as its reference up. `rotation` is stored
+Euler data and does not describe the look-at orientation. `fov` is the vertical
+field of view in degrees. `aspect` is the camera's current width divided by
+height; the active camera follows viewport resize.
+
+`view` and `projection` are tuples of four **rows**, each a tuple of four
+numbers. Multiply them by column vectors, in the order `projection * view *
+world_position`. These are the camera's live rendering matrices, including
+the projection's Vulkan Y flip. After dividing clip XYZ by clip W, top-left
+image UV is `(0.5 * ndc.x + 0.5, 0.5 * ndc.y + 0.5)`; do not flip Y again.
+
+```python
+camera = neurus.scene.active_camera()
+def transform(rows, value):
+    return tuple(sum(row[i] * value[i] for i in range(4)) for row in rows)
+clip = transform(camera.projection, transform(camera.view, (1.0, 2.0, 0.0, 1.0)))
+if clip[3] > 0:
+    uv = tuple(0.5 * clip[i] / clip[3] + 0.5 for i in range(2))
+```
+
+Meshes expose read-only `mesh_path` (the stored source OBJ path, or `""` for
+procedural/missing geometry) and `bounds`. `bounds` is a world-space AABB as
+`((min_x, min_y, min_z), (max_x, max_y, max_z))`, or `None` for empty geometry.
+It is computed from the mesh vertices and current model transform, including
+rotation and negative/nonuniform scale, so placement scripts need not reparse
+OBJ files. Asset origins and dimensions are preserved on import; see
+[OBJ coordinates](../core/coordinate-system.md#obj-files).
 
 Every property is resolved live on access; nothing is cached. The engine
 publishes a document only for the duration of a run. The pool-wide collections
@@ -233,7 +288,9 @@ camera.is_active = True
 ```
 
 A missing or geometry-less mesh file raises `RuntimeError` instead of adding an
-empty object. Light creation remains disabled until issue #60 is fixed.
+empty object. `duplicate` accepts meshes, cameras and lights, preserving a
+light's type, transform, visibility and lighting properties. Create new lights
+through the CLI's `object add` or the Add menu.
 `import_mesh`, `add_camera` and `duplicate` land as one undo entry per script run.
 
 ### Application-level operations stay out of Python

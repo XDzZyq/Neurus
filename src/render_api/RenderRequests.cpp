@@ -46,14 +46,14 @@ CompileRenderGraphRequest MakeCompileRenderGraphRequest(const RenderGraphData& g
 	auto clone = graph.Clone();
 	for (const auto& node : clone->nodes)
 	{
-		if (!node->data.shader)
+		if (!node->data.Pass() || !node->data.Pass()->shader)
 			continue;
 		request.shaders[node->name] = PublishedShader{
-			node->data.shader.id(),
-			node->data.shader->GetVersion(),
+			node->data.Pass()->shader.id(),
+			node->data.Pass()->shader->GetVersion(),
 		};
 		// No CPU reference may reach the render thread.
-		node->data.shader.reset();
+		node->data.Pass()->shader.reset();
 	}
 	request.graph = std::shared_ptr<const RenderGraphData>(std::move(clone));
 	return request;

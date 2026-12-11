@@ -36,10 +36,11 @@ OwnerShader findOwnerShader(const Scene* scene, const RenderManager& render, con
 		if (found == graph->nodes.end())
 			return {};
 		const auto& node = **found;
+		if (!node.data.Pass()) return {};
 		label = node.data.alias.empty() ? node.name : node.data.alias;
-		assigned = node.data.shader.get();
+		assigned = node.data.Pass()->shader.get();
 		if (!assigned)
-			if (const auto* kind = FindPassKind(node.data.pass); kind && !kind->shaders.empty())
+			if (const auto* kind = FindPassKind(node.data.Kind()); kind && !kind->shaders.empty())
 				defaultName = kind->shaders.front().name;
 	}
 	else if (target.objectUid && !target.graphUid && target.node.empty())

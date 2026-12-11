@@ -16,7 +16,9 @@ add_library(neurus_editor STATIC
 	operations/GraphOperation.hpp
 	operations/GraphTopologyOperations.hpp
 	operations/PassShaderStageOperation.hpp
-	operations/GraphOperation.cpp
+	GraphEditCoordinator.hpp
+	GraphEditCoordinator.cpp
+	ShaderDraft.hpp
 	Input.hpp
 	commands/EditorCommandAdapter.hpp
 	commands/EditorCommandAdapter.cpp

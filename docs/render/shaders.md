@@ -266,6 +266,10 @@ compilation emits `editor::event::ShaderCompiled` for both render and compute sh
 Editor uploads changed data before republishing graphs referencing the shader.
 Mesh startup and successful compilation use the same owned shader upload path.
 
+Explicit compilation failures also emit `NEURUS_ERR` with the shader UID, stage
+and diagnostic. The same error remains available through `compileError` and the
+request/UI result; failed compilation retains the last successful GPU artifact.
+
 ## Persistence
 
 `ShaderData` serializes its name; the concrete leaf serializes the stage map

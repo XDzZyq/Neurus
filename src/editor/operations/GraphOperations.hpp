@@ -27,8 +27,6 @@ public:
 		return inverse;
 	}
 
-	std::optional<int> CreatedResource() const override { return m_uid; }
-
 	std::string Label() const override { return "Create Render Graph"; }
 
 	template<class Archive>

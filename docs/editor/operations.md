@@ -17,6 +17,23 @@ operation emits a typed event through that context. Its handler resolves the
 target and updates the document. During undo and redo the manager suppresses
 recording so that replay leaves exactly one entry on the destination stack.
 
+`OperationManager` is independent of document domains: it neither includes graph
+or shader types nor inspects concrete operation fields. Synchronous lifecycle
+events announce scope start, preparation, completion and compensation. Domain
+owners may reject preparation before a history entry is recorded. Operations
+declare only a generic failure policy: retain a completed edit, roll it back,
+or reapply a retained absolute value after compensation. Composite operations
+combine those policies; all compensation still runs under the manager's replay
+guard.
+
+Editor owns `GraphEditCoordinator`, which collects graph and shader mutation
+facts from controllers. It tracks deferred shader drafts, validates the completed
+graph and coordinates publication at those lifecycle boundaries. A deferred
+shader edit shares a domain completion record containing before/after snapshots
+with its history entry; the coordinator never traverses operations or reads
+operation fields. Resource-creation facts also identify allocations to release
+when a transaction is rejected.
+
 The controller-side wiring that produces operations (gesture begin/end,
 per-controller specifics) lives in [Controllers](controllers.md); this page
 covers the operation model, coalescing rules, and persistence.
@@ -46,7 +63,7 @@ exit path; `ScriptController` forwards both to `BeginScriptScope()` and
   and enters `Phase::Script`. A refused call is not harmless: every later `Submit`
   keeps buffering into the still-open scope, so the next successful
   `EndScriptScope` commits two runs as a single undo step.
-- For render-graph and pass structure edits, the operation manager uses its buffer to request compilation of affected stages before a graph read or at scope completion. Code and computation-graph drafts wait for explicit Compile. The operation manager validates the final render graph before publication. If a request or final validation fails, it replays inverse graph edits in reverse order. The caller receives the failure even if the script caught an earlier request error.
+- For pass structure edits, `GraphEditCoordinator` compiles its pending drafts before a graph read or at scope completion. Code and computation-graph drafts wait for explicit Compile. The coordinator validates the final render graph before publication; an explicit `graph.publish()` inside a scope defers publication until successful completion. If a request or final validation fails, the operation manager compensates atomic edits in reverse order and reapplies retained source values under its replay guard. The caller receives the failure even if the script caught an earlier request error.
 - After validation, `EndScriptScope` wraps the remaining operations in a
   `ScriptRunOp` and records it as one undo entry. The history name, redo handling,
   and undo-depth cap follow the same rules as a standalone edit.

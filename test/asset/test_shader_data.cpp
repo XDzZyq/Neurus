@@ -12,7 +12,9 @@
 #include <cereal/archives/json.hpp>
 
 #include <nlohmann/json.hpp>
+#include <glslang/SPIRV/spirv.hpp11>
 
+#include <algorithm>
 #include <array>
 #include <barrier>
 #include <chrono>
@@ -30,6 +32,7 @@
 #include "shader/registrations/ShaderRegistration.hpp"
 #include "asset/data/ShaderData.hpp"
 #include "asset/data/shader/ShaderStruct.hpp"
+#include "asset/data/shader/ShaderInterface.hpp"
 #include "asset/ResourceManager.hpp"
 #include "scene/Mesh.hpp"
 #include "shader/ComputeShader.hpp"
@@ -571,6 +574,69 @@ TEST(ShaderDataPersistence, WrongShaderPrimitiveTypeFailsTheLoad)
 	neurus::ResourceManager restored;
 	EXPECT_THROW(neurus::project::ResourceComponent(restored).LoadJson(document.dump()),
 	             std::runtime_error);
+}
+
+TEST(ShaderInterface, ResourceReflectionPreservesGenericBufferAndImageFacts)
+{
+	neurus::ShaderUnit stage;
+	stage.code = R"(#version 450
+layout(local_size_x=4, local_size_y=2, local_size_z=1) in;
+layout(set=2, binding=7, std140, row_major) uniform ArbitraryParameters
+{
+	mat2x3 transform;
+	layout(offset=64) vec4 weights[2];
+} parameters;
+layout(set=3, binding=9, rgba32f) uniform writeonly image2D target;
+layout(push_constant) uniform PushData { float scale; } pushData;
+void main()
+{
+	imageStore(target, ivec2(gl_GlobalInvocationID.xy),
+		vec4(parameters.transform[0], pushData.scale) + parameters.weights[1]);
+}
+)";
+	const auto words = neurus::ShaderLibrary::Compile(stage, neurus::ShaderType::COMPUTE, "generic-resources");
+	ASSERT_FALSE(words.empty());
+	const auto reflected = neurus::ReflectShaderResources(words, neurus::ShaderType::COMPUTE);
+	EXPECT_TRUE(reflected.hasEntryPoint);
+	EXPECT_EQ(reflected.workgroupSize, (std::array<uint32_t, 3>{4, 2, 1}));
+	ASSERT_EQ(reflected.resources.size(), 3u);
+	const auto buffer = std::ranges::find_if(reflected.resources, [](const auto& resource) {
+		return resource.storage == spv::StorageClass::Uniform;
+	});
+	ASSERT_NE(buffer, reflected.resources.end());
+	EXPECT_EQ(buffer->descriptorSet, 2u);
+	EXPECT_EQ(buffer->binding, 7u);
+	ASSERT_EQ(buffer->layout.type, spv::Op::OpTypeStruct);
+	ASSERT_EQ(buffer->layout.members.size(), 2u);
+	const auto& matrix = buffer->layout.members[0];
+	EXPECT_EQ(matrix.type, spv::Op::OpTypeMatrix);
+	EXPECT_EQ(matrix.operands, std::vector<uint32_t>{2});
+	EXPECT_TRUE(matrix.rowMajor);
+	EXPECT_EQ(matrix.matrixStride, 16u);
+	const auto& array = buffer->layout.members[1];
+	EXPECT_EQ(array.type, spv::Op::OpTypeArray);
+	EXPECT_EQ(array.offset, 64u);
+	EXPECT_EQ(array.arrayStride, 16u);
+	EXPECT_EQ(array.operands, std::vector<uint32_t>{2});
+	const auto image = std::ranges::find_if(reflected.resources, [](const auto& resource) {
+		return resource.storage == spv::StorageClass::UniformConstant;
+	});
+	ASSERT_NE(image, reflected.resources.end());
+	EXPECT_EQ(image->descriptorSet, 3u);
+	EXPECT_EQ(image->binding, 9u);
+	EXPECT_TRUE(image->nonReadable);
+	EXPECT_FALSE(image->nonWritable);
+	ASSERT_EQ(image->layout.type, spv::Op::OpTypeImage);
+	ASSERT_GE(image->layout.operands.size(), 6u);
+	EXPECT_EQ(image->layout.operands[5], static_cast<uint32_t>(spv::ImageFormat::Rgba32f));
+	const auto push = std::ranges::find_if(reflected.resources, [](const auto& resource) {
+		return resource.storage == spv::StorageClass::PushConstant;
+	});
+	ASSERT_NE(push, reflected.resources.end());
+	EXPECT_FALSE(push->binding.has_value());
+	ASSERT_EQ(push->layout.members.size(), 1u);
+	EXPECT_EQ(push->layout.members[0].type, spv::Op::OpTypeFloat);
+	EXPECT_FALSE(neurus::ReflectShaderResources(words, neurus::ShaderType::VERTEX).hasEntryPoint);
 }
 
 TEST(ShaderInterface, IndependentlyCompiledStagesWithMissingOutputAreRejected)

@@ -240,7 +240,7 @@ assert g.create().uid == g.uid
 	ASSERT_TRUE(graph);
 	EXPECT_EQ(graph->GetObjectID(), uid);
 	EXPECT_EQ(resources.Get<RenderGraphData>(uid), graph);
-	EXPECT_EQ(graph->nodes.size(), 7u);
+	EXPECT_EQ(graph->nodes.size(), 8u);
 	for (const auto& node : graph->nodes)
-		EXPECT_FALSE(node->data.shader);
+		EXPECT_TRUE(!node->data.Pass() || !node->data.Pass()->shader);
 }

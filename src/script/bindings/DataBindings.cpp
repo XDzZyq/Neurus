@@ -17,6 +17,7 @@
 
 #include <pybind11/pybind11.h>
 
+#include <cstddef>
 #include <memory>
 #include <string>
 #include <tuple>
@@ -51,6 +52,33 @@ namespace
 py::tuple ToTuple(const glm::vec3& value)
 {
 	return py::make_tuple(value.x, value.y, value.z);
+}
+
+/// Expose mathematical rows, rather than GLM's column-major storage order.
+py::tuple MatrixRows(const glm::mat4& value)
+{
+	py::tuple rows(4);
+	for (int row = 0; row < 4; ++row)
+		rows[row] = py::make_tuple(value[0][row], value[1][row], value[2][row], value[3][row]);
+	return rows;
+}
+
+/// Compute the world AABB from the rendered vertices and the current model matrix.
+py::object MeshBounds(const Mesh& mesh)
+{
+	if (!mesh.o_mesh || mesh.o_mesh->GetVertexCount() == 0)
+		return py::none();
+	const auto& vertices = mesh.o_mesh->GetMeshData().dataArray;
+	const auto model = mesh.GetModelMatrix();
+	glm::vec3 minimum(model * glm::vec4(vertices[0], vertices[1], vertices[2], 1.0f));
+	glm::vec3 maximum = minimum;
+	for (std::size_t i = 14; i + 2 < vertices.size(); i += 14)
+	{
+		const glm::vec3 position(model * glm::vec4(vertices[i], vertices[i + 1], vertices[i + 2], 1.0f));
+		minimum = glm::min(minimum, position);
+		maximum = glm::max(maximum, position);
+	}
+	return py::make_tuple(ToTuple(minimum), ToTuple(maximum));
 }
 
 /**
@@ -172,6 +200,24 @@ void RegisterDataBindings(py::module_& data)
 			})
 		.def_property_readonly("near", [](const CameraProxy& s) { return s.Resolve()->cam_near; })
 		.def_property_readonly("far", [](const CameraProxy& s) { return s.Resolve()->cam_far; })
+		.def_property_readonly("target", [](const CameraProxy& s) { return ToTuple(s.Resolve()->cam_tar); },
+		     "World-space look-at target.")
+		.def_property_readonly("up", [](const CameraProxy& s)
+		     {
+			     const auto view = s.Resolve()->GetViewMatrix();
+			     return ToTuple(glm::vec3(view[0][1], view[1][1], view[2][1]));
+		     }, "Camera's orthonormal up direction in world space, derived from its look-at view.")
+		.def_property_readonly("view",
+		     [](const CameraProxy& s) { return MatrixRows(s.Resolve()->GetViewMatrix()); },
+		     "World-to-view matrix as four rows; multiply by a column vector.")
+		.def_property_readonly("projection",
+		     [](const CameraProxy& s) { return MatrixRows(s.Resolve()->GetProjectionMatrix()); },
+		     "View-to-clip matrix as four rows, including the Vulkan Y flip.")
+		.def_property_readonly("aspect", [](const CameraProxy& s)
+		     {
+			     const auto* camera = s.Resolve();
+			     return camera->cam_w / camera->cam_h;
+		     }, "Current camera viewport width divided by height.")
 		.def_property(
 			"position",
 			[](const CameraProxy& s) { return ToTuple(s.Resolve()->GetPosition()); },
@@ -251,6 +297,13 @@ void RegisterDataBindings(py::module_& data)
 	py::class_<MeshProxy, ObjectProxy, Transform3DProxy> meshClass(
 		data, "Mesh", "Proxy over a scene mesh.");
 	meshClass
+		.def_property_readonly("mesh_path", [](const MeshProxy& s)
+		     {
+			     const auto* mesh = s.Resolve();
+			     return mesh->o_mesh ? mesh->o_mesh->GetPath() : std::string{};
+		     }, "Source OBJ path, or an empty string for missing or procedural geometry.")
+		.def_property_readonly("bounds", [](const MeshProxy& s) { return MeshBounds(*s.Resolve()); },
+		     "World-space AABB as (minimum_xyz, maximum_xyz), or None for empty geometry.")
 		.def_property(
 			"shadow",
 			[](const MeshProxy& s) { return s.Resolve()->using_shadow; },

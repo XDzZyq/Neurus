@@ -178,10 +178,11 @@ TEST_F(RenderGraphPipelineTest, DefaultDocumentCompilesAndDraws)
 	ASSERT_NO_FATAL_FAILURE(CreateRenderer());
 
 	// No project graph has been published. The first frame resolves the cached
-	// built-in document and builds the normal seven-pass scene pipeline.
+	// built-in document and builds the normal scene pipeline, including its camera source.
 	ASSERT_NO_FATAL_FAILURE(DrawOneFrame());
 	EXPECT_TRUE(m_renderer->LastGraphReport().compiled);
 	EXPECT_EQ(m_renderer->ScenePassCount(), 7u);
+	EXPECT_TRUE(std::ranges::none_of(m_profile.passes, [](const auto& pass) { return pass.name == "Camera"; }));
 	EXPECT_TRUE(m_renderer->LastGraphReport().diagnostics.empty());
 
 	// Only the final topology in a batch matters. A redundant compile would
@@ -242,7 +243,7 @@ TEST_F(RenderGraphPipelineTest, BypassingAndRestoringFxaaChangesActualDispatches
 
 	graph->sceneOutputs["color"] = {"compose", "outputComposed"};
 	ASSERT_NO_FATAL_FAILURE(draw());
-	EXPECT_EQ(graph->nodes.size(), 7u);
+	EXPECT_EQ(graph->nodes.size(), 8u);
 	EXPECT_EQ(m_renderer->ScenePassCount(), 6u);
 	EXPECT_EQ(fxaaDispatches(), 0u);
 	EXPECT_FALSE(m_renderer->GetRenderCache().HasResource("fxaa/outputFXAA"));
@@ -293,7 +294,7 @@ TEST_F(RenderGraphPipelineTest, BadDocumentKeepsPreviousGraph)
 	ASSERT_EQ(previousPasses, 7u);
 
 	auto bad = DefaultDocument();
-	bad->nodes[0]->data.pass = "NopePass";
+	bad->nodes[0]->data.Pass()->kind = "NopePass";
 
 	ASSERT_NO_FATAL_FAILURE(PostDocument(std::move(bad)));
 	ASSERT_NO_FATAL_FAILURE(DrawOneFrame());
@@ -334,7 +335,7 @@ TEST_F(RenderGraphPipelineTest, UploadedCustomComposeShaderChangesPixelsAndRetai
 		const auto upload = neurus::render::MakeUploadShaderRequest(*shader);
 		EXPECT_FALSE(upload.stages.at(neurus::ShaderType::COMPUTE).spv.empty());
 		auto document = DefaultDocument();
-		FindNode(*document, "compose")->data.shader = shader;
+		FindNode(*document, "compose")->data.Pass()->shader = shader;
 		m_renderer->Post(neurus::render::RenderRequest{upload});
 		m_renderer->Post(neurus::render::RenderRequest{
 			neurus::render::MakeCompileRenderGraphRequest(*document)});
@@ -494,6 +495,132 @@ TEST_F(RenderGraphPipelineTest, CustomIdentityPreservesFinalColorAndDispatchesTh
 	EXPECT_EQ(restored->GetPixelData(), baseline);
 }
 
+class RenderGraphCameraBindingTest : public RenderGraphPipelineTest, public testing::WithParamInterface<bool> {};
+
+INSTANTIATE_TEST_SUITE_P(PassKinds, RenderGraphCameraBindingTest, testing::Bool(),
+	[](const testing::TestParamInfo<bool>& info) { return info.param ? "Compose" : "CustomCompute"; });
+
+TEST_P(RenderGraphCameraBindingTest, CameraUniformTracksPoseAndResizedProjectionWithoutRecompilation)
+{
+	if (!HasVulkan())
+		GTEST_SKIP() << "No Vulkan-capable GPU found.";
+	ASSERT_NO_FATAL_FAILURE(CreateRenderer());
+	neurus::Editor editor(m_renderer.get(), m_defaults);
+	editor.Initialize();
+	editor.NewScene();
+	editor.GetEventQueue().Emit(neurus::editor::intent::CreateRenderGraph{});
+	std::string name, error;
+	editor.GetEventQueue().Emit(neurus::editor::intent::AddRenderGraphNode{
+		"CustomComputePass", "camera_probe", &name, &error});
+	ASSERT_TRUE(error.empty()) << error;
+	editor.GetEventQueue().Emit(neurus::editor::intent::ConnectRenderGraph{
+		{"fxaa", "outputFXAA"}, {name, "inputImage"}, &error});
+	ASSERT_TRUE(error.empty()) << error;
+	editor.GetEventQueue().Emit(neurus::editor::intent::ConnectRenderGraph{
+		{name, "outputImage"}, {"", "color"}, &error});
+	ASSERT_TRUE(error.empty()) << error;
+	if (GetParam()) name = "compose";
+	const auto graph = editor.GetRenderGraphView();
+	editor.OnUIEvent(neurus::editor::intent::SelectGraphDocumentNode{
+		{graph.projectEpoch, graph.graph->GetObjectID(), graph.revision}, name});
+	editor.Edit();
+	editor.OnUIEvent(neurus::editor::intent::CreateEditorShader{editor.GetActiveShaderView().target});
+	editor.Edit();
+	const auto target = editor.GetActiveShaderView().target;
+	const auto stage = neurus::ShaderType::COMPUTE;
+	std::string source = R"glsl(#version 450
+layout(local_size_x=8, local_size_y=4, local_size_z=1) in;
+layout(set=0, binding=0) uniform sampler2D inputImage;
+layout(set=0, binding=1, rgba16f) uniform writeonly image2D outputImage;
+layout(std140, set=0, binding=7) uniform CameraUBO { mat4 viewProj; mat4 view; } camera;
+void main()
+{
+	ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+	if (any(greaterThanEqual(p, imageSize(outputImage)))) return;
+	int column = p.x % 8;
+	imageStore(outputImage, p, column < 4 ? camera.viewProj[column] : camera.view[column - 4]);
+}
+)glsl";
+	if (GetParam())
+	{
+		// Keep the complete built-in ABI, adding only a free data binding.
+		source = editor.GetActiveShaderView().stages.front().unit->code;
+		const auto main = source.find("void main()");
+		ASSERT_NE(main, std::string::npos);
+		source.erase(main);
+		source += R"glsl(
+layout(std140, set=0, binding=5) uniform CameraUBO { mat4 proj; mat4 view; } camera;
+void main()
+{
+	ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+	if (any(greaterThanEqual(p, imageSize(outputComposed)))) return;
+	int column = p.x % 8;
+	imageStore(outputComposed, p, column < 4 ? camera.proj[column] : camera.view[column - 4]);
+}
+)glsl";
+	}
+	editor.OnUIEvent(neurus::editor::intent::BeginEditorShaderEdit{target, stage});
+	editor.OnUIEvent(neurus::editor::intent::SetEditorShaderCode{target, stage, source});
+	editor.OnUIEvent(neurus::editor::intent::EndEditorShaderEdit{target, stage});
+	editor.Edit();
+	editor.GetEventQueue().Emit(neurus::editor::intent::ConnectRenderGraph{
+		{"camera", "camera"}, {name, "camera"}, &error});
+	ASSERT_TRUE(error.empty()) << error;
+	editor.OnUIEvent(neurus::editor::intent::CompileEditorShader{target, stage, false});
+	editor.Edit();
+	ASSERT_TRUE(editor.GetActiveShaderView().error.empty()) << editor.GetActiveShaderView().error;
+
+	auto camera = CreateTestCamera(kWidth, kHeight);
+	camera->SetPosition({1.0f, -4.0f, 2.0f});
+	camera->SetTarPos({0.0f, 0.0f, 0.5f});
+	vk::Extent2D extent{kWidth, kHeight};
+	const auto expectCamera = [&] {
+		m_renderer->Post(neurus::render::ResetAccumulationRequest{});
+		ASSERT_NO_FATAL_FAILURE(DrawOneFrame(nullptr, camera));
+		ASSERT_TRUE(m_renderer->LastGraphReport().compiled);
+		ASSERT_TRUE(m_renderer->LastGraphReport().diagnostics.empty());
+		auto& output = m_renderer->GetRenderCache().GetResource(
+			GetParam() ? "compose/outputComposed" : "camera_probe/outputImage", extent);
+		const auto image = output.ReadImageData(*m_device, PhysicalDevice(), *m_queue, m_graphicsQueueFamily);
+		ASSERT_NE(image, nullptr);
+		ASSERT_EQ(image->GetPixelData().size(), static_cast<size_t>(extent.width) * extent.height * 8);
+		const auto* pixels = reinterpret_cast<const uint16_t*>(image->GetPixelData().data());
+		const glm::mat4 view = camera->GetViewMatrix();
+		const glm::mat4 viewProj = camera->GetProjectionMatrix() * view;
+		// Each group of eight pixels contains all columns of both matrices.
+		// The last row also proves the resized dispatch covers its new extent.
+		for (const uint32_t y : {0u, extent.height - 1})
+		{
+			for (uint32_t column = 0; column < 8; ++column)
+			{
+				for (uint32_t row = 0; row < 4; ++row)
+				{
+					const float expected = column < 4 ? viewProj[column][row] : view[column - 4][row];
+					const auto pixel = (static_cast<size_t>(y) * extent.width + column) * 4 + row;
+					EXPECT_NEAR(HalfToFloat(pixels[pixel]), expected,
+					            std::max(0.001f, std::abs(expected) * 0.001f))
+						<< "pixel " << column << ',' << y << " component " << row;
+				}
+			}
+		}
+	};
+
+	ASSERT_NO_FATAL_FAILURE(expectCamera());
+	editor.GetEventQueue().Emit(neurus::editor::intent::ConnectRenderGraph{
+		{"fxaa", "outputFXAA"}, {name, "camera"}, &error});
+	EXPECT_FALSE(error.empty()) << "An image must not replace the live camera binding";
+	ASSERT_NO_FATAL_FAILURE(expectCamera());
+	// No further shader edits, compilation or graph publication: only per-frame camera data changes.
+	camera->SetPosition({-2.0f, -6.0f, 3.0f});
+	camera->SetTarPos({0.5f, 1.0f, 0.0f});
+	ASSERT_NO_FATAL_FAILURE(expectCamera());
+	extent = vk::Extent2D{101, 67};
+	m_renderer->HandleResize(extent.width, extent.height);
+	camera->ChangeCamRatio(static_cast<float>(extent.width), static_cast<float>(extent.height));
+	camera->ChangeCamPersp(43.0f);
+	ASSERT_NO_FATAL_FAILURE(expectCamera());
+}
+
 TEST_F(RenderGraphPipelineTest, CustomShaderCompilationFailureUndoAndResizeKeepCorrectPixels)
 {
 	if (!HasVulkan())
@@ -624,6 +751,30 @@ TEST_F(RenderGraphPipelineTest, GeometryEmissionComposesInLinearSpaceBeforeGamma
 	if (!HasVulkan()) GTEST_SKIP() << "No Vulkan-capable GPU found.";
 	ASSERT_NO_FATAL_FAILURE(CreateRenderer());
 	ASSERT_NO_FATAL_FAILURE(DrawOneFrame());
+
+	// The graph pass has an expanded descriptor layout, while mesh overrides
+	// are still prewarmed against the canonical G-Buffer layout.
+	std::shared_ptr<neurus::RenderShader> graphShader = neurus::ShaderLibrary::LoadRenderShader(
+		"geometry with camera input", "res/shaders/render/gbuffer.vert.glsl", "res/shaders/render/gbuffer.frag.glsl");
+	ASSERT_NE(graphShader, nullptr);
+	m_resources.Register(graphShader);
+	auto& graphFragment = graphShader->GetFragment();
+	graphFragment.code.insert(graphFragment.code.find("void main"),
+		"layout(std140, binding=5) uniform CameraUBO { mat4 proj; mat4 view; } fragmentCamera;\n");
+	ASSERT_NO_THROW(neurus::ShaderLibrary::CompileEditedUnit(
+		graphFragment, neurus::ShaderType::FRAGMENT, "geometry with camera input", false));
+	ASSERT_TRUE(graphShader->CompileToSpv());
+	auto document = DefaultDocument();
+	auto* geometry = FindNode(*document, "geometry");
+	auto* cameraNode = FindNode(*document, "camera");
+	ASSERT_NE(geometry, nullptr);
+	ASSERT_NE(cameraNode, nullptr);
+	geometry->data.Pass()->shader = graphShader;
+	neurus::ReconcilePassPorts(*document, *geometry,
+		neurus::EffectivePassPorts(geometry->data, m_defaults->Ports()));
+	ASSERT_TRUE(document->Connect(FindOutput(*cameraNode, "camera"), FindInput(*geometry, "fragmentCamera")));
+	m_renderer->Post(neurus::render::MakeUploadShaderRequest(*graphShader));
+	PostDocument(std::move(document));
 
 	auto data = m_resources.Load<neurus::MeshData>();
 	ASSERT_TRUE(data->LoadObjFromString(

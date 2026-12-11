@@ -140,9 +140,9 @@ enum LightType : int;    // scene/Light.hpp
 	 * shadowMapIndex = -1; the caller assigns real shadow indices.
 	 *
 	 * @param lights  Map of light UID to shared pointers to Light objects.
-	 * @return Map: light UID -> variant<PointLightStruct, SunLightStruct, AreaLightStruct, SpotLightStruct>.
+	 * @return Visible light uploads, including shadow eligibility outside the GPU struct.
 	 */
-	static std::unordered_map<int, std::variant<PointLightStruct, SunLightStruct, AreaLightStruct, SpotLightStruct>>
+	static std::unordered_map<int, LightUpload>
 	UploadLighting(const std::unordered_map<int, ResourceRef<Light>>& lights);
 
 	/**

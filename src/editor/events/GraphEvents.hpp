@@ -38,11 +38,12 @@ struct GraphDocumentTarget
 
 namespace editor::intent {
 
-/// Adds a custom compute node. A zero graph UID addresses the unmaterialized default.
+/// Adds a node of the requested kind. A zero graph UID addresses the unmaterialized default.
 struct AddGraphDocumentNode
 {
 	GraphDocumentTarget target;
 	float x, y;
+	std::string kind = "CustomComputePass";
 };
 
 struct SelectGraphDocumentNode
@@ -142,11 +143,26 @@ struct GraphCommitRequested
 	std::set<int> shaderUids;
 	/// Interactive topology edits can repair an incompatible custom shader draft.
 	bool allowCustomShaderDrafts = false;
+	/// Explicit publication must not send an artifact from before the current source edit.
+	bool requireCompiledDrafts = false;
 };
+
+/// Facts emitted only after successful document mutation, including replay.
+struct GraphDocumentChanged {};
+struct GraphResourceCreated { int uid; };
+struct ShaderArtifactChanged { int uid; bool portsChanged = false; };
 
 } // namespace editor::event
 
 namespace editor::intent {
+
+/// Validate compiled drafts and request publication at the successful scope boundary.
+/// Diagnostics are returned without rejecting the script, so it can repair the draft.
+struct PublishRenderGraph
+{
+	std::vector<CPUGraphDiagnostic>* diagnostics;
+	std::string* error = nullptr;
+};
 
 struct AddRenderGraphNode
 {

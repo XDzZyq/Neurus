@@ -84,6 +84,10 @@ Explicit compilation replaces SPIR-V and publishes only on success. The current 
 structure drives graph ports, validation and metadata even when compilation fails; do not
 cache a separate compiled structure. Structure edits refresh the graph view immediately,
 reconciling compatible socket names and showing unsupported interfaces as diagnostics.
+Graph-managed data inputs are available to every pass through the asset data-resource
+catalog. Keep resource ABI and producer/type policy there, not in generic shader
+reflection or per-pass Camera allowlists. Preserve pass-owned descriptor contracts;
+write connected data to every descriptor set consumed by the selected pass shader.
 Code, semantic Structure and Shader Graph edits share one pooled shader and history.
 Code history records source text; the controller reparses its passive AST and graph
 projection on replay. Graph history records addressed nodes, sockets, links and
@@ -124,6 +128,11 @@ See [layer responsibilities](../../docs/architecture/layers.md) and
 
 ## Controllers and undo
 
+- `OperationManager` is a generic history engine. It must not depend on render
+  graphs, shaders, scene models or concrete domain operations, nor inspect their
+  fields to decide compilation, publication or rollback. Domain coordination
+  belongs to explicitly owned Editor components observing mutation facts and
+  generic operation lifecycle events. Operations remain replay records.
 - A controller handles a typed event, makes the live CPU edit, and submits a
   reversible description through `ControllerContext::ops` (`IOperationSink`).
   Only the operation system may call `Operation::Apply`. Only
@@ -146,6 +155,13 @@ See [layer responsibilities](../../docs/architecture/layers.md) and
   and [operations](../../docs/editor/operations.md#overview).
 
 ## GPU uploads
+
+Shader reflection reports generic resources, interfaces and memory layouts; it
+must not include render-graph types or enforce graph-specific resource policy.
+RenderGraph owns the interpretation of those facts as ports and supported
+bindings. Graph nodes distinguish executable `PassNode` payloads from `DataNode`
+resource sources. Only pass nodes own shader selections; data sources such as
+Camera must not inherit the renderer's `Pass` interface.
 
 Before implementing an upload, trace the current Mesh or RenderGraph path from
 CPU preparation through the typed request to its renderer consumer. Use Mesh

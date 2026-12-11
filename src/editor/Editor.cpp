@@ -1,5 +1,6 @@
 #include "Editor.hpp"
 #include "RenderManager.hpp"
+#include "editor/GraphEditCoordinator.hpp"
 #include "asset/data/render_graph/CPUGraphValidation.hpp"
 
 #include "editor/events/InputEvents.hpp"
@@ -209,6 +210,7 @@ Editor::Editor(render::RenderRequestSink* renderer, std::shared_ptr<const BuiltI
 {
 	ed_renderManager = std::make_unique<RenderManager>(*ed_resources, renderer, std::move(renderDefaults));
 	ed_ctx.render = ed_renderManager.get();
+	ed_graphEdits = std::make_unique<GraphEditCoordinator>(ed_eventBus);
 }
 
 Editor::~Editor()
@@ -314,7 +316,7 @@ void Editor::Initialize()
 				ed_eventBus.Emit(editor::intent::CreateRenderGraph{&error});
 			if (error.empty())
 				ed_eventBus.Emit(editor::intent::AddRenderGraphNode{
-					"CustomComputePass", {}, &node, &error, std::pair{request.x, request.y}});
+					request.kind, {}, &node, &error, std::pair{request.x, request.y}});
 			if (error.empty())
 			{
 				const auto diagnostics = ValidateCPUGraph(*ed_renderManager->GraphData(), ed_renderManager->Defaults());
@@ -388,7 +390,7 @@ void Editor::Initialize()
 	ed_eventBus.Subscribe<editor::event::GraphFlushRequested>([this](const editor::event::GraphFlushRequested& request) {
 		try
 		{
-			ed_operations.FlushGraphDrafts(request.diagnostics);
+			ed_graphEdits->FlushDrafts(request.diagnostics);
 		}
 		catch (const std::exception& failure)
 		{
@@ -397,6 +399,25 @@ void Editor::Initialize()
 				throw;
 			*request.error = failure.what();
 		}
+	});
+	ed_eventBus.Subscribe<editor::intent::PublishRenderGraph>([this](const editor::intent::PublishRenderGraph& request) {
+		std::vector<CPUGraphDiagnostic> diagnostics;
+		ed_graphEdits->FlushDrafts(&diagnostics);
+		const auto graphDiagnostics = ed_renderManager->Diagnostics();
+		diagnostics.insert(diagnostics.end(), graphDiagnostics.begin(), graphDiagnostics.end());
+		for (const auto& node : ed_renderManager->Graph().nodes)
+		{
+			if (!node->data.Pass() || !node->data.Pass()->shader) continue;
+			for (const auto stage : {ShaderType::VERTEX, ShaderType::FRAGMENT, ShaderType::COMPUTE})
+			{
+				const auto* unit = node->data.Pass()->shader->FindStage(stage);
+				if (unit && unit->compileDirty)
+					diagnostics.push_back({node->name, ShaderData::TypeToString(stage),
+						"Shader source has uncompiled edits; call compile() before publishing"});
+			}
+		}
+		if (request.diagnostics) *request.diagnostics = diagnostics;
+		if (diagnostics.empty()) ed_graphEdits->RequestPublication();
 	});
 	ed_eventBus.Subscribe<editor::intent::Undo>([this](const editor::intent::Undo&) {
 		ed_eventBus.Emit(editor::event::ShaderEditingFinishRequested{});
@@ -573,7 +594,16 @@ void Editor::Initialize()
 	ed_eventBus.Subscribe<editor::event::GraphCommitRequested>([this](const editor::event::GraphCommitRequested& change) {
 		ed_renderManager->InvalidateGraphView();
 		auto diagnostics = ed_renderManager->Diagnostics();
-		if (change.allowCustomShaderDrafts && change.shaderUids.empty())
+		if (change.requireCompiledDrafts)
+			for (const auto& node : ed_renderManager->Graph().nodes)
+			{
+				if (!node->data.Pass() || !node->data.Pass()->shader) continue;
+				for (const auto stage : {ShaderType::VERTEX, ShaderType::FRAGMENT, ShaderType::COMPUTE})
+					if (const auto* unit = node->data.Pass()->shader->FindStage(stage); unit && unit->compileDirty)
+						diagnostics.push_back({node->name, ShaderData::TypeToString(stage),
+							"Shader source has uncompiled edits; call compile() before publishing"});
+			}
+		if (change.allowCustomShaderDrafts)
 		{
 			// A structure draft can add a required input before it has matching
 			// bytecode. Let interactive wiring repair that node; publication below
@@ -581,14 +611,16 @@ void Editor::Initialize()
 			std::set<std::string> drafts;
 			for (const auto& node : ed_renderManager->Graph().nodes)
 			{
-				if (node->data.pass != "CustomComputePass" || !node->data.shader) continue;
+				if (!node->data.Pass() || !node->data.Pass()->shader) continue;
+				if (node->data.Kind() != "CustomComputePass"
+				    && !HasDataInputExtensions(*node, ed_renderManager->Defaults().Ports())) continue;
 				try
 				{
-					ValidatePassShader(node->data.pass, *node->data.shader, ed_renderManager->Defaults());
+					ValidatePassShader(node->data.Kind(), *node->data.Pass()->shader, ed_renderManager->Defaults());
 				}
 				catch (const std::invalid_argument& failure)
 				{
-					NEURUS_LOG("[Editor] Keeping custom shader draft while editing connections: " << failure.what());
+					NEURUS_LOG("[Editor] Keeping shader input draft while editing connections: " << failure.what());
 					drafts.insert(node->name);
 				}
 			}
@@ -606,7 +638,7 @@ void Editor::Initialize()
 				shader->BumpVersion();
 		// A graph snapshot names shader versions as well as topology. Publish the
 		// updated identity together with its upload, even when sockets did not change.
-		const bool publishGraph = change.topologyChanged || std::ranges::any_of(change.shaderUids,
+		const bool publishGraph = change.requireCompiledDrafts || change.topologyChanged || std::ranges::any_of(change.shaderUids,
 			[this](int uid) { return ed_renderManager->ReferencesShader(uid); });
 		if (publishGraph)
 			ed_renderManager->Publish();
@@ -617,7 +649,8 @@ void Editor::Initialize()
 					ed_renderManager->UploadShader(*shader);
 				ed_eventBus.Emit(editor::event::ShaderCompiled{uid, true});
 			}
-		notify::Mutated(ed_eventBus);
+		if (change.topologyChanged || !change.shaderUids.empty())
+			notify::Mutated(ed_eventBus);
 	});
 
 	// --- Warm the per-mesh pipeline when a shader actually compiled ---
@@ -1428,13 +1461,7 @@ int Editor::DuplicateObject(int sourceUid, const std::string& name, std::string&
 			error = "No pooled object with uid " + std::to_string(sourceUid) + ".";
 			return 0;
 		}
-		if (source->IsLight())
-		{
-			error = "Duplicating lights is disabled while issue #60 is open.";
-			return 0;
-		}
-
-		int uid = 0;
+		int copyUid = 0;
 		if (auto* camera = dynamic_cast<Camera*>(source.get()))
 		{
 			auto copy = ed_resources->Load<Camera>(
@@ -1443,7 +1470,20 @@ int Editor::DuplicateObject(int sourceUid, const std::string& name, std::string&
 			copy->SetRotation(camera->GetRotation());
 			copy->SetScale(camera->GetScale());
 			copy->SetTarPos(camera->cam_tar);
-			uid = copy->GetObjectID();
+			copyUid = copy->GetObjectID();
+		}
+		else if (auto* light = dynamic_cast<Light*>(source.get()))
+		{
+			auto copy = ed_resources->Load<Light>(light->light_type, light->light_power, light->light_color);
+			copy->SetPosition(light->GetPosition());
+			copy->SetRotation(light->GetRotation());
+			copy->SetScale(light->GetScale());
+			copy->SetShadow(light->use_shadow);
+			copy->SetRadius(light->light_radius);
+			copy->SetCutoff(light->spot_cutoff);
+			copy->SetOuterCutoff(light->spot_outer_cutoff);
+			copy->SetRatio(light->area_ratio);
+			copyUid = copy->GetObjectID();
 		}
 		else if (auto* mesh = dynamic_cast<Mesh*>(source.get()))
 		{
@@ -1458,7 +1498,7 @@ int Editor::DuplicateObject(int sourceUid, const std::string& name, std::string&
 			copy->is_closure = mesh->is_closure;
 			copy->o_material = mesh->o_material;
 			copy->o_shader = mesh->o_shader;
-			uid = copy->GetObjectID();
+			copyUid = copy->GetObjectID();
 		}
 		else
 		{
@@ -1466,18 +1506,20 @@ int Editor::DuplicateObject(int sourceUid, const std::string& name, std::string&
 			return 0;
 		}
 
-		auto pooled = ed_resources->Get<ObjectID>(uid);
+		auto pooled = ed_resources->Get<ObjectID>(copyUid);
 		if (!pooled)
 		{
 			error = "The duplicate resource is missing.";
 			return 0;
 		}
 		const std::string resolvedName = name.empty() ? source->o_name + " Copy" : name;
-		const std::string unique = ed_resources->SetName(uid, resolvedName);
+		pooled->is_viewport = source->is_viewport;
+		pooled->is_rendered = source->is_rendered;
+		const std::string unique = ed_resources->SetName(copyUid, resolvedName);
 		pooled->o_name = unique.empty() ? resolvedName : unique;
 
-		ed_eventBus.Emit(editor::event::SceneObjectAddRequested{uid});
-		return uid;
+		ed_eventBus.Emit(editor::event::SceneObjectAddRequested{copyUid});
+		return copyUid;
 	}
 	catch (const std::exception& e) {
 		error = e.what();

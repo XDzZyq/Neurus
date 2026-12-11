@@ -6,10 +6,10 @@
 #include "editor/operations/OperationManager.hpp"
 
 #include "core/Log.hpp"
-#include "editor/operations/GraphOperation.hpp"
 #include "editor/operations/OperationContext.hpp"
 #include "editor/operations/ScriptOperations.hpp"
 #include "editor/events/EventBus.hpp"
+#include "editor/events/OperationEvents.hpp"
 #include <algorithm>
 
 namespace neurus {
@@ -57,15 +57,17 @@ void OperationManager::Submit(std::unique_ptr<Operation> op)
 	// The controller already changed the document. Only its inverse is needed on rejection.
 	try
 	{
-		GraphOperationBatch(*op).Commit(op_bus, true);
+		op_bus.Emit(editor::event::OperationCommitRequested{});
 	}
 	catch (...)
 	{
-		Apply(*op->Inverse(), false);
-		GraphOperationBatch(*op).DiscardCreations(op_bus);
+		op_bus.Emit(editor::event::OperationRollbackStarted{});
+		Apply(*op->Inverse());
+		op_bus.Emit(editor::event::OperationRollbackFinished{});
 		throw;
 	}
-	if (!GraphOperationBatch::IsNoOp(*op))
+	op_bus.Emit(editor::event::OperationCommitFinished{});
+	if (!op->IsNoOp())
 		Record(std::move(op));
 }
 
@@ -171,13 +173,14 @@ void OperationManager::Clear()
 	           << op_scriptOps.size() << " buffered script op(s)");
 	if (op_phase == Phase::Script)
 	{
-		RollbackGraphRequests();
+		RollbackRequests();
 		op_phase = Phase::Idle;
 	}
 	op_undo.clear();
 	op_redo.clear();
 	op_scriptOps.clear();
 	op_scriptName.clear();
+	op_bus.Emit(editor::event::OperationHistoryCleared{});
 	++op_revision;
 }
 
@@ -198,25 +201,25 @@ void OperationManager::BeginScriptScope(std::string name)
 	// rename the run whose buffer is still open.
 	op_scriptName = std::move(name);
 	op_phase = Phase::Script;
+	op_bus.Emit(editor::event::OperationScopeStarted{});
 	NEURUS_LOG("[OperationManager] BeginScriptScope: buffering edits into one undo step");
 }
 
-void OperationManager::FlushGraphDrafts(std::vector<CPUGraphDiagnostic>* diagnostics)
+void OperationManager::RollbackRequests()
 {
-	GraphOperationBatch(op_scriptOps).FlushDrafts(op_bus, diagnostics);
-}
-
-void OperationManager::RollbackGraphRequests()
-{
+	op_bus.Emit(editor::event::OperationRollbackStarted{});
 	for (auto it = op_scriptOps.rbegin(); it != op_scriptOps.rend(); ++it)
 	{
-		if (GraphOperationBatch(**it).Empty())
+		if ((*it)->OnFailure() != Operation::FailurePolicy::Rollback)
 			continue;
-		Apply(*(*it)->Inverse(), false);
-		GraphOperationBatch(**it).DiscardCreations(op_bus);
+		Apply(*(*it)->Inverse());
 		it->reset();
 	}
 	std::erase(op_scriptOps, nullptr);
+	for (const auto& operation : op_scriptOps)
+		if (operation->OnFailure() == Operation::FailurePolicy::Reapply)
+			Apply(*operation);
+	op_bus.Emit(editor::event::OperationRollbackFinished{});
 }
 
 void OperationManager::RejectScope(const std::string& error)
@@ -239,8 +242,8 @@ std::string OperationManager::EndScriptScope(bool success)
 	{
 		try
 		{
-			GraphOperationBatch(op_scriptOps).Commit(op_bus);
-			std::erase_if(op_scriptOps, [](const auto& op) { return GraphOperationBatch::IsNoOp(*op); });
+			op_bus.Emit(editor::event::OperationCommitRequested{true});
+			std::erase_if(op_scriptOps, [](const auto& op) { return op->IsNoOp(); });
 		}
 		catch (const std::exception& failure)
 		{
@@ -248,7 +251,9 @@ std::string OperationManager::EndScriptScope(bool success)
 		}
 	}
 	if (!success || !error.empty())
-		RollbackGraphRequests();
+		RollbackRequests();
+	else
+		op_bus.Emit(editor::event::OperationCommitFinished{});
 
 	op_phase = Phase::Idle;
 
@@ -306,7 +311,7 @@ HistoryView OperationManager::GetHistoryView() const
 	return view;
 }
 
-void OperationManager::Apply(Operation& op, bool historyReplay)
+void OperationManager::Apply(Operation& op)
 {
 	// A synchronous mutation handler may submit a record. Suppress it during
 	// both history replay and compensation, and restore the enclosing phase.
@@ -319,25 +324,26 @@ void OperationManager::Apply(Operation& op, bool historyReplay)
 	op_phase = Phase::Replaying;
 	OperationContext ctx{op_bus};
 	op.Apply(ctx);
-	if (historyReplay)
-	{
-		try
-		{
-			GraphOperationBatch(op).Commit(op_bus, true);
-		}
-		catch (...)
-		{
-			Apply(*op.Inverse(), false);
-			throw;
-		}
-	}
 }
 
 bool OperationManager::Replay(Operation& op)
 {
 	try
 	{
-		Apply(op, true);
+		op_bus.Emit(editor::event::OperationReplayStarted{});
+		Apply(op);
+		try
+		{
+			op_bus.Emit(editor::event::OperationCommitRequested{false, true});
+		}
+		catch (...)
+		{
+			op_bus.Emit(editor::event::OperationRollbackStarted{});
+			Apply(*op.Inverse());
+			op_bus.Emit(editor::event::OperationRollbackFinished{});
+			throw;
+		}
+		op_bus.Emit(editor::event::OperationCommitFinished{});
 		return true;
 	}
 	catch (const std::exception& failure)
@@ -348,6 +354,7 @@ bool OperationManager::Replay(Operation& op)
 	{
 		NEURUS_ERR("[OperationManager] Replay of '" << op.Label() << "' threw a non-standard exception");
 	}
+	op_bus.Emit(editor::event::OperationReplayFailed{});
 	return false;
 }
 

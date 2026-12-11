@@ -32,6 +32,7 @@ add_library(neurus_asset_data STATIC
 	data/render_graph/CPUPorts.hpp
 	data/render_graph/CPUPorts.cpp
 	data/render_graph/PassKinds.hpp
+	data/render_graph/DataKinds.hpp
 	data/shader/ShaderStage.hpp
 	data/shader/ShaderAST.hpp
 	data/shader/ShaderGraphData.hpp

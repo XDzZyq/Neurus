@@ -53,6 +53,17 @@ EDITOR_CONTRACTS = {
         "editor/events/ScriptEvents.hpp",
     },
 }
+# The history engine coordinates generic records, never a feature's concrete edits.
+HISTORY_CONTRACTS = {
+    "editor/operations/OperationManager.hpp",
+    "editor/operations/Operation.hpp",
+    "editor/operations/OperationContext.hpp",
+    "editor/operations/IOperationSink.hpp",
+    "editor/operations/HistoryView.hpp",
+    "editor/operations/ScriptOperations.hpp",
+    "editor/events/EventBus.hpp",
+    "editor/events/OperationEvents.hpp",
+}
 INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*([<"])([^>"\n]+)[>"]', re.MULTILINE)
 COMMENTS = re.compile(r'/\*.*?\*/|//[^\n]*', re.DOTALL)
 
@@ -110,6 +121,9 @@ def main():
         layer = source.relative_to(SOURCE_ROOT).parts[0]
         in_operations = source.is_relative_to(SOURCE_ROOT / "editor" / "operations")
         in_controllers = source.is_relative_to(SOURCE_ROOT / "editor" / "controllers")
+        in_shader = (source.is_relative_to(SOURCE_ROOT / "asset" / "data" / "shader")
+                     or source.relative_to(SOURCE_ROOT).with_suffix("") == Path("asset/data/ShaderData"))
+        in_history_manager = in_operations and source.stem == "OperationManager"
         text = without_comments(source.read_text(encoding="utf-8-sig"))
         for match in INCLUDE.finditer(text):
             opener, header = match.groups()
@@ -122,6 +136,15 @@ def main():
                 reason = "operation replay belongs to editor/operations"
             elif in_controllers and project_header == Path("editor/operations/OperationManager.hpp"):
                 reason = "controllers record history through IOperationSink"
+            elif (in_shader and project_header
+                  and (project_header.is_relative_to("asset/data/render_graph")
+                       or project_header == Path("asset/data/RenderGraphData.hpp"))):
+                reason = "shader reflection must not depend on render graph policy"
+            elif (in_history_manager and project_header
+                  and (target in {"asset", "scene", "shader", "render_api"}
+                       or (target == "editor"
+                           and project_header.as_posix() not in HISTORY_CONTRACTS))):
+                reason = "OperationManager must depend only on generic history and replay contracts"
             elif layer not in FORBIDDEN_LAYERS:
                 continue
             elif target == "app" or target in FORBIDDEN_LAYERS[layer]:

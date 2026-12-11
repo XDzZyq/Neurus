@@ -32,6 +32,7 @@ public:
 	void RefreshLayout(const RenderGraphData& graph);
 	const QString& Name(NodeId id) const { return m_nodes.at(id).name; }
 	bool IsActive(NodeId id) const { return m_nodes.at(id).active; }
+	bool IsData(NodeId id) const { return m_nodes.at(id).data; }
 	GraphEndpoint Endpoint(NodeId id, PortType side, PortIndex index) const;
 	const QString& Alias(NodeId id, PortType side, PortIndex index) const;
 
@@ -78,6 +79,7 @@ private:
 		float savedWidth = 0.0f;
 		std::unordered_set<ConnectionId> links;
 		bool active = true;
+		bool data = false;
 	};
 
 	void ReadLayout(const RenderGraphData& graph);

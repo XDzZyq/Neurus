@@ -7,8 +7,11 @@
 
 #include "asset/data/render_graph/PassShaderCatalog.hpp"
 #include "asset/data/render_graph/PassKinds.hpp"
+#include "asset/data/render_graph/DataKinds.hpp"
 #include "asset/data/shader/ShaderInterface.hpp"
 #include "asset/data/ShaderData.hpp"
+
+#include <glslang/SPIRV/spirv.hpp11>
 
 #include <algorithm>
 #include <array>
@@ -25,6 +28,72 @@ bool Matches(const CPUPort& socket, const CPUPort& port)
 {
 	return socket.name == port.name && socket.direction == port.direction && socket.type == port.type
 	    && socket.binding == port.binding && socket.location == port.location;
+}
+
+std::vector<ShaderResource> validatedDataResources(const ShaderUnit& selected, ShaderType stage,
+                                                  const PassKindInfo& kind, const IPassShaderCatalog& catalog)
+{
+	std::vector<ShaderResource> result;
+	const auto compiled = ReflectShaderResources(selected.spv, stage);
+	for (const auto& block : selected.parsed.ubuffer_list)
+	{
+		const auto* resource = FindDataResource(block.name);
+		if (!resource)
+			continue;
+		if (!IsDataResourceBlock(block))
+			throw std::invalid_argument(block.name + " declaration does not match its data-resource contract");
+		const auto binding = static_cast<uint32_t>(block.binding);
+		const ShaderResource* descriptor = nullptr;
+		for (const auto& candidate : compiled.resources)
+		{
+			if (candidate.binding != binding)
+				continue;
+			if (descriptor)
+				throw std::invalid_argument("duplicate compiled descriptor binding " + std::to_string(binding));
+			descriptor = &candidate;
+		}
+		if (!descriptor)
+			throw std::invalid_argument(block.name + " has no matching compiled descriptor; compile the shader first");
+		const auto problem = DataResourceLayoutProblem(*resource, *descriptor);
+		if (!problem.empty())
+			throw std::invalid_argument(problem);
+		// Every shader recipe shares the pass descriptor layout, including variants
+		// whose buffers and images are managed internally rather than graph sockets.
+		for (const auto& recipe : kind.shaders)
+		{
+			const auto baseline = catalog.ShaderFor(recipe.name);
+			if (!baseline)
+				continue;
+			for (const auto baselineStage : {ShaderType::VERTEX, ShaderType::FRAGMENT,
+			                                ShaderType::COMPUTE, ShaderType::GEOMETRY})
+			{
+				const auto* unit = baseline->FindStage(baselineStage);
+				if (!unit)
+					continue;
+				const auto sameDataResource = std::ranges::any_of(unit->parsed.ubuffer_list, [&](const auto& value) {
+					return value.binding == block.binding && value.name == block.name;
+				});
+				if (std::ranges::any_of(unit->parsed.uniform_list, [&](const auto& value) {
+					return value.binding == block.binding;
+				}) || std::ranges::any_of(unit->parsed.SB_list, [&](const auto& value) {
+					return value.binding == block.binding;
+				}) || std::ranges::any_of(unit->parsed.ubuffer_list, [&](const auto& value) {
+					return value.binding == block.binding && value.name != block.name;
+				}))
+					throw std::invalid_argument(block.name + " collides with a pass-owned descriptor at binding "
+					                            + std::to_string(binding));
+				const auto resources = ReflectShaderResources(unit->spv, baselineStage);
+				for (const auto& owned : resources.resources)
+					if (owned.binding == binding && owned.descriptorSet == 0
+					    && (!sameDataResource || owned.storage != spv::StorageClass::Uniform
+					        || owned.layout != descriptor->layout))
+						throw std::invalid_argument(block.name + " collides with a pass-owned descriptor at binding "
+						                            + std::to_string(binding));
+			}
+		}
+		result.push_back(*descriptor);
+	}
+	return result;
 }
 
 } // anonymous namespace
@@ -73,12 +142,13 @@ std::vector<CPUGraphDiagnostic> ValidateCPUGraph(const RenderGraphData& graph,
 
 	for (const auto& node : graph.nodes)
 	{
-		const bool custom = node->data.pass == "CustomComputePass";
-		const CPUPorts* builtin = ports.FindPassPorts(node->data.pass);
+		const bool custom = node->data.Kind() == "CustomComputePass";
+		const auto* dataKind = node->data.Data() ? FindDataKind(node->data.Kind()) : nullptr;
+		const CPUPorts* builtin = dataKind ? &dataKind->ports : node->data.Pass() ? ports.FindPassPorts(node->data.Kind()) : nullptr;
 		if (!builtin)
 		{
 			diagnostics.push_back(
-				{node->name, {}, "unknown pass kind '" + node->data.pass + "'"});
+				{node->name, {}, "unknown pass kind '" + node->data.Kind() + "'"});
 			continue;
 		}
 
@@ -103,7 +173,7 @@ std::vector<CPUGraphDiagnostic> ValidateCPUGraph(const RenderGraphData& graph,
 			}
 			const auto& tag = *output->data.tag;
 			const auto expected = custom ? (port ? port->tag : std::nullopt)
-			                            : role ? BuiltInOutputTag(node->data.pass, role->name) : std::nullopt;
+			                            : role ? BuiltInOutputTag(node->data.Kind(), role->name) : std::nullopt;
 			if (expected && (expected->format != tag.format || expected->usage != tag.usage ||
 			    (tag.usage != GraphUsage::Logical && (expected->extent != tag.extent || expected->layers != tag.layers))))
 				diagnostics.push_back({node->name, output->name, "image tag is incompatible with the pass attachment"});
@@ -112,7 +182,7 @@ std::vector<CPUGraphDiagnostic> ValidateCPUGraph(const RenderGraphData& graph,
 			if (!outputs.contains(port.name))
 				diagnostics.push_back({node->name, port.name, "declared output port has no socket"});
 
-		const std::vector<std::string> external = ports.ExternalInputs(node->data.pass);
+		const std::vector<std::string> external = ports.ExternalInputs(node->data.Kind());
 		const std::set<std::string> externalSet(external.begin(), external.end());
 
 		std::set<std::string> inputs;
@@ -132,26 +202,36 @@ std::vector<CPUGraphDiagnostic> ValidateCPUGraph(const RenderGraphData& graph,
 			if (input->IsConnected() && input->incoming.from->data.tag)
 			{
 				const auto& source = *input->incoming.from->data.tag;
-				if (custom && (source.extent != GraphExtent::Render || source.layers != GraphLayers::Single
+				const auto& output = *input->incoming.from;
+				const bool dataResource = FindDataResource(input->data.type) != nullptr;
+				const auto* producerKind = output.owner->data.Data() ? FindDataKind(output.owner->data.Kind()) : nullptr;
+				const auto* producerPort = producerKind ? producerKind->ports.Find(output.name, PortDirection::Output) : nullptr;
+				if (dataResource && (!producerPort || !Matches(output.data, *producerPort)
+				    || output.data.type != input->data.type || source.format != GraphFormat::None
+				    || source.usage != GraphUsage::Logical))
+					diagnostics.push_back({node->name, input->name, input->data.type + " input requires a matching data node output"});
+				if (!dataResource && FindDataResource(output.data.type))
+					diagnostics.push_back({node->name, input->name,
+					                       output.data.type + " output cannot supply an image or shadow input"});
+				if (custom && !dataResource && (source.extent != GraphExtent::Render || source.layers != GraphLayers::Single
 				    || source.format == GraphFormat::D32Sfloat || source.format == GraphFormat::R32Uint
 				    || (source.usage != GraphUsage::ColorSampled && source.usage != GraphUsage::StorageSampled)))
 					diagnostics.push_back({node->name, input->name, "custom compute input requires a render-sized 2D color image"});
-				const bool shadow = node->data.pass == "ShadowIntensityPass" && role
+				const bool shadow = node->data.Kind() == "ShadowIntensityPass" && role
 				                 && (role->name == "u_ShadowCube" || role->name == "u_SunShadowMap"
 				                     || role->name == "spot_shadow");
 				const bool array = input->data.type.find("Array") != std::string::npos;
 				const bool uintInput = input->data.type.starts_with("usampler");
-				if (shadow ? source.usage != GraphUsage::Logical
+				if (!dataResource && (shadow ? source.usage != GraphUsage::Logical
 				           : (source.usage == GraphUsage::Logical || array != (source.layers == GraphLayers::Lights)
-				              || uintInput != (source.format == GraphFormat::R32Uint)))
+				              || uintInput != (source.format == GraphFormat::R32Uint))))
 					diagnostics.push_back({node->name, input->name, "incompatible producer image type"});
 				if (shadow)
 				{
-					const auto& output = *input->incoming.from;
-					const auto* producerPorts = ports.FindPassPorts(output.owner->data.pass);
+					const auto* producerPorts = ports.FindPassPorts(output.owner->data.Kind());
 					const auto* producerRole = producerPorts ? producerPorts->FindRole(output.data) : nullptr;
 					const uint32_t location = role->name == "u_ShadowCube" ? 0 : role->name == "u_SunShadowMap" ? 1 : 2;
-					if (output.owner->data.pass != "ShadowDepthPass" || !producerRole
+					if (output.owner->data.Kind() != "ShadowDepthPass" || !producerRole
 					    || producerRole->location != location)
 						diagnostics.push_back({node->name, input->name, "incompatible shadow light type"});
 				}
@@ -209,7 +289,7 @@ void ValidatePassShader(std::string_view passKind, const ShaderData& shader, con
 	}
 	const std::array<const ShaderData*, 1> expectedShaders = {expected.get()};
 	const CPUPorts expectedPorts = ExtractPassPorts(std::string(passKind), expectedShaders);
-	if (!selectedPorts.SameRoles(expectedPorts))
+	if (!selectedPorts.MatchesPassRoles(expectedPorts))
 		throw std::invalid_argument(std::string(passKind) + ": uploaded shader changes the built-in port contract");
 
 	for (const auto stage : {ShaderType::VERTEX, ShaderType::FRAGMENT, ShaderType::COMPUTE})
@@ -218,7 +298,8 @@ void ValidatePassShader(std::string_view passKind, const ShaderData& shader, con
 		if (!ref)
 			continue;
 		const auto& selected = shader.GetStage(stage);
-		const auto problem = PassShaderInterfaceProblem(*ref, selected, stage);
+		const auto dataResources = validatedDataResources(selected, stage, *kind, catalog);
+		const auto problem = PassShaderInterfaceProblem(*ref, selected, stage, dataResources);
 		if (!problem.empty())
 			throw std::invalid_argument(std::string(passKind) + " " + ShaderData::TypeToString(stage) + ": " + problem);
 	}
@@ -236,11 +317,11 @@ std::vector<CPUGraphDiagnostic> ValidateCPUGraph(const RenderGraphData& graph, c
 	auto diagnostics = ValidateCPUGraph(graph, catalog.Ports());
 	for (const auto& node : graph.nodes)
 	{
-		if (!node->data.shader)
+		if (!node->data.Pass() || !node->data.Pass()->shader)
 			continue;
 		try
 		{
-			ValidatePassShader(node->data.pass, *node->data.shader, catalog);
+			ValidatePassShader(node->data.Kind(), *node->data.Pass()->shader, catalog);
 		}
 		catch (const std::exception& error)
 		{
