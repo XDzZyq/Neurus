@@ -9,6 +9,7 @@
 #include <QtTest/QTest>
 
 #include <QCheckBox>
+#include <QAbstractItemModel>
 #include <QComboBox>
 #include <QLineEdit>
 #include <QPushButton>
@@ -120,20 +121,40 @@ TEST(PreferencesDialogTest, ResetRestoresAutomaticThemeAndMotion)
 	EXPECT_FALSE(motion->isChecked());
 }
 
-TEST(PreferencesDialogTest, OrganizesCommonScriptingAndStyleIntoSeparateTabs)
+TEST(PreferencesDialogTest, NeuralBackendShowsAvailabilityAndEmitsSelection)
+{
+	PreferencesDialog dialog(QStringLiteral("en"), 60, ScriptPreferencesUi{},
+	                         QStringLiteral("preferences.json"));
+	auto* backend = dialog.findChild<QComboBox*>(QStringLiteral("neuralBackend"));
+	ASSERT_NE(backend, nullptr);
+	QSignalSpy spy(&dialog, &PreferencesDialog::neuralBackendChangeRequested);
+	dialog.SyncNeuralBackend(QStringLiteral("cpu"), false);
+	EXPECT_EQ(spy.count(), 0);
+	EXPECT_EQ(backend->currentData().toString(), QStringLiteral("cpu"));
+	EXPECT_FALSE(backend->model()->flags(backend->model()->index(2, 0)) & Qt::ItemIsEnabled);
+	dialog.SyncNeuralBackend(QStringLiteral("cpu"), true);
+	EXPECT_TRUE(backend->model()->flags(backend->model()->index(2, 0)) & Qt::ItemIsEnabled);
+	backend->setCurrentIndex(2);
+	ASSERT_EQ(spy.count(), 1);
+	EXPECT_EQ(spy.at(0).at(0).toString(), QStringLiteral("cuda"));
+}
+
+TEST(PreferencesDialogTest, OrganizesCommonScriptingNeuralAndStyleIntoSeparateTabs)
 {
 	PreferencesDialog dialog(QStringLiteral("en"), 60, ScriptPreferencesUi{},
 	                         QStringLiteral("preferences.json"));
 	auto* tabs = dialog.findChild<QTabWidget*>(QStringLiteral("preferencesTabs"));
 	ASSERT_NE(tabs, nullptr);
-	ASSERT_EQ(tabs->count(), 3);
+	ASSERT_EQ(tabs->count(), 4);
 	EXPECT_EQ(tabs->widget(0)->objectName(), QStringLiteral("preferencesCommon"));
 	EXPECT_EQ(tabs->widget(1)->objectName(), QStringLiteral("preferencesScripting"));
-	EXPECT_EQ(tabs->widget(2)->objectName(), QStringLiteral("preferencesStyle"));
+	EXPECT_EQ(tabs->widget(2)->objectName(), QStringLiteral("preferencesNeural"));
+	EXPECT_EQ(tabs->widget(3)->objectName(), QStringLiteral("preferencesStyle"));
 	EXPECT_TRUE(tabs->widget(0)->isAncestorOf(dialog.findChild<QComboBox*>("preferencesLanguage")));
 	EXPECT_TRUE(tabs->widget(1)->isAncestorOf(dialog.findChild<QLineEdit*>("scriptReadRoots")));
-	EXPECT_TRUE(tabs->widget(2)->isAncestorOf(dialog.findChild<QComboBox*>("appearanceTheme")));
-	EXPECT_TRUE(tabs->widget(2)->isAncestorOf(dialog.findChild<QLineEdit*>("styleHex_active")));
+	EXPECT_TRUE(tabs->widget(2)->isAncestorOf(dialog.findChild<QComboBox*>("neuralBackend")));
+	EXPECT_TRUE(tabs->widget(3)->isAncestorOf(dialog.findChild<QComboBox*>("appearanceTheme")));
+	EXPECT_TRUE(tabs->widget(3)->isAncestorOf(dialog.findChild<QLineEdit*>("styleHex_active")));
 	EXPECT_LE(dialog.minimumSizeHint().width(), 680);
 }
 

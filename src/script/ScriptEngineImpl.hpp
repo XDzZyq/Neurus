@@ -176,6 +176,7 @@ struct ScriptEngine::Impl
 		sc_mainThreadState = nullptr;
 		sc_neuralExecutor = pybind11::object();
 		sc_neuralSource.clear();
+		sc_neuralDevice = -1;
 		// Drop the sandbox first: its helper dict holds Python objects and a
 		// watchdog thread, neither of which may outlive the interpreter.
 		if (sc_sandbox)
@@ -215,7 +216,7 @@ struct ScriptEngine::Impl
 		try
 		{
 			namespace py = pybind11;
-			if (!sc_neuralExecutor || sc_neuralSource != source)
+			if (!sc_neuralExecutor || sc_neuralSource != source || sc_neuralDevice != -1)
 			{
 				py::module_ neural = py::module_::import("neurus.render.neural");
 				py::dict globals;
@@ -226,6 +227,7 @@ struct ScriptEngine::Impl
 				py::object executor = neural.attr("PassExecutor")(model);
 				sc_neuralExecutor = std::move(executor);
 				sc_neuralSource = source;
+				sc_neuralDevice = -1;
 			}
 
 			// Bridge storage is the DLPack producer consumed by PassExecutor.
@@ -264,6 +266,86 @@ struct ScriptEngine::Impl
 		catch (const pybind11::error_already_set& error)
 		{
 			throw std::runtime_error(std::string("NeuralPass: ") + error.what());
+		}
+	}
+
+	bool SupportsCuda(const std::array<std::uint8_t, 16>& uuid)
+	{
+		if (!sc_ready) return false;
+		std::lock_guard neuralLock(sc_neuralMutex);
+		pybind11::gil_scoped_acquire gil;
+		try
+		{
+			namespace py = pybind11;
+			py::module_ bridge = py::module_::import("neurus_bridge");
+			if (!bridge.attr("cuda_backend").cast<bool>()) return false;
+			py::module_ torch = py::module_::import("torch");
+			if (!torch.attr("cuda").attr("is_available")().cast<bool>()) return false;
+			return bridge.attr("cuda_device_for_uuid")(
+				py::bytes(reinterpret_cast<const char*>(uuid.data()), uuid.size())).cast<int>() >= 0;
+		}
+		catch (const pybind11::error_already_set&)
+		{
+			return false;
+		}
+	}
+
+	void RunNeuralImageCuda(const std::string& source,
+		std::uint64_t inputHandle, std::uint64_t inputAllocationSize,
+		std::uint64_t outputHandle, std::uint64_t outputAllocationSize,
+		std::uint32_t width, std::uint32_t height,
+		const std::array<std::uint8_t, 16>& uuid)
+	{
+		std::lock_guard neuralLock(sc_neuralMutex);
+		if (!sc_ready || source.empty() || !width || !height)
+			throw std::invalid_argument("NeuralPass CUDA execution is not ready");
+		pybind11::gil_scoped_acquire gil;
+		try
+		{
+			namespace py = pybind11;
+			py::module_ bridge = py::module_::import("neurus_bridge");
+			py::module_ torch = py::module_::import("torch");
+			const int cudaDevice = bridge.attr("cuda_device_for_uuid")(
+				py::bytes(reinterpret_cast<const char*>(uuid.data()), uuid.size())).cast<int>();
+			if (cudaDevice < 0) throw std::runtime_error("Vulkan device has no matching CUDA device");
+			py::object device = torch.attr("device")("cuda", cudaDevice);
+			if (!sc_neuralExecutor || sc_neuralSource != source || sc_neuralDevice != cudaDevice)
+			{
+				py::module_ neural = py::module_::import("neurus.render.neural");
+				py::dict globals;
+				globals["__name__"] = "__neurus_neural_pass__";
+				py::exec(source, globals, globals);
+				py::object model = globals["NeuralPass"]();
+				model.attr("to")(device);
+				model.attr("eval")();
+				sc_neuralExecutor = neural.attr("PassExecutor")(model);
+				sc_neuralSource = source;
+				sc_neuralDevice = cudaDevice;
+			}
+			const py::tuple shape = py::make_tuple(height, width, 4);
+			py::object input = bridge.attr("import_cuda_memory")(
+				inputHandle, inputAllocationSize, shape, "float16", cudaDevice);
+			py::object output = bridge.attr("import_cuda_memory")(
+				outputHandle, outputAllocationSize, shape, "float16", cudaDevice);
+			try
+			{
+				py::dict outputPorts;
+				outputPorts["outputImage"] = output;
+				sc_neuralExecutor.attr("execute_into")(
+					py::arg("outputs") = outputPorts,
+					py::arg("image") = input);
+				torch.attr("cuda").attr("synchronize")(device);
+			}
+			catch (...)
+			{
+				// Drain queued CUDA work before Vulkan reuses either allocation.
+				torch.attr("cuda").attr("synchronize")(device);
+				throw;
+			}
+		}
+		catch (const pybind11::error_already_set& error)
+		{
+			throw std::runtime_error(std::string("NeuralPass CUDA: ") + error.what());
 		}
 	}
 
@@ -1117,6 +1199,7 @@ private:
 	pybind11::module_ sc_neuru;           ///< Embedded module; views registered once.
 	pybind11::object sc_neuralExecutor;   ///< Cached PassExecutor for the current source.
 	std::string sc_neuralSource;
+	int sc_neuralDevice = -1;
 	ScriptImportRecorder sc_imports;      ///< Import recording, preload and hot reload.
 	ScriptConsoleBuffer sc_console;
 	ScriptDispatch sc_dispatch;          ///< Funnel for scripted mutations; attached by SetEventQueue().

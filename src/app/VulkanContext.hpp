@@ -89,6 +89,7 @@ public:
 	 */
 	const vk::PhysicalDeviceFeatures& enabledFeatures() const { return ctx_enabledFeatures; }
 	bool swapchainMaintenanceEnabled() const { return ctx_swapchainMaintenanceEnabled; }
+	bool cudaMemoryExportEnabled() const { return ctx_cudaMemoryExportEnabled; }
 
 private:
 	static vk::raii::Instance createInstanceInternal(const Options& options, bool* surfaceMaintenance);
@@ -117,6 +118,7 @@ private:
 	vk::PhysicalDeviceFeatures ctx_enabledFeatures;
 	bool ctx_surfaceMaintenanceEnabled = false;
 	bool ctx_swapchainMaintenanceEnabled = false;
+	bool ctx_cudaMemoryExportEnabled = false;
 };
 
 } // namespace neurus

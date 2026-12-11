@@ -312,6 +312,8 @@ public:
 
 	/// @brief Borrowed Python inference service; supplied by ApplicationCore.
 	void SetNeuralExecutor(render::NeuralExecution* executor) { r_neuralExecutor = executor; }
+	void SetCudaMemoryExportEnabled(bool enabled) { r_cudaMemoryExportEnabled = enabled; }
+	void HandleNeuralBackend(NeuralBackend backend) override;
 
 private:
 	/**
@@ -374,6 +376,8 @@ private:
 	const vk::raii::PhysicalDevice& r_physicalDevice;
 	SharedQueue* r_graphicsQueue = nullptr;
 	render::NeuralExecution* r_neuralExecutor = nullptr;
+	bool r_cudaMemoryExportEnabled = false;
+	NeuralBackend r_neuralBackend = NeuralBackend::Automatic;
 	uint32_t r_queueFamilyIndex;
 
 	// --- Output target (swapchain or headless) ---

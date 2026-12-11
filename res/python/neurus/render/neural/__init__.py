@@ -1,4 +1,4 @@
-"""Neurus neural render-pass contracts and CPU reference executor."""
+"""Neurus neural render-pass contracts and execution."""
 
 from .executor import PassExecutor
 from .pass_module import Pass

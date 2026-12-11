@@ -16,6 +16,7 @@
 #pragma once
 
 #include <cstdint>
+#include <array>
 #include <memory>
 #include <optional>
 #include <span>
@@ -117,6 +118,12 @@ public:
 	std::vector<std::uint8_t> RunNeuralImage(
 		const std::string& source, std::span<const std::uint8_t> rgba16f,
 		std::uint32_t width, std::uint32_t height) override;
+	bool SupportsCuda(const std::array<std::uint8_t, 16>& uuid) override;
+	void RunNeuralImageCuda(const std::string& source,
+		std::uint64_t inputHandle, std::uint64_t inputAllocationSize,
+		std::uint64_t outputHandle, std::uint64_t outputAllocationSize,
+		std::uint32_t width, std::uint32_t height,
+		const std::array<std::uint8_t, 16>& uuid) override;
 
 	/// @brief True between a successful `Initialize()` and `Shutdown()`.
 	bool IsReady() const;

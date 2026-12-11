@@ -28,6 +28,13 @@ namespace neurus {
 
 enum class ResizePhase { Settled, Preview, MouseDrag };
 
+enum class NeuralBackend { Automatic, CPU, CUDA };
+
+struct NeuralBackendControl
+{
+	NeuralBackend backend = NeuralBackend::Automatic;
+};
+
 /// @brief Requested size in physical pixels. Surface capabilities determine the final extent.
 struct ResizeControl
 {
@@ -91,6 +98,7 @@ struct SyncScreenshotControl
 };
 
 using RenderControl = std::variant<ResizeControl,
+                                   NeuralBackendControl,
                                    SurfaceChangeControl,
                                    PickControl,
                                    ScreenshotControl,

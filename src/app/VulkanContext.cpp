@@ -2,6 +2,7 @@
 
 #include "core/Log.hpp"
 #include "platform/PlatformSurface.hpp"
+#include "platform/PlatformCudaInterop.hpp"
 
 #include <stdexcept>
 #include <algorithm>
@@ -232,6 +233,7 @@ void VulkanContext::InitDevice(const Options& options)
 	// VK_KHR_portability_subset is required when a profile layer simulates
 	// portability (e.g. VP_LUNARG_desktop_baseline): add it when advertised.
 	auto availableDevExtensions = pd.enumerateDeviceExtensionProperties();
+	ctx_cudaMemoryExportEnabled = platform::EnableCudaMemoryExport(pd, devExts);
 	vk::PhysicalDeviceSwapchainMaintenance1FeaturesEXT maintenance;
 	if (options.swapchain && ctx_surfaceMaintenanceEnabled &&
 	    supportsExtension(availableDevExtensions, VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME))

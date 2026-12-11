@@ -155,9 +155,10 @@ See [Models](models.md) for `LogModel`, `LogFilterProxy` and `LogDelegate`.
 
 `PreferencesDialog` (`src/ui/panels/PreferencesDialog.hpp`) is opened from **File -> Preferences...** (`Ctrl+,`). It is a pure UI widget:
 
-- **Common**, **Scripting** and **Style** tabs separate everyday settings, script policy/preload controls and appearance editing. All three apply edits live.
+- **Common**, **Scripting**, **Neural** and **Style** tabs separate everyday settings, script policy/preload controls, neural execution and appearance editing. All four apply edits live.
 - It is seeded with plain values (language code, target FPS, appearance, `ScriptPreferencesUi`, preferences-file path) and never touches the app-layer `Preferences` type - the Application is its sole manager.
 - It emits `languageChangeRequested(QString)` / `targetFpsChangeRequested(int)` / `scriptPreferencesChanged()`, routed through `UIEvents` so the Application applies the change and persists `~/.neurus/preferences.json`. The script values cover the host sandbox policy and the startup preload list.
+- Neural offers Automatic, CPU and CUDA. Opening Preferences queries the selected Vulkan device and the embedded Python runtime. CUDA is disabled in the selector when interop is unavailable; a saved CUDA choice from another machine remains visible and runs on CPU there. Switching backends restarts scene sampling on the render thread.
 - All changes apply immediately; the dialog only has Close (no OK/Cancel). `SyncFrom(language, targetFps, script)` re-seeds the controls without emitting. Script text fields are semicolon-separated; an empty root list uses the project directory.
 - Theme (Automatic, Light, Dark) and Reduce motion emit `themeChangeRequested` and
   `reducedMotionChangeRequested`. `SyncAppearance(theme, reducedMotion)` updates

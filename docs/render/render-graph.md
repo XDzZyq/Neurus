@@ -177,21 +177,36 @@ pooled `NeuralShader : ShaderData` stores editable Python and the last explicitl
 published source; the Editor sends an owned source snapshot with the graph
 request. The Shader Editor shows only Python code for this node.
 
-The current CPU backend records upstream passes and an image-to-buffer copy,
-submits that command buffer with a timeline signal, then waits for the value on
-the host. Neurus-Bridge exports the CPU buffer through DLPack. Neurus's
+The renderer records upstream passes and an image-to-buffer copy, submits that
+command buffer with a timeline signal, then waits for the value on the host.
+On Windows with a matching CUDA device and CUDA-enabled Neurus-Bridge, the
+buffer is dedicated, device-local Vulkan memory exported as an opaque Win32
+handle. CUDA imports that allocation, and Bridge presents it to PyTorch through
+DLPack. The pass retains each exported handle until the allocation is destroyed.
+The model and its input/output tensors run on CUDA. The host waits for
+CUDA completion before the second Vulkan submission. Pixel data never crosses
+GPU-to-CPU memory on this path, but the host waits between submissions.
+
+The Neural page in Preferences stores `neural_backend`. Automatic selects CUDA
+when the current Vulkan device matches a usable CUDA device; CPU forces host
+staging. CUDA is offered only when that interop is available. A saved CUDA
+choice on an unsupported device uses CPU and remains visible in Preferences.
+Changing the choice restarts scene sampling through a render-thread control.
+
+Without CUDA interop, Neurus-Bridge exports the CPU staging buffer through
+DLPack. Neurus's
 `neurus.render.neural.PassExecutor` calls the `torch.nn.Module` and validates
 the H x W x 4 `float16` result. A second command buffer copies the result into
 `outputImage`, runs
 downstream passes and overlays, and carries the normal frame fence and present
-signal. Python execution errors are logged and the input image is passed
-through for that frame. One active neural node is supported in this MVP.
+signal. CPU execution errors are logged and the input image is passed through
+for that frame. CUDA errors stop the frame so unsynchronized GPU storage is not
+reused. One active neural node is supported in this MVP.
 
-CPU staging is temporary. The planned CUDA backend retains this graph boundary
-while exporting a linear Vulkan buffer as GPU memory and sharing external
-timeline semaphores with CUDA. Device memory and synchronization connectors
-belong in Neurus-Bridge; pass contracts and graph execution remain in Neurus.
-Metal and CPU backends can implement the same graph boundary.
+External Vulkan/CUDA timeline semaphore waits and signals are future work;
+the current timeline is waited on by the host. Device memory connectors belong
+in Neurus-Bridge; pass contracts, image packing and graph execution remain in
+Neurus. Metal has no GPU sharing backend yet and uses CPU staging.
 
 A pass no longer hand-writes its set layout. Renderer reflection reads the metadata copied by the shader upload request and merges binding numbers, descriptor kinds, stage masks and array counts into Vulkan bindings, including `PARTIALLY_BOUND` for the light SSBOs. Push-constant ranges derive from the same uploaded metadata. Values stay pass-owned; every current push constant is per-mesh, per-light, per-frame or per-selection. Scene pass constructors consume cached GPU shader modules and own their pipelines; graph mapping never reads mutable CPU shader IR or bytecode.
 

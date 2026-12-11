@@ -3,6 +3,8 @@
 #include "render/Barrier.hpp"
 #include "render/Image.hpp"
 #include "render/buffers/StagingBuffer.hpp"
+#include "render/buffers/ExternalBuffer.hpp"
+#include "core/Log.hpp"
 
 #include <cstring>
 #include <stdexcept>
@@ -36,25 +38,53 @@ void NeuralPass::RecordRead(vk::CommandBuffer cmd, const PassFrame& frame)
 	if (input->Extent() != m_output->Extent())
 		throw std::runtime_error("NeuralPass requires matching input and output extents");
 	const auto extent = input->Extent();
-	if (!m_readback || extent.width != m_width || extent.height != m_height)
+	if (extent.width != m_width || extent.height != m_height ||
+	    (m_useCuda ? (!m_cudaInput || !m_cudaOutput) : (!m_readback || !m_upload)))
 	{
 		m_width = extent.width;
 		m_height = extent.height;
 		const vk::DeviceSize size = static_cast<vk::DeviceSize>(m_width) * m_height * 8;
-		m_readback = std::make_unique<StagingBuffer>(m_device, m_physicalDevice, size,
-		    "NeuralPass::Readback", vk::BufferUsageFlagBits::eTransferDst);
-		m_upload = std::make_unique<StagingBuffer>(m_device, m_physicalDevice, size,
-		    "NeuralPass::Upload");
+		if (m_useCuda)
+		{
+			m_cudaInput = std::make_unique<ExternalBuffer>(m_device, m_physicalDevice, size,
+			    "NeuralPass::CudaInput");
+			m_cudaOutput = std::make_unique<ExternalBuffer>(m_device, m_physicalDevice, size,
+			    "NeuralPass::CudaOutput");
+			NEURUS_LOG("[NeuralPass] CUDA shared GPU buffers " << m_width << "x" << m_height);
+		}
+		else
+		{
+			m_readback = std::make_unique<StagingBuffer>(m_device, m_physicalDevice, size,
+			    "NeuralPass::Readback", vk::BufferUsageFlagBits::eTransferDst);
+			m_upload = std::make_unique<StagingBuffer>(m_device, m_physicalDevice, size,
+			    "NeuralPass::Upload");
+		}
 	}
 	m_outputReady = false;
 	Barrier::Transition(cmd, *input, ImageState::TransferSrc);
-	Barrier::Transition(cmd, *m_readback, BufferState::TransferDst);
+	Buffer& readBuffer = m_useCuda ? static_cast<Buffer&>(*m_cudaInput) : static_cast<Buffer&>(*m_readback);
+	Barrier::Transition(cmd, readBuffer, BufferState::TransferDst);
 	vk::BufferImageCopy region({}, {}, {},
 	    vk::ImageSubresourceLayers(vk::ImageAspectFlagBits::eColor, 0, 0, 1),
 	    vk::Offset3D{}, vk::Extent3D(m_width, m_height, 1));
 	cmd.copyImageToBuffer(*input->ImageHandle(), vk::ImageLayout::eTransferSrcOptimal,
-	                      m_readback->buffer(), region);
-	Barrier::Transition(cmd, *m_readback, BufferState::HostRead);
+	                      readBuffer.buffer(), region);
+	if (!m_useCuda)
+		Barrier::Transition(cmd, readBuffer, BufferState::HostRead);
+}
+
+std::uint64_t NeuralPass::InputHandle() const { return m_cudaInput->ExportHandle(); }
+std::uint64_t NeuralPass::OutputHandle() const { return m_cudaOutput->ExportHandle(); }
+std::uint64_t NeuralPass::InputAllocationSize() const { return m_cudaInput->AllocationSize(); }
+std::uint64_t NeuralPass::OutputAllocationSize() const { return m_cudaOutput->AllocationSize(); }
+void NeuralPass::StageCudaOutput()
+{
+	m_outputReady = true;
+	if (!m_cudaExecutionLogged)
+	{
+		NEURUS_LOG("[NeuralPass] CUDA inference completed on shared GPU memory");
+		m_cudaExecutionLogged = true;
+	}
 }
 
 std::vector<uint8_t> NeuralPass::ReadbackBytes()
@@ -80,12 +110,15 @@ void NeuralPass::RecordWrite(vk::CommandBuffer cmd)
 {
 	if (!m_outputReady || !m_output)
 		throw std::logic_error("NeuralPass has no staged output");
-	Barrier::Transition(cmd, *m_upload, BufferState::TransferSrc);
+	Buffer& uploadBuffer = m_useCuda
+		? static_cast<Buffer&>(*m_cudaOutput)
+		: static_cast<Buffer&>(*m_upload);
+	Barrier::Transition(cmd, uploadBuffer, BufferState::TransferSrc);
 	Barrier::Transition(cmd, *m_output, ImageState::TransferDst);
 	vk::BufferImageCopy region({}, {}, {},
 	    vk::ImageSubresourceLayers(vk::ImageAspectFlagBits::eColor, 0, 0, 1),
 	    vk::Offset3D{}, vk::Extent3D(m_width, m_height, 1));
-	cmd.copyBufferToImage(m_upload->buffer(), *m_output->ImageHandle(),
+	cmd.copyBufferToImage(uploadBuffer.buffer(), *m_output->ImageHandle(),
 	                      vk::ImageLayout::eTransferDstOptimal, region);
 	m_outputReady = false;
 }

@@ -34,13 +34,14 @@ class TensorSpec:
                 continue
             raise ValueError(f"Invalid dimension: {dimension!r}; use a nonnegative integer or symbol")
 
-    def validate(self, tensor: torch.Tensor, symbols: dict[str, int], port: str):
+    def validate(self, tensor: torch.Tensor, symbols: dict[str, int], port: str,
+                 device: torch.device = torch.device("cpu")):
         if not isinstance(tensor, torch.Tensor):
             raise TypeError(f"{port}: expected torch.Tensor, received {type(tensor).__name__}")
         if tensor.layout != torch.strided or tensor.is_quantized:
             raise ValueError(f"{port}: expected a dense strided tensor")
-        if tensor.device.type != "cpu":
-            raise ValueError(f"{port}: expected device cpu, received {tensor.device}; GPU backends are not implemented")
+        if tensor.device != device:
+            raise ValueError(f"{port}: expected device {device}, received {tensor.device}")
         if tensor.dtype != self.dtype:
             raise ValueError(f"{port}: expected dtype {self.dtype}, received {tensor.dtype}")
         if tensor.ndim != len(self.shape):

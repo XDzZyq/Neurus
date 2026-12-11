@@ -132,7 +132,7 @@ resource and validation contract.
 
 For the neural MVP, add `NeuralPass` and connect an RGBA16F producer. The node
 starts with an identity Python pass. Its shader stores Python source and uses
-Neurus-Bridge's `Pass`, which inherits `torch.nn.Module`:
+Neurus's `Pass`, which inherits `torch.nn.Module`:
 
 Install the optional runtime packages into Neurus's managed `lib/.venv` before
 running a neural graph:
@@ -170,10 +170,15 @@ shader.compile()
 ```
 
 The pass must declare `image` and `outputImage` as H x W x 4 `torch.float16`.
-Use `neural.create_shader()` if the node has no assigned shader. The current
-backend runs synchronously on CPU and accepts one active neural node. See
+Use `neural.create_shader()` if the node has no assigned shader. A matching
+Windows CUDA device runs the model and tensor buffers on GPU when Bridge was
+built with CUDA; other configurations use synchronous CPU staging. One active
+neural node is supported. See
 [Neural pass MVP](../render/render-graph.md#neural-pass-mvp) for the execution
 and synchronization path.
+Preferences -> Neural can force CPU or select CUDA; Automatic uses CUDA when
+available and otherwise uses CPU. CUDA is disabled in the selector when the
+current Vulkan device and Python environment cannot share memory.
 
 `Pass`, `TensorSpec`, and `PassExecutor` live in Neurus's
 `res/python/neurus/render/neural/`. Neurus-Bridge supplies only the native

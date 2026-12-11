@@ -38,6 +38,8 @@
 #include <QString>
 #include <QTimer>
 
+#include <algorithm>
+#include <array>
 #include <chrono>
 #include <filesystem>
 #include <future>
@@ -138,6 +140,30 @@ void Application::WireSignals()
 	                     app_core->Prefs().Save(neurus::Preferences::DefaultPath());
 	                     ApplyTargetFps(fps);
 	                 });
+	QObject::connect(&uiEvents, &UIEvents::neuralBackendAvailabilityRequested,
+	                 app_mainWindow.get(), [this] {
+		bool available = false;
+		if (app_vkContext->cudaMemoryExportEnabled() && app_core->Script().IsReady())
+		{
+			const auto properties = app_vkContext->physicalDevice().getProperties2<
+				vk::PhysicalDeviceProperties2, vk::PhysicalDeviceIDProperties>();
+			const auto& deviceUuid = properties.get<vk::PhysicalDeviceIDProperties>().deviceUUID;
+			std::array<std::uint8_t, 16> uuid{};
+			std::copy(deviceUuid.begin(), deviceUuid.end(), uuid.begin());
+			available = app_core->Script().SupportsCuda(uuid);
+		}
+		app_mainWindow->SetCudaBackendAvailable(available);
+	});
+	QObject::connect(&uiEvents, &UIEvents::neuralBackendChangeRequested,
+	                 app_mainWindow.get(), [this](const QString& backend) {
+		if (backend != QStringLiteral("auto") && backend != QStringLiteral("cpu")
+		    && backend != QStringLiteral("cuda")) return;
+		app_core->Prefs().neuralBackend = backend.toStdString();
+		app_core->Prefs().Save(Preferences::DefaultPath());
+		const NeuralBackend mode = backend == QStringLiteral("cpu") ? NeuralBackend::CPU
+			: backend == QStringLiteral("cuda") ? NeuralBackend::CUDA : NeuralBackend::Automatic;
+		app_renderThread->PostNeuralBackend(mode);
+	});
 	QObject::connect(&uiEvents, &neurus::UIEvents::themeChangeRequested,
 	                 app_mainWindow.get(), [this](const QString& theme) {
 	                     if (theme != QStringLiteral("auto") && theme != QStringLiteral("light")

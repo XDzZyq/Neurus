@@ -145,6 +145,12 @@ msgstr "自动滚动"
 msgid "Automatic"
 msgstr "自动"
 
+msgid "Automatic uses CUDA when available, otherwise CPU."
+msgstr "自动模式在 CUDA 可用时使用 CUDA，否则使用 CPU。"
+
+msgid "Backend"
+msgstr "后端"
+
 msgid "Bias"
 msgstr "偏移"
 
@@ -165,6 +171,12 @@ msgstr "内置输入"
 
 msgid "CPU (ms)"
 msgstr "CPU (毫秒)"
+
+msgid "CUDA is available on the selected Vulkan device."
+msgstr "当前 Vulkan 设备支持 CUDA。"
+
+msgid "CUDA is unavailable; neural passes use CPU."
+msgstr "CUDA 不可用；神经网络通道将使用 CPU。"
 
 msgid "Camera"
 msgstr "摄像机"
@@ -429,6 +441,12 @@ msgstr "移动平均"
 
 msgid "Name"
 msgstr "名称"
+
+msgid "Neural"
+msgstr "神经网络"
+
+msgid "Neural execution"
+msgstr "神经网络执行"
 
 msgid "No logs to display"
 msgstr "暂无日志"

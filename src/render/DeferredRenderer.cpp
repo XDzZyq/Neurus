@@ -339,6 +339,13 @@ FrameWork DeferredRenderer::NextWork() const
 	return FrameWork::Idle;
 }
 
+void DeferredRenderer::HandleNeuralBackend(NeuralBackend backend)
+{
+	if (r_neuralBackend == backend) return;
+	r_neuralBackend = backend;
+	r_iteration = 0;
+}
+
 const FrameProfile& DeferredRenderer::DrawFrame(const RenderContext& ctx)
 {
 	// --- Wait for this frame slot's fence ---
@@ -995,6 +1002,18 @@ void DeferredRenderer::recordFrame(const vk::raii::CommandBuffer& cmdBuf, uint32
 			}
 		}
 	}
+	std::array<std::uint8_t, 16> cudaUuid{};
+	bool useCuda = false;
+	if (neural && r_neuralBackend != NeuralBackend::CPU &&
+	    r_cudaMemoryExportEnabled && r_neuralExecutor)
+	{
+		const auto properties = r_physicalDevice.getProperties2<
+			vk::PhysicalDeviceProperties2, vk::PhysicalDeviceIDProperties>();
+		const auto& deviceUuid = properties.get<vk::PhysicalDeviceIDProperties>().deviceUUID;
+		std::copy(deviceUuid.begin(), deviceUuid.end(), cudaUuid.begin());
+		useCuda = r_neuralExecutor->SupportsCuda(cudaUuid);
+	}
+	if (neural) neural->UseCuda(useCuda);
 	const vk::raii::CommandBuffer& firstCmd = neural ? r_neuralCommandBuffers[imageIndex] : cmdBuf;
 	firstCmd.reset();
 	vk::CommandBufferBeginInfo beginInfo(vk::CommandBufferUsageFlagBits::eOneTimeSubmit);
@@ -1088,18 +1107,37 @@ void DeferredRenderer::recordFrame(const vk::raii::CommandBuffer& cmdBuf, uint32
 			if (!r_neuralTimeline.Wait(value, kFenceTimeoutNs))
 				throw std::runtime_error("NeuralPass readback submission timed out");
 
-			auto input = neural->ReadbackBytes();
-			try
+			if (neural->UsesCuda())
 			{
-				if (!r_neuralExecutor)
-					throw std::runtime_error("NeuralPass has no Python executor");
-				neural->StageOutput(r_neuralExecutor->RunNeuralImage(
-					neural->Source(), input, neural->Width(), neural->Height()));
+				try
+				{
+					r_neuralExecutor->RunNeuralImageCuda(neural->Source(),
+						neural->InputHandle(), neural->InputAllocationSize(),
+						neural->OutputHandle(), neural->OutputAllocationSize(),
+						neural->Width(), neural->Height(), cudaUuid);
+					neural->StageCudaOutput();
+				}
+				catch (const std::exception& error)
+				{
+					NEURUS_ERR("[NeuralPass] CUDA inference failed: " << error.what());
+					throw;
+				}
 			}
-			catch (const std::exception& error)
+			else
 			{
-				NEURUS_ERR("[NeuralPass] Inference failed: " << error.what());
-				neural->StageOutput(input); // Keep the frame valid when Python fails.
+				auto input = neural->ReadbackBytes();
+				try
+				{
+					if (!r_neuralExecutor)
+						throw std::runtime_error("NeuralPass has no Python executor");
+					neural->StageOutput(r_neuralExecutor->RunNeuralImage(
+						neural->Source(), input, neural->Width(), neural->Height()));
+				}
+				catch (const std::exception& error)
+				{
+					NEURUS_ERR("[NeuralPass] Inference failed: " << error.what());
+					neural->StageOutput(input);
+				}
 			}
 
 			cmdBuf.reset();

@@ -151,6 +151,35 @@ def test_training_mode_is_not_changed_and_executor_disables_autograd():
     assert model.nn[0].weight.grad is not None
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device unavailable")
+def test_execute_into_cuda_buffers_keeps_model_and_output_on_gpu():
+    class Producer:
+        def __init__(self, tensor):
+            self.tensor = tensor
+
+        def __dlpack_device__(self):
+            return self.tensor.__dlpack_device__()
+
+        def __dlpack__(self, stream=None):
+            return self.tensor.__dlpack__(stream=stream)
+
+    device = torch.device("cuda", 0)
+    model = PositionPass().to(device).eval()
+    source = torch.randn(2, 4, 3, device=device)
+    target = torch.empty_like(source)
+    with torch.inference_mode():
+        expected = model(source)
+    PassExecutor(model).execute_into(
+        outputs={"deep_pos": Producer(target)}, pos=Producer(source))
+    torch.cuda.synchronize(device)
+    assert target.device == device
+    torch.testing.assert_close(target, expected)
+
+    with pytest.raises(ValueError, match="one device"):
+        PassExecutor(model).execute_into(
+            outputs={"deep_pos": torch.empty_like(source, device="cpu")}, pos=source)
+
+
 def test_meta_device_rejected_without_silent_transfer():
     with pytest.raises(ValueError, match="Model state"):
         PassExecutor(PositionPass().to("meta")).execute(pos=torch.zeros(1, 1, 3))

@@ -125,7 +125,8 @@ Preferences::LoadResult Preferences::Load(const std::string& path)
 		                  cereal::make_nvp("reduced_motion", fresh.reducedMotion),
 		                  cereal::make_nvp("style_light_colors", fresh.styleLightColors),
 		                  cereal::make_nvp("style_dark_colors", fresh.styleDarkColors),
-		                  cereal::make_nvp("target_fps", fresh.targetFps));
+		                  cereal::make_nvp("target_fps", fresh.targetFps),
+		                  cereal::make_nvp("neural_backend", fresh.neuralBackend));
 
 		fresh.scriptPreload = std::move(script.preload);
 		fresh.scriptSandboxReadRoots = std::move(script.sandbox.readRoots);
@@ -145,6 +146,8 @@ Preferences::LoadResult Preferences::Load(const std::string& path)
 
 	if (fresh.theme != "auto" && fresh.theme != "light" && fresh.theme != "dark")
 		fresh.theme = "auto";
+	if (fresh.neuralBackend != "auto" && fresh.neuralBackend != "cpu" && fresh.neuralBackend != "cuda")
+		fresh.neuralBackend = "auto";
 	const auto invalidColor = [](const auto& entry) { return !IsStyleColor(entry.first, entry.second); };
 	std::erase_if(fresh.styleLightColors, invalidColor);
 	std::erase_if(fresh.styleDarkColors, invalidColor);
@@ -155,6 +158,7 @@ Preferences::LoadResult Preferences::Load(const std::string& path)
 	styleLightColors = std::move(fresh.styleLightColors);
 	styleDarkColors = std::move(fresh.styleDarkColors);
 	targetFps = fresh.targetFps;
+	neuralBackend = fresh.neuralBackend;
 	scriptPreload = std::move(fresh.scriptPreload);
 	scriptSandboxReadRoots = std::move(fresh.scriptSandboxReadRoots);
 	scriptSandboxWriteRoots = std::move(fresh.scriptSandboxWriteRoots);
@@ -278,6 +282,7 @@ bool Preferences::Save(const std::string& path) const
 		   cereal::make_nvp("style_light_colors", styleLightColors),
 		   cereal::make_nvp("style_dark_colors", styleDarkColors),
 		   cereal::make_nvp("target_fps", targetFps),
+		   cereal::make_nvp("neural_backend", neuralBackend),
 		   cereal::make_nvp("script", script));
 	}
 	catch (const std::exception& e)

@@ -84,6 +84,9 @@ public:
 	 */
 	virtual FrameWork NextWork() const = 0;
 
+	/** @brief Change neural execution on the render thread and restart scene sampling. */
+	virtual void HandleNeuralBackend(NeuralBackend backend) = 0;
+
 	/** @brief Preview the new projection in retained attachments, or settle at native resolution. */
 	virtual void HandleResize(uint32_t width, uint32_t height, ResizePhase phase = ResizePhase::Settled) = 0;
 

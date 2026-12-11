@@ -47,6 +47,7 @@ target_include_directories(neurus_platform_paths PUBLIC ${CMAKE_SOURCE_DIR}/src)
 
 add_library(neurus_platform STATIC
 	PlatformSurface.hpp
+	PlatformCudaInterop.hpp
 )
 
 target_link_libraries(neurus_platform PUBLIC
@@ -58,11 +59,13 @@ target_include_directories(neurus_platform PUBLIC ${CMAKE_SOURCE_DIR}/src)
 if(WIN32)
 	target_sources(neurus_platform PRIVATE
 		win/Win32Surface.cpp
+		win/Win32CudaInterop.cpp
 	)
 	target_compile_definitions(neurus_platform PUBLIC VK_USE_PLATFORM_WIN32_KHR)
 elseif(APPLE)
 	target_sources(neurus_platform PRIVATE
 		mac/MacOSSurface.mm
+		mac/MacOSCudaInterop.cpp
 	)
 	target_compile_definitions(neurus_platform PUBLIC VK_USE_PLATFORM_METAL_EXT)
 	target_link_libraries(neurus_platform PRIVATE
@@ -74,5 +77,6 @@ elseif(UNIX AND NOT APPLE)
 	# Headless stub: no surface extension, no window system. See LinuxSurface.cpp.
 	target_sources(neurus_platform PRIVATE
 		linux/LinuxSurface.cpp
+		linux/LinuxCudaInterop.cpp
 	)
 endif()

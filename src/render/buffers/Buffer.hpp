@@ -120,15 +120,17 @@ protected:
 	                  vk::DeviceSize size,
 	                  vk::BufferUsageFlags usageFlags,
 	                  vk::MemoryPropertyFlags memoryProperties,
-	                  const char* debugName = nullptr);
+	                  const char* debugName = nullptr,
+	                  vk::ExternalMemoryHandleTypeFlagBits externalHandleType = {});
 
 	// --- Borrowed references (must outlive this object) ---
 	const vk::raii::Device* b_device = nullptr;
 	const vk::raii::PhysicalDevice* b_physicalDevice = nullptr;
 
-	std::unique_ptr<vk::raii::Buffer> b_buffer;
 	std::unique_ptr<vk::raii::DeviceMemory> b_memory;
+	std::unique_ptr<vk::raii::Buffer> b_buffer;
 	vk::DeviceSize b_size = 0;
+	vk::DeviceSize b_allocationSize = 0;
 	vk::BufferUsageFlags b_usageFlags;
 	vk::MemoryPropertyFlags b_memoryProperties;
 	std::string b_debugName;
