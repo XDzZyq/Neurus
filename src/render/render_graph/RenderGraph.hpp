@@ -86,7 +86,8 @@ public:
 	struct NodeBody
 	{
 		std::string id;
-		std::variant<PassBody, DataBody> payload;
+		// GCC evaluates nested-type default construction before RenderGraph is complete.
+		std::variant<PassBody, DataBody> payload{PassBody{}};
 		PassBody* Pass() { return std::get_if<PassBody>(&payload); }
 		const PassBody* Pass() const { return std::get_if<PassBody>(&payload); }
 		DataBody* Data() { return std::get_if<DataBody>(&payload); }
