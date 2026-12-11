@@ -206,14 +206,11 @@ Version 3 saved nodes store either a `pass` kind with an optional shader or a
 `data` kind without a shader. Camera is stored as `data: "Camera"`. A node with
 both payloads, or a data node with a shader, is rejected.
 
-Saved graph records without a version are read as version 1. Their implicit
-geometry camera binding is migrated once by adding the Camera data source and
-geometry camera sockets and edges. Existing node names, ordering and connections
-are preserved; a unique source name is chosen when `camera` is occupied.
-Version 2 records migrate the old Camera pass representation to a data payload
-without adding connections. Version 2/3 records and individual node history
-restores preserve intentionally disconnected camera sockets. This migration is
-only a file-format conversion; runtime binding always requires an explicit edge.
+Saved graphs must declare version 3 and already contain their Camera data nodes,
+camera sockets and explicit connections. Loading restores the recorded topology
+without adding nodes, sockets or edges, and preserves disconnected drafts.
+Older formats and Camera pass payloads are unsupported. Saved projects, plugin
+graph templates and saved history must be updated directly to the current format.
 
 ## G-buffer and screen coordinates
 

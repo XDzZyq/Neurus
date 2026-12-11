@@ -87,7 +87,7 @@ neurus::RenderConfig NonDefaultConfig()
 
 } // anonymous namespace
 
-TEST(EditorRenderGraph, LegacySavedCameraHistoryReplaysAsDataWithoutAddingConnections)
+TEST(EditorRenderGraph, SavedCameraHistoryReplaysAsDataWithoutAddingConnections)
 {
 	neurus::Editor editor(nullptr);
 	editor.Initialize();
@@ -114,16 +114,11 @@ TEST(EditorRenderGraph, LegacySavedCameraHistoryReplaysAsDataWithoutAddingConnec
 		cereal::JSONOutputArchive archive(saved);
 		neurus::project::HistoryComponent(editor.GetOperations()).Save(archive);
 	}
-	std::string legacy = saved.str();
-	const std::string payload = "\"data\": \"Camera\"";
-	const auto offset = legacy.find(payload);
-	ASSERT_NE(offset, std::string::npos);
-	legacy.replace(offset, payload.size(), "\"pass\": \"Camera\"");
 
 	neurus::Editor reopened(nullptr);
 	reopened.Initialize();
 	LoadOptionalRenderState(reopened, SaveOptionalRenderState(editor));
-	neurus::project::HistoryComponent(reopened.GetOperations()).LoadJson(legacy);
+	neurus::project::HistoryComponent(reopened.GetOperations()).LoadJson(saved.str());
 	ASSERT_TRUE(reopened.GetOperations().CanUndo());
 	reopened.GetOperations().Undo();
 	const auto& restoredGraph = reopened.GetRenderGraph();

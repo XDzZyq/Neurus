@@ -189,9 +189,7 @@ struct RenderGraphRecord
 	template<class Archive>
 	void serialize(Archive& ar)
 	{
-		if constexpr (Archive::is_loading::value)
-			version = 1;
-		archive::Optional(ar, cereal::make_nvp("version", version));
+		ar(cereal::make_nvp("version", version));
 		ar(cereal::make_nvp("nodes", nodes),
 		   cereal::make_nvp("edges", edges),
 		   cereal::make_nvp("outputs", outputs));

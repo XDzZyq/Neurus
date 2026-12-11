@@ -13,6 +13,12 @@ live in the [product documentation](docs/README.md).
 
 ## Hard Rules
 
+### Current formats only
+
+- Do not add backward-compatibility code, legacy fallbacks or automatic format
+  migrations unless the user explicitly requests them. Update affected saved
+  projects, plugin assets and fixtures directly to the current format.
+
 ### Layer isolation and ownership
 
 - Application wires the layers. Editor owns scene mutation. UI and Script use

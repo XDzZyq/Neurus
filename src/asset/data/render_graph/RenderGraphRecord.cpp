@@ -8,7 +8,6 @@
 #include "core/IResourceLookup.hpp"
 
 #include <algorithm>
-#include <set>
 #include <stdexcept>
 #include <utility>
 
@@ -78,89 +77,12 @@ RenderGraphRecord ToRecord(const RenderGraphData& graph)
 
 namespace
 {
-void UpgradeNodePayload(RenderGraphNodeRecord& node)
-{
-	if (!node.pass.empty() && !node.data.empty())
-		throw std::invalid_argument("A graph node cannot have both pass and data payloads");
-	if (node.pass == "Camera")
-	{
-		node.data = std::move(node.pass);
-		node.pass.clear();
-	}
-}
-
-RenderGraphRecord UpgradeRecord(const RenderGraphRecord& source, const IResourceLookup* pool)
-{
-	if (source.version != 1 && source.version != 2 && source.version != 3)
-		throw std::invalid_argument("Unsupported render graph record version " + std::to_string(source.version));
-	auto record = source;
-	if (record.version < 3)
-		for (auto& node : record.nodes)
-			UpgradeNodePayload(node);
-	const bool legacyCamera = record.version == 1;
-	record.version = 3;
-	if (!legacyCamera) return record;
-
-	std::set<std::string> names;
-	std::string cameraName;
-	for (const auto& node : record.nodes)
-	{
-		names.insert(node.name);
-		if (cameraName.empty() && node.data == "Camera") cameraName = node.name;
-	}
-	std::vector<RenderGraphEdgeRecord> cameraEdges;
-	for (auto& node : record.nodes)
-	{
-		if (node.pass != "GeometryPass") continue;
-		CPUPort camera{"camera", PortDirection::Input, "CameraUBO", 0, 0};
-		if (pool && node.shaderUid)
-			if (const auto shader = pool->Get<const ShaderData>(*node.shaderUid); shader && shader->IsValid())
-			{
-				const ShaderData* shaders[] = {shader.get()};
-				for (const auto& input : ExtractPassPorts(node.pass, shaders).Inputs())
-					if (input.type == "CameraUBO") { camera = input; break; }
-			}
-		const auto existing = std::ranges::find_if(node.inputs, [](const auto& input) {
-			return input.type == "CameraUBO";
-		});
-		if (existing == node.inputs.end())
-			node.inputs.push_back(camera);
-		else
-			camera = *existing;
-		node.inputAliases.try_emplace(camera.name, "Camera");
-		if (std::ranges::none_of(record.edges, [&](const auto& edge) {
-			return edge.to == node.name && edge.toPort == camera.name;
-		}))
-			cameraEdges.push_back({{}, "camera", node.name, camera.name});
-	}
-	if (cameraEdges.empty()) return record;
-	if (cameraName.empty())
-	{
-		cameraName = "camera";
-		for (unsigned suffix = 1; names.contains(cameraName); ++suffix)
-			cameraName = "camera_" + std::to_string(suffix);
-		RenderGraphNodeRecord camera;
-		camera.name = cameraName;
-		camera.data = "Camera";
-		camera.x = -340.0f;
-		camera.alias = "Camera";
-		camera.outputAliases = {{"camera", "Camera"}};
-		camera.outputs.push_back({"camera", PortDirection::Output, "CameraUBO", 0, 0,
-			GraphOutputTag{GraphFormat::None, GraphUsage::Logical}});
-		record.nodes.push_back(std::move(camera));
-	}
-	for (auto& edge : cameraEdges)
-	{
-		edge.from = cameraName;
-		record.edges.push_back(std::move(edge));
-	}
-	return record;
-}
-
 std::unique_ptr<NodeType> RestoreNode(const RenderGraphNodeRecord& saved, const IResourceLookup* pool)
 {
 	if (saved.pass.empty() == saved.data.empty())
 		throw std::invalid_argument("A graph node requires exactly one pass or data payload");
+	if (FindDataKind(saved.pass))
+		throw std::invalid_argument("Graph data kind '" + saved.pass + "' requires a data payload");
 	if (!saved.data.empty() && !FindDataKind(saved.data))
 		throw std::invalid_argument("Unknown graph data kind: " + saved.data);
 	if (!saved.data.empty() && saved.shaderUid)
@@ -204,6 +126,8 @@ std::unique_ptr<NodeType> RestoreNode(const RenderGraphNodeRecord& saved, const 
 void RestoreTopology(RenderGraphData& graph, const RenderGraphRecord& record,
                      std::vector<std::string>& problems, const IResourceLookup* pool)
 {
+	if (record.version != 3)
+		throw std::invalid_argument("Unsupported render graph record version " + std::to_string(record.version));
 	graph.nodes.reserve(record.nodes.size());
 	for (const auto& saved : record.nodes)
 	{
@@ -308,26 +232,21 @@ void DiagnoseShader(const RenderGraphNodeRecord& saved, const NodeType& node, in
 
 std::unique_ptr<NodeType> FromRecord(const RenderGraphNodeRecord& saved, const IResourceLookup& pool)
 {
-	// History stores individual node records without the enclosing graph version.
-	// Normalize their legacy payload too, without synthesizing any connections.
-	auto upgraded = saved;
-	UpgradeNodePayload(upgraded);
-	return RestoreNode(upgraded, &pool);
+	return RestoreNode(saved, &pool);
 }
 
 std::unique_ptr<RenderGraphData> FromRecord(
 	const RenderGraphRecord& record, std::vector<std::string>& problems, const IResourceLookup* pool)
 {
 	auto graph = std::make_unique<RenderGraphData>();
-	RestoreTopology(*graph, UpgradeRecord(record, pool), problems, pool);
+	RestoreTopology(*graph, record, problems, pool);
 	return graph;
 }
 
 bool RestoreGraph(RenderGraphData& graph, const RenderGraphRecord& record, const IResourceLookup& pool)
 {
 	std::vector<std::string> problems;
-	const auto upgraded = UpgradeRecord(record, &pool);
-	RestoreTopology(graph, upgraded, problems, &pool);
+	RestoreTopology(graph, record, problems, &pool);
 	const int graphUid = graph.GetObjectID();
 	for (const auto& problem : problems)
 		NEURUS_ERR("[RenderGraphData] Graph UID " << graphUid << ": " << problem);
@@ -335,7 +254,7 @@ bool RestoreGraph(RenderGraphData& graph, const RenderGraphRecord& record, const
 		return false;
 
 	for (size_t i = 0; i < graph.nodes.size(); ++i)
-		DiagnoseShader(upgraded.nodes[i], *graph.nodes[i], graphUid);
+		DiagnoseShader(record.nodes[i], *graph.nodes[i], graphUid);
 	return true;
 }
 

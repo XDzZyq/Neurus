@@ -11,6 +11,15 @@ short working reference.
 - Vulkan-HPP `vk::raii` for automatic resource management - never a raw
   `vkDestroy*` call.
 
+## Compatibility
+
+- Target the current API and saved-data format. Do not add backward-compatibility
+  code, old-format readers, legacy fallbacks or automatic migrations unless the
+  user explicitly requests that support.
+- Update affected saved projects, plugin assets and test fixtures directly when
+  a format changes. Keep tests for the current contract instead of retaining
+  migration tests for superseded formats.
+
 ## Formatting (Blender C/C++ Guidelines)
 
 - Indentation: tabs.
