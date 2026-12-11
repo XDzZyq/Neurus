@@ -97,7 +97,7 @@ public:
 			const auto* input = dynamic_cast<const ResourceInputArchive*>(&ar);
 			if (!input)
 				throw cereal::Exception("Reading a render graph requires a resource pool");
-			if (!project::RestoreGraph(*this, record, input->Pool()))
+			if (!project::RestoreGraph(*this, record, input->Pool(), input->MetadataOnly()))
 				throw cereal::Exception("Could not restore render graph topology");
 		}
 		else

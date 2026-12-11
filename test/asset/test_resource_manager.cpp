@@ -27,15 +27,26 @@
 
 #include <cereal/archives/json.hpp>
 #include <algorithm>
+#include <filesystem>
+#include <chrono>
+#include <fstream>
 #include <sstream>
 #include <vector>
 
 #include "asset/ResourceManager.hpp"
+#include "asset/ResourceImport.hpp"
+#include "asset/ResourcePoolLoader.hpp"
+#include "asset/AssetCopyContext.hpp"
+#include "asset/AssetStore.hpp"
+#include "asset/Project.hpp"
+#include "asset/ResourceInputArchive.hpp"
+#include "asset/ResourceType.hpp"
 #include "asset/components/ResourceComponent.hpp"
 #include "scene/Camera.hpp"
 #include "scene/Light.hpp"
 #include "scene/Mesh.hpp"
 #include "asset/data/MeshData.hpp"
+#include "asset/data/ImageData.hpp"
 #include "shader/RenderShader.hpp"
 #include "asset/data/ShaderData.hpp"
 #include "asset/data/shader/ShaderUnit.hpp"
@@ -45,6 +56,29 @@
 #include "scene/registrations/TypeRegistration.hpp"
 #include "asset/registrations/DataRegistration.hpp"
 #include "shader/registrations/ShaderRegistration.hpp"
+
+namespace neurus
+{
+struct PairResource : UID
+{
+	ResourceRef<PairResource> first;
+	ResourceRef<PairResource> second;
+	template<class Archive> void serialize(Archive& ar)
+	{
+		ar(cereal::base_class<UID>(this), CEREAL_NVP(first), CEREAL_NVP(second));
+	}
+};
+struct FileResource : UID
+{
+	AssetPath first, second;
+	template<class Archive> void serialize(Archive& ar)
+	{
+		ar(cereal::base_class<UID>(this), CEREAL_NVP(first), CEREAL_NVP(second));
+	}
+};
+namespace { const ResourceTypeRegistration pairResourceType{std::type_identity<PairResource>{}, "test::PairResource", 0}; }
+namespace { const ResourceTypeRegistration fileResourceType{std::type_identity<FileResource>{}, "test::FileResource", 0}; }
+} // namespace neurus
 
 using namespace neurus;
 
@@ -746,4 +780,244 @@ TEST(ResourceManagerTest, ForEachLiveSkipsDeferredRecords)
 	EXPECT_EQ(seen.front(), first->GetObjectID());
 	EXPECT_EQ(loads, 0);
 	EXPECT_FALSE(pool.GetLive(deferredId));
+}
+
+TEST(ResourceManagerTest, ImportAllocatesIndependentIdentitiesAndUniqueNames)
+{
+	ResourceManager source;
+	auto camera = source.Load<Camera>();
+	const int sourceId = camera->GetObjectID();
+	ResourceManager destination;
+	destination.Load<Camera>(); // Both pools begin with UID 1 and name Camera.
+	const auto first = ImportResources(destination, source, sourceId);
+	const auto second = ImportResources(destination, source, sourceId);
+	ASSERT_NE(first.rootUid, sourceId);
+	ASSERT_NE(second.rootUid, first.rootUid);
+	EXPECT_EQ(first.uidMap.at(sourceId), first.rootUid);
+	EXPECT_EQ(second.uidMap.at(sourceId), second.rootUid);
+	EXPECT_EQ(destination.RegisteredName(first.rootUid), "Camera.001");
+	EXPECT_EQ(destination.RegisteredName(second.rootUid), "Camera.002");
+	EXPECT_EQ(destination.Get<Camera>(first.rootUid)->o_name, "Camera.001");
+	EXPECT_EQ(source.RegisteredName(sourceId), "Camera");
+	EXPECT_EQ(source.Size(), 1u);
+}
+
+TEST(ResourceManagerTest, ImportPreservesSharedDependenciesAndRollsBackCycles)
+{
+	ResourceManager source;
+	auto shared = source.Load<PairResource>();
+	auto root = source.Load<PairResource>();
+	root->first = shared;
+	root->second = shared;
+	ResourceManager destination;
+	const auto imported = ImportResources(destination, source, root->GetObjectID());
+	ASSERT_EQ(imported.uidMap.size(), 2u);
+	const auto copy = destination.Get<PairResource>(imported.rootUid);
+	ASSERT_TRUE(copy);
+	ASSERT_TRUE(copy->first && copy->second);
+	EXPECT_EQ(copy->first.get(), copy->second.get());
+	EXPECT_NE(copy->first.get(), shared.get());
+	EXPECT_EQ(copy->first.id(), imported.uidMap.at(shared->GetObjectID()));
+
+	auto cycle = source.Load<PairResource>();
+	cycle->first = cycle;
+	const auto size = destination.Size();
+	EXPECT_THROW(ImportResources(destination, source, cycle->GetObjectID()), std::runtime_error);
+	EXPECT_EQ(destination.Size(), size);
+	EXPECT_EQ(source.Size(), 3u);
+	EXPECT_THROW(ImportResources(destination, source, 123456), std::runtime_error);
+	EXPECT_EQ(destination.Size(), size);
+	cycle->first = nullptr;
+}
+
+TEST(ResourceManagerTest, ImportedDeferredClosureSavesAndReopens)
+{
+	ResourceManager original;
+	auto shared = original.Load<PairResource>();
+	auto root = original.Load<PairResource>();
+	root->first = shared;
+	root->second = shared;
+	const int sourceUid = root->GetObjectID();
+	std::ostringstream sourceJson;
+	{
+		cereal::JSONOutputArchive archive(sourceJson);
+		project::ResourceComponent(original).Save(archive);
+	}
+	ResourceManager deferred;
+	project::ResourceComponent(deferred).LoadJson(sourceJson.str());
+	EXPECT_FALSE(deferred.GetLive(sourceUid));
+	ResourceManager destination;
+	const auto imported = ImportResources(destination, deferred, sourceUid);
+	ASSERT_EQ(imported.uidMap.size(), 2u);
+	std::ostringstream destinationJson;
+	{
+		cereal::JSONOutputArchive archive(destinationJson);
+		project::ResourceComponent(destination).Save(archive);
+	}
+	ResourceManager reopened;
+	project::ResourceComponent(reopened).LoadJson(destinationJson.str());
+	auto copy = reopened.Get<PairResource>(imported.rootUid);
+	ASSERT_TRUE(copy && copy->first && copy->second);
+	EXPECT_EQ(copy->first.get(), copy->second.get());
+	EXPECT_EQ(copy->first.id(), imported.uidMap.at(shared->GetObjectID()));
+}
+
+TEST(ResourceManagerTest, PackageArchivePathsStayWithinAssetRoot)
+{
+	ResourceManager pool;
+	std::istringstream stream("{}");
+	const auto root = std::filesystem::current_path();
+	ResourceInputArchive archive(stream, pool, AssetStore::Open(root));
+	EXPECT_EQ(archive.Assets().Root(), root);
+	EXPECT_EQ(archive.BindAsset("src/asset/ResourceManager.hpp").Resolve(),
+	          std::filesystem::weakly_canonical(root / "src/asset/ResourceManager.hpp"));
+	EXPECT_THROW(archive.BindAsset("../outside").Resolve(), std::invalid_argument);
+	EXPECT_THROW(archive.BindAsset((root / "absolute").generic_string()).Resolve(), std::invalid_argument);
+	std::istringstream ordinaryStream("{}");
+	ResourceInputArchive ordinary(ordinaryStream, pool);
+	EXPECT_FALSE(ordinary.BindAsset("../ordinary-project-path").IsBound());
+	EXPECT_EQ(ordinary.BindAsset("../ordinary-project-path").Path(), "../ordinary-project-path");
+}
+
+namespace
+{
+struct PoolAssetDirectory
+{
+	std::filesystem::path root = std::filesystem::temp_directory_path() /
+		("neurus-pool-assets-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+	PoolAssetDirectory() { std::filesystem::create_directories(root); }
+	~PoolAssetDirectory() { std::error_code error; std::filesystem::remove_all(root, error); }
+};
+}
+
+TEST(ResourceManagerTest, ContextualFactoryImportsFilesAndPreservesDeferredSaveAs)
+{
+	PoolAssetDirectory files;
+	const auto sourceRoot = files.root / "source";
+	const auto savedRoot = files.root / "saved";
+	const auto relocatedRoot = files.root / "relocated";
+	std::filesystem::create_directories(sourceRoot / "res");
+	std::filesystem::create_directories(savedRoot);
+	std::filesystem::create_directories(relocatedRoot);
+	std::ofstream(sourceRoot / "res/model.obj") << "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
+	std::ofstream(sourceRoot / "res/image.ppm", std::ios::binary) << "P6\n2 1\n255\n" << "\xff\x20\x30\x10\xff\x40";
+	ResourceManager original;
+	const auto assets = AssetStore::Open(sourceRoot);
+	const auto mesh = original.Load<MeshData>(assets.Bind("res/model.obj"));
+	const auto image = original.Load<ImageData>(assets.Bind("res/image.ppm"));
+	ASSERT_EQ(mesh->GetMeshData().indexArray.size(), 3u);
+	ASSERT_EQ(image->GetWidth(), 2u);
+	project::Project sourceProject;
+	sourceProject.Register<project::ResourceComponent>(original);
+	sourceProject.Save((sourceRoot / "source.neurus.json").string());
+
+	// The one-argument factory and ordinary project loading use the same reader.
+	auto source = LoadResourcePool(assets.Bind("source.neurus.json"));
+	EXPECT_FALSE(source->GetLive(mesh->GetObjectID()));
+	ResourceManager ordinary;
+	project::Project ordinaryProject;
+	ordinaryProject.Register<project::ResourceComponent>(ordinary);
+	ordinaryProject.Load((sourceRoot / "source.neurus.json").string());
+	EXPECT_EQ(source->Get<MeshData>(mesh->GetObjectID())->GetMeshData().indexArray,
+	          ordinary.Get<MeshData>(mesh->GetObjectID())->GetMeshData().indexArray);
+	EXPECT_EQ(source->Get<ImageData>(image->GetObjectID())->GetPixelData(),
+	          ordinary.Get<ImageData>(image->GetObjectID())->GetPixelData());
+
+	ResourceManager destination;
+	const auto copiedMesh = ImportResources(destination, *source, mesh->GetObjectID());
+	const auto secondMesh = ImportResources(destination, *source, mesh->GetObjectID());
+	const auto copiedImage = ImportResources(destination, *source, image->GetObjectID());
+	EXPECT_NE(copiedMesh.rootUid, secondMesh.rootUid);
+	source.reset();
+	std::filesystem::remove_all(sourceRoot);
+	destination.Get<MeshData>(copiedMesh.rootUid)->ReloadContent();
+	destination.Get<ImageData>(copiedImage.rootUid)->ReloadContent();
+	ASSERT_EQ(destination.Get<MeshData>(copiedMesh.rootUid)->GetMeshData().indexArray.size(), 3u);
+	ASSERT_EQ(destination.Get<ImageData>(copiedImage.rootUid)->GetWidth(), 2u);
+
+	project::Project savedProject;
+	savedProject.Register<project::ResourceComponent>(destination);
+	savedProject.Save((savedRoot / "saved.neurus.json").string());
+	destination.Clear(); // Drop the imported transient asset stores.
+	auto deferred = LoadResourcePool(AssetStore::Open(savedRoot).Bind("saved.neurus.json"));
+	ASSERT_FALSE(deferred->GetLive(copiedMesh.rootUid));
+	project::Project saveAs;
+	saveAs.Register<project::ResourceComponent>(*deferred);
+	saveAs.Save((relocatedRoot / "renamed.neurus.json").string());
+	EXPECT_FALSE(deferred->GetLive(copiedMesh.rootUid));
+	deferred.reset();
+	std::filesystem::remove_all(savedRoot);
+	auto reopened = LoadResourcePool(AssetStore::Open(relocatedRoot).Bind("renamed.neurus.json"));
+	ASSERT_TRUE(reopened->Get<MeshData>(copiedMesh.rootUid));
+	EXPECT_EQ(reopened->Get<MeshData>(copiedMesh.rootUid)->GetMeshData().indexArray.size(), 3u);
+	ASSERT_TRUE(reopened->Get<ImageData>(copiedImage.rootUid));
+	EXPECT_EQ(reopened->Get<ImageData>(copiedImage.rootUid)->GetWidth(), 2u);
+}
+
+TEST(ResourceManagerTest, AssetCopyFailureRollsBackFilesAndKeepsSharedReferences)
+{
+	PoolAssetDirectory files;
+	const std::u8string unicodeName = u8"\u8d44\u4ea7/\u5171\u4eab.txt";
+	const std::u8string unicodeChild = u8"\u4f9d\u8d56.txt";
+	const std::string name(unicodeName.begin(), unicodeName.end());
+	const std::string child(unicodeChild.begin(), unicodeChild.end());
+	const auto sourcePath = files.root / std::filesystem::u8path(name);
+	std::filesystem::create_directories(sourcePath.parent_path());
+	std::ofstream(sourcePath) << "shared";
+	std::ofstream(sourcePath.parent_path() / std::filesystem::u8path(child)) << "dependency";
+	const auto assets = AssetStore::Open(files.root);
+	ResourceManager source, destination;
+	auto root = source.Load<FileResource>();
+	root->first = assets.Bind(name);
+	ASSERT_TRUE(std::filesystem::exists(root->first.Relative(child).Resolve()));
+	root->second = root->first;
+	const auto copied = ImportResources(destination, source, root->GetObjectID());
+	const auto value = destination.Get<FileResource>(copied.rootUid);
+	ASSERT_TRUE(value);
+	EXPECT_EQ(value->first.Resolve(), value->second.Resolve());
+	EXPECT_NE(value->first.Resolve(), root->first.Resolve());
+	EXPECT_EQ(value->first.Resolve().filename(), sourcePath.filename());
+	EXPECT_TRUE(std::filesystem::exists(value->first.Relative(child).Resolve()));
+
+	root->second = assets.Bind("missing.txt");
+	const auto target = AssetStore::CreateTransient();
+	AssetCopyContext copying(target, {}, true);
+	const auto before = destination.Size();
+	EXPECT_THROW(ImportResources(destination, source, root->GetObjectID(), copying), std::runtime_error);
+	EXPECT_EQ(destination.Size(), before);
+	for (const auto& entry : std::filesystem::recursive_directory_iterator(target.Root()))
+		EXPECT_FALSE(entry.is_regular_file()) << entry.path();
+	EXPECT_TRUE(std::filesystem::is_regular_file(sourcePath));
+}
+
+TEST(ResourceManagerTest, ContextualSaveRetainsUnreadableDeferredPayload)
+{
+	PoolAssetDirectory files;
+	std::ofstream(files.root / "source.neurus.json") << R"({"project":{"m_resources":{
+		"next_uid":3,"resources_":[{"key":1,"type":"test::PairResource",
+		"data":{"value0":{},"first":"invalid-reference","second":-1}},
+		{"key":2,"type":"test::PairResource","data":{"value0":{},"first":2,"second":-1}}]}}})";
+	auto pool = LoadResourcePool(AssetStore::Open(files.root).Bind("source.neurus.json"));
+	ASSERT_TRUE(pool->Contains(1));
+	ASSERT_FALSE(pool->GetLive(1));
+	const auto original = pool->ArchivedRecord(1);
+	const auto cyclic = pool->ArchivedRecord(2);
+	ASSERT_TRUE(original);
+	ASSERT_TRUE(cyclic);
+	project::Project project;
+	project.Register<project::ResourceComponent>(*pool);
+	project.Save((files.root / "saved.neurus.json").string());
+	EXPECT_TRUE(pool->Contains(1));
+	EXPECT_FALSE(pool->GetLive(1));
+	ASSERT_TRUE(pool->ArchivedRecord(1));
+	EXPECT_EQ(*pool->ArchivedRecord(1), *original);
+	EXPECT_TRUE(pool->Contains(2));
+	EXPECT_FALSE(pool->GetLive(2));
+	ASSERT_TRUE(pool->ArchivedRecord(2));
+	EXPECT_EQ(*pool->ArchivedRecord(2), *cyclic);
+	auto reopened = LoadResourcePool(AssetStore::Open(files.root).Bind("saved.neurus.json"));
+	ASSERT_TRUE(reopened->ArchivedRecord(1));
+	EXPECT_EQ(*reopened->ArchivedRecord(1), *original);
+	ASSERT_TRUE(reopened->ArchivedRecord(2));
+	EXPECT_EQ(*reopened->ArchivedRecord(2), *cyclic);
 }

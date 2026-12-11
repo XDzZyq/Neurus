@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -12,6 +13,8 @@ import zipfile
 
 
 HELPER = Path(__file__).resolve().parents[2] / "res" / "plugin" / "host_installer.py"
+GRAPH_FIXTURE = (Path(__file__).resolve().parents[1] / "fixtures" / "plugin_templates"
+                 / "render_graphs" / "preview.neurus.json")
 SPEC = importlib.util.spec_from_file_location("neurus_plugin_host_installer", HELPER)
 assert SPEC is not None and SPEC.loader is not None
 helper = importlib.util.module_from_spec(SPEC)
@@ -45,6 +48,68 @@ class PackageTests(unittest.TestCase):
     def pretend_validation(store: Path, environment: Path, cli: Path, source: Path) -> dict:
         _, digest = helper.package_files(source)
         return {"ok": True, "manifest": {"manifest_digest": digest}}
+
+    def test_saved_project_graph_source_is_accepted(self) -> None:
+        manifest = MANIFEST + """
+[[tool.neurus.plugin.render-graphs]]
+id = "preview"
+source = "render_graphs/preview.neurus.json"
+"""
+        with tempfile.TemporaryDirectory() as temporary:
+            package = self.make_package(Path(temporary), manifest)
+            source = package / "render_graphs" / "preview.neurus.json"
+            source.parent.mkdir()
+            source.write_bytes(GRAPH_FIXTURE.read_bytes())
+            files, digest = helper.package_files(package)
+            normalized = helper.normalized_manifest(files, digest)
+            self.assertEqual(normalized["contributions"][-1]["source"],
+                             "render_graphs/preview.neurus.json")
+
+    def test_graph_source_requires_selected_standard_resource(self) -> None:
+        manifest = MANIFEST + """
+[[tool.neurus.plugin.render-graphs]]
+id = "preview"
+source = "render_graphs/preview.neurus.json"
+"""
+        original = json.loads(GRAPH_FIXTURE.read_text(encoding="utf-8"))
+        wrong_type = json.loads(json.dumps(original))
+        selected = wrong_type["project"]["proj_render_graph"]["uid"]
+        for record in wrong_type["project"]["m_resources"]["resources_"]:
+            if record["key"] == selected:
+                record["type"] = "neurus::ComputeShader"
+        with tempfile.TemporaryDirectory() as temporary:
+            package = self.make_package(Path(temporary), manifest)
+            source = package / "render_graphs" / "preview.neurus.json"
+            source.parent.mkdir()
+            variants = {
+                "legacy graph template": {"schema_version": 1, "nodes": [], "edges": []},
+                "unknown selected uid": {**original, "project": {**original["project"],
+                    "proj_render_graph": {"uid": 999}}},
+                "selected non-graph resource": wrong_type,
+                "invalid allocator": {**original, "project": {**original["project"],
+                    "m_resources": {**original["project"]["m_resources"], "next_uid": 2}}},
+            }
+            for description, document in variants.items():
+                with self.subTest(description=description):
+                    source.write_text(json.dumps(document), encoding="utf-8")
+                    files, digest = helper.package_files(package)
+                    with self.assertRaises(helper.PluginError) as error:
+                        helper.normalized_manifest(files, digest)
+                    self.assertEqual(error.exception.code, "invalid_template")
+
+    def test_pass_source_keeps_compact_schema(self) -> None:
+        manifest = MANIFEST + """
+[[tool.neurus.plugin.passes]]
+id = "tint"
+source = "passes/tint.json"
+"""
+        with tempfile.TemporaryDirectory() as temporary:
+            package = self.make_package(Path(temporary), manifest)
+            source = package / "passes" / "tint.json"
+            source.parent.mkdir()
+            source.write_text('{"schema_version":1,"kind":"CustomComputePass"}', encoding="utf-8")
+            files, digest = helper.package_files(package)
+            self.assertEqual(helper.normalized_manifest(files, digest)["contributions"][-1]["kind"], "pass")
 
     def test_run_cli_reports_silent_failure(self) -> None:
         args = ["plugin", "Neurus", "preview", "--format", "json"]

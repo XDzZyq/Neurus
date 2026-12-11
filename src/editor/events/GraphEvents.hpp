@@ -13,7 +13,7 @@
 #include <utility>
 #include <vector>
 
-namespace neurus::project { struct RenderGraphNodeRecord; struct PreparedPassTemplate; struct PreparedGraphTemplate; }
+namespace neurus::project { struct RenderGraphNodeRecord; struct PreparedPassTemplate; }
 
 namespace neurus {
 
@@ -75,13 +75,6 @@ struct AddPreparedPassTemplate
 	std::string id;
 	float x = 0, y = 0;
 	std::string* createdId = nullptr;
-	std::string* error = nullptr;
-};
-
-struct ApplyPreparedGraphTemplate
-{
-	GraphDocumentTarget target;
-	std::shared_ptr<const project::PreparedGraphTemplate> prepared;
 	std::string* error = nullptr;
 };
 
@@ -194,6 +187,15 @@ struct AddRenderGraphNode
 	std::string* createdId;
 	std::string* error = nullptr;
 	std::optional<std::pair<float, float>> position;
+};
+/// Adds a saved node with its exact sockets, layout, aliases and shader identity.
+/// The record is borrowed for synchronous Editor dispatch only.
+struct AddRenderGraphNodeRecord
+{
+	const project::RenderGraphNodeRecord& node;
+	bool selected = false;
+	bool active = false;
+	std::string* error = nullptr;
 };
 struct RemoveRenderGraphNode
 {

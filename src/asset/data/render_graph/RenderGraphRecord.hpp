@@ -189,7 +189,7 @@ struct RenderGraphRecord
 
 /// Rebuilds the saved nodes and edges and reports shader mismatches.
 bool RestoreGraph(RenderGraphData& graph, const RenderGraphRecord& record,
-                  const IResourceLookup& pool);
+	              const IResourceLookup& pool, bool metadataOnly = false);
 
 /// Captures one node, including its shader UID, position and sockets.
 RenderGraphNodeRecord ToRecord(const Node<CPUPort, CPUNode>& node);

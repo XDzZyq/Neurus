@@ -23,16 +23,24 @@ the contracts below. Only Editor and its controllers mutate the scene.
   events through `ScriptDispatch`; never calls Editor methods, never reaches
   project save or snapshot capture, never includes Renderer or UI headers.
 - **Asset** (`src/asset/`): Vulkan-free CPU-side asset loading (`MeshData`,
-  `ImageData`, `PixelFormat`) and package-local template decoding, including
-  shader include closure and graph output tags.
+  `ImageData`, `PixelFormat`), shared resource serialization and resource-pool copy
+  imports. Contextual AssetPath references and shared input/output archives handle
+  file resolution and export. ResourceManager is a type-erased pool and does not
+  own AssetStore; LoadResourcePool(const AssetPath&) constructs it through normal
+  project readers. Deferred factories retain their own loading context.
 - **Plugin** (`src/plugin/`): Application-owned package lifecycle and immutable
   contribution catalogs; no Qt, Vulkan, Editor or CPython linkage. UI consumes
   descriptor snapshots. Application injects the catalog owner into Editor and
   forwards template UI intents through `ConnectUIEvent`. UI and Script use the
   same Editor intents. Editor validates catalog generations and resolves declared
-  template sources; Asset decodes JSON and package-relative shader paths. Editor
-  compiles and pools project-owned shader resources, then emits graph intents
-  through controllers and operations.
+  contribution sources. Plugin graphs use normal Project/ResourceComponent and
+  RenderGraphRecord deserialization in an isolated source pool; free ImportResources
+  copies the selected graph and dependencies with a fresh UID map for each call.
+  Shared references stay shared within one import; separate imports are independent.
+  Normal shader loading expands source/includes; generic asset copying owns referenced
+  files and persists their dependency graph. No resource type has package-specific
+  preparation hooks. Editor
+  applies imported node records through controllers and fine-grained operations.
   Plugin lifecycle code never mutates documents or uploads GPU resources.
   All plugins share the configured `lib/.venv`; dependency writes and embedded
   runtime leases use the same environment lock. Explicit deferred requests apply

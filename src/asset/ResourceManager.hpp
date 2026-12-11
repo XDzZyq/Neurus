@@ -139,7 +139,8 @@ public:
 	 */
 	void RegisterDeferred(int id, std::type_index type, std::function<std::shared_ptr<UID>()> loader,
 	                      std::shared_ptr<const std::string> archivedRecord = {},
-	                      std::function<bool(UID&)> populate = {});
+	                      std::function<bool(UID&)> populate = {},
+	                      std::function<bool(UID&, const IResourceLookup&)> exportSnapshot = {});
 
 	/// Registry name of a live or deferred resource, or an empty string for an unnamed UID.
 	std::string RegisteredName(int id) const;
@@ -147,6 +148,8 @@ public:
 	/// Snapshot registered identities for project persistence without running their loaders.
 	std::vector<int> RegisteredIds() const;
 	std::shared_ptr<const std::string> ArchivedRecord(int id) const;
+	/// Optional temporary reconstruction for a contextual export; does not replace the deferred entry.
+	bool ExportSnapshot(int id, UID& resource, const IResourceLookup& lookup) const;
 
 	/// Returns a cached object without invoking a loader.
 	std::shared_ptr<UID> GetLive(int id) const;
@@ -309,6 +312,7 @@ private:
 		std::function<std::shared_ptr<UID>()> load;
 		std::shared_ptr<const std::string> archivedRecord;
 		std::function<bool(UID&)> populate;
+		std::function<bool(UID&, const IResourceLookup&)> exportSnapshot;
 		bool loading = false;
 	};
 

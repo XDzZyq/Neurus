@@ -39,7 +39,6 @@ namespace editor::intent { struct CreateDefaultMeshShader; }
 namespace editor::intent { struct ImportShader; }
 namespace editor::intent { struct ImportMesh; }
 namespace editor::intent { struct AddPreparedPassTemplate; }
-namespace editor::intent { struct ApplyPreparedGraphTemplate; }
 namespace editor::intent { struct AddGraphDocumentTemplate; }
 namespace editor::intent { struct ApplyGraphDocumentTemplate; }
 namespace editor::intent { struct AddCamera; }
@@ -356,7 +355,6 @@ private:
 	void OnShaderCreate(const editor::intent::CreateMeshShader& e);    // script: compose + link
 	void OnImportShader(const editor::intent::ImportShader& e); // pool only
 	void OnAddPreparedPassTemplate(const editor::intent::AddPreparedPassTemplate& e);
-	void OnApplyPreparedGraphTemplate(const editor::intent::ApplyPreparedGraphTemplate& e);
 	void OnAddGraphDocumentTemplate(const editor::intent::AddGraphDocumentTemplate& e);
 	void OnApplyGraphDocumentTemplate(const editor::intent::ApplyGraphDocumentTemplate& e);
 	void OnSceneObjectGpuUpload(int objectUid);

@@ -7,6 +7,9 @@
  */
 #pragma once
 
+#include "asset/data/AssetPath.hpp"
+#include "asset/ResourceInputArchive.hpp"
+
 #include "asset/PixelFormat.hpp"
 
 #include <cereal/types/base_class.hpp>
@@ -42,7 +45,7 @@ public:
 	 * load as RGBA8S.
 	 * @param path File path to the image.
 	 */
-	explicit ImageData(const std::string& path);
+	explicit ImageData(AssetPath path);
 
 	/**
 	 * @brief Copies raw pixel data into the owned vector.
@@ -79,9 +82,7 @@ public:
 	{
 		ar(cereal::base_class<UID>(this), CEREAL_NVP(m_path));
 		if constexpr (Archive::is_loading::value)
-		{
-			ReloadContent();
-		}
+			if (ShouldLoadResourceContent(ar)) ReloadContent();
 	}
 
 	// --- Getters ---
@@ -150,7 +151,7 @@ public:
 	 * @brief Returns the source image path (serialized, relative to asset dir).
 	 * @return Const reference to the stored path (empty for procedural data).
 	 */
-	const std::string& GetPath() const { return m_path; }
+	const std::string& GetPath() const { return m_path.Path(); }
 
 private:
 	// --- Internal helpers ---
@@ -166,7 +167,7 @@ private:
 
 	// --- Data ---
 
-	std::string m_path;               ///< Source image path (relative to asset dir; serialized)
+	AssetPath m_path;                 ///< Source image reference and its owning asset context.
 	std::vector<uint8_t> im_pixelData;  ///< Owning pixel data (raw bytes, format-dependent byte count)
 	uint32_t im_width = 0;
 	uint32_t im_height = 0;

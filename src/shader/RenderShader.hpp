@@ -19,6 +19,7 @@
 #pragma once
 
 #include "asset/data/ShaderData.hpp"
+#include "asset/ResourceInputArchive.hpp"
 
 namespace neurus {
 
@@ -101,6 +102,14 @@ public:
 		   cereal::make_nvp("stages", sh_stages));
 		if constexpr (Archive::is_loading::value)
 		{
+			if (!ShouldLoadResourceContent(ar)) return;
+			for (const auto type : {ShaderType::VERTEX, ShaderType::FRAGMENT})
+			{
+				auto& unit = sh_stages[type];
+				if (unit.path.empty()) unit.path = type == ShaderType::VERTEX ? sh_vertPath : sh_fragPath;
+				if (!unit.graphAuthored && !unit.code.empty() && unit.code.find("#include") != std::string::npos)
+					unit.code = ExpandSourceIncludes(unit.path, unit.code);
+			}
 			const bool hasContent =
 				!sh_stages[ShaderType::VERTEX].code.empty() ||
 				!sh_stages[ShaderType::FRAGMENT].code.empty() ||
@@ -154,8 +163,8 @@ public:
 	bool Recompile(ShaderType type);
 
 private:
-	std::string sh_vertPath; ///< Path to vertex shader source file
-	std::string sh_fragPath; ///< Path to fragment shader source file
+	AssetPath sh_vertPath; ///< Path to vertex shader source file
+	AssetPath sh_fragPath; ///< Path to fragment shader source file
 };
 
 } // namespace neurus

@@ -83,11 +83,58 @@ References in scene membership lists, graph records and viewport settings can be
 
 Project save walks the registry's UIDs. For a live entry it writes the object's current fields. For a deferred entry it writes the owned record and applies its current registered name. Each entry carries its own type name, so a retained record can be written independently. Removing an object from the scene leaves its resource entry available for undo and save. Save As can write the document after the original project file has been moved or deleted. External assets continue to use the normal asset path resolver.
 
+### Copying resources between pools
+
+`ImportResources(destination, source, rootUid)` returns the copied root UID and a
+source-to-destination UID map. It uses registered resource serializers to copy
+the dependency closure, preserving shared references within that call. Each call
+allocates fresh destination identities and unique names. Deferred source objects
+may materialize through normal loading; existing destination objects are unchanged.
+Missing dependencies encountered during copying, dependency cycles and unusable
+copies fail the import and remove its newly registered entries. IDs already
+allocated during a failed import are not reused.
+
+`ResourceManager` remains a type-erased object pool; it does not own an asset store
+or expose file-loading/import APIs. `LoadResourcePool(const AssetPath& document)`
+constructs a pool through the same `Project` and `ResourceComponent` readers used
+for normal projects. An `AssetPath` carries its authored path and storage context,
+so the factory needs no separate root argument. Deferred construction retains
+that context without depending on the loader's lifetime.
+
+Mesh, image and shader source fields use `AssetPath`, still serialized as strings.
+The shared resource archives bind or export those references. Resource types use
+their ordinary decoding and compilation paths, with no plugin preparation hooks.
+Confined stores reject absolute paths and escapes; normal project stores also
+support external paths and the existing resource-directory and working-directory fallbacks. Shader includes resolve
+through the same source reader for both projects and plugins.
+
+Import copies referenced files and their discovered dependencies into independent
+storage. Project save persists bound assets beside the document under
+`<document filename>.assets/`; move that directory together with the project.
+The optional `asset_dependencies` records preserve relative file dependencies such
+as shader includes across reopen and Save As. Existing unbound file references
+retain their established serialization. For deferred resources, contextual export
+constructs a temporary snapshot through the same reader in metadata-only mode, without decoding mesh/image content or compiling shaders; unreadable records are
+retained rather than erased. Plain archive saves retain the original deferred
+payloads directly.
+
+Editor tracks imported resources in the current operation scope and cleans them
+up after graph rollback if that scope fails; committed resources remain available
+for undo and redo.
+
 ## Optional config and render graph
 
 A missing, null or unusable whole config stays null and is omitted on save. A present config is constructed with declared defaults, then valid fields are restored independently; malformed fields keep their defaults without discarding valid neighbors. Read-only queries use effective defaults without creating project data. Explicit edits materialize stored config, and undo can restore absence.
 
 `GraphComponent` writes the active graph selection as `"proj_render_graph": {"uid": 42}`. The corresponding `RenderGraphData` entry under `m_resources` owns the `topology` record containing the nodes, input and output sockets, output tags, edges and selected scene outputs. The `outputs` array records the name of each scene destination and its producer node and port. A graph lookup restores saved sockets and their connections, resolves shader UIDs, and reports mismatches between saved sockets and the custom shader declarations. The pool indexes an inactive graph by UID and reads its topology on first lookup. If the topology is malformed, that lookup drops the entry. `GraphComponent` then looks up the active UID in the restored pool. The editor checks compatibility with built-in passes when preparing the graph for publication. Missing or incompatible shaders fall back to built-ins, and saved connections are reconciled by port role in the published graph. A null node shader omits its `shader` field on save.
+
+A plugin render-graph source uses this same project wrapper and resource-record
+format in a `.neurus.json` file. It carries the selected graph and its resource
+dependency closure. Import copies each source resource into the destination
+pool with a fresh UID and remaps references through one per-import map, so
+sharing within one graph survives while repeated imports remain independent.
+Static package validation checks the archive shape; graph deserialization and
+semantic validation use the host's normal project resource readers.
 
 An absent graph key, unusable graph or unresolved active UID leaves the graph pointer null. A read or render uses the cached built-in topology and preserves the missing key on save. See [Render Graph](../render/render-graph.md).
 

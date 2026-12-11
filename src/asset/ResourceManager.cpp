@@ -38,14 +38,16 @@ int ResourceManager::RegisterAt(int id, const std::shared_ptr<UID>& object)
 }
 
 void ResourceManager::RegisterDeferred(int id, std::type_index type, std::function<std::shared_ptr<UID>()> loader,
-                                       std::shared_ptr<const std::string> archivedRecord, std::function<bool(UID&)> populate)
+                                       std::shared_ptr<const std::string> archivedRecord, std::function<bool(UID&)> populate,
+                                       std::function<bool(UID&, const IResourceLookup&)> exportSnapshot)
 {
 	if (!loader)
 		throw std::invalid_argument("Missing resource loader for UID " + std::to_string(id));
 	IndexType(id, type);
 	try
 	{
-		res_deferred.emplace(id, DeferredResource{std::move(loader), std::move(archivedRecord), std::move(populate)});
+		res_deferred.emplace(id, DeferredResource{std::move(loader), std::move(archivedRecord),
+			std::move(populate), std::move(exportSnapshot)});
 	}
 	catch (...)
 	{
@@ -155,6 +157,14 @@ std::shared_ptr<const std::string> ResourceManager::ArchivedRecord(int id) const
 {
 	const auto found = res_deferred.find(id);
 	return found == res_deferred.end() ? nullptr : found->second.archivedRecord;
+}
+
+bool ResourceManager::ExportSnapshot(int id, UID& resource, const IResourceLookup& lookup) const
+{
+	const auto found = res_deferred.find(id);
+	if (found == res_deferred.end()) return false;
+	const auto exportSnapshot = found->second.exportSnapshot;
+	return exportSnapshot && exportSnapshot(resource, lookup);
 }
 
 void ResourceManager::ForEachUID(const std::function<void(const std::shared_ptr<UID>&)>& fn) const

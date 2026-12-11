@@ -10,7 +10,9 @@
 #include "editor/operations/OperationContext.hpp"
 #include "editor/operations/ScriptOperations.hpp"
 #include "editor/events/EventBus.hpp"
+#include "editor/events/GraphEvents.hpp"
 #include <algorithm>
+#include <stdexcept>
 
 namespace neurus {
 
@@ -177,6 +179,7 @@ void OperationManager::Clear()
 	op_undo.clear();
 	op_redo.clear();
 	op_scriptOps.clear();
+	op_createdResources.clear();
 	op_scriptName.clear();
 	++op_revision;
 }
@@ -193,6 +196,7 @@ void OperationManager::BeginScriptScope(std::string name)
 	}
 
 	op_scriptOps.clear();
+	op_createdResources.clear();
 	op_scopeError.clear();
 	// Only a successful Begin adopts the new label, so an ignored one cannot
 	// rename the run whose buffer is still open.
@@ -217,6 +221,18 @@ void OperationManager::RollbackGraphRequests()
 		it->reset();
 	}
 	std::erase(op_scriptOps, nullptr);
+	// Inverse replay has released graph references to imported resources.
+	for (const int uid : op_createdResources)
+		op_bus.Emit(editor::event::GraphCreationDiscardRequested{uid});
+	op_createdResources.clear();
+}
+
+void OperationManager::TrackCreatedResources(std::span<const int> uids)
+{
+	if (op_phase != Phase::Script)
+		throw std::logic_error("Imported resources require an open operation scope");
+	op_createdResources.reserve(op_createdResources.size() + uids.size());
+	op_createdResources.insert(op_createdResources.end(), uids.begin(), uids.end());
 }
 
 void OperationManager::RejectScope(const std::string& error)
@@ -249,6 +265,8 @@ std::string OperationManager::EndScriptScope(bool success)
 	}
 	if (!success || !error.empty())
 		RollbackGraphRequests();
+	else
+		op_createdResources.clear();
 
 	op_phase = Phase::Idle;
 

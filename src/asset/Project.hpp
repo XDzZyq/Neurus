@@ -16,6 +16,7 @@
 #include <cereal/archives/json.hpp>
 
 #include "asset/Serializable.hpp"
+#include "asset/data/AssetPath.hpp"
 
 namespace neurus::project
 {
@@ -70,6 +71,8 @@ public:
 	 * @throws std::runtime_error if the file cannot be opened.
 	 */
 	void Load(const std::string& path);
+	void Load(const char* path) { Load(std::string(path)); }
+	void Load(const AssetPath& document);
 
 private:
 	friend class cereal::access;
@@ -81,7 +84,9 @@ private:
 	{
 		for (auto& comp : m_components)
 			comp->Save(static_cast<cereal::JSONOutputArchive&>(ar));
+		SaveAssetDependencies(static_cast<cereal::JSONOutputArchive&>(ar));
 	}
+	void SaveAssetDependencies(cereal::JSONOutputArchive& ar) const;
 
 	std::vector<std::unique_ptr<Serializable>> m_components;
 };

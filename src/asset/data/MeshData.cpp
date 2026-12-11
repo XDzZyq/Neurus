@@ -19,8 +19,8 @@ namespace neurus {
 // Construction / content reload
 // ---------------------------------------------------------------------------
 
-MeshData::MeshData(const std::string& path)
-	: m_path(path)
+MeshData::MeshData(AssetPath path)
+	: m_path(std::move(path))
 {
 	ReloadContent();
 }
@@ -30,7 +30,8 @@ void MeshData::ReloadContent()
 	if (m_path.empty())
 		return;
 
-	const std::string resolved = ResolveAssetPath(m_path);
+	const auto utf8 = m_path.Resolve().u8string();
+	const std::string resolved(utf8.begin(), utf8.end());
 	me_meshData = {};
 	try
 	{

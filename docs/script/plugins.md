@@ -18,7 +18,7 @@ tint/
   res/python/tools.py
   res/shaders/tint.comp.glsl
   passes/tint.json
-  render_graphs/preview.json
+  render_graphs/preview.neurus.json
   tests/test_tools.py
 ```
 
@@ -200,10 +200,10 @@ pattern fails manifest validation. The official Tint plugin shows a complete cas
 
 ## Pass and render-graph templates
 
-The Application catalog identifies a template by its provider and
-contribution ID, such as `Neurus:tint`. Templates are data files inside the
-installed package. Importing one creates project-owned shader data; the
-project does not need the plugin to reopen or edit that imported graph.
+The Application catalog identifies a contribution by its provider and
+contribution ID, such as `Neurus:tint`. Sources are data files inside the
+installed package. An imported pass or graph becomes project-owned; the
+project does not need the plugin to reopen or edit it.
 
 ## Pass templates
 
@@ -251,63 +251,59 @@ these tags agree with the shader's CPU ports.
 
 The graph editor's **Shift+A → Plugins → Provider → Pass** menu and
 `neurus.render.graph.add_template("Neurus:tint", id="tint")` use the same Editor
-import path through the same typed Editor intents. Application wires the catalog
+import path through typed Editor intents. Application wires the catalog
 dependency and forwards UI events. Editor resolves the provider and contribution;
-Asset decodes the portable template into detached records and resolves paths
-relative to the owning package. Editor imports shader resources before sending
-ordinary graph intents through controllers and operations. The portable format uses local
-names and relative paths; it is normalized before project UIDs are allocated,
-rather than treated as a saved project archive containing existing UIDs.
+Asset decodes the compact pass source and resolves paths relative to the owning
+package. Editor imports shader resources before sending ordinary graph intents
+through controllers and operations.
 Selection is tied to a catalog generation and graph document
 revision; an outdated menu selection fails without changing the document.
 
 ## Render-graph templates
 
-Declare a render-graph contribution with `source = "render_graphs/preview.json"`
-under `[[tool.neurus.plugin.render-graphs]]`. V1 graph JSON is:
+Declare a render-graph contribution under `[[tool.neurus.plugin.render-graphs]]`:
 
-```json
-{
-  "schema_version": 1,
-  "shaders": {
-    "shared": { "compute": "res/shaders/tint.comp.glsl" }
-  },
-  "nodes": [
-    { "id": "geometry", "kind": "GeometryPass", "x": 0, "y": 0 },
-    { "id": "tint", "template": "Neurus:tint", "x": 300, "y": 0 }
-  ],
-  "edges": [
-    { "from": "geometry", "fromPort": "gPosition", "to": "tint", "toPort": "inputImage" }
-  ],
-  "outputs": [
-    { "name": "color", "node": "tint", "port": "outputImage" }
-  ]
-}
+```toml
+[[tool.neurus.plugin.render-graphs]]
+id = "preview"
+label = "Tint Preview"
+source = "render_graphs/preview.neurus.json"
 ```
 
-The compact example shows the record shape; a complete renderable graph must
-connect every input used by its active nodes and provide compatible tags. The
-[Tint Preview plugin](https://github.com/XDzZyq/Neurus-Plugins/blob/519486d1380f1a4954a6886fd1c9f74b36c8b08f/tint/render_graphs/preview.json)
-contains a complete graph with built-in scene passes and a plugin tint pass.
-A graph node can
-name a built-in `kind`, optionally selecting a graph-local shader ID with
-`shader`. It can instead name a `template` contribution from the same plugin.
-Local shader IDs are pooled once per imported graph, so nodes that name the
-same ID share that shader; importing the graph again creates fresh UIDs.
-Graph-local shader IDs must not equal a referenced pass's qualified ID. A built-in
-node's `shader` must name an entry declared in the graph's `shaders` object.
-Nodes can also declare an `outputs` object with the same tags as pass templates.
-Edges use node and socket names. The `outputs` array assigns scene outputs
-(`color`, `depth`, `object_id`) to producer sockets.
+The source is an ordinary `.neurus.json` project resource document, saved by
+Neurus with `project.m_resources.next_uid`, `project.m_resources.resources_`,
+and `project.proj_render_graph.uid`. The selected UID must refer to a
+`neurus::RenderGraphData` resource record. Its `data.topology` uses the same
+`RenderGraphRecord` serialization as a project save, including saved sockets,
+edges and scene outputs. Other records use the normal registered resource
+format (`key`, `type`, `data`) and supply the graph's dependency closure,
+including shared shaders. Keep only the selected graph and resources it needs
+in this source file; ordinary scene objects and unrelated project state are
+unnecessary.
+
+Import loads the selected graph and its dependency closure from the source pool,
+allocates fresh destination UIDs, then remaps references through one
+source-to-destination UID map. Unrelated resources are not imported.
+Two nodes referring to the same source shader still share one imported shader.
+Importing the graph again creates an independent set of project resources.
+Both plugin and ordinary project loading use
+`LoadResourcePool(const AssetPath& document)` or the same underlying Project reader.
+The asset reference carries the plugin root, even when the graph document lives
+under `render_graphs/`. No resource class has a plugin-specific preparation path.
+Referenced files are copied during import. Saving persists owned files under
+`<project filename>.assets/` alongside the project, including shader include
+dependencies; keep that directory with the saved project.
+Static package validation checks the archive wrapper and selected graph record;
+the host must deserialize and validate graph semantics before publishing the
+edit. There is no separate graph `schema_version`, local `shaders` map, or
+`template` node syntax.
 
 The graph editor's **Shift+A → Apply Render Graph** menu and
 `neurus.render.graph.apply_template("Neurus:preview")` replace the current
-authored graph content while preserving its graph resource identity. The Editor
-imports shaders, removes old nodes, adds the template's nodes and edges through
-the existing graph controller, then validates and publishes through the normal
-shader-before-graph path. The edit is one undo step; a rejected graph rolls back
-without a history entry. Undo and redo use project resources and work after
-the plugin has been disabled or uninstalled.
+authored graph content while preserving its graph resource identity. The edit
+is one undo step; a rejected graph rolls back without a history entry. Undo
+and redo use project resources and work after the plugin has been disabled or
+uninstalled.
 
 ## Validation fixtures and tests
 

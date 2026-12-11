@@ -143,8 +143,8 @@ void ImageData::SwizzleBGRtoRGB(void* data, uint32_t width,
 // Constructors
 // ===========================================================================
 
-ImageData::ImageData(const std::string& path)
-	: m_path(path)
+ImageData::ImageData(AssetPath path)
+	: m_path(std::move(path))
 {
 	ReloadContent();
 }
@@ -158,7 +158,8 @@ void ImageData::ReloadContent()
 	im_width = 0;
 	im_height = 0;
 	im_format = {};
-	LoadFromPath(ResolveAssetPath(m_path));
+	const auto utf8 = m_path.Resolve().u8string();
+	LoadFromPath(std::string(utf8.begin(), utf8.end()));
 }
 
 ImageData::ImageData(const void* data, uint32_t w, uint32_t h, PixelFormat fmt,

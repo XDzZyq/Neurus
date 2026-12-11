@@ -337,9 +337,6 @@ void Editor::Initialize()
 	ed_eventBus.Subscribe<editor::intent::AddPreparedPassTemplate>([this](const auto& e) {
 		OnAddPreparedPassTemplate(e);
 	});
-	ed_eventBus.Subscribe<editor::intent::ApplyPreparedGraphTemplate>([this](const auto& e) {
-		OnApplyPreparedGraphTemplate(e);
-	});
 	ed_eventBus.Subscribe<editor::intent::AddGraphDocumentTemplate>([this](const auto& e) {
 		OnAddGraphDocumentTemplate(e);
 	});

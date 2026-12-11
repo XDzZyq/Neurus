@@ -2,6 +2,7 @@
 
 #include "asset/data/shader/ShaderStage.hpp"
 #include "asset/data/shader/ShaderUnit.hpp"
+#include "asset/data/AssetPath.hpp"
 
 #include <cereal/types/base_class.hpp>
 #include <cereal/types/string.hpp>
@@ -81,7 +82,7 @@ public:
 	 * @param error Receives an open/read/empty-file failure; cleared on entry.
 	 * @return Source text, or nullopt on failure. Failures log when no error sink is provided.
 	 */
-	static std::optional<std::string> ReadSource(const std::string& path, std::string* error = nullptr);
+	static std::optional<std::string> ReadSource(const AssetPath& path, std::string* error = nullptr);
 
 	/** @brief True when every required stage has compiled bytecode; editable source may be unfinished. */
 	bool IsValid() const;
@@ -125,6 +126,9 @@ public:
 	void BumpVersion() { sh_version++; }
 
 protected:
+	/** @brief Expands quoted includes relative to a stage source in any asset store. */
+	static std::string ExpandSourceIncludes(const AssetPath& path, const std::string& source);
+
 	std::string sh_name;          ///< Human-readable shader name
 	std::string sh_errorMessage;  ///< Last error message
 	int         sh_version = 0;   ///< Version counter for pipeline invalidation

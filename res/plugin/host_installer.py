@@ -262,6 +262,42 @@ def jsonc(value: str) -> object:
     return parsed
 
 
+def validate_graph_document(document: object, source: str) -> None:
+    """Check archive structure; the host owns graph deserialization and semantics."""
+    if not isinstance(document, dict) or not isinstance(document.get("project"), dict):
+        fail("invalid_template", f"Render graph source is not a project document: {source}")
+    project = document["project"]
+    pool = project.get("m_resources")
+    active = project.get("proj_render_graph")
+    if not isinstance(pool, dict) or not isinstance(active, dict):
+        fail("invalid_template", f"Missing project resource pool or active graph: {source}")
+    records = pool.get("resources_")
+    next_uid = pool.get("next_uid")
+    selected = active.get("uid")
+    if (not isinstance(records, list) or type(next_uid) is not int or next_uid < 1
+            or type(selected) is not int or selected < 1):
+        fail("invalid_template", f"Invalid project resource pool or active graph UID: {source}")
+    seen: set[int] = set()
+    graph_record = None
+    for record in records:
+        if not isinstance(record, dict):
+            fail("invalid_template", f"Invalid resource record in {source}")
+        key = record.get("key")
+        kind = record.get("type")
+        if (type(key) is not int or key < 1 or key in seen
+                or not isinstance(kind, str) or not kind
+                or not isinstance(record.get("data"), dict)):
+            fail("invalid_template", f"Invalid resource record in {source}")
+        seen.add(key)
+        if key == selected:
+            graph_record = record
+    if next_uid <= max(seen, default=0):
+        fail("invalid_template", f"Invalid next_uid in {source}")
+    if (graph_record is None or graph_record["type"] != "neurus::RenderGraphData"
+            or not isinstance(graph_record["data"].get("topology"), dict)):
+        fail("invalid_template", f"Active UID does not name a render graph resource: {source}")
+
+
 def normalized_manifest(files: list[tuple[str, bytes]], digest: str) -> dict:
     contents = dict(files)
     raw = contents.get("pyproject.toml", b"")
@@ -363,14 +399,18 @@ def normalized_manifest(files: list[tuple[str, bytes]], digest: str) -> dict:
                 if not isinstance(source, str):
                     fail("invalid_manifest", f"Missing source for {identifier}")
                 safe_relative(source)
+                if kind == "render_graph" and not source.endswith(".neurus.json"):
+                    fail("invalid_manifest", f"Render graph source must be a .neurus.json document: {source}")
                 if source not in contents:
                     fail("missing_asset", f"Missing template source: {source}")
                 try:
                     template = json.loads(contents[source])
                 except (UnicodeError, json.JSONDecodeError) as error:
                     fail("invalid_template", f"Invalid template {source}: {error}")
-                if not isinstance(template, dict) or template.get("schema_version") != 1:
-                    fail("invalid_template", f"Unsupported template schema: {source}")
+                if kind == "render_graph":
+                    validate_graph_document(template, source)
+                elif not isinstance(template, dict) or template.get("schema_version") != 1:
+                    fail("invalid_template", f"Unsupported pass template schema: {source}")
                 normalized["source"] = source
             contributions.append(normalized)
     tests = plugin.get("tests", {})

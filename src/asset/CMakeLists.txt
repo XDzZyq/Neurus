@@ -1,11 +1,19 @@
 # Passive CPU resource data and file access do not depend on shader tooling.
 add_library(neurus_asset_data STATIC
+	AssetStore.hpp
+	AssetStore.cpp
+	AssetCopyContext.hpp
+	AssetCopyContext.cpp
 	ResourceManager.hpp
 	ResourceManager.cpp
 	ResourcePoolArchive.cpp
+	ResourceImport.hpp
+	ResourceImport.cpp
 	ResourceRef.hpp
 	ResourceInputArchive.hpp
 	ResourceInputArchive.cpp
+	ResourceOutputArchive.hpp
+	ResourceOutputArchive.cpp
 	ResourceType.hpp
 	ResourceType.cpp
 	PixelFormat.hpp
@@ -60,6 +68,8 @@ target_compile_features(neurus_asset_data PUBLIC cxx_std_20)
 
 # Project components persist CPU resources and scene state.
 add_library(neurus_asset STATIC
+	ResourcePoolLoader.hpp
+	ResourcePoolLoader.cpp
 	Project.hpp
 	Project.cpp
 	Serializable.hpp

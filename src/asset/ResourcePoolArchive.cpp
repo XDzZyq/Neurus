@@ -4,6 +4,7 @@
  */
 
 #include "asset/ResourceManager.hpp"
+#include "asset/ResourceOutputArchive.hpp"
 #include "asset/ResourceType.hpp"
 
 #include <cereal/archives/json.hpp>
@@ -15,6 +16,61 @@ namespace
 {
 
 using Json = nlohmann::ordered_json;
+
+/// Resolve snapshot references without loading or removing deferred source entries.
+class SnapshotLookup final : public IResourceLookup
+{
+public:
+	explicit SnapshotLookup(const ResourceManager& source) : m_source(source)
+	{
+		for (const int id : source.RegisteredIds())
+		{
+			const auto record = source.ArchivedRecord(id);
+			if (!record) continue;
+			const auto entry = Json::parse(*record);
+			const auto* type = ResourceTypeRegistration::Find(entry.at("type").get_ref<const std::string&>());
+			if (!type)
+				throw cereal::Exception("Unknown deferred resource type for UID " + std::to_string(id));
+			m_temporary.RegisterDeferred(id, type->type, type->Create, record,
+				[this, id](UID& resource) { return m_source.ExportSnapshot(id, resource, *this); });
+		}
+	}
+
+	std::shared_ptr<UID> Get(int id) const override
+	{
+		if (auto live = m_source.GetLive(id)) return live;
+		if (auto snapshot = m_temporary.Get(id)) return snapshot;
+		if (m_source.Contains(id))
+			throw std::runtime_error("Could not reconstruct deferred export dependency at UID " +
+				std::to_string(id));
+		return nullptr;
+	}
+	bool Contains(int id) const override
+	{
+		return static_cast<bool>(m_source.GetLive(id)) || m_temporary.Contains(id);
+	}
+	std::shared_ptr<UID> GetByName(std::type_index, const std::string&) const override
+	{
+		throw std::logic_error("Name lookup is unavailable during resource export");
+	}
+	std::string SetName(int, const std::string&) override
+	{
+		throw std::logic_error("Resource export lookup cannot rename resources");
+	}
+	void ForEachUID(const std::function<void(const std::shared_ptr<UID>&)>&) const override
+	{
+		throw std::logic_error("Resource enumeration is unavailable during export");
+	}
+	void ForEachOfType(std::type_index,
+		const std::function<void(const std::shared_ptr<UID>&)>&) const override
+	{
+		throw std::logic_error("Resource enumeration is unavailable during export");
+	}
+
+private:
+	const ResourceManager& m_source;
+	ResourceManager m_temporary;
+};
 
 // Emit retained fields into the current cereal node, preserving JSON numbers,
 // object key order, nulls and empty containers.
@@ -65,6 +121,9 @@ void writeJson(cereal::JSONOutputArchive& ar, const Json& value)
 
 void ResourceManager::save(cereal::JSONOutputArchive& ar) const
 {
+	std::unique_ptr<SnapshotLookup> snapshots;
+	if (dynamic_cast<ResourceOutputArchive*>(&ar))
+		snapshots = std::make_unique<SnapshotLookup>(*this);
 	ar(cereal::make_nvp("next_uid", res_nextId));
 	ar.setNextName("resources_");
 	ar.startNode();
@@ -77,6 +136,22 @@ void ResourceManager::save(cereal::JSONOutputArchive& ar) const
 			const auto* type = ResourceTypeRegistration::Find(entry.at("type").get_ref<const std::string&>());
 			if (!type)
 				throw cereal::Exception("Unknown deferred resource type for UID " + std::to_string(id));
+			// A contextual export reconstructs a temporary object so its AssetPaths
+			// pass through ResourceOutputArchive. Keep the deferred pool entry intact.
+			if (snapshots)
+			{
+				std::shared_ptr<UID> snapshot;
+				try { snapshot = snapshots->Get(id); }
+				catch (const std::exception&) { snapshot.reset(); }
+				if (snapshot && std::type_index(typeid(*snapshot)) == type->type)
+				{
+					ar.startNode();
+					ar(cereal::make_nvp("key", id), cereal::make_nvp("type", type->name));
+					type->WriteBody(ar, *snapshot);
+					ar.finishNode();
+					continue;
+				}
+			}
 			const auto name = RegisteredName(id);
 			if (!type->name_field.empty() && !name.empty())
 			{

@@ -2,7 +2,6 @@
 
 #include <nlohmann/json.hpp>
 
-#include <cmath>
 #include <fstream>
 #include <iterator>
 #include <set>
@@ -152,75 +151,6 @@ PreparedPassTemplate LoadPassTemplate(const TemplateAssetSource& source, std::st
 		throw std::invalid_argument("V1 pass templates require CustomComputePass");
 	prepared.outputTags = outputTags(definition);
 	prepared.computeSource = computeSource(source, definition.at("shader"));
-	return prepared;
-}
-
-PreparedGraphTemplate LoadGraphTemplate(
-	const TemplateAssetSource& source, std::string qualifiedId,
-	const std::function<PreparedPassTemplate(std::string_view)>& resolvePass)
-{
-	const auto definition = readTemplate(source);
-	PreparedGraphTemplate prepared;
-	prepared.qualifiedId = std::move(qualifiedId);
-	const auto colon = prepared.qualifiedId.find(':');
-	if (colon == std::string::npos || colon + 1 == prepared.qualifiedId.size())
-		throw std::invalid_argument("Graph template ID must be provider:id");
-	const auto nameSpace = prepared.qualifiedId.substr(0, colon);
-	std::set<std::string> declaredShaders;
-	if (definition.contains("shaders"))
-	{
-		const auto& shaders = definition.at("shaders");
-		if (!shaders.is_object()) throw std::invalid_argument("Graph template shaders must be an object");
-		for (auto it = shaders.begin(); it != shaders.end(); ++it)
-		{
-			declaredShaders.insert(it.key());
-			prepared.computeSources.emplace(it.key(), computeSource(source, it.value()));
-		}
-	}
-	const auto& nodes = definition.at("nodes");
-	if (!nodes.is_array() || nodes.empty()) throw std::invalid_argument("Graph template nodes must be a nonempty array");
-	std::set<std::string> ids;
-	for (const auto& entry : nodes)
-	{
-		PreparedGraphNode node;
-		node.id = entry.at("id").get<std::string>();
-		node.x = entry.value("x", 0.0f);
-		node.y = entry.value("y", 0.0f);
-		if (node.id.empty() || !ids.insert(node.id).second || !std::isfinite(node.x) || !std::isfinite(node.y))
-			throw std::invalid_argument("Invalid or duplicate graph template node ID or position");
-		if (entry.contains("template"))
-		{
-			const auto passId = entry.at("template").get<std::string>();
-			if (!passId.starts_with(nameSpace + ":"))
-				throw std::invalid_argument("Graph templates can reference passes from their own plugin only");
-			if (declaredShaders.contains(passId))
-				throw std::invalid_argument("Graph-local shader ID collides with referenced pass ID: " + passId);
-			const auto pass = resolvePass(passId);
-			node.kind = pass.kind;
-			node.shaderKey = passId;
-			node.outputTags = pass.outputTags;
-			prepared.computeSources.try_emplace(passId, pass.computeSource);
-		}
-		else
-		{
-			node.kind = entry.at("kind").get<std::string>();
-			node.shaderKey = entry.value("shader", std::string{});
-			node.outputTags = outputTags(entry);
-			if (!node.shaderKey.empty() && !declaredShaders.contains(node.shaderKey))
-				throw std::invalid_argument("Unknown graph-local shader ID: " + node.shaderKey);
-		}
-		prepared.nodes.push_back(std::move(node));
-	}
-	const auto& edges = definition.at("edges");
-	const auto& outputs = definition.at("outputs");
-	if (!edges.is_array() || !outputs.is_array())
-		throw std::invalid_argument("Graph template edges and outputs must be arrays");
-	for (const auto& edge : edges)
-		prepared.edges.push_back({edge.at("from").get<std::string>(), edge.at("fromPort").get<std::string>(),
-		                          edge.at("to").get<std::string>(), edge.at("toPort").get<std::string>()});
-	for (const auto& output : outputs)
-		prepared.outputs.push_back({output.at("name").get<std::string>(), output.at("node").get<std::string>(),
-		                            output.at("port").get<std::string>()});
 	return prepared;
 }
 
