@@ -49,6 +49,7 @@ std::optional<GraphOutputTag> BuiltInOutputTag(std::string_view kind, std::strin
 		{"ComposePass", "outputComposed", {GraphFormat::Rgba16f, GraphUsage::StorageSampled}},
 		{"FXAAPass", "outputFXAA", {GraphFormat::Rgba16f, GraphUsage::StorageSampled}},
 		{"CustomComputePass", "outputImage", {GraphFormat::Rgba16f, GraphUsage::StorageSampled}},
+		{"NeuralPass", "outputImage", {GraphFormat::Rgba16f, GraphUsage::StorageSampled}},
 	};
 	for (const auto& output : tags)
 		if (output.kind == kind && output.port == port)
@@ -336,6 +337,8 @@ CPUPorts EffectivePassPorts(const CPUNode& node, const IPortSource& catalog)
 	if (!builtin)
 		throw std::invalid_argument("unknown pass kind '" + node.pass + "'");
 	if (!node.shader)
+		return *builtin;
+	if (node.pass == "NeuralPass")
 		return *builtin;
 	const ShaderData* shaders[] = {node.shader.get()};
 	if (node.pass == "CustomComputePass")

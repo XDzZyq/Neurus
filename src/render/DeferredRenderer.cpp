@@ -28,6 +28,7 @@
 
 #include "passes/GeometryPass.hpp"
 #include "passes/LightingPass.hpp"
+#include "passes/NeuralPass.hpp"
 #include "passes/SSAOPass.hpp"
 #include "passes/ShadowDepthPass.hpp"
 #include "passes/ShadowIntensityPass.hpp"
@@ -70,6 +71,7 @@ DeferredRenderer::DeferredRenderer(const vk::raii::Device& device,
 	, r_queueFamilyIndex(queueFamilyIndex)
 	, r_commandPool(createCommandPool(device, queueFamilyIndex))
 	, r_renderTimeline(device, "DeferredRenderer::RenderTimeline")
+	, r_neuralTimeline(device, "DeferredRenderer::NeuralTimeline")
 {
 }
 
@@ -168,6 +170,7 @@ void DeferredRenderer::InitializePipeline(std::shared_ptr<const BuiltInRenderDat
 
 	vk::CommandBufferAllocateInfo cmdBufAlloc(*r_commandPool, vk::CommandBufferLevel::ePrimary, imageCount);
 	r_commandBuffers = vk::raii::CommandBuffers(device, cmdBufAlloc);
+	r_neuralCommandBuffers = vk::raii::CommandBuffers(device, cmdBufAlloc);
 
 	// --- Set debug names for command buffers ---
 #ifdef _DEBUG
@@ -336,6 +339,13 @@ FrameWork DeferredRenderer::NextWork() const
 	return FrameWork::Idle;
 }
 
+void DeferredRenderer::HandleNeuralBackend(NeuralBackend backend)
+{
+	if (r_neuralBackend == backend) return;
+	r_neuralBackend = backend;
+	r_iteration = 0;
+}
+
 const FrameProfile& DeferredRenderer::DrawFrame(const RenderContext& ctx)
 {
 	// --- Wait for this frame slot's fence ---
@@ -497,9 +507,6 @@ const FrameProfile& DeferredRenderer::DrawFrame(const RenderContext& ctx)
 		return r_frameProfile;
 	}
 
-	// Only reset fence after successful acquire
-	r_device.resetFences(*fence);
-
 	// --- Record and submit (reuse pre-allocated command buffer) ---
 	vk::CommandBuffer cmdBufRaw = *r_commandBuffers[imageIndex];
 
@@ -559,6 +566,7 @@ const FrameProfile& DeferredRenderer::DrawFrame(const RenderContext& ctx)
 			1, &cmdBufRaw,
 			signalCount, signalSemaphores,
 			&timelineInfo);
+		r_device.resetFences(*fence);
 		r_graphicsQueue->Submit(submitInfo, *fence);
 	}
 	else
@@ -573,6 +581,7 @@ const FrameProfile& DeferredRenderer::DrawFrame(const RenderContext& ctx)
 			1, &cmdBufRaw,
 			signalCount, signalSemaphores,
 			&timelineInfo);
+		r_device.resetFences(*fence);
 		r_graphicsQueue->Submit(submitInfo, *fence);
 	}
 
@@ -930,6 +939,8 @@ void DeferredRenderer::recreateTarget()
 		vk::CommandBufferAllocateInfo cmdBufAlloc(
 			*r_commandPool, vk::CommandBufferLevel::ePrimary, newImageCount);
 		r_commandBuffers = vk::raii::CommandBuffers(r_device, cmdBufAlloc);
+		r_neuralCommandBuffers.clear();
+		r_neuralCommandBuffers = vk::raii::CommandBuffers(r_device, cmdBufAlloc);
 
 #ifdef _DEBUG
 		for (uint32_t i = 0; i < newImageCount; ++i)
@@ -975,10 +986,38 @@ void DeferredRenderer::recordFrame(const vk::raii::CommandBuffer& cmdBuf, uint32
 			"DeferredRenderer::recordFrame: Overlay frame before any Sample frame");
 	}
 
-	// --- Reset the command buffer, then begin recording ---
-	cmdBuf.reset();
+	// Neural inference divides one scene graph into two queue submissions.
+	std::optional<size_t> neuralIndex;
+	NeuralPass* neural = nullptr;
+	if (work == FrameWork::Sample)
+	{
+		const auto& order = r_mainGraph.CompiledOrder();
+		for (size_t i = 0; i < order.size(); ++i)
+		{
+			if (auto* candidate = dynamic_cast<NeuralPass*>(order[i]->data.pass))
+			{
+				neuralIndex = i;
+				neural = candidate;
+				break;
+			}
+		}
+	}
+	std::array<std::uint8_t, 16> cudaUuid{};
+	bool useCuda = false;
+	if (neural && r_neuralBackend != NeuralBackend::CPU &&
+	    r_cudaMemoryExportEnabled && r_neuralExecutor)
+	{
+		const auto properties = r_physicalDevice.getProperties2<
+			vk::PhysicalDeviceProperties2, vk::PhysicalDeviceIDProperties>();
+		const auto& deviceUuid = properties.get<vk::PhysicalDeviceIDProperties>().deviceUUID;
+		std::copy(deviceUuid.begin(), deviceUuid.end(), cudaUuid.begin());
+		useCuda = r_neuralExecutor->SupportsCuda(cudaUuid);
+	}
+	if (neural) neural->UseCuda(useCuda);
+	const vk::raii::CommandBuffer& firstCmd = neural ? r_neuralCommandBuffers[imageIndex] : cmdBuf;
+	firstCmd.reset();
 	vk::CommandBufferBeginInfo beginInfo(vk::CommandBufferUsageFlagBits::eOneTimeSubmit);
-	cmdBuf.begin(beginInfo);
+	firstCmd.begin(beginInfo);
 
 	// --- Build per-frame render context ---
 	// Fill the render-specific fields into a copy of the caller's context.
@@ -1050,9 +1089,67 @@ void DeferredRenderer::recordFrame(const vk::raii::CommandBuffer& cmdBuf, uint32
 	// timed by the same query pool and land after the scene passes in query and
 	// profile order (OverlayEngine appends them to r_frameProfile). GPU per-pass
 	// ms are back-filled in DrawFrame after Resolve().
-	r_profiler.BeginFrame(cmdBuf);
+	r_profiler.BeginFrame(firstCmd);
 	if (work == FrameWork::Sample && r_mainGraph.PassCount() > 0)
-		r_mainGraph.Execute(cmdBuf, *r_renderCache, ctx, r_profiler, r_frameProfile);
+	{
+		if (neural)
+		{
+			r_mainGraph.ExecuteRange(firstCmd, *r_renderCache, ctx, r_profiler,
+				                         r_frameProfile, 0, *neuralIndex + 1);
+			firstCmd.end();
+			const uint64_t value = ++r_nextNeuralValue;
+			const vk::Semaphore signal = r_neuralTimeline.Handle();
+			const vk::CommandBuffer firstRaw = *firstCmd;
+			const vk::TimelineSemaphoreSubmitInfo timelineInfo(0, nullptr, 1, &value);
+			const vk::SubmitInfo submitInfo(0, nullptr, nullptr, 1, &firstRaw,
+			                                1, &signal, &timelineInfo);
+			r_graphicsQueue->Submit(submitInfo);
+			if (!r_neuralTimeline.Wait(value, kFenceTimeoutNs))
+				throw std::runtime_error("NeuralPass readback submission timed out");
+
+			if (neural->UsesCuda())
+			{
+				try
+				{
+					r_neuralExecutor->RunNeuralImageCuda(neural->Source(),
+						neural->InputHandle(), neural->InputAllocationSize(),
+						neural->OutputHandle(), neural->OutputAllocationSize(),
+						neural->Width(), neural->Height(), cudaUuid);
+					neural->StageCudaOutput();
+				}
+				catch (const std::exception& error)
+				{
+					NEURUS_ERR("[NeuralPass] CUDA inference failed: " << error.what());
+					throw;
+				}
+			}
+			else
+			{
+				auto input = neural->ReadbackBytes();
+				try
+				{
+					if (!r_neuralExecutor)
+						throw std::runtime_error("NeuralPass has no Python executor");
+					neural->StageOutput(r_neuralExecutor->RunNeuralImage(
+						neural->Source(), input, neural->Width(), neural->Height()));
+				}
+				catch (const std::exception& error)
+				{
+					NEURUS_ERR("[NeuralPass] Inference failed: " << error.what());
+					neural->StageOutput(input);
+				}
+			}
+
+			cmdBuf.reset();
+			cmdBuf.begin(beginInfo);
+			neural->RecordWrite(cmdBuf);
+			r_mainGraph.ExecuteRange(cmdBuf, *r_renderCache, ctx, r_profiler,
+				                         r_frameProfile, *neuralIndex + 1,
+				                         r_mainGraph.CompiledOrder().size());
+		}
+		else
+			r_mainGraph.Execute(cmdBuf, *r_renderCache, ctx, r_profiler, r_frameProfile);
+	}
 	else
 		r_frameProfile = FrameProfile{};  // Overlay-only, or no document yet.
 	r_overlayEngine->Execute(cmdBuf, *r_renderCache, ctx, r_profiler, r_frameProfile);

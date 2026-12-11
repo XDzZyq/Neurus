@@ -136,6 +136,12 @@ signals:
 	 *  @param fps Frames per second (0 = unlimited). */
 	void targetFpsChangeRequested(int fps);
 
+	/** @brief Apply the selected neural backend, stored as auto, cpu or cuda. */
+	void neuralBackendChangeRequested(const QString& backend);
+
+	/** @brief Query CUDA availability when Preferences opens. */
+	void neuralBackendAvailabilityRequested();
+
 	/** @brief Emitted when the user picks auto, light or dark appearance. */
 	void themeChangeRequested(const QString& theme);
 
@@ -198,6 +204,8 @@ public:
 
 	void requestLanguageChange(const QString& language) { emit languageChangeRequested(language); }
 	void requestTargetFps(int fps) { emit targetFpsChangeRequested(fps); }
+	void requestNeuralBackend(const QString& backend) { emit neuralBackendChangeRequested(backend); }
+	void requestNeuralBackendAvailability() { emit neuralBackendAvailabilityRequested(); }
 	void requestThemeChange(const QString& theme) { emit themeChangeRequested(theme); }
 	void requestReducedMotion(bool reducedMotion) { emit reducedMotionChangeRequested(reducedMotion); }
 	void requestStyleColors(const QString& scheme, const QMap<QString, QString>& colors)

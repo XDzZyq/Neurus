@@ -62,6 +62,7 @@ public:
 	/** @brief Resolves an uploaded shader into node-local GPU pass state. */
 	std::shared_ptr<Pass> Acquire(std::string_view kind, std::string_view node,
 	                              std::optional<int> shaderId);
+	std::shared_ptr<Pass> AcquireNeural(std::string source);
 
 	/** @brief Resolves an uploaded shader ID, or a built-in default when the ID is absent. */
 	std::shared_ptr<const ShaderGPU> ShaderFor(std::string_view kind, std::optional<int> shaderId = std::nullopt);

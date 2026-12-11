@@ -33,6 +33,7 @@
 #include "GPUProfiler.hpp"
 #include "IFrameRenderer.hpp"
 #include "render_api/ProfilingData.hpp"
+#include "render_api/NeuralExecution.hpp"
 #include "RenderCache.hpp"
 #include "TimelineSemaphore.hpp"
 #include "passes/Pass.hpp"
@@ -309,6 +310,11 @@ public:
 	 */
 	void SetUploadManager(UploadManager* uploader);
 
+	/// @brief Borrowed Python inference service; supplied by ApplicationCore.
+	void SetNeuralExecutor(render::NeuralExecution* executor) { r_neuralExecutor = executor; }
+	void SetCudaMemoryExportEnabled(bool enabled) { r_cudaMemoryExportEnabled = enabled; }
+	void HandleNeuralBackend(NeuralBackend backend) override;
+
 private:
 	/**
 	 * @brief Records one frame's work into a command buffer.
@@ -369,6 +375,9 @@ private:
 	const vk::raii::Device& r_device;
 	const vk::raii::PhysicalDevice& r_physicalDevice;
 	SharedQueue* r_graphicsQueue = nullptr;
+	render::NeuralExecution* r_neuralExecutor = nullptr;
+	bool r_cudaMemoryExportEnabled = false;
+	NeuralBackend r_neuralBackend = NeuralBackend::Automatic;
 	uint32_t r_queueFamilyIndex;
 
 	// --- Output target (swapchain or headless) ---
@@ -434,6 +443,7 @@ private:
 
 	// --- Command buffers (one per swapchain image, reused each frame) ---
 	std::vector<vk::raii::CommandBuffer> r_commandBuffers;
+	std::vector<vk::raii::CommandBuffer> r_neuralCommandBuffers;
 
 	// --- Synchronization ---
 	/**
@@ -458,6 +468,8 @@ private:
 	 * with the swapchain: the values must keep climbing across a resize.
 	 */
 	TimelineSemaphore r_renderTimeline;
+	TimelineSemaphore r_neuralTimeline;
+	uint64_t r_nextNeuralValue = 0;
 	/// @brief The last value handed to a frame submit (0 = none submitted yet).
 	///
 	/// Pre-incremented before the submit, so this names the value the frame *is

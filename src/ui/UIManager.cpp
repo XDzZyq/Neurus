@@ -115,6 +115,20 @@ void UIManager::SetReducedMotion(bool reduced)
 		win_preferencesDialog->SyncAppearance(win_theme->Mode(), win_theme->ReducedMotion());
 }
 
+void UIManager::SetNeuralBackend(const QString& backend)
+{
+	win_neuralBackend = backend;
+	if (win_preferencesDialog)
+		win_preferencesDialog->SyncNeuralBackend(backend, win_cudaBackendAvailable);
+}
+
+void UIManager::SetCudaBackendAvailable(bool available)
+{
+	win_cudaBackendAvailable = available;
+	if (win_preferencesDialog)
+		win_preferencesDialog->SyncNeuralBackend(win_neuralBackend, available);
+}
+
 void UIManager::SetStyleColors(const QString& scheme, const QMap<QString, QString>& colors)
 {
 	win_theme->SetStyleColors(scheme, colors);
@@ -705,6 +719,7 @@ void UIManager::RetranslateAll()
 
 void UIManager::OpenPreferences()
 {
+	UIEvents::instance().requestNeuralBackendAvailability();
 	if (!win_preferencesDialog)
 	{
 		win_preferencesDialog = new PreferencesDialog(
@@ -722,6 +737,11 @@ void UIManager::OpenPreferences()
 		        this, [this](int fps) {
 		            win_targetFps = fps;
 		            neurus::UIEvents::instance().requestTargetFps(fps);
+		        });
+		connect(win_preferencesDialog, &PreferencesDialog::neuralBackendChangeRequested,
+		        this, [this](const QString& backend) {
+		            win_neuralBackend = backend;
+		            UIEvents::instance().requestNeuralBackend(backend);
 		        });
 		connect(win_preferencesDialog, &PreferencesDialog::themeChangeRequested,
 		        this, [](const QString& mode) {
@@ -750,6 +770,7 @@ void UIManager::OpenPreferences()
 	// Re-seed the controls from the cache in case values changed since the
 	// dialog was last shown (e.g. after a Reset to Defaults).
 	win_preferencesDialog->SyncFrom(win_currentLanguage, win_targetFps, win_scriptPreferences);
+	win_preferencesDialog->SyncNeuralBackend(win_neuralBackend, win_cudaBackendAvailable);
 	win_preferencesDialog->SyncAppearance(win_theme->Mode(), win_theme->ReducedMotion());
 	win_preferencesDialog->SyncStyleColors(QStringLiteral("light"), win_theme->StyleColors(QStringLiteral("light")));
 	win_preferencesDialog->SyncStyleColors(QStringLiteral("dark"), win_theme->StyleColors(QStringLiteral("dark")));

@@ -175,6 +175,11 @@ int HeadlessApplication::Run()
 			preload = SplitPackageList(EnvironmentValue("NEURUS_SCRIPT_PRELOAD"));
 
 		app_core->InitializeScripting(*app_editor, preload);
+		app_renderer->SetNeuralExecutor(&app_core->Script());
+		app_renderer->SetCudaMemoryExportEnabled(app_vkContext->cudaMemoryExportEnabled());
+		const std::string& neuralBackend = app_core->Prefs().neuralBackend;
+		app_renderer->HandleNeuralBackend(neuralBackend == "cpu" ? NeuralBackend::CPU
+			: neuralBackend == "cuda" ? NeuralBackend::CUDA : NeuralBackend::Automatic);
 
 		// --- Document ---
 		std::string loadError;

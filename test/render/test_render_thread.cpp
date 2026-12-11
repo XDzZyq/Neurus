@@ -208,6 +208,14 @@ public:
 		return FrameWork::Idle;
 	}
 
+	void HandleNeuralBackend(NeuralBackend backend) override
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		m_neuralBackend = backend;
+		m_iteration = 0;
+		m_cv.notify_all();
+	}
+
 	const FrameProfile& DrawFrame(const RenderContext& ctx) override
 	{
 		const int tag = ctx.Frame().environmentId;
@@ -442,6 +450,7 @@ public:
 	int  DrawCalls()          const { std::lock_guard<std::mutex> l(m_mutex); return m_drawCalls; }
 	int  Processed()          const { std::lock_guard<std::mutex> l(m_mutex); return m_processed; }
 	int  SampledIteration()   const { std::lock_guard<std::mutex> l(m_mutex); return m_iteration; }
+	NeuralBackend Backend() const { std::lock_guard<std::mutex> l(m_mutex); return m_neuralBackend; }
 	int  OrderingViolations() const { std::lock_guard<std::mutex> l(m_mutex); return m_orderingViolations; }
 	int  DrawViolations()     const { std::lock_guard<std::mutex> l(m_mutex); return m_drawViolations; }
 	int  ResizeCalls()        const { std::lock_guard<std::mutex> l(m_mutex); return m_resizeCalls; }
@@ -532,6 +541,7 @@ private:
 
 	/// @brief Scene samples taken since the last accumulation restart.
 	int m_iteration = 0;
+	NeuralBackend m_neuralBackend = NeuralBackend::Automatic;
 
 	/// @brief Scene samples it takes to converge. One keeps a publish worth one draw.
 	int m_samplingCount = 1;
@@ -923,6 +933,23 @@ TEST(RenderThreadTest, AnExceptionInDrawFrameEndsTheLoopAndBreaksPendingPromises
 // ============================================================================
 // Stop rendering after convergence: the loop follows IFrameRenderer::NextWork
 // ============================================================================
+
+TEST(RenderThreadTest, NeuralBackendChangeRestartsSceneSampling)
+{
+	FakeRenderer fake;
+	RenderThread thread(fake);
+	thread.Start();
+	thread.Publish(MakeTaggedFrame(0));
+	ASSERT_TRUE(fake.WaitForDrawn(1));
+	ASSERT_FALSE(fake.WaitForDrawnWithin(2, STABLE_PROBE));
+
+	thread.PostNeuralBackend(NeuralBackend::CPU);
+	thread.Publish(MakeTaggedFrame(0));
+	ASSERT_TRUE(fake.WaitForDrawn(2));
+	EXPECT_EQ(fake.Backend(), NeuralBackend::CPU);
+	EXPECT_EQ(fake.OrderingViolations(), 0);
+	thread.Stop();
+}
 
 TEST(RenderThreadTest, AnOverlayRedrawDrawsOnceMoreWithoutRestartingAccumulation)
 {

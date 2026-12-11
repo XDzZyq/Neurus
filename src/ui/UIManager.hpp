@@ -73,6 +73,10 @@ public:
 	/** @brief Disables decorative motion without changing feedback content. */
 	void SetReducedMotion(bool reduced);
 
+	/** @brief Seed the persisted neural choice without opening Preferences. */
+	void SetNeuralBackend(const QString& backend);
+	void SetCudaBackendAvailable(bool available);
+
 	/**
 	 * @brief Returns typed pointer to a panel by its type.
 	 *
@@ -217,6 +221,8 @@ private:
 	QString            win_currentLanguage;    ///< Cached active language code.
 	int                win_targetFps = 60;     ///< Cached render-loop target FPS.
 	ScriptPreferencesUi win_scriptPreferences; ///< Cached script settings.
+	QString            win_neuralBackend = QStringLiteral("auto");
+	bool               win_cudaBackendAvailable = false;
 	QString            win_preferencesPath;    ///< ~/.neurus/preferences.json.
 	PreferencesDialog* win_preferencesDialog = nullptr; ///< Lazy-created; Qt parent owns.
 

@@ -198,4 +198,13 @@ if(NEURUS_BUILD_HEADLESS)
 			"$<TARGET_FILE_DIR:neurus_headless>/res"
 		COMMENT "Copying res/ to the headless output directory"
 	)
+	if(WIN32)
+		add_custom_command(TARGET neurus_headless POST_BUILD
+			COMMAND ${CMAKE_COMMAND} -E copy_if_different
+				"${NEURUS_PYTHON_DLL}" "$<TARGET_FILE_DIR:neurus_headless>"
+			COMMAND ${CMAKE_COMMAND} -E copy_if_different
+				$<TARGET_FILE:shaderc_shared> "$<TARGET_FILE_DIR:neurus_headless>"
+			COMMENT "Copying headless Python and shaderc runtime DLLs"
+		)
+	endif()
 endif()

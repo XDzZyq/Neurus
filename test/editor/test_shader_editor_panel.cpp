@@ -291,6 +291,69 @@ TEST_F(ShaderEditorPanelTest, HeaderButtonsSwitchModesAndStages)
 	EXPECT_EQ(m_panel.findChild<CodeEditor*>()->getCode(), fragment.code);
 }
 
+TEST_F(ShaderEditorPanelTest, NeuralPassShowsPythonCodeOnlyAndRoutesEdits)
+{
+	const auto shaderView = m_uiContext.activeShader;
+	m_uiContext.activeShader.target = {2, 0, 77, "neural", 42};
+	m_uiContext.activeShader.stages.clear();
+	m_uiContext.activeShader.readOnly = false;
+	m_uiContext.activeShader.neural = NeuralEditorCodeView{};
+	m_uiContext.activeShader.neural->code = "class NeuralPass:\n    pass\n";
+	m_uiContext.activeShader.neural->revision = 1;
+	RefreshPanel();
+	QApplication::processEvents();
+
+	auto* code = m_panel.findChild<CodeEditor*>();
+	auto* codeMode = m_panel.findChild<QToolButton*>("shaderCodeModeButton");
+	auto* structureMode = m_panel.findChild<QToolButton*>("shaderStructureModeButton");
+	auto* graphMode = m_panel.findChild<QToolButton*>("shaderGraphModeButton");
+	auto* computeStage = m_panel.findChild<QToolButton*>("shaderComputeStageButton");
+	auto* compile = m_panel.findChild<QPushButton*>("shaderCompileButton");
+	ASSERT_NE(code, nullptr);
+	ASSERT_NE(codeMode, nullptr);
+	ASSERT_NE(structureMode, nullptr);
+	ASSERT_NE(graphMode, nullptr);
+	ASSERT_NE(computeStage, nullptr);
+	ASSERT_NE(compile, nullptr);
+	EXPECT_EQ(m_panel.findChild<QStackedWidget*>()->currentWidget(), code);
+	EXPECT_EQ(code->getCode(), m_uiContext.activeShader.neural->code);
+	EXPECT_TRUE(codeMode->isVisible());
+	EXPECT_FALSE(structureMode->isVisible());
+	EXPECT_FALSE(graphMode->isVisible());
+	EXPECT_FALSE(computeStage->isVisible());
+	EXPECT_FALSE(compile->isEnabled());
+
+	int edits = 0, compiles = 0;
+	QObject::connect(&m_panel, &ShaderEditorPanel::neuralCodeEdited,
+		[&](const editor::intent::SetNeuralCode& request) {
+			++edits;
+			EXPECT_EQ(request.target, m_uiContext.activeShader.target);
+			EXPECT_EQ(request.code, "class NeuralPass:\n    def forward(self, pos): return pos\n");
+		});
+	QObject::connect(&m_panel, &ShaderEditorPanel::neuralCompileRequested,
+		[&](const editor::intent::CompileNeuralCode& request) {
+			++compiles;
+			EXPECT_EQ(request.target, m_uiContext.activeShader.target);
+		});
+	code->setCode("class NeuralPass:\n    def forward(self, pos): return pos\n");
+	EXPECT_EQ(edits, 1);
+	m_uiContext.activeShader.neural->code = code->getCode();
+	m_uiContext.activeShader.neural->revision = 2;
+	m_uiContext.activeShader.neural->compileDirty = true;
+	RefreshPanel();
+	EXPECT_TRUE(compile->isEnabled());
+	compile->click();
+	EXPECT_EQ(compiles, 1);
+
+	m_uiContext.activeShader = shaderView;
+	RefreshPanel();
+	QApplication::processEvents();
+	EXPECT_TRUE(structureMode->isVisible());
+	EXPECT_TRUE(graphMode->isVisible());
+	EXPECT_TRUE(m_panel.findChild<QToolButton*>("shaderVertexStageButton")->isVisible());
+	EXPECT_EQ(code->getCode(), VertexUnit().code);
+}
+
 TEST_F(ShaderEditorPanelTest, CompileShortcutUsesTheActiveShaderAndRequiresDirtyState)
 {
 	auto* compile = m_panel.findChild<QPushButton*>("shaderCompileButton");

@@ -74,6 +74,7 @@ std::vector<CPUGraphDiagnostic> ValidateCPUGraph(const RenderGraphData& graph,
 	for (const auto& node : graph.nodes)
 	{
 		const bool custom = node->data.pass == "CustomComputePass";
+		const bool neural = node->data.pass == "NeuralPass";
 		const CPUPorts* builtin = ports.FindPassPorts(node->data.pass);
 		if (!builtin)
 		{
@@ -132,6 +133,10 @@ std::vector<CPUGraphDiagnostic> ValidateCPUGraph(const RenderGraphData& graph,
 			if (input->IsConnected() && input->incoming.from->data.tag)
 			{
 				const auto& source = *input->incoming.from->data.tag;
+				if (neural && (source.extent != GraphExtent::Render || source.layers != GraphLayers::Single
+				    || source.format != GraphFormat::Rgba16f
+				    || (source.usage != GraphUsage::ColorSampled && source.usage != GraphUsage::StorageSampled)))
+					diagnostics.push_back({node->name, input->name, "neural input requires a render-sized RGBA16F image"});
 				if (custom && (source.extent != GraphExtent::Render || source.layers != GraphLayers::Single
 				    || source.format == GraphFormat::D32Sfloat || source.format == GraphFormat::R32Uint
 				    || (source.usage != GraphUsage::ColorSampled && source.usage != GraphUsage::StorageSampled)))
@@ -186,6 +191,12 @@ std::vector<CPUGraphDiagnostic> ValidateCPUGraph(const RenderGraphData& graph,
 
 void ValidatePassShader(std::string_view passKind, const ShaderData& shader, const IPassShaderCatalog& catalog)
 {
+	if (passKind == "NeuralPass")
+	{
+		if (shader.GetType() != ShaderType::NEURAL || !shader.IsValid())
+			throw std::invalid_argument("NeuralPass requires compiled Python source");
+		return;
+	}
 	const auto* kind = FindPassKind(passKind);
 	if (!kind || kind->shaders.empty())
 		throw std::invalid_argument("Unknown pass shader recipe: " + std::string(passKind));

@@ -69,11 +69,12 @@ std::optional<AttachmentName> LegacyAttachmentFor(const std::string& key)
 
 /// @brief Resolves pass instances and socket names during graph compilation.
 RenderGraphMorphism::Policy MakePolicy(PassFactory& factory, const IPortSource& portCatalog,
-                                       const std::unordered_map<std::string, render::PublishedShader>& shaders)
+                                       const std::unordered_map<std::string, render::PublishedShader>& shaders,
+                                       const std::unordered_map<std::string, render::PublishedNeuralShader>& neuralShaders)
 {
 	RenderGraphMorphism::Policy policy;
 
-	policy.createNode = [&factory, &portCatalog, &shaders](const RenderGraphData::NodeType& node)
+	policy.createNode = [&factory, &portCatalog, &shaders, &neuralShaders](const RenderGraphData::NodeType& node)
 		-> std::optional<RenderGraph::PassBody>
 	{
 		const auto published = shaders.find(node.name);
@@ -83,7 +84,15 @@ RenderGraphMorphism::Policy MakePolicy(PassFactory& factory, const IPortSource& 
 		std::shared_ptr<Pass> owned;
 		try
 		{
-			owned = factory.Acquire(node.data.pass, node.name, shaderId);
+			if (node.data.pass == "NeuralPass")
+			{
+				const auto neural = neuralShaders.find(node.name);
+				if (neural == neuralShaders.end() || neural->second.code.empty())
+					throw std::invalid_argument("NeuralPass requires published Python source");
+				owned = factory.AcquireNeural(neural->second.code);
+			}
+			else
+				owned = factory.Acquire(node.data.pass, node.name, shaderId);
 		}
 		catch (const std::exception& error)
 		{
@@ -102,7 +111,7 @@ RenderGraphMorphism::Policy MakePolicy(PassFactory& factory, const IPortSource& 
 		const auto& node = *source.owner;
 		// Custom passes execute the published shader's authored bindings directly;
 		// they have no specialized C++ port roles to reconcile with a built-in.
-		if (node.data.pass == "CustomComputePass")
+		if (node.data.pass == "CustomComputePass" || node.data.pass == "NeuralPass")
 			return RenderGraph::PassPort::FromCPUPort(source.data);
 		const auto* ports = portCatalog.FindPassPorts(node.data.pass);
 		if (!ports)
@@ -149,11 +158,13 @@ void GraphUploader::SetPending(const render::CompileRenderGraphRequest& request)
 	{
 		m_document = request.graph;
 		m_shaders = request.shaders;
+		m_neuralShaders = request.neuralShaders;
 		m_documentHash = request.hash;
 		return;
 	}
 	m_document = m_defaultGraph;
 	m_shaders.clear();
+	m_neuralShaders.clear();
 	m_documentHash = m_defaultHash;
 }
 
@@ -214,11 +225,18 @@ GraphUploadResult GraphUploader::Compile(RenderCache& cache)
 	}
 
 	const auto active = document.ActiveNodes();
+	const size_t neuralCount = std::count_if(document.nodes.begin(), document.nodes.end(),
+		[&](const auto& node) { return active.contains(node->name) && node->data.pass == "NeuralPass"; });
+	if (neuralCount > 1)
+	{
+		result.errors.push_back({{}, {}, "only one active NeuralPass is supported"});
+		return result;
+	}
 
 	RenderGraph::GraphT target;
 	try
 	{
-		const RenderGraphMorphism morphism(MakePolicy(m_factory, m_portCatalog, m_shaders));
+		const RenderGraphMorphism morphism(MakePolicy(m_factory, m_portCatalog, m_shaders, m_neuralShaders));
 		auto mapping = morphism.Map(document);
 		for (const auto& problem : mapping.images.Validate(document).problems)
 			result.errors.push_back({{}, {}, problem});

@@ -106,6 +106,7 @@ private:
 	const std::shared_ptr<const RenderGraphData> m_defaultGraph;
 	std::shared_ptr<const RenderGraphData> m_document;
 	std::unordered_map<std::string, render::PublishedShader> m_shaders;
+	std::unordered_map<std::string, render::PublishedNeuralShader> m_neuralShaders;
 	std::uint64_t m_defaultHash = 0;
 	std::uint64_t m_documentHash = 0;
 };

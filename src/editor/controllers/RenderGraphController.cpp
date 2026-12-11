@@ -10,6 +10,7 @@
 #include "asset/data/render_graph/CPUGraphValidation.hpp"
 #include "asset/data/render_graph/PortSource.hpp"
 #include "shader/BuiltInRenderData.hpp"
+#include "shader/NeuralShader.hpp"
 #include "scene/Scene.hpp"
 
 #include <algorithm>
@@ -321,7 +322,7 @@ void ChangeNodeMembership(const ControllerContext& ctx, const editor::event::Gra
 	if (e.node.shaderUid && !node->data.shader)
 		throw std::invalid_argument("Missing or invalid pooled shader UID " + std::to_string(*e.node.shaderUid));
 	// The saved custom node is an authored draft; publication validates its shader.
-	if (node->data.shader && node->data.pass != "CustomComputePass")
+	if (node->data.shader && node->data.pass != "CustomComputePass" && node->data.pass != "NeuralPass")
 		ValidatePassShader(node->data.pass, *node->data.shader, ctx.render->Defaults());
 	graph.nodes.insert(graph.nodes.begin() + e.index, std::move(node));
 	if (e.selected)
@@ -406,8 +407,10 @@ void ChangeNodeShader(const ControllerContext& ctx, const editor::event::GraphNo
 	}
 	else
 	{
-		if (data.shader)
+		if (data.shader && data.pass != "NeuralPass")
 			ValidatePassShader(data.pass, *data.shader, ctx.render->Defaults());
+		if (data.shader && data.pass == "NeuralPass" && data.shader->GetType() != ShaderType::NEURAL)
+			throw std::invalid_argument("NeuralPass requires a NeuralShader");
 		ReconcilePassPorts(graph, node, EffectivePassPorts(data, ctx.render->Defaults().Ports()));
 	}
 	node.data.shader = std::move(data.shader);
@@ -447,12 +450,12 @@ void RenderGraphController::Init(ControllerContext& ctx)
 		if (e.position)
 			CheckPosition(e.position->first, e.position->second);
 		project::RenderGraphNodeRecord node;
-		if (e.kind == "CustomComputePass")
+		if (e.kind == "CustomComputePass" || e.kind == "NeuralPass")
 		{
 			const auto* ports = ctx.render->Defaults().Ports().FindPassPorts(e.kind);
 			if (!ports)
-				throw std::invalid_argument("Missing custom compute pass template");
-			node.name = "empty_pass";
+				throw std::invalid_argument("Missing authored pass template");
+			node.name = e.kind == "NeuralPass" ? "neural_pass" : "empty_pass";
 			node.pass = e.kind;
 			node.inputs = ports->Inputs();
 			node.outputs = ports->Outputs();
@@ -481,8 +484,33 @@ void RenderGraphController::Init(ControllerContext& ctx)
 				id = node.name + "_" + std::to_string(i);
 		}
 		node.name = id;
+		if (e.kind == "NeuralPass")
+		{
+			constexpr const char* source =
+				"from neurus.render.neural import Pass\n"
+				"import torch\n\n"
+				"class NeuralPass(Pass):\n"
+				"    def __init__(self):\n"
+				"        super().__init__()\n"
+				"        self.def_input(\"image\", shape=(\"H\", \"W\", 4), dtype=torch.float16)\n"
+				"        self.def_output(\"outputImage\", like=\"image\")\n\n"
+				"    def forward(self, image):\n"
+				"        return image\n";
+			auto shader = std::make_shared<NeuralShader>(id + " Shader", source);
+			shader->Compile();
+			ctx.render->RegisterShader(shader);
+			node.shaderUid = shader->GetObjectID();
+		}
 		const auto index = graph.nodes.size();
-		ctx.events.Emit(editor::event::GraphNodeMembershipSetRequested{graph.GetObjectID(), node, index, true});
+		try
+		{
+			ctx.events.Emit(editor::event::GraphNodeMembershipSetRequested{graph.GetObjectID(), node, index, true});
+		}
+		catch (...)
+		{
+			if (node.shaderUid) ctx.render->DiscardCreation(*node.shaderUid);
+			throw;
+		}
 		ctx.ops.Submit(std::make_unique<GraphNodeOp>(graph.GetObjectID(), std::move(node), index, true));
 		if (e.createdId)
 			*e.createdId = std::move(id);
@@ -534,7 +562,9 @@ void RenderGraphController::Init(ControllerContext& ctx)
 		if (!node.data.shader)
 		{
 			const auto beforeSockets = ShaderSockets(node);
-			auto shader = ctx.render->Defaults().CreatePassShader(node.data.pass, node.name + " Shader");
+			auto shader = node.data.pass == "NeuralPass"
+				? std::shared_ptr<ShaderData>(std::make_shared<NeuralShader>(node.name + " Shader"))
+				: ctx.render->Defaults().CreatePassShader(node.data.pass, node.name + " Shader");
 			ctx.render->RegisterShader(shader);
 			const int uid = shader->GetObjectID();
 			try

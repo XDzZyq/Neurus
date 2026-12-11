@@ -53,6 +53,7 @@ target_link_libraries(neurus_script PUBLIC
 	neurus_core
 	neurus_scene
 	neurus_asset
+	neurus_platform_paths
 	pybind11::embed
 	Python::Python
 )

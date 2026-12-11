@@ -3,6 +3,7 @@
 #include "asset/data/shader/ShaderStage.hpp"
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -27,12 +28,20 @@ struct ShaderEditorStageView
 	const ShaderUnit* unit = nullptr;
 };
 
+struct NeuralEditorCodeView
+{
+	std::string code;
+	int revision = 0;
+	bool compileDirty = false;
+};
+
 /// Borrowed for one main-thread refresh. Editor decides which owner and shader are active.
 struct ShaderEditorView
 {
 	ShaderEditorTarget target;
 	std::string label;
 	std::vector<ShaderEditorStageView> stages;
+	std::optional<NeuralEditorCodeView> neural;
 	bool readOnly = true;
 	bool canCreate = false;
 	std::string error;

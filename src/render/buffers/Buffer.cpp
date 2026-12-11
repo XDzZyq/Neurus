@@ -46,7 +46,8 @@ void Buffer::createBuffer(const vk::raii::Device& device,
                           vk::DeviceSize size,
                           vk::BufferUsageFlags usageFlags,
                           vk::MemoryPropertyFlags memoryProperties,
-                          const char* debugName)
+                          const char* debugName,
+                          vk::ExternalMemoryHandleTypeFlagBits externalHandleType)
 {
 	b_device = &device;
 	b_physicalDevice = &physicalDevice;
@@ -57,10 +58,14 @@ void Buffer::createBuffer(const vk::raii::Device& device,
 
 	// --- Create buffer ---
 	vk::BufferCreateInfo bufferCI({}, b_size, b_usageFlags);
+	vk::ExternalMemoryBufferCreateInfo externalBufferInfo(externalHandleType);
+	if (externalHandleType != vk::ExternalMemoryHandleTypeFlagBits{})
+		bufferCI.pNext = &externalBufferInfo;
 	b_buffer = std::make_unique<vk::raii::Buffer>(*b_device, bufferCI);
 
 	// --- Query memory requirements ---
 	auto memReqs = b_buffer->getMemoryRequirements();
+	b_allocationSize = memReqs.size;
 
 	// --- Find memory type ---
 	uint32_t memTypeIndex = findMemoryType(*b_physicalDevice,
@@ -69,6 +74,13 @@ void Buffer::createBuffer(const vk::raii::Device& device,
 
 	// --- Allocate device memory ---
 	vk::MemoryAllocateInfo allocInfo(memReqs.size, memTypeIndex);
+	vk::ExportMemoryAllocateInfo exportInfo(externalHandleType);
+	vk::MemoryDedicatedAllocateInfo dedicatedInfo({}, **b_buffer);
+	if (externalHandleType != vk::ExternalMemoryHandleTypeFlagBits{})
+	{
+		exportInfo.pNext = &dedicatedInfo;
+		allocInfo.pNext = &exportInfo;
+	}
 	b_memory = std::make_unique<vk::raii::DeviceMemory>(*b_device, allocInfo);
 
 	// --- Bind memory to buffer ---
@@ -112,15 +124,17 @@ void Buffer::createBuffer(const vk::raii::Device& device,
 Buffer::Buffer(Buffer&& other) noexcept
 	: b_device(other.b_device)
 	, b_physicalDevice(other.b_physicalDevice)
-	, b_buffer(std::move(other.b_buffer))
 	, b_memory(std::move(other.b_memory))
+	, b_buffer(std::move(other.b_buffer))
 	, b_size(other.b_size)
+	, b_allocationSize(other.b_allocationSize)
 	, b_usageFlags(other.b_usageFlags)
 	, b_memoryProperties(other.b_memoryProperties)
 	, b_debugName(std::move(other.b_debugName))
 {
 	// Invalidate the moved-from object
 	other.b_size = 0;
+	other.b_allocationSize = 0;
 }
 
 Buffer& Buffer::operator=(Buffer&& other) noexcept
@@ -132,12 +146,14 @@ Buffer& Buffer::operator=(Buffer&& other) noexcept
 		b_buffer = std::move(other.b_buffer);
 		b_memory = std::move(other.b_memory);
 		b_size = other.b_size;
+		b_allocationSize = other.b_allocationSize;
 		b_usageFlags = other.b_usageFlags;
 		b_memoryProperties = other.b_memoryProperties;
 		b_debugName = std::move(other.b_debugName);
 
 		// Invalidate the moved-from object
 		other.b_size = 0;
+		other.b_allocationSize = 0;
 	}
 
 	return *this;

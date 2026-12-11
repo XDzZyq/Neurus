@@ -9,6 +9,7 @@
 #include "editor/events/ShaderEvents.hpp"
 
 #include <array>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -48,6 +49,8 @@ signals:
 	void shaderGraphCreateRequested(const editor::intent::CreateEditorShaderGraph& e);
 	void compileRequested(const editor::intent::CompileEditorShader& e);
 	void codeEdited(const editor::intent::SetEditorShaderCode& e);
+	void neuralCodeEdited(const editor::intent::SetNeuralCode& e);
+	void neuralCompileRequested(const editor::intent::CompileNeuralCode& e);
 	void graphEdited(const editor::intent::EditEditorShaderGraph& e);
 	void structEdited(const editor::intent::SetEditorShaderField& e);
 	void fieldAdded(const editor::intent::AddEditorShaderField& e);
@@ -102,6 +105,9 @@ private:
 	bool m_codeGesture = false;
 	bool m_readOnly = true;
 	bool m_hasGraph = false;
+	bool m_neural = false;
+	bool m_neuralCodeLoaded = false;
+	std::uint64_t m_cachedNeuralRevision = 0;
 	bool m_refreshStage = false;
 	QLabel* m_diagnostics = nullptr;
 	std::vector<ShaderType> m_displayedStages;

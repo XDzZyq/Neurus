@@ -50,6 +50,9 @@ struct Preferences
 	/** @brief Render-loop target FPS (0 = unlimited, run as fast as possible). */
 	int targetFps = 60;
 
+	/** @brief Neural execution: "auto" prefers CUDA, "cpu" forces staging, "cuda" prefers CUDA. */
+	std::string neuralBackend = "auto";
+
 	/**
 	 * @brief Packages imported at startup, before the first frame.
 	 *

@@ -254,6 +254,11 @@ int Application::Run()
 	InitEditor();
 	app_editorCommands = std::make_unique<EditorCommandAdapter>(*app_editor);
 	InitScripting();
+	app_renderer->SetNeuralExecutor(&app_core->Script());
+	app_renderer->SetCudaMemoryExportEnabled(app_vkContext->cudaMemoryExportEnabled());
+	const std::string& neuralBackend = app_core->Prefs().neuralBackend;
+	app_renderer->HandleNeuralBackend(neuralBackend == "cpu" ? NeuralBackend::CPU
+		: neuralBackend == "cuda" ? NeuralBackend::CUDA : NeuralBackend::Automatic);
 
 	std::string projectPath;
 	if (app_args.project)
@@ -379,6 +384,7 @@ bool Application::InitVulkan()
 			app_core->Prefs().targetFps,
 			MakeScriptPreferencesUi(app_core->Prefs()),
 			QString::fromStdString(neurus::Preferences::DefaultPath()));
+		app_mainWindow->SetNeuralBackend(QString::fromStdString(app_core->Prefs().neuralBackend));
 		app_mainWindow->SetStyleColors(QStringLiteral("light"),
 			styleColorsForUi(app_core->Prefs().styleLightColors));
 		app_mainWindow->SetStyleColors(QStringLiteral("dark"),

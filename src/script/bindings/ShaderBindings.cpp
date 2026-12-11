@@ -31,6 +31,7 @@
 #include "script/bindings/ShaderBindings.hpp"
 #include "script/proxies/ProxyBase.hpp"
 #include "script/proxies/ShaderProxies.hpp"
+#include "shader/NeuralShader.hpp"
 
 namespace py = pybind11;
 
@@ -550,7 +551,7 @@ void RegisterShaderBindings(py::module_& shader)
 		.def("compile", &CompileUnit, py::arg("by") = "code",
 		     "Compile the stage by 'code' or 'struct'; raises RuntimeError with the shaderc message on failure.");
 
-	py::class_<ShaderProxy>(shader, "Shader", "A pooled RenderShader or ComputeShader bundle.")
+	py::class_<ShaderProxy>(shader, "Shader", "A pooled shader bundle.")
 		.def_property_readonly("uid", [](const ShaderProxy& s) { return s.Resolve()->GetObjectID(); })
 		.def_property_readonly("name", [](const ShaderProxy& s) { return s.Resolve()->GetName(); })
 		.def_property_readonly("stage",
@@ -560,7 +561,23 @@ void RegisterShaderBindings(py::module_& shader)
 		.def_property_readonly("fragment",
 			[](const ShaderProxy& s) { return UnitOrNone(s, ShaderType::FRAGMENT); })
 		.def_property_readonly("compute",
-			[](const ShaderProxy& s) { return UnitOrNone(s, ShaderType::COMPUTE); });
+			[](const ShaderProxy& s) { return UnitOrNone(s, ShaderType::COMPUTE); })
+		.def_property("code",
+			[](const ShaderProxy& s) {
+				const auto* neural = dynamic_cast<const NeuralShader*>(s.Resolve());
+				if (!neural) throw py::type_error("code is only available on a NeuralShader");
+				return neural->GetCode();
+			},
+			[](const ShaderProxy& s, const std::string& code) {
+				if (!dynamic_cast<const NeuralShader*>(s.Resolve()))
+					throw py::type_error("code is only available on a NeuralShader");
+				EmitEvent(s, editor::intent::SetNeuralShaderCode{s.uid, code});
+			})
+		.def("compile", [](const ShaderProxy& s) {
+			if (!dynamic_cast<const NeuralShader*>(s.Resolve()))
+				throw py::type_error("compile is only available on a NeuralShader");
+			EmitEvent(s, editor::intent::CompileNeuralShader{s.uid});
+		}, "Publish the neural pass's Python source for rendering.");
 
 	py::class_<ShaderSlotProxy>(shader, "ShaderSlot", "The shader slot of a mesh.")
 		.def_property_readonly("attached", &ShaderSlotProxy::Attached)

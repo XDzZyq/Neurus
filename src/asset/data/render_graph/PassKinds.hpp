@@ -78,6 +78,11 @@ inline constexpr DeclaredPort kShadowIntensityDeclaredInputs[] = {
 	{"spot_shadow", "logical", 2, PortDirection::Input},
 };
 
+inline constexpr DeclaredPort kNeuralDeclaredPorts[] = {
+	{"image", "sampler2D", 0, PortDirection::Input},
+	{"outputImage", "image2D", 1, PortDirection::Output},
+};
+
 inline constexpr std::string_view kLightingExternalInputs[] = {
 	"U_Irradiance",
 	"U_Prefiltered",
@@ -189,6 +194,13 @@ inline constexpr PassKindInfo kPassKinds[] = {
 		"CustomComputePass",
 		kCustomComputeShaders,
 		{},
+		{},
+		{},
+	},
+	{
+		"NeuralPass",
+		{},
+		kNeuralDeclaredPorts,
 		{},
 		{},
 	},

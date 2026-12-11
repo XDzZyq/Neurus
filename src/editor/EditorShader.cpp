@@ -9,6 +9,7 @@
 #include "scene/Scene.hpp"
 #include "shader/BuiltInRenderData.hpp"
 #include "shader/RenderShader.hpp"
+#include "shader/NeuralShader.hpp"
 
 #include <algorithm>
 #include <string_view>
@@ -77,6 +78,14 @@ void Editor::InitializeShaderEditing()
 	ed_eventBus.Subscribe<editor::intent::SetEditorShaderCode>([this](const auto& e) {
 		if (MatchesShaderTarget(e.target))
 			ed_eventBus.Emit(editor::event::ShaderCodeSetRequested{e.target.shaderUid, e.stage, e.code});
+	});
+	ed_eventBus.Subscribe<editor::intent::SetNeuralCode>([this](const auto& e) {
+		if (e.target.shaderUid && MatchesShaderTarget(e.target))
+			ed_eventBus.Emit(editor::event::NeuralCodeSetRequested{e.target.shaderUid, e.code});
+	});
+	ed_eventBus.Subscribe<editor::intent::CompileNeuralCode>([this](const auto& e) {
+		if (e.target.shaderUid && MatchesShaderTarget(e.target))
+			ed_eventBus.Emit(editor::event::NeuralCompileRequested{e.target.shaderUid});
 	});
 	ed_eventBus.Subscribe<editor::intent::CreateEditorShaderGraph>([this](const auto& e) {
 		if (e.target.shaderUid && MatchesShaderTarget(e.target))
@@ -168,6 +177,12 @@ ShaderEditorView Editor::GetActiveShaderView()
 	if (view.canCreate && ed_shaderCreateError && ed_shaderCreateError->first == view.target)
 		view.error = ed_shaderCreateError->second;
 	if (view.readOnly) return view;
+	if (const auto* neural = dynamic_cast<const NeuralShader*>(owner.shader))
+	{
+		view.neural = NeuralEditorCodeView{neural->GetCode(), neural->GetRevision(), neural->IsCompileDirty()};
+		view.error = neural->GetErrorMessage();
+		return view;
+	}
 	for (const auto stage : {ShaderType::VERTEX, ShaderType::FRAGMENT, ShaderType::COMPUTE, ShaderType::GEOMETRY})
 	{
 		if (const auto* unit = owner.shader->FindStage(stage))

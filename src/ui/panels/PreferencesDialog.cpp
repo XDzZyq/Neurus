@@ -18,6 +18,7 @@
 #include <QTabWidget>
 #include <QSignalBlocker>
 #include <QSpinBox>
+#include <QStandardItemModel>
 #include <QVBoxLayout>
 
 #include <utility>
@@ -54,6 +55,7 @@ PreferencesDialog::PreferencesDialog(const QString& language, int targetFps,
 	m_tabs->setObjectName(QStringLiteral("preferencesTabs"));
 	m_tabs->addTab(BuildCommonTab(), QString());
 	m_tabs->addTab(BuildScriptingTab(), QString());
+	m_tabs->addTab(BuildNeuralTab(), QString());
 	m_tabs->addTab(BuildStyleTab(), QString());
 	root->addWidget(m_tabs, 1);
 
@@ -85,6 +87,13 @@ PreferencesDialog::PreferencesDialog(const QString& language, int targetFps,
 	        this, &PreferencesDialog::OnLanguageChanged);
 	connect(m_fpsCombo, &QComboBox::currentIndexChanged,
 	        this, &PreferencesDialog::OnTargetFpsChanged);
+	connect(m_neuralBackendCombo, &QComboBox::currentIndexChanged, this, [this](int index) {
+		if (index >= 0)
+		{
+			RefreshNeuralStatus();
+			emit neuralBackendChangeRequested(m_neuralBackendCombo->itemData(index).toString());
+		}
+	});
 	connect(m_themeCombo, &QComboBox::currentIndexChanged, this, [this](int index) {
 		emit themeChangeRequested(m_themeCombo->itemData(index).toString());
 	});
@@ -101,6 +110,7 @@ PreferencesDialog::PreferencesDialog(const QString& language, int targetFps,
 	connect(&I18n::instance(), &I18n::languageChanged, this, &PreferencesDialog::Retranslate);
 
 	SyncFrom(m_language, m_targetFps, script);
+	SyncNeuralBackend(QStringLiteral("auto"), false);
 	RefreshStyleColors();
 	Retranslate();
 }
@@ -199,6 +209,37 @@ QWidget* PreferencesDialog::BuildScriptingTab()
 	layout->addStretch();
 	scroll->setWidget(page);
 	return scroll;
+}
+
+QWidget* PreferencesDialog::BuildNeuralTab()
+{
+	auto* page = new QWidget(this);
+	page->setObjectName(QStringLiteral("preferencesNeural"));
+	auto* layout = new QVBoxLayout(page);
+	layout->setContentsMargins(12, 12, 12, 12);
+	layout->setSpacing(UiMetrics::SPACING);
+	m_neuralGroup = new QGroupBox(page);
+	auto* form = new QFormLayout(m_neuralGroup);
+	form->setContentsMargins(12, 6, 12, 10);
+	form->setSpacing(UiMetrics::SPACING);
+	form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+	m_neuralBackendCombo = new QComboBox(m_neuralGroup);
+	m_neuralBackendCombo->setObjectName(QStringLiteral("neuralBackend"));
+	for (const auto& backend : {QStringLiteral("auto"), QStringLiteral("cpu"), QStringLiteral("cuda")})
+		m_neuralBackendCombo->addItem(QString(), backend);
+	m_neuralBackendLabel = new QLabel(m_neuralGroup);
+	m_neuralBackendLabel->setBuddy(m_neuralBackendCombo);
+	form->addRow(m_neuralBackendLabel, m_neuralBackendCombo);
+	layout->addWidget(m_neuralGroup);
+	m_neuralHint = new QLabel(page);
+	m_neuralHint->setWordWrap(true);
+	m_neuralHint->setProperty("themeRole", "muted");
+	layout->addWidget(m_neuralHint);
+	m_neuralStatus = new QLabel(page);
+	m_neuralStatus->setWordWrap(true);
+	layout->addWidget(m_neuralStatus);
+	layout->addStretch();
+	return page;
 }
 
 QWidget* PreferencesDialog::BuildStyleTab()
@@ -355,7 +396,15 @@ void PreferencesDialog::Retranslate()
 	setWindowTitle(i18n.translateCtx("Preferences", "Dialog"));
 	m_tabs->setTabText(0, i18n.translate("Common"));
 	m_tabs->setTabText(1, i18n.translate("Scripting"));
-	m_tabs->setTabText(2, i18n.translate("Style"));
+	m_tabs->setTabText(2, i18n.translate("Neural"));
+	m_tabs->setTabText(3, i18n.translate("Style"));
+	m_neuralGroup->setTitle(i18n.translate("Neural execution"));
+	m_neuralBackendLabel->setText(i18n.translate("Backend"));
+	m_neuralBackendCombo->setItemText(0, i18n.translate("Automatic"));
+	m_neuralBackendCombo->setItemText(1, QStringLiteral("CPU"));
+	m_neuralBackendCombo->setItemText(2, QStringLiteral("CUDA"));
+	m_neuralHint->setText(i18n.translate("Automatic uses CUDA when available, otherwise CPU."));
+	RefreshNeuralStatus();
 	m_generalGroup->setTitle(i18n.translate("General"));
 	m_appearanceGroup->setTitle(i18n.translate("Appearance"));
 	m_colorsGroup->setTitle(i18n.translate("Palette colors"));
@@ -462,6 +511,25 @@ void PreferencesDialog::SyncAppearance(const QString& theme, bool reducedMotion)
 	m_reducedMotionCheck->setChecked(reducedMotion);
 }
 
+void PreferencesDialog::SyncNeuralBackend(const QString& backend, bool cudaAvailable)
+{
+	const QSignalBlocker block(m_neuralBackendCombo);
+	m_cudaAvailable = cudaAvailable;
+	auto* model = qobject_cast<QStandardItemModel*>(m_neuralBackendCombo->model());
+	model->item(2)->setEnabled(cudaAvailable);
+	const int index = m_neuralBackendCombo->findData(backend);
+	m_neuralBackendCombo->setCurrentIndex(index >= 0 ? index : 0);
+	RefreshNeuralStatus();
+}
+
+void PreferencesDialog::RefreshNeuralStatus()
+{
+	auto& i18n = I18n::instance();
+	m_neuralStatus->setText(m_cudaAvailable
+		? i18n.translate("CUDA is available on the selected Vulkan device.")
+		: i18n.translate("CUDA is unavailable; neural passes use CPU."));
+}
+
 ScriptPreferencesUi PreferencesDialog::ScriptPreferences() const
 {
 	ScriptPreferencesUi script;
@@ -509,6 +577,10 @@ void PreferencesDialog::OnResetDefaults()
 		m_fpsCombo->setCurrentIndex(2);  // triggers OnTargetFpsChanged
 	else
 		emit targetFpsChangeRequested(60);
+	if (m_neuralBackendCombo->currentIndex() != 0)
+		m_neuralBackendCombo->setCurrentIndex(0);
+	else
+		emit neuralBackendChangeRequested(QStringLiteral("auto"));
 
 	SyncAppearance(QStringLiteral("auto"), false);
 	emit themeChangeRequested(QStringLiteral("auto"));

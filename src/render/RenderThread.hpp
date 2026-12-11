@@ -159,6 +159,9 @@ public:
 	/** @brief Resize the swapchain; returns at once. Coalesced per batch. */
 	void PostResize(uint32_t width, uint32_t height, ResizePhase phase = ResizePhase::Settled);
 
+	/** @brief Apply a neural backend preference before the next scene sample. */
+	void PostNeuralBackend(NeuralBackend backend);
+
 	/**
 	 * @brief Rebuild the swapchain on @p surface.
 	 * @return Satisfied once the old swapchain is gone, so the caller may then

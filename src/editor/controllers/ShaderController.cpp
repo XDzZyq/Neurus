@@ -28,6 +28,7 @@
 #include "shader/ShaderParser.hpp"
 #include "shader/ShaderAstBackend.hpp"
 #include "shader/ShaderGraphTranslator.hpp"
+#include "shader/NeuralShader.hpp"
 
 #include "core/Log.hpp"
 
@@ -858,6 +859,42 @@ void ShaderController::FinishEditing(const ControllerContext& ctx)
 
 void ShaderController::Init(ControllerContext& ctx)
 {
+	ctx.events.Subscribe<editor::intent::SetNeuralShaderCode>([this, ctx](const auto& e) {
+		FinishEditing(ctx);
+		if (!ctx.resources.Get<NeuralShader>(e.shaderUid))
+			throw std::invalid_argument("Neural shader does not exist");
+		ctx.events.Emit(editor::event::NeuralCodeSetRequested{e.shaderUid, e.code});
+	});
+	ctx.events.Subscribe<editor::intent::CompileNeuralShader>([this, ctx](const auto& e) {
+		FinishEditing(ctx);
+		if (!ctx.resources.Get<NeuralShader>(e.shaderUid))
+			throw std::invalid_argument("Neural shader does not exist");
+		ctx.events.Emit(editor::event::NeuralCompileRequested{e.shaderUid});
+	});
+	ctx.events.Subscribe<editor::event::NeuralCodeSetRequested>([ctx](const auto& e) {
+		auto shader = ctx.resources.Get<NeuralShader>(e.shaderUid);
+		if (!shader || shader->GetCode() == e.code) return;
+		const auto before = shader->GetCode();
+		shader->SetCode(e.code);
+		ctx.ops.Submit(std::make_unique<SetNeuralCodeOp>(e.shaderUid, before, e.code));
+		ctx.events.Emit(editor::event::SceneModified{});
+	});
+	ctx.events.Subscribe<editor::event::NeuralCompiledCodeSetRequested>([ctx](const auto& e) {
+		auto shader = ctx.resources.Get<NeuralShader>(e.shaderUid);
+		if (!shader || shader->GetCompiledCode() == e.code) return;
+		shader->SetCompiledCode(e.code);
+		ctx.events.Emit(editor::event::SceneModified{});
+		ctx.events.Emit(editor::event::ShaderCompiled{e.shaderUid});
+	});
+	ctx.events.Subscribe<editor::event::NeuralCompileRequested>([ctx](const auto& e) {
+		auto shader = ctx.resources.Get<NeuralShader>(e.shaderUid);
+		if (!shader) return;
+		const auto before = shader->GetCompiledCode();
+		if (!shader->Compile() || before == shader->GetCompiledCode()) return;
+		ctx.ops.Submit(std::make_unique<SetNeuralCompiledCodeOp>(e.shaderUid, before, shader->GetCompiledCode()));
+		ctx.events.Emit(editor::event::SceneModified{});
+		ctx.events.Emit(editor::event::ShaderCompiled{e.shaderUid});
+	});
 	ctx.events.Subscribe<editor::event::ShaderEditingFinishRequested>([this, ctx](const auto&) { FinishEditing(ctx); });
 	ctx.events.Subscribe<editor::event::ShaderEditingCancelRequested>([this](const auto&) { m_gesture.reset(); });
 	ctx.events.Subscribe<editor::event::ShaderEditBeginRequested>([this, ctx](const auto& e) {

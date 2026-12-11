@@ -36,9 +36,12 @@ UploadShaderRequest MakeUploadShaderRequest(const ShaderData& shader)
 	return request;
 }
 
-CompileRenderGraphRequest MakeCompileRenderGraphRequest(const RenderGraphData& graph)
+CompileRenderGraphRequest MakeCompileRenderGraphRequest(
+	const RenderGraphData& graph,
+	std::unordered_map<std::string, PublishedNeuralShader> neuralShaders)
 {
 	CompileRenderGraphRequest request;
+	request.neuralShaders = std::move(neuralShaders);
 	// Hash the original document: the clone below loses the shader references,
 	// and the topology hash must still follow an edited shader selection.
 	request.hash = graph.Hash();
@@ -48,6 +51,11 @@ CompileRenderGraphRequest MakeCompileRenderGraphRequest(const RenderGraphData& g
 	{
 		if (!node->data.shader)
 			continue;
+		if (node->data.pass == "NeuralPass")
+		{
+			node->data.shader.reset();
+			continue;
+		}
 		request.shaders[node->name] = PublishedShader{
 			node->data.shader.id(),
 			node->data.shader->GetVersion(),
