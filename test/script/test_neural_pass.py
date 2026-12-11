@@ -33,6 +33,17 @@ class PositionPass(Pass):
         return self.nn(pos)
 
 
+class DLPackProducer:
+    def __init__(self, tensor):
+        self.tensor = tensor
+
+    def __dlpack_device__(self):
+        return self.tensor.__dlpack_device__()
+
+    def __dlpack__(self, stream=None):
+        return self.tensor.__dlpack__(stream=stream)
+
+
 def test_module_hooks_parameters_and_model_parity():
     torch.manual_seed(9)
     model = PositionPass().eval()
@@ -153,16 +164,6 @@ def test_training_mode_is_not_changed_and_executor_disables_autograd():
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device unavailable")
 def test_execute_into_cuda_buffers_keeps_model_and_output_on_gpu():
-    class Producer:
-        def __init__(self, tensor):
-            self.tensor = tensor
-
-        def __dlpack_device__(self):
-            return self.tensor.__dlpack_device__()
-
-        def __dlpack__(self, stream=None):
-            return self.tensor.__dlpack__(stream=stream)
-
     device = torch.device("cuda", 0)
     model = PositionPass().to(device).eval()
     source = torch.randn(2, 4, 3, device=device)
@@ -170,7 +171,7 @@ def test_execute_into_cuda_buffers_keeps_model_and_output_on_gpu():
     with torch.inference_mode():
         expected = model(source)
     PassExecutor(model).execute_into(
-        outputs={"deep_pos": Producer(target)}, pos=Producer(source))
+        outputs={"deep_pos": DLPackProducer(target)}, pos=DLPackProducer(source))
     torch.cuda.synchronize(device)
     assert target.device == device
     torch.testing.assert_close(target, expected)
@@ -178,6 +179,52 @@ def test_execute_into_cuda_buffers_keeps_model_and_output_on_gpu():
     with pytest.raises(ValueError, match="one device"):
         PassExecutor(model).execute_into(
             outputs={"deep_pos": torch.empty_like(source, device="cpu")}, pos=source)
+
+
+def test_execute_into_cpu_buffers_and_tensor_contracts():
+    torch.manual_seed(10)
+    model = PositionPass().eval()
+    source = torch.randn(2, 4, 3)
+    target = torch.empty_like(source)
+    with torch.inference_mode():
+        expected = model(source)
+
+    executor = PassExecutor(model)
+    assert executor.execute_into(
+        outputs={"deep_pos": DLPackProducer(target)},
+        pos=DLPackProducer(source)) is None
+    torch.testing.assert_close(target, expected)
+
+    # Existing tensors are valid targets too; the caller retains their storage.
+    source.fill_(1)
+    executor.execute_into(outputs={"deep_pos": target}, pos=source)
+    with torch.inference_mode():
+        torch.testing.assert_close(target, model(source))
+
+    with pytest.raises(ValueError, match="output ports"):
+        executor.execute_into(outputs={}, pos=source)
+    with pytest.raises(ValueError, match="one device"):
+        executor.execute_into(outputs={"deep_pos": torch.empty_like(target, device="meta")},
+                              pos=source)
+    with pytest.raises(ValueError, match="Model state"):
+        PassExecutor(PositionPass().to("meta")).execute_into(
+            outputs={"deep_pos": target}, pos=source)
+    with pytest.raises(ValueError, match="input pos.*dtype"):
+        executor.execute_into(outputs={"deep_pos": target}, pos=source.double())
+    with pytest.raises(ValueError, match="output deep_pos.*shape"):
+        executor.execute_into(outputs={"deep_pos": torch.empty(1, 4, 3)}, pos=source)
+
+
+def test_execute_into_rejects_invalid_forward_result_before_copy():
+    class WrongResult(PositionPass):
+        def forward(self, pos):
+            return pos.double()
+
+    target = torch.full((2, 4, 3), 7.0)
+    with pytest.raises(ValueError, match="output deep_pos.*dtype"):
+        PassExecutor(WrongResult()).execute_into(
+            outputs={"deep_pos": target}, pos=torch.zeros_like(target))
+    torch.testing.assert_close(target, torch.full_like(target, 7.0))
 
 
 def test_meta_device_rejected_without_silent_transfer():
