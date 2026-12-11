@@ -96,15 +96,15 @@ AssetPath AssetCopyContext::CopyOne(const AssetPath& source)
 			if (source.Store().Root() == m_destination.Root()) return source;
 			return AssetPath(utf8Path(sourcePath));
 		}
-		throw std::runtime_error("Referenced asset is unavailable: " + sourcePath.string());
+		throw std::runtime_error("Referenced asset is unavailable: " + utf8Path(sourcePath));
 	}
 	if (!m_strict && source.IsBound())
 	{
 		const auto inside = sourcePath.lexically_relative(m_destination.Root());
 		const auto prefixRelative = m_prefix.empty() ? inside
 			: inside.lexically_relative(std::filesystem::u8path(m_prefix));
-		if (!inside.empty() && inside.begin()->string() != ".."
-		    && !prefixRelative.empty() && prefixRelative.begin()->string() != "..")
+		if (!inside.empty() && *inside.begin() != ".."
+		    && !prefixRelative.empty() && *prefixRelative.begin() != "..")
 		{
 			const auto key = "adopt:" + utf8GenericPath(sourcePath);
 			if (const auto found = m_copied.find(key); found != m_copied.end())
@@ -146,11 +146,11 @@ AssetPath AssetCopyContext::CopyOne(const AssetPath& source)
 	if (source.IsBound())
 	{
 		const auto relative = sourcePath.lexically_relative(source.m_store->root);
-		if (!relative.empty() && relative.begin()->string() != "..") subtree = relative;
+		if (!relative.empty() && *relative.begin() != "..") subtree = relative;
 	}
 	if (subtree.empty())
 	{
-		std::string volume = sourcePath.root_name().string();
+		std::string volume = utf8Path(sourcePath.root_name());
 		for (char& character : volume)
 			if (!std::isalnum(static_cast<unsigned char>(character))) character = '_';
 		if (volume.empty()) volume = "root";

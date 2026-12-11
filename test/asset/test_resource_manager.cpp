@@ -957,7 +957,7 @@ TEST(ResourceManagerTest, ContextualFactoryImportsFilesAndPreservesDeferredSaveA
 TEST(ResourceManagerTest, AssetCopyFailureRollsBackFilesAndKeepsSharedReferences)
 {
 	PoolAssetDirectory files;
-	const std::u8string unicodeName = u8"\u8d44\u4ea7/\u5171\u4eab.txt";
+	const std::u8string unicodeName = u8"\u8d44\u4ea7\U0001f680/\u5171\u4eab.txt";
 	const std::u8string unicodeChild = u8"\u4f9d\u8d56.txt";
 	const std::string name(unicodeName.begin(), unicodeName.end());
 	const std::string child(unicodeChild.begin(), unicodeChild.end());

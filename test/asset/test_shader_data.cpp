@@ -221,7 +221,7 @@ TEST(ShaderDataPersistence, PackageComputeSourceEmbedsIncludesAndSurvivesPackage
 	EXPECT_NE(unit.code.find("PACKAGE_INCLUDE_TOKEN"), std::string::npos);
 	EXPECT_EQ(unit.code.find("#include"), std::string::npos);
 	EXPECT_EQ(unit.path.Path(), relative);
-	EXPECT_EQ(unit.path.Resolve(), package.root / relative);
+	EXPECT_TRUE(std::filesystem::equivalent(unit.path.Resolve(), package.root / relative));
 	EXPECT_TRUE(shader->IsValid());
 	PackageShaderDirectory project;
 	project.Write("res/shaders/compute/common.glsl", "// PROJECT_INCLUDE_TOKEN\n");
@@ -239,7 +239,7 @@ TEST(ShaderDataPersistence, PackageComputeSourceEmbedsIncludesAndSurvivesPackage
 	const auto& projectUnit = projectShader->GetStage(neurus::ShaderType::COMPUTE);
 	EXPECT_NE(projectUnit.code.find("PROJECT_INCLUDE_TOKEN"), std::string::npos);
 	EXPECT_EQ(projectUnit.code.find("PACKAGE_INCLUDE_TOKEN"), std::string::npos);
-	EXPECT_EQ(projectUnit.path.Resolve(), project.root / relative);
+	EXPECT_TRUE(std::filesystem::equivalent(projectUnit.path.Resolve(), project.root / relative));
 	const int sourceUid = pool.Register(resource);
 	neurus::ResourceManager destination;
 	const auto imported = neurus::ImportResources(destination, pool, sourceUid);
