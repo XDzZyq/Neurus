@@ -13,7 +13,6 @@ add_library(neurus_editor STATIC
 	Editor.cpp
 	RenderManager.hpp
 	RenderManager.cpp
-	operations/GraphOperation.hpp
 	operations/GraphTopologyOperations.hpp
 	operations/PassShaderStageOperation.hpp
 	controllers/GraphEditController.hpp

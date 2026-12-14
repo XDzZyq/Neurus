@@ -89,6 +89,13 @@ public:
 	virtual bool PreservesRedo() const { return false; }
 };
 
+/// Atomic edits are rolled back when their enclosing request is rejected.
+class RollbackOperation : public Operation
+{
+public:
+	FailurePolicy OnFailure() const override { return FailurePolicy::Rollback; }
+};
+
 /**
  * @brief Generic base for reversible before/after value edits (a "transition").
  *

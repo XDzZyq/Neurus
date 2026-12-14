@@ -3,7 +3,7 @@
 #include "asset/data/shader/ShaderUnit.hpp"
 #include "core/Serialize.hpp"
 #include "editor/events/ShaderEvents.hpp"
-#include "editor/operations/GraphOperation.hpp"
+#include "editor/operations/Operation.hpp"
 
 namespace neurus {
 
@@ -18,7 +18,7 @@ struct ShaderStageTransition
 };
 
 /// A replayable snapshot at the original position of the stage edit.
-class SetPassShaderStageOp : public GraphOperation
+class SetPassShaderStageOp : public RollbackOperation
 {
 public:
 	SetPassShaderStageOp() = default;

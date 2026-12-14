@@ -1,12 +1,12 @@
 #pragma once
 
 #include "editor/events/GraphEvents.hpp"
-#include "editor/operations/GraphOperation.hpp"
+#include "editor/operations/Operation.hpp"
 
 namespace neurus {
 
 /** @brief Toggles membership of the default graph created by an explicit edit. */
-class CreateRenderGraphOp : public GraphOperation
+class CreateRenderGraphOp : public RollbackOperation
 {
 public:
 	CreateRenderGraphOp() = default;

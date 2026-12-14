@@ -2,7 +2,7 @@
 
 #include "asset/data/render_graph/RenderGraphRecord.hpp"
 #include "editor/events/GraphEvents.hpp"
-#include "editor/operations/GraphOperation.hpp"
+#include "editor/operations/Operation.hpp"
 
 namespace neurus {
 
@@ -84,7 +84,7 @@ private:
 };
 
 /// Adds or removes a disconnected node at its original position in the document.
-class GraphNodeOp : public GraphOperation
+class GraphNodeOp : public RollbackOperation
 {
 public:
 	GraphNodeOp() = default;
@@ -116,7 +116,7 @@ private:
 };
 
 /// Prunes an obsolete shader socket only after its last wire has been removed.
-class GraphSocketOp : public GraphOperation
+class GraphSocketOp : public RollbackOperation
 {
 public:
 	GraphSocketOp() = default;
@@ -146,7 +146,7 @@ private:
 	bool m_present = true;
 };
 
-class RenameGraphNodeOp : public GraphOperation
+class RenameGraphNodeOp : public RollbackOperation
 {
 public:
 	RenameGraphNodeOp() = default;
@@ -170,7 +170,7 @@ private:
 };
 
 /// A single edge. An empty destination node addresses a public scene output.
-class GraphConnectionOp : public GraphOperation
+class GraphConnectionOp : public RollbackOperation
 {
 public:
 	GraphConnectionOp() = default;
@@ -202,7 +202,7 @@ private:
 	bool m_linked = false;
 };
 
-class SetGraphOutputTagOp : public GraphOperation
+class SetGraphOutputTagOp : public RollbackOperation
 {
 public:
 	SetGraphOutputTagOp() = default;
@@ -240,7 +240,7 @@ void serialize(Archive& ar, GraphShaderSockets& sockets)
 
 } // namespace editor::event
 
-class SetGraphShaderOp : public GraphOperation
+class SetGraphShaderOp : public RollbackOperation
 {
 public:
 	SetGraphShaderOp() = default;

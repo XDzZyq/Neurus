@@ -123,8 +123,8 @@ class LayerBoundariesTest(unittest.TestCase):
         self.assertEqual(result, 0, errors)
 
     def test_history_manager_rejects_domain_dependencies(self):
-        self.write("editor/operations/GraphOperation.hpp", "// graph edit\n")
-        for header in ["editor/operations/GraphOperation.hpp", "GraphOperation.hpp",
+        self.write("editor/operations/GraphOperations.hpp", "// graph edit\n")
+        for header in ["editor/operations/GraphOperations.hpp", "GraphOperations.hpp",
                        "editor/operations/ShaderEditOperations.hpp", "editor/events/GraphEvents.hpp",
                         "editor/controllers/GraphEditController.hpp", "asset/data/RenderGraphData.hpp"]:
             with self.subTest(header=header):
