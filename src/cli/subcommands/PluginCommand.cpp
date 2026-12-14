@@ -9,6 +9,7 @@
 #include <iostream>
 #include <optional>
 #include <stdexcept>
+#include <string>
 
 namespace neurus::cli
 {
@@ -19,6 +20,46 @@ int usage(const std::string& message)
 {
 	std::cerr << "neurus: " << message << '\n';
 	return static_cast<int>(CliExit::Usage);
+}
+
+command::Json contributionsJson(const plugin::PluginDescriptor& descriptor)
+{
+	command::Json contributions = command::Json::array();
+	for (const auto& contribution : descriptor.contributions)
+	{
+		if (contribution.kind != plugin::ContributionKind::Script &&
+		    contribution.kind != plugin::ContributionKind::Command) continue;
+		contributions.push_back({{"id", contribution.id}, {"label", contribution.label},
+			{"kind", contribution.kind == plugin::ContributionKind::Script ? "script" : "command"}});
+	}
+	return contributions;
+}
+
+command::Json exportsJson(const plugin::PluginDescriptor& descriptor)
+{
+	command::Json exports = command::Json::array();
+	for (const auto& entry : descriptor.exports)
+	{
+		// Preserve UTF-8 path bytes in the wire format on every host platform.
+		const auto path = entry.source.generic_u8string();
+		exports.push_back({{"id", entry.id}, {"type", entry.type}, {"uid", entry.uid},
+			{"source", std::string(path.begin(), path.end())}});
+	}
+	return exports;
+}
+
+void printEntries(const plugin::PluginDescriptor& descriptor)
+{
+	for (const auto& contribution : descriptor.contributions)
+		if (contribution.kind == plugin::ContributionKind::Script ||
+		    contribution.kind == plugin::ContributionKind::Command)
+			std::cout << "  " << contribution.id << '\t' << contribution.label << '\n';
+	for (const auto& entry : descriptor.exports)
+	{
+		const auto path = entry.source.generic_u8string();
+		std::cout << "  " << entry.id << '\t' << entry.type << '\t' << entry.uid << '\t'
+		          << std::string(path.begin(), path.end()) << '\n';
+	}
 }
 
 int invoke(const std::vector<std::string>& args)
@@ -130,13 +171,17 @@ int manage(const std::vector<std::string>& args)
 				command::Json items = command::Json::array();
 				for (const auto& item : snapshot.plugins)
 					items.push_back({{"namespace", item.nameSpace}, {"version", item.version},
-					                 {"enabled", item.activeEnabled}, {"pending_restart", item.pendingRestart}});
+					                 {"enabled", item.activeEnabled}, {"pending_restart", item.pendingRestart},
+					                 {"contributions", contributionsJson(item)}, {"exports", exportsJson(item)}});
 				std::cout << command::Json{{"ok", true}, {"generation", snapshot.generation},
 				                           {"plugins", items}}.dump(2) << '\n';
 			}
 			else for (const auto& item : snapshot.plugins)
+			{
 				std::cout << item.nameSpace << '\t' << item.version << '\t'
 				          << (item.activeEnabled ? "enabled" : "disabled") << '\n';
+				printEntries(item);
+			}
 			return 0;
 		}
 		if (action == "info" && positional.size() == 4)
@@ -151,19 +196,16 @@ int manage(const std::vector<std::string>& args)
 			}
 			if (format == OutputFormat::Json)
 			{
-				command::Json contributions = command::Json::array();
-				for (const auto& contribution : item->contributions)
-					contributions.push_back({{"id", contribution.id}, {"label", contribution.label}});
 				std::cout << command::Json{{"ok", true}, {"namespace", item->nameSpace},
 				                           {"name", item->name}, {"version", item->version},
 				                           {"enabled", item->activeEnabled},
-				                           {"contributions", contributions}}.dump(2) << '\n';
+				                           {"contributions", contributionsJson(*item)},
+				                           {"exports", exportsJson(*item)}}.dump(2) << '\n';
 			}
 			else
 			{
 				std::cout << item->nameSpace << '\t' << item->name << '\t' << item->version << '\n';
-				for (const auto& contribution : item->contributions)
-					std::cout << "  " << contribution.id << '\t' << contribution.label << '\n';
+				printEntries(*item);
 			}
 			return 0;
 		}

@@ -11,6 +11,8 @@
 #include "editor/events/EditorEvents.hpp"
 #include "editor/events/GizmoEvents.hpp"
 #include "editor/events/GraphEvents.hpp"
+#include "editor/events/ExportEvents.hpp"
+#include "editor/controllers/ExportController.hpp"
 #include "editor/events/ShaderEvents.hpp"
 #include "editor/events/SceneEvents.hpp"
 
@@ -210,7 +212,12 @@ Editor::Editor(render::RenderRequestSink* renderer, std::shared_ptr<const BuiltI
 	, ed_renderer(renderer)
 {
 	ed_renderManager = std::make_unique<RenderManager>(*ed_resources, renderer, std::move(renderDefaults));
+	ed_renderManager->SetExportState(&ed_exports);
 	ed_ctx.render = ed_renderManager.get();
+	ed_ctx.exports = [this]() -> project::ExportState& { return ed_exports; };
+	ed_ctx.exportComponent = [this](project::ExportState& state) {
+		return project::ExportComponent(*ed_resources, state);
+	};
 	ed_graphEdits = std::make_unique<GraphEditController>(ed_ctx);
 }
 
@@ -221,6 +228,7 @@ Editor::~Editor()
 
 void Editor::Initialize()
 {
+	InitializeShaderExportMembership();
 	// Mesh/light GPU upload happens after the window is shown and the surface is
 	// ready: see UploadSceneResources(), called from the scene load lifecycle.
 
@@ -330,11 +338,11 @@ void Editor::Initialize()
 		if (error.empty()) error = commitError;
 		ed_renderManager->SetGraphEditError(std::move(error));
 	});
-	ed_eventBus.Subscribe<editor::intent::AddPreparedPassTemplate>([this](const auto& e) {
-		OnAddPreparedPassTemplate(e);
-	});
 	ed_eventBus.Subscribe<editor::intent::AddGraphDocumentTemplate>([this](const auto& e) {
 		OnAddGraphDocumentTemplate(e);
+	});
+	ed_eventBus.Subscribe<editor::intent::AppendShaderExport>([this](const auto& e) {
+		OnAppendShaderExport(e);
 	});
 	ed_eventBus.Subscribe<editor::intent::ApplyGraphDocumentTemplate>([this](const auto& e) {
 		OnApplyGraphDocumentTemplate(e);
@@ -420,6 +428,7 @@ void Editor::Initialize()
 	RegisterController<ObjectController>();
 	RegisterController<RenderConfigController>();
 	RegisterController<RenderGraphController>();
+	RegisterController<ExportController>();
 	RegisterController<ScriptController>();
 
 	// --- Keep the published camera correct across a deletion ---
@@ -936,6 +945,7 @@ void Editor::NewScene()
 
 		ed_scene = std::make_unique<Scene>();
 		ed_resources->Clear();
+		ed_exports.entries.clear();
 		ed_renderManager->ResetConfig();
 
 		// The pool just lost the old viewport camera; a new document gets a new one
@@ -1088,6 +1098,7 @@ void Editor::BeginLoad()
 
 	ed_scene = std::make_unique<Scene>();
 	ed_resources->Clear(); // Pool is restored from the project file next.
+	ed_exports.entries.clear();
 	ed_renderManager->ResetConfig();
 	ed_renderManager->ResetGraph(false);
 	// The Clear() above dropped the viewport camera. It is NOT re-created here: the

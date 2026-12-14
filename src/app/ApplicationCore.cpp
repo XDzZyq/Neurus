@@ -8,6 +8,7 @@
 #include "editor/components/EditorComponent.hpp"
 #include "editor/components/HistoryComponent.hpp"
 #include "asset/components/ConfigComponent.hpp"
+#include "asset/components/ExportComponent.hpp"
 #include "asset/components/GraphComponent.hpp"
 #include "asset/components/ResourceComponent.hpp"
 #include "asset/components/SceneComponent.hpp"
@@ -69,6 +70,7 @@ void RegisterProjectComponents(project::Project& proj, Editor& editor, std::stri
 	proj.Register<project::ConfigComponent>(editor.GetRenderConfigData());
 
 	proj.Register<project::GraphComponent>(render.GraphData(), resources, render.Problems());
+	proj.Register<project::ExportComponent>(resources, editor.GetExportState());
 	proj.Register<project::UIComponent>(uiLayout);
 	// History, then editor view state: both are appended-last nodes, so legacy
 	// files that lack them load cleanly (each Load() falls back).
@@ -191,18 +193,24 @@ command::Json PluginDescriptorJson(const plugin::PluginDescriptor& descriptor)
 	command::Json contributions = command::Json::array();
 	for (const auto& contribution : descriptor.contributions)
 	{
+		if (contribution.kind != plugin::ContributionKind::Script &&
+		    contribution.kind != plugin::ContributionKind::Command) continue;
 		const char* kind = contribution.kind == plugin::ContributionKind::Script ? "script"
-			: contribution.kind == plugin::ContributionKind::Command ? "command"
-			: contribution.kind == plugin::ContributionKind::Pass ? "pass" : "render_graph";
+			: "command";
 		contributions.push_back({{"kind", kind}, {"id", contribution.id},
 		                         {"label", contribution.label}});
 	}
+	command::Json exports = command::Json::array();
+	for (const auto& entry : descriptor.exports)
+		exports.push_back({{"id", entry.id}, {"type", entry.type}, {"uid", entry.uid},
+		                   {"source", entry.source.generic_string()}});
 	return {{"namespace", descriptor.nameSpace}, {"name", descriptor.name},
 	        {"display_name", descriptor.displayName}, {"version", descriptor.version},
 	        {"generation", descriptor.generation}, {"enabled", descriptor.activeEnabled},
 	        {"desired_enabled", descriptor.desiredEnabled},
 	        {"pending_restart", descriptor.pendingRestart},
-	        {"diagnostic", descriptor.diagnostic}, {"contributions", contributions}};
+	        {"diagnostic", descriptor.diagnostic}, {"contributions", contributions},
+	        {"exports", exports}};
 }
 
 } // namespace

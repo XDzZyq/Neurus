@@ -14,6 +14,7 @@
 #include <vector>
 
 #include <cereal/archives/json.hpp>
+#include <nlohmann/json_fwd.hpp>
 
 #include "asset/Serializable.hpp"
 #include "asset/data/AssetPath.hpp"
@@ -73,6 +74,9 @@ public:
 	void Load(const std::string& path);
 	void Load(const char* path) { Load(std::string(path)); }
 	void Load(const AssetPath& document);
+	/// Load an already-parsed ordinary document using its declaring path for assets.
+	/// Does not read or parse the document file again.
+	void Load(const AssetPath& document, const nlohmann::ordered_json& parsed);
 
 private:
 	friend class cereal::access;

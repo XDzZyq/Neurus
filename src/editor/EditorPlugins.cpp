@@ -2,30 +2,36 @@
 
 #include "asset/data/RenderGraphData.hpp"
 #include "asset/data/RenderGraphNodeData.hpp"
+#include "asset/data/ShaderData.hpp"
+#include "asset/ResourceType.hpp"
+#include "asset/ResourceInputArchive.hpp"
+#include "asset/ShaderExportArchive.hpp"
 #include "asset/Project.hpp"
 #include "asset/AssetStore.hpp"
 #include "asset/ResourceImport.hpp"
-#include "asset/ResourcePoolLoader.hpp"
-#include "asset/components/GraphComponent.hpp"
+#include "asset/components/ExportComponent.hpp"
+#include "asset/components/ResourceComponent.hpp"
 #include "asset/data/render_graph/CPUGraphValidation.hpp"
-#include "asset/data/render_graph/GraphTemplate.hpp"
+#include "shader/BuiltInRenderData.hpp"
 #include "asset/data/render_graph/RenderGraphRecord.hpp"
 #include "core/Log.hpp"
 #include "editor/RenderManager.hpp"
 #include "editor/events/GraphEvents.hpp"
+#include "editor/events/ExportEvents.hpp"
 #include "editor/events/OperationEvents.hpp"
 #include "editor/events/SceneEvents.hpp"
 #include "editor/events/ShaderEvents.hpp"
 #include "editor/operations/GraphTopologyOperations.hpp"
+#include "editor/operations/ExportOperations.hpp"
 #include "plugin/PluginManager.hpp"
-#include "shader/BuiltInRenderData.hpp"
 #include "shader/ComputeShader.hpp"
-#include "shader/ShaderParser.hpp"
+#include "shader/RenderShader.hpp"
 #include "scene/Scene.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <memory>
+#include <sstream>
 #include <map>
 #include <stdexcept>
 #include <string>
@@ -52,75 +58,53 @@ GraphSelectionState CaptureGraphSelection(const Scene& scene, const RenderGraphD
 	return state;
 }
 
-std::shared_ptr<ComputeShader> prepareShader(const std::string& source, const std::string& name)
-{
-	auto shader = std::make_shared<ComputeShader>(name);
-	auto& unit = shader->GetStage(ShaderType::COMPUTE);
-	unit.code = source;
-	unit.path.clear(); // The project retains the full editable source, without a plugin-store dependency.
-	unit.parsed = ShaderParser::ParseShaderStructure(source);
-	if (unit.parsed.IsEmpty() || !unit.parsed.ast.error.empty() || !shader->CompileToSpv())
-		throw std::invalid_argument("Could not compile template shader '" + name + "': " + unit.compileError);
-	return shader;
-}
-
-int poolShader(ResourceManager& resources, const std::shared_ptr<ShaderData>& shader, const std::string& name)
-{
-	const int uid = resources.Register(shader);
-	const std::string unique = resources.SetName(uid, name);
-	shader->SetName(unique.empty() ? name : unique);
-	return uid;
-}
-
-project::PreparedPassTemplate preparePassTemplate(plugin::PluginManager& plugins,
-	std::string_view qualifiedId, std::uint64_t catalogGeneration)
-{
-	plugins.Refresh();
-	const auto separator = qualifiedId.find(':');
-	if (separator == 0 || separator == std::string_view::npos || separator + 1 == qualifiedId.size())
-		throw std::invalid_argument("Pass template ID must be provider:id");
-	if (catalogGeneration && catalogGeneration != plugins.Snapshot().generation)
-		throw std::invalid_argument("Plugin template selection is stale");
-	const auto resolved = plugins.Find(std::string(qualifiedId.substr(0, separator)),
-		plugin::ContributionKind::Pass, std::string(qualifiedId.substr(separator + 1)));
-	if (!resolved) throw std::invalid_argument("Plugin pass template is unavailable");
-	const auto source = plugin::PluginManager::ResolveAssetPath(
-		resolved->plugin.packageRoot, resolved->contribution.source);
-	return project::LoadPassTemplate({resolved->plugin.packageRoot, source}, std::string(qualifiedId));
-}
-
-struct SourceGraph
+struct SourceExport
 {
 	std::unique_ptr<ResourceManager> resources;
-	ResourceRef<RenderGraphData> graph;
+	int uid = 0;
 };
 
-std::unique_ptr<SourceGraph> loadGraphTemplate(plugin::PluginManager& plugins,
-	std::string_view qualifiedId, std::uint64_t catalogGeneration)
+SourceExport loadExport(plugin::PluginManager& plugins, std::string_view qualifiedId,
+	std::string_view expectedType, std::uint64_t catalogGeneration)
 {
-	plugins.Refresh();
 	const auto separator = qualifiedId.find(':');
 	if (separator == 0 || separator == std::string_view::npos || separator + 1 == qualifiedId.size())
-		throw std::invalid_argument("Graph template ID must be provider:id");
-	const auto generation = plugins.Snapshot().generation;
-	if (catalogGeneration && catalogGeneration != generation)
+		throw std::invalid_argument("Export ID must be provider:id");
+	const auto snapshot = plugins.Snapshot();
+	if (catalogGeneration && catalogGeneration != snapshot.generation)
 		throw std::invalid_argument("Plugin template selection is stale");
-	const auto resolved = plugins.Find(std::string(qualifiedId.substr(0, separator)),
-		plugin::ContributionKind::RenderGraph, std::string(qualifiedId.substr(separator + 1)));
-	if (!resolved) throw std::invalid_argument("Plugin graph template is unavailable");
-	const auto sourcePath = resolved->contribution.source.generic_u8string();
-	const auto document = AssetStore::Open(resolved->plugin.packageRoot).Bind(
-		std::string(sourcePath.begin(), sourcePath.end()));
-	auto loaded = std::make_unique<SourceGraph>();
-	loaded->resources = LoadResourcePool(document);
-	std::vector<std::string> diagnostics;
-	project::Project project;
-	project.Register<project::GraphComponent>(loaded->graph, *loaded->resources, diagnostics);
-	project.Load(document);
-	if (!diagnostics.empty() || !loaded->graph)
-		throw std::invalid_argument(diagnostics.empty() ? "Plugin project has no selected render graph"
-			: diagnostics.front());
-	return loaded;
+	for (const auto& descriptor : snapshot.plugins)
+	{
+		if (!descriptor.activeEnabled || descriptor.nameSpace != qualifiedId.substr(0, separator)) continue;
+		for (const auto& entry : descriptor.exports)
+		{
+			if (entry.id != qualifiedId) continue;
+			if (entry.type != expectedType && !(expectedType == "shader" &&
+				(entry.type == "neurus::ComputeShader" || entry.type == "neurus::RenderShader")))
+				throw std::invalid_argument("Plugin export has incompatible type: " + entry.id);
+			for (const auto& library : descriptor.libraries)
+			{
+				if (library.source != entry.source) continue;
+				if (!library.document) throw std::runtime_error("Plugin library snapshot is unavailable");
+				const auto sourcePath = library.source.generic_u8string();
+				const auto document = AssetStore::Open(descriptor.packageRoot).Bind(
+					std::string(sourcePath.begin(), sourcePath.end()));
+				SourceExport loaded{std::make_unique<ResourceManager>(), entry.uid};
+				project::ExportComponent exports(*loaded.resources);
+				project::Project project;
+				project.Register<project::ResourceComponent>(*loaded.resources);
+				project.Register<project::ExportComponent>(exports);
+				project.Load(document, *library.document);
+				if (std::none_of(exports.Entries().begin(), exports.Entries().end(), [&](const auto& value) {
+					return value.uid == entry.uid && value.type == entry.type &&
+					       descriptor.nameSpace + ":" + value.id == entry.id;
+				})) throw std::runtime_error("Plugin export is absent from its source library: " + entry.id);
+				return loaded;
+			}
+			throw std::runtime_error("Plugin export has no declared source library: " + entry.id);
+		}
+	}
+	throw std::invalid_argument("Plugin export is unavailable: " + std::string(qualifiedId));
 }
 
 void requireTemplateTarget(const RenderGraphView& view, const GraphDocumentTarget& target,
@@ -134,96 +118,165 @@ void requireTemplateTarget(const RenderGraphView& view, const GraphDocumentTarge
 
 } // namespace
 
-void Editor::OnAddGraphDocumentTemplate(const editor::intent::AddGraphDocumentTemplate& e)
+void Editor::InitializeShaderExportMembership()
 {
-	try
-	{
-		requireTemplateTarget(GetRenderGraphView(), e.target, "insertion");
-		if (!ed_plugins) throw std::runtime_error("Plugin catalog is not initialized");
-		auto prepared = std::make_shared<const project::PreparedPassTemplate>(
-			preparePassTemplate(*ed_plugins, e.qualifiedId, e.catalogGeneration));
-		OnAddPreparedPassTemplate({e.target, std::move(prepared), e.id, e.x, e.y, e.createdId, e.error});
-	}
-	catch (const std::exception& failure)
-	{
-		NEURUS_ERR("[Editor] Pass template: " << failure.what());
-		if (e.error) *e.error = failure.what();
-		else
+	ed_eventBus.Subscribe<editor::event::ShaderExportMembershipSetRequested>([this](const auto& e) {
+		if (e.present)
 		{
-			const auto view = GetRenderGraphView();
-			if (e.target.projectEpoch == view.projectEpoch
-			    && e.target.graphUid == (view.graph ? view.graph->GetObjectID() : 0))
-				ed_renderManager->SetGraphEditError(failure.what());
+			if (ed_resources->Contains(e.uid))
+				throw std::runtime_error("Shader export history UID is already present");
+			const auto* type = ResourceTypeRegistration::Find(e.type);
+			if (!type || (e.type != "neurus::ComputeShader" && e.type != "neurus::RenderShader"))
+				throw std::runtime_error("Shader export history has an unknown type");
+			const auto store = MaterializeShaderExport(e.archive);
+			const auto record = std::make_shared<const std::string>(e.archive.record);
+			ed_resources->RegisterDeferred(e.uid, type->type, type->Create, {},
+				[this, record, type, store, name = e.name](UID& resource) {
+					std::istringstream stream(*record);
+					ResourceInputArchive archive(stream, *ed_resources, store);
+					type->ReadBody(archive, resource);
+					WriteResourceName(resource, name);
+					return IsUsableResource(resource);
+				});
+			try
+			{
+				ed_resources->SetName(e.uid, e.name);
+				if (!ed_resources->Get<ShaderData>(e.uid))
+					throw std::runtime_error("Could not restore shader export history UID");
+			}
+			catch (...)
+			{
+				ed_resources->Remove(e.uid);
+				throw;
+			}
 		}
-	}
+		else if (ed_resources->Contains(e.uid))
+		{
+			const auto before = ed_resources->Size();
+			ed_renderManager->DiscardCreation(e.uid);
+			if (ed_resources->Size() == before)
+				throw std::runtime_error("Cannot remove referenced shader export history UID");
+		}
+	});
 }
 
-void Editor::OnAddPreparedPassTemplate(const editor::intent::AddPreparedPassTemplate& e)
+void Editor::OnAppendShaderExport(const editor::intent::AppendShaderExport& e)
 {
+	if (e.createdUid) *e.createdUid = 0;
 	std::string error;
 	int importedUid = 0;
-	std::string createdNode;
 	const bool ownScope = !ed_operations.HasOpenScope();
 	bool scopeStarted = false;
-	bool importTracked = false;
 	try
 	{
-		const auto view = GetRenderGraphView();
-		const int currentUid = view.graph ? view.graph->GetObjectID() : 0;
-		if (e.target.projectEpoch != view.projectEpoch || e.target.graphUid != currentUid
-		    || e.target.revision != view.revision)
-			throw std::invalid_argument("Render graph document changed before template insertion");
-		if (!e.prepared)
-			throw std::invalid_argument("Pass template has no prepared asset data");
-		if (!std::isfinite(e.x) || !std::isfinite(e.y))
-			throw std::invalid_argument("Graph layout coordinates must be finite");
-		auto shader = prepareShader(e.prepared->computeSource, e.prepared->qualifiedId);
-		ResourceManager sourcePool;
-		const int sourceUid = poolShader(sourcePool, shader, e.prepared->qualifiedId);
-
+		if (!ed_plugins) throw std::runtime_error("Plugin catalog is not initialized");
+		auto source = loadExport(*ed_plugins, e.qualifiedId, "shader", e.catalogGeneration);
 		ed_eventBus.Emit(editor::event::ShaderEditingFinishRequested{});
 		if (ownScope)
 		{
-			ed_operations.BeginCommandScope("Add Pass Template");
+			ed_operations.BeginCommandScope("Append Shader Export");
 			scopeStarted = ed_operations.HasOpenScope();
-			if (!scopeStarted) throw std::logic_error("Could not open pass template operation scope");
+			if (!scopeStarted) throw std::logic_error("Could not open shader append operation scope");
 		}
-		importedUid = ImportResources(*ed_resources, sourcePool, sourceUid).rootUid;
-		ed_eventBus.Emit(editor::event::GraphResourceCreated{importedUid});
-		importTracked = true;
-		std::string node;
-		if (!currentUid)
-			ed_eventBus.Emit(editor::intent::CreateRenderGraph{&error});
+		const auto imported = ImportResources(*ed_resources, *source.resources, source.uid);
+		importedUid = imported.rootUid;
+		const auto shader = ed_resources->Get<ShaderData>(importedUid);
+		if (!shader || imported.uidMap.size() != 1)
+			throw std::runtime_error("Imported shader export has an unexpected resource closure");
+		const auto* type = ResourceTypeRegistration::Find(typeid(*shader));
+		if (!type) throw std::runtime_error("Imported shader export has no registered type");
+		ed_operations.Submit(std::make_unique<AppendShaderExportOp>(
+			importedUid, type->name, ed_resources->RegisteredName(importedUid),
+			CaptureShaderExport(*shader, *type)));
+	}
+	catch (const std::exception& failure) { error = failure.what(); }
+	if (scopeStarted)
+	{
+		const auto commitError = ed_operations.EndCommandScope(error.empty());
+		if (error.empty()) error = commitError;
+	}
+	else if (!ownScope && !error.empty())
+		ed_eventBus.Emit(editor::event::OperationRejected{error});
+	if (!error.empty())
+	{
+		if (importedUid && ed_resources->Contains(importedUid))
+			ed_renderManager->DiscardCreation(importedUid);
+		NEURUS_ERR("[Editor] Shader export: " << error);
+	}
+	else if (e.createdUid) *e.createdUid = importedUid;
+	if (e.error) *e.error = error;
+}
+
+void Editor::OnAddGraphDocumentTemplate(const editor::intent::AddGraphDocumentTemplate& e)
+{
+	try { requireTemplateTarget(GetRenderGraphView(), e.target, "insertion"); }
+	catch (const std::invalid_argument& failure)
+	{
+		if (e.error) *e.error = failure.what();
+		return;
+	}
+	std::string error;
+	std::vector<int> importedUids;
+	bool importTracked = false;
+	const bool ownScope = !ed_operations.HasOpenScope();
+	bool scopeStarted = false;
+	std::string createdNode;
+	GraphSelectionState originalSelection;
+	try
+	{
+		if (!ed_plugins) throw std::runtime_error("Plugin catalog is not initialized");
+		if (!std::isfinite(e.x) || !std::isfinite(e.y))
+			throw std::invalid_argument("Graph layout coordinates must be finite");
+		auto source = loadExport(*ed_plugins, e.qualifiedId, "neurus::RenderGraphNodeData", e.catalogGeneration);
+		const auto sourceDefinition = source.resources->Get<RenderGraphNodeData>(source.uid);
+		if (!sourceDefinition) throw std::runtime_error("Plugin node export is unavailable");
+		const std::string sourceName = sourceDefinition->name;
+		originalSelection = CaptureGraphSelection(GetScene(), ed_renderManager->GraphData().get());
+		ed_eventBus.Emit(editor::event::ShaderEditingFinishRequested{});
+		if (ownScope)
+		{
+			ed_operations.BeginCommandScope("Append Plugin Node");
+			scopeStarted = ed_operations.HasOpenScope();
+			if (!scopeStarted) throw std::logic_error("Could not open plugin node operation scope");
+		}
+		const auto imported = ImportResources(*ed_resources, *source.resources, source.uid);
+		for (const auto& [sourceUid, uid] : imported.uidMap) importedUids.push_back(uid);
+		const auto definition = ed_resources->Get<RenderGraphNodeData>(imported.rootUid);
+		if (!definition) throw std::runtime_error("Imported plugin node is unavailable");
+		const auto view = GetRenderGraphView();
+		if (!view.graph) ed_eventBus.Emit(editor::intent::CreateRenderGraph{&error});
 		if (error.empty())
 		{
-			std::string desired = e.id;
-			if (desired.empty())
+			std::string name = e.id.empty() ? sourceName : e.id;
+			if (e.id.empty())
+				for (int suffix = 2; ed_renderManager->GraphData()->FindNode(name); ++suffix)
+					name = sourceName + "_" + std::to_string(suffix);
+			project::RenderGraphNodeRecord record;
+			record.uid = imported.rootUid;
+			record.name = name;
+			record.x = e.x;
+			record.y = e.y;
+			for (const int uid : importedUids)
+				ed_eventBus.Emit(editor::event::GraphResourceCreated{uid});
+			importTracked = true;
+			ed_eventBus.Emit(editor::intent::AddRenderGraphNodeRecord{record, false, false, &error});
+			if (error.empty())
 			{
-				const auto& base = e.prepared->defaultId;
-				desired = base;
-				for (int suffix = 2; ed_renderManager->GraphData()->FindNode(desired); ++suffix)
-					desired = base + "_" + std::to_string(suffix);
+				createdNode = name;
+				GraphSelectionState selected;
+				selected.graphUid = ed_renderManager->GraphData()->GetObjectID();
+				selected.selectedNodeUids = {imported.rootUid};
+				selected.activeNodeUid = imported.rootUid;
+				ed_eventBus.Emit(editor::event::GraphSelectionRestoreRequested{
+					selected.selectedUids, selected.activeUid, selected.graphUid,
+					selected.selectedNodeUids, selected.activeNodeUid});
+				ed_operations.Submit(std::make_unique<GraphSelectionOp>(originalSelection, std::move(selected)));
 			}
-			ed_eventBus.Emit(editor::intent::AddRenderGraphNode{
-				e.prepared->kind, desired, &node, &error, std::pair{e.x, e.y}});
-		}
-		if (error.empty())
-			ed_eventBus.Emit(editor::intent::SetRenderGraphShader{node, importedUid, &error});
-		for (const auto& [port, tag] : e.prepared->outputTags)
-		{
-			if (!error.empty()) break;
-			ed_eventBus.Emit(editor::intent::SetRenderGraphTag{{node, port}, tag, &error});
-		}
-		if (error.empty())
-		{
-			const auto diagnostics = ValidateCPUGraph(*ed_renderManager->GraphData(), ed_renderManager->Defaults());
-			if (!diagnostics.empty()) error = diagnostics.front().message;
-		}
-		if (error.empty())
-		{
-			createdNode = node;
-			ed_eventBus.Emit(editor::event::GraphNodeSelectionRequested{
-				ed_renderManager->GraphData()->GetObjectID(), node});
+			if (error.empty())
+			{
+				const auto problems = ValidateCPUGraph(*ed_renderManager->GraphData(), ed_renderManager->Defaults());
+				if (!problems.empty()) error = problems.front().message;
+			}
 		}
 	}
 	catch (const std::exception& failure) { error = failure.what(); }
@@ -232,10 +285,19 @@ void Editor::OnAddPreparedPassTemplate(const editor::intent::AddPreparedPassTemp
 		const auto commitError = ed_operations.EndCommandScope(error.empty());
 		if (error.empty()) error = commitError;
 	}
-	else if (!error.empty())
+	else if (!ownScope && !error.empty())
 		ed_eventBus.Emit(editor::event::OperationRejected{error});
-	if (!error.empty() && importedUid && !importTracked)
-		ed_renderManager->DiscardCreation(importedUid);
+	if (!error.empty())
+	{
+		if (!importTracked)
+		{
+			for (int uid : importedUids)
+				if (ed_resources->Get<RenderGraphNodeData>(uid)) ed_renderManager->DiscardCreation(uid);
+			for (int uid : importedUids)
+				if (ed_resources->Contains(uid)) ed_renderManager->DiscardCreation(uid);
+		}
+		NEURUS_ERR("[Editor] Node export: " << error);
+	}
 	if (error.empty() && e.createdId) *e.createdId = std::move(createdNode);
 	if (e.error) *e.error = error;
 	else ed_renderManager->SetGraphEditError(error);
@@ -243,6 +305,12 @@ void Editor::OnAddPreparedPassTemplate(const editor::intent::AddPreparedPassTemp
 
 void Editor::OnApplyGraphDocumentTemplate(const editor::intent::ApplyGraphDocumentTemplate& e)
 {
+	try { requireTemplateTarget(GetRenderGraphView(), e.target, "application"); }
+	catch (const std::invalid_argument& failure)
+	{
+		if (e.error) *e.error = failure.what();
+		return;
+	}
 	std::string error;
 	std::vector<int> importedUids;
 	int importedGraphUid = 0;
@@ -252,11 +320,12 @@ void Editor::OnApplyGraphDocumentTemplate(const editor::intent::ApplyGraphDocume
 	bool importTracked = false;
 	try
 	{
-		requireTemplateTarget(GetRenderGraphView(), e.target, "application");
 		if (!ed_plugins) throw std::runtime_error("Plugin catalog is not initialized");
 		originalSelection = CaptureGraphSelection(GetScene(), ed_renderManager->GraphData().get());
-		auto source = loadGraphTemplate(*ed_plugins, e.qualifiedId, e.catalogGeneration);
-		const auto diagnostics = ValidateCPUGraph(*source->graph, ed_renderManager->Defaults());
+		auto source = loadExport(*ed_plugins, e.qualifiedId, "neurus::RenderGraphData", e.catalogGeneration);
+		const auto sourceGraph = source.resources->Get<RenderGraphData>(source.uid);
+		if (!sourceGraph) throw std::invalid_argument("Plugin graph export is unavailable");
+		const auto diagnostics = ValidateCPUGraph(*sourceGraph, ed_renderManager->Defaults());
 		if (!diagnostics.empty())
 			throw std::invalid_argument(diagnostics.front().message);
 
@@ -267,7 +336,7 @@ void Editor::OnApplyGraphDocumentTemplate(const editor::intent::ApplyGraphDocume
 			scopeStarted = ed_operations.HasOpenScope();
 			if (!scopeStarted) throw std::logic_error("Could not open graph template operation scope");
 		}
-		const auto imported = ImportResources(*ed_resources, *source->resources, source->graph.id());
+		const auto imported = ImportResources(*ed_resources, *source.resources, source.uid);
 		importedGraphUid = imported.rootUid;
 		for (const auto& [sourceUid, destinationUid] : imported.uidMap)
 			importedUids.push_back(destinationUid);

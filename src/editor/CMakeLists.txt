@@ -18,6 +18,10 @@ add_library(neurus_editor STATIC
 	operations/PassShaderStageOperation.hpp
 	controllers/GraphEditController.hpp
 	controllers/GraphEditController.cpp
+	controllers/ExportController.hpp
+	controllers/ExportController.cpp
+	events/ExportEvents.hpp
+	operations/ExportOperations.hpp
 	Input.hpp
 	commands/EditorCommandAdapter.hpp
 	commands/EditorCommandAdapter.cpp

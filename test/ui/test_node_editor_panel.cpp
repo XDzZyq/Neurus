@@ -904,6 +904,82 @@ TEST(NodeEditorPanelTest, AddPopupBeforeGraphCreationCarriesTheDisplayedTarget)
 	EXPECT_EQ(requests.front().y, 0.0f);
 }
 
+TEST(NodeEditorPanelTest, PluginExportsOfferOnlyGraphTemplatesWithCapturedCatalog)
+{
+	using namespace neurus;
+	ShaderGraphEditor panel;
+	UIContext context;
+	context.renderGraph.projectEpoch = 23;
+	context.renderGraph.revision = 7;
+	plugin::CatalogSnapshot catalog;
+	catalog.generation = 42;
+	plugin::PluginDescriptor owner;
+	owner.nameSpace = "tools";
+	owner.activeEnabled = true;
+	owner.exports = {
+		{"tools:Bloom", 31, "neurus::RenderGraphNodeData", "passes.json"},
+		{"tools:Film", 32, "neurus::RenderGraphData", "graphs.json"},
+		{"tools:Material", 33, "neurus::MaterialData", "materials.json"}
+	};
+	catalog.plugins.push_back(owner);
+	owner.nameSpace = "disabled";
+	owner.activeEnabled = false;
+	owner.exports = {{"disabled:Hidden", 34, "neurus::RenderGraphNodeData", "passes.json"}};
+	catalog.plugins.push_back(owner);
+	context.plugins = &catalog;
+	panel.Refresh(context);
+
+	std::vector<editor::intent::AddGraphDocumentTemplate> additions;
+	std::vector<editor::intent::ApplyGraphDocumentTemplate> applications;
+	QObject::connect(&panel, &ShaderGraphEditor::templateAddRequested,
+	                 [&](const auto& request) { additions.push_back(request); });
+	QObject::connect(&panel, &ShaderGraphEditor::templateApplyRequested,
+	                 [&](const auto& request) { applications.push_back(request); });
+	panel.resize(600, 400);
+	panel.show();
+	panel.activateWindow();
+	ASSERT_TRUE(QTest::qWaitForWindowActive(&panel));
+	panel.setFocus();
+	QCoreApplication::processEvents();
+	ASSERT_TRUE(panel.hasFocus());
+	QTest::keyClick(&panel, Qt::Key_A, Qt::ShiftModifier);
+	QCoreApplication::processEvents();
+	auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+	ASSERT_NE(menu, nullptr);
+	auto* plugins = menu->actions().at(2)->menu();
+	auto* graphs = menu->actions().at(3)->menu();
+	ASSERT_NE(plugins, nullptr);
+	ASSERT_NE(graphs, nullptr);
+	ASSERT_EQ(plugins->actions().size(), 1);
+	ASSERT_EQ(graphs->actions().size(), 1);
+	auto* passes = plugins->actions().front()->menu();
+	auto* graphTemplates = graphs->actions().front()->menu();
+	ASSERT_NE(passes, nullptr);
+	ASSERT_NE(graphTemplates, nullptr);
+	ASSERT_EQ(passes->actions().size(), 1);
+	ASSERT_EQ(graphTemplates->actions().size(), 1);
+	EXPECT_EQ(passes->actions().front()->text(), QStringLiteral("Bloom"));
+	EXPECT_EQ(graphTemplates->actions().front()->text(), QStringLiteral("Film"));
+	passes->actions().front()->trigger();
+	graphTemplates->actions().front()->trigger();
+	ASSERT_EQ(additions.size(), 1u);
+	ASSERT_EQ(applications.size(), 1u);
+	EXPECT_EQ(additions.front().qualifiedId, "tools:Bloom");
+	EXPECT_TRUE(additions.front().id.empty());
+	EXPECT_EQ(additions.front().catalogGeneration, 42u);
+	EXPECT_EQ(additions.front().target.projectEpoch, 23u);
+	EXPECT_EQ(additions.front().target.graphUid, 0);
+	EXPECT_EQ(additions.front().target.revision, 7u);
+	EXPECT_EQ(additions.front().x, 0.f);
+	EXPECT_EQ(additions.front().y, 0.f);
+	EXPECT_EQ(applications.front().qualifiedId, "tools:Film");
+	EXPECT_EQ(applications.front().catalogGeneration, 42u);
+	EXPECT_EQ(applications.front().target.projectEpoch, 23u);
+	EXPECT_EQ(applications.front().target.graphUid, 0);
+	EXPECT_EQ(applications.front().target.revision, 7u);
+	menu->close();
+}
+
 TEST(ShaderComputationEditorTest, DoubleClickOpensCalleeSubgraph)
 {
 	using namespace neurus;

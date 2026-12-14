@@ -170,7 +170,12 @@ void ShaderData::PrepareSourceExport(const ResourceOutputArchive& output, bool d
 		else
 		{
 			std::string error;
-			if (!ReadSource(source, &error)) throw std::runtime_error(error);
+			const auto contents = ReadSource(source, &error);
+			if (!contents) throw std::runtime_error(error);
+			// An imported shader's editable code may already have expanded its
+			// includes. Discover the original source edges for the owned archive.
+			if (contents->find("#include") != std::string::npos)
+				(void)ExpandSourceIncludes(source, *contents);
 		}
 	}
 }

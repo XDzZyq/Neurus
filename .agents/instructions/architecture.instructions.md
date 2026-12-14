@@ -26,8 +26,9 @@ the contracts below. Only Editor and its controllers mutate the scene.
   `ImageData`, `PixelFormat`), shared resource serialization and resource-pool copy
   imports. Contextual AssetPath references and shared input/output archives handle
   file resolution and export. ResourceManager is a type-erased pool and does not
-  own AssetStore; LoadResourcePool(const AssetPath&) constructs it through normal
-  project readers. Deferred factories retain their own loading context.
+  own AssetStore. Register ResourceComponent and, for libraries, ExportComponent
+  with Project. Load pinned documents through Project::Load(document, parsed)
+  without reopening the file. Deferred factories retain their own loading context.
 - **Plugin** (`src/plugin/`): Application-owned package lifecycle and immutable
   contribution catalogs; no Qt, Vulkan, Editor or CPython linkage. UI consumes
   descriptor snapshots. Application injects the catalog owner into Editor and

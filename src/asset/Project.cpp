@@ -129,7 +129,6 @@ void Project::Load(const AssetPath& document)
 {
 	if (!document.IsBound()) return Load(document.Path());
 	const auto resolved = document.Resolve();
-	const auto store = document.Store().DeclaringDocument(std::filesystem::u8path(document.Path()));
 	std::ifstream is(resolved);
 	if (!is.is_open())
 	{
@@ -137,6 +136,20 @@ void Project::Load(const AssetPath& document)
 	}
 
 	const nlohmann::ordered_json parsed = nlohmann::ordered_json::parse(is);
+	Load(document, parsed);
+}
+
+void Project::Load(const AssetPath& document, const nlohmann::ordered_json& parsed)
+{
+	if (!document.IsBound())
+	{
+		const auto path = std::filesystem::absolute(std::filesystem::u8path(document.Path()));
+		const auto filename = path.filename().generic_u8string();
+		const auto bound = AssetStore::Open(path.parent_path(), AssetAccess::Project).Bind(
+			std::string(filename.begin(), filename.end()));
+		return Load(bound, parsed);
+	}
+	const auto store = document.Store().DeclaringDocument(std::filesystem::u8path(document.Path()));
 	const auto& project = parsed.at("project");
 	if (!project.is_object())
 		throw std::runtime_error("Project root must be an object");

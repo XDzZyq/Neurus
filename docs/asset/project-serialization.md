@@ -104,9 +104,11 @@ that context without depending on the loader's lifetime.
 Mesh, image and shader source fields use `AssetPath`, still serialized as strings.
 The shared resource archives bind or export those references. Resource types use
 their ordinary decoding and compilation paths, with no plugin preparation hooks.
-Confined stores reject absolute paths and escapes; normal project stores also
-support external paths and the existing resource-directory and working-directory fallbacks. Shader includes resolve
-through the same source reader for both projects and plugins.
+Confined stores reject absolute paths and escapes. Bound project paths resolve
+relative to the declaring document, with no resource-directory or working-directory
+fallback; explicit built-ins use their declared root. Shader includes resolve
+relative to the containing shader file through the same reader for projects and
+plugin libraries.
 
 Import copies referenced files and their discovered dependencies into independent
 storage. Project save persists bound assets beside the document under
@@ -128,13 +130,19 @@ A missing, null or unusable whole config stays null and is omitted on save. A pr
 
 `GraphComponent` writes the active graph selection as `"proj_render_graph": {"uid": 42}`. The corresponding `RenderGraphData` entry under `m_resources` owns the `topology` record containing the nodes, input and output sockets, output tags, edges and selected scene outputs. The `outputs` array records the name of each scene destination and its producer node and port. A graph lookup restores saved sockets and their connections, resolves shader UIDs, and reports mismatches between saved sockets and the custom shader declarations. The pool indexes an inactive graph by UID and reads its topology on first lookup. If the topology is malformed, that lookup drops the entry. `GraphComponent` then looks up the active UID in the restored pool. The editor checks compatibility with built-in passes when preparing the graph for publication. Missing or incompatible shaders fall back to built-ins, and saved connections are reconciled by port role in the published graph. A null node shader omits its `shader` field on save.
 
-A plugin render-graph source uses this same project wrapper and resource-record
-format in a `.neurus.json` file. It carries the selected graph and its resource
-dependency closure. Import copies each source resource into the destination
-pool with a fresh UID and remaps references through one per-import map, so
-sharing within one graph survives while repeated imports remain independent.
-Static package validation checks the archive shape; graph deserialization and
-semantic validation use the host's normal project resource readers.
+An optional `ExportComponent` writes `proj_exports.exports` records containing
+`id`, `uid` and registered archive `type`. It references ordinary pool records
+without duplicating their bodies. An absent component means no exports. IDs are
+stable across display-name changes, validated case-insensitively and scoped to
+one provider across all its libraries. The installer lists canonical source
+paths in `[[tool.neurus.plugin.libraries]]`, indexes typed exports from each
+ordinary project, and rejects conflicting IDs, missing UIDs and wrong types.
+The host retains a pinned, immutable parsed source so catalog refresh does not
+reparse the project. Import uses normal component registration and the shared
+resource copy path rather than a graph-template reader. An exported node's
+reachable dependencies do not include connected neighbor nodes; an exported
+graph includes its member nodes. Project and plugin sources use the same
+document-relative path model. See [Plugins](../script/plugins.md).
 
 An absent graph key, unusable graph or unresolved active UID leaves the graph pointer null. A read or render uses the cached built-in topology and preserves the missing key on save. See [Render Graph](../render/render-graph.md).
 

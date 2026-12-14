@@ -4,7 +4,9 @@
 
 #include <filesystem>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace neurus::plugin
@@ -83,6 +85,7 @@ private:
 	CatalogSnapshot m_snapshot;
 	std::unordered_set<std::string> m_restartRequired;
 	std::unordered_set<std::string> m_seenPython;
+	std::unordered_map<std::string, std::pair<std::string, std::vector<Library>>> m_librarySnapshots;
 	std::filesystem::path m_leasePath;
 };
 

@@ -1,11 +1,18 @@
 #include <gtest/gtest.h>
 
+#include <nlohmann/json.hpp>
+
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+
 #include "asset/ResourceManager.hpp"
 #include "editor/Editor.hpp"
 #include "editor/RenderManager.hpp"
 #include "editor/events/GraphEvents.hpp"
 #include "editor/events/OperationEvents.hpp"
 #include "editor/events/ScriptEvents.hpp"
+#include "plugin/PluginManager.hpp"
 #include "script/ScriptContext.hpp"
 #include "script/ScriptEngine.hpp"
 #include "script/proxies/ProxyBase.hpp"
@@ -65,6 +72,165 @@ TEST_F(ScriptGraphTest, TemplateRequestsReachEditorCatalogResolution)
 	EXPECT_NE(engine.LastRunMessage().find("Plugin catalog is not initialized"), std::string::npos);
 	EXPECT_FALSE(editor.GetRenderManager().GraphData());
 	EXPECT_TRUE(editor.GetHistory().undo.empty());
+}
+
+TEST_F(ScriptGraphTest, PublicAssetExportsUseProxyIdentityRatherThanGraphNames)
+{
+	ASSERT_TRUE(Run(R"PY(
+g.create()
+node = g.add("CustomComputePass", id="original")
+shader = node.create_shader()
+neurus.assets.mark_export(node, "public_node")
+neurus.assets.mark_export(shader, "public_shader")
+assert node.uid != shader.uid
+g.rename("original", "renamed")
+assert node.name == "renamed"
+)PY")) << engine.LastRunMessage();
+	const auto& entries = editor.GetExportState().entries;
+	ASSERT_EQ(entries.size(), 2u);
+	EXPECT_EQ(entries[0].id, "public_node");
+	EXPECT_EQ(entries[1].id, "public_shader");
+	ASSERT_TRUE(Run("assert node.uid == g.nodes['renamed'].uid and shader.uid == g.nodes['renamed'].shader.uid"))
+		<< engine.LastRunMessage();
+	EXPECT_EQ(entries[0].uid, editor.GetRenderGraph().NodeUid(*editor.GetRenderGraph().FindNode("renamed")));
+	EXPECT_EQ(entries[1].uid, editor.GetRenderGraph().FindNode("renamed")->data.Pass()->shader.id());
+
+	ASSERT_TRUE(Run(R"PY(
+replacement = g.add("CustomComputePass", id="replacement")
+neurus.assets.retarget_export("public_node", replacement)
+assert replacement.uid != node.uid
+)PY")) << engine.LastRunMessage();
+	ASSERT_EQ(entries.size(), 2u);
+	EXPECT_EQ(entries[0].id, "public_node");
+	EXPECT_EQ(entries[0].uid, editor.GetRenderGraph().NodeUid(*editor.GetRenderGraph().FindNode("replacement")));
+	EXPECT_EQ(entries[1].uid, editor.GetRenderGraph().FindNode("renamed")->data.Pass()->shader.id());
+	ASSERT_TRUE(Run("neurus.assets.unmark_export('public_shader')")) << engine.LastRunMessage();
+	ASSERT_EQ(entries.size(), 1u);
+	EXPECT_EQ(entries[0].id, "public_node");
+	ASSERT_TRUE(Run("neurus.assets.unmark_export('public_node')")) << engine.LastRunMessage();
+	EXPECT_TRUE(entries.empty());
+}
+
+TEST_F(ScriptGraphTest, PublicGraphExportRequiresPooledGraphAndUsesGraphIdentity)
+{
+	ASSERT_TRUE(editor.GetExportState().entries.empty()) << "NewScene must clear the previous document's exports";
+	const auto initialHistory = editor.GetHistory().undo.size();
+	EXPECT_FALSE(Run("neurus.assets.mark_export(neurus.render.graph, 'preview')"));
+	EXPECT_TRUE(editor.GetExportState().entries.empty())
+		<< "A rejected built-in graph export must not change the document";
+	EXPECT_EQ(editor.GetHistory().undo.size(), initialHistory);
+	ASSERT_TRUE(Run(R"PY(
+g.create()
+assert g.uid is not None
+neurus.assets.mark_export(neurus.render.graph, "preview")
+)PY")) << engine.LastRunMessage();
+	const auto& entries = editor.GetExportState().entries;
+	ASSERT_EQ(entries.size(), 1u);
+	EXPECT_EQ(entries.front().id, "preview");
+	ASSERT_TRUE(editor.GetRenderManager().GraphData());
+	EXPECT_EQ(entries.front().uid, editor.GetRenderManager().GraphData()->GetObjectID());
+	ASSERT_TRUE(Run("assert g.uid == neurus.render.graph.uid")) << engine.LastRunMessage();
+}
+
+TEST_F(ScriptGraphTest, PublicAssetEditsPropagateEditorErrorsWithoutPartialMutation)
+{
+	ASSERT_TRUE(Run("g.create()\nnode = g.add('CustomComputePass', id='resource')\n"
+	                "neurus.assets.mark_export(node, 'public_resource')")) << engine.LastRunMessage();
+	const auto& entries = editor.GetExportState().entries;
+	ASSERT_EQ(entries.size(), 1u);
+	const int uid = entries.front().uid;
+	const auto history = editor.GetHistory().undo.size();
+
+	EXPECT_FALSE(Run("neurus.assets.mark_export(node, 'PUBLIC_RESOURCE')"));
+	EXPECT_NE(engine.LastRunMessage().find("Duplicate export ID"), std::string::npos)
+		<< engine.LastRunMessage();
+	EXPECT_FALSE(Run("neurus.assets.retarget_export('missing_resource', node)"));
+	EXPECT_NE(engine.LastRunMessage().find("Missing export ID"), std::string::npos)
+		<< engine.LastRunMessage();
+	EXPECT_FALSE(Run("neurus.assets.unmark_export('missing_resource')"));
+	EXPECT_NE(engine.LastRunMessage().find("Missing export ID"), std::string::npos)
+		<< engine.LastRunMessage();
+	ASSERT_EQ(entries.size(), 1u);
+	EXPECT_EQ(entries.front().uid, uid);
+	EXPECT_EQ(editor.GetHistory().undo.size(), history);
+}
+
+TEST_F(ScriptGraphTest, AppendShaderQualifiedIdReportsEditorCatalogErrors)
+{
+	// No plugin catalog is attached to this Editor. Resolution must go through
+	// the Editor rather than silently creating a shader or treating the ID as a path.
+	const auto before = editor.GetResourceManager().Size();
+	EXPECT_FALSE(Run("neurus.assets.append_shader('Example:compute')"));
+	EXPECT_NE(engine.LastRunMessage().find("Plugin catalog is not initialized"), std::string::npos)
+		<< engine.LastRunMessage();
+	EXPECT_EQ(editor.GetResourceManager().Size(), before);
+	EXPECT_TRUE(editor.GetHistory().undo.empty());
+}
+
+TEST(ScriptGraphAssets, AppendShaderUsesInstalledCatalogAndReturnsEditableProxy)
+{
+	namespace fs = std::filesystem;
+	const auto root = fs::temp_directory_path() /
+		("neurus_script_shader_export_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+	struct RemoveRoot
+	{
+		fs::path path;
+		~RemoveRoot() { std::error_code ignored; fs::remove_all(path, ignored); }
+	} cleanup{root};
+	const auto fixture = fs::path(__FILE__).parent_path().parent_path() / "fixtures/plugin_templates";
+	const std::string digest(64, 'a');
+	const auto package = root / "Neurus" / "versions" / "1.0" / digest;
+	for (const auto* path : {"passes/tint.neurus.json", "res/shaders/common.glsl", "res/shaders/tint.comp.glsl"})
+	{
+		fs::create_directories((package / path).parent_path());
+		fs::copy_file(fixture / path, package / path);
+	}
+	const nlohmann::json manifest = {
+		{"name", "Neurus"}, {"namespace", "Neurus"}, {"version", "1.0"},
+		{"display_name", "Neurus"}, {"manifest_digest", digest}, {"python_root", "res/python"},
+		{"dependencies", nlohmann::json::array()}, {"contributions", nlohmann::json::array()},
+		{"libraries", nlohmann::json::array({{{"source", "passes/tint.neurus.json"}}})},
+		{"exports", nlohmann::json::array({
+			{{"id", "Neurus:tint_shader"}, {"uid", 1}, {"type", "neurus::ComputeShader"}, {"source", "passes/tint.neurus.json"}},
+			{{"id", "Neurus:tint"}, {"uid", 9}, {"type", "neurus::RenderGraphNodeData"}, {"source", "passes/tint.neurus.json"}}
+		})}
+	};
+	std::ofstream(package / "manifest.json") << manifest.dump();
+	std::ofstream(root / "registry.json") << nlohmann::json{
+		{"schema_version", 1}, {"generation", 5},
+		{"plugins", {{"Neurus", {{"manifest", manifest}, {"generation", 5}, {"enabled", true}}}}}
+	}.dump();
+	plugin::PluginManager plugins({root, {}, {}, root / "environment", {}});
+	const auto catalog = plugins.Snapshot();
+	ASSERT_EQ(catalog.plugins.size(), 1u);
+	ASSERT_TRUE(catalog.plugins.front().activeEnabled) << catalog.plugins.front().diagnostic;
+	Editor editor(nullptr, {}, &plugins);
+	editor.Initialize();
+	editor.NewScene();
+	ScriptEngine engine;
+	ScriptContext context;
+	ASSERT_TRUE(engine.Initialize());
+	engine.SetEventQueue(&editor.GetEventQueue());
+	editor.UpdateScriptContext(context);
+	const auto before = editor.GetResourceManager().Size();
+	ASSERT_TRUE(engine.RunStringChecked(R"PY(
+import neurus
+first = neurus.assets.append_shader("Neurus:tint_shader")
+second = neurus.assets.append_shader("Neurus:tint_shader")
+assert first.uid != second.uid
+assert first.compute is not None and "ApplyTint" in first.compute.code
+assert first.compute.code == second.compute.code
+assert neurus.data.shaders[first.uid].uid == first.uid
+neurus.assets.mark_export(first, "public_tint")
+)PY", &context)) << engine.LastRunMessage();
+	ASSERT_EQ(editor.GetResourceManager().Size(), before + 2);
+	ASSERT_EQ(editor.GetExportState().entries.size(), 1u);
+	EXPECT_EQ(editor.GetExportState().entries.front().id, "public_tint");
+	ASSERT_TRUE(engine.RunStringChecked("assert neurus.data.shaders[first.uid].compute.code == first.compute.code", &context))
+		<< engine.LastRunMessage();
+	EXPECT_FALSE(engine.RunStringChecked("neurus.assets.append_shader('Neurus:missing_shader')", &context));
+	EXPECT_NE(engine.LastRunMessage().find("unavailable"), std::string::npos) << engine.LastRunMessage();
+	EXPECT_EQ(editor.GetResourceManager().Size(), before + 2);
 }
 
 TEST_F(ScriptGraphTest, BypassAndRestoreUsesSocketViewsAndOneUndoEntry)
@@ -407,7 +573,38 @@ finished_body = g.outputs["color"].source.node == "compose" and any(f.name == "p
 assert finished_body
 assert g.outputs["color"].source.node == "fxaa"
 assert stage.code == original and not any(f.name == "probe" for f in stage.parsed.functions)
-)PY")) << engine.LastRunMessage();
+	)PY")) << engine.LastRunMessage();
+}
+
+TEST(ScriptGraphBindings, ShaderStructFunctionsSurviveSequentialInterpreterLifetimes)
+{
+	// A new ScriptEngine starts a fresh embedded interpreter. Exercise the IR
+	// bindings in both lifetimes, not just a repeated run in one interpreter.
+	for (int lifetime = 0; lifetime < 3; ++lifetime)
+	{
+		Editor editor(nullptr);
+		editor.Initialize();
+		editor.NewScene();
+		ScriptEngine engine;
+		ScriptContext context;
+		ASSERT_TRUE(engine.Initialize()) << "interpreter lifetime " << lifetime;
+		engine.SetEventQueue(&editor.GetEventQueue());
+		editor.UpdateScriptContext(context);
+		ASSERT_TRUE(engine.RunStringChecked(R"PY(
+import neurus
+g = neurus.render.graph
+g.create()
+stage = g.nodes["compose"].create_shader().compute
+ir = stage.parsed
+function = neurus.shader.Function(name="probe", return_type="float", body="return 1.0;")
+ir.functions.append(function)
+assert any(f.name == "probe" and f.body == "return 1.0;" for f in ir.functions)
+stage.parsed = ir
+roundtrip = stage.parsed
+assert any(f.name == "probe" and f.body == "return 1.0;" for f in roundtrip.functions)
+)PY", &context)) << "interpreter lifetime " << lifetime << ": " << engine.LastRunMessage();
+		engine.Shutdown();
+	}
 }
 
 TEST_F(ScriptGraphTest, CustomComputeNodeUsesExistingGraphShaderAndHistoryContracts)

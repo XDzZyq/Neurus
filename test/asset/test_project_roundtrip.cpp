@@ -31,13 +31,15 @@
 
 #include "asset/Project.hpp"
 #include "asset/AssetStore.hpp"
-#include "asset/ResourcePoolLoader.hpp"
 #include "app/ApplicationCore.hpp"
 #include "asset/data/ImageData.hpp"
 #include "asset/data/RenderGraphData.hpp"
+#include "asset/data/RenderGraphNodeData.hpp"
 #include "core/Log.hpp"
 #include "editor/Editor.hpp"
 #include "editor/RenderManager.hpp"
+#include "editor/events/ExportEvents.hpp"
+#include "editor/events/GraphEvents.hpp"
 #include "render_api/RenderRequestSink.hpp"
 #include "shader/BuiltInRenderData.hpp"
 #include "shader/ComputeShader.hpp"
@@ -386,6 +388,74 @@ TEST(ProjectRoundtrip, IndexRestoresPlainUidAlongsideNamedDerivedTypes)
 
 }
 
+TEST(ProjectRoundtrip, ApplicationCorePersistsEditorExportsAndTheirHistory)
+{
+	const ProjectOutputs outputs;
+	const auto exportedFile = outputs.File("exported.neurus.json");
+	const auto absentFile = outputs.File("without_exports.neurus.json");
+	ApplicationCore app;
+	std::string layout, error;
+	Editor writer(nullptr, app.RenderDefaults());
+	writer.Initialize();
+	writer.NewScene();
+	auto& events = writer.GetEventQueue();
+	events.Emit(editor::intent::CreateRenderGraph{});
+	const auto& graph = writer.GetRenderGraph();
+	const int composeUid = graph.NodeUid(*graph.FindNode("compose"));
+	const int fxaaUid = graph.NodeUid(*graph.FindNode("fxaa"));
+	events.Emit(editor::intent::MarkExport{composeUid, "public_compose", &error});
+	ASSERT_TRUE(error.empty()) << error;
+	events.Emit(editor::intent::RetargetExport{"public_compose", fxaaUid, &error});
+	ASSERT_TRUE(error.empty()) << error;
+	writer.GetOperations().Undo(); // Save an export with a pending retarget redo.
+	ASSERT_EQ(writer.GetExportState().entries.size(), 1u);
+	EXPECT_EQ(writer.GetExportState().entries.front().uid, composeUid);
+	ASSERT_TRUE(app.SaveProject(exportedFile, writer, layout, error)) << error;
+	{
+		std::ifstream input(exportedFile);
+		const std::string contents((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+		EXPECT_NE(contents.find("proj_exports"), std::string::npos);
+	}
+
+	Editor reader(nullptr, app.RenderDefaults());
+	reader.Initialize();
+	ASSERT_TRUE(app.LoadProject(exportedFile, reader, layout, error)) << error;
+	ASSERT_EQ(reader.GetExportState().entries.size(), 1u);
+	EXPECT_EQ(reader.GetExportState().entries.front().id, "public_compose");
+	EXPECT_EQ(reader.GetExportState().entries.front().uid, composeUid);
+	EXPECT_EQ(reader.GetExportState().entries.front().type,
+	          reader.GetResourceManager().RegisteredTypeName(composeUid));
+	ASSERT_TRUE(reader.GetOperations().CanRedo());
+	reader.GetOperations().Redo();
+	ASSERT_EQ(reader.GetExportState().entries.size(), 1u);
+	EXPECT_EQ(reader.GetExportState().entries.front().uid, fxaaUid);
+	reader.GetOperations().Undo();
+	ASSERT_EQ(reader.GetExportState().entries.size(), 1u);
+	EXPECT_EQ(reader.GetExportState().entries.front().uid, composeUid);
+	reader.GetOperations().Undo(); // The public mark survives project history persistence too.
+	EXPECT_TRUE(reader.GetExportState().entries.empty());
+	reader.GetOperations().Redo();
+	ASSERT_EQ(reader.GetExportState().entries.size(), 1u);
+	EXPECT_EQ(reader.GetExportState().entries.front().uid, composeUid);
+
+	reader.NewScene();
+	EXPECT_TRUE(reader.GetExportState().entries.empty());
+	ASSERT_TRUE(app.LoadProject(exportedFile, reader, layout, error)) << error;
+	ASSERT_EQ(reader.GetExportState().entries.size(), 1u);
+	EXPECT_EQ(reader.GetExportState().entries.front().uid, composeUid);
+	Editor noExports(nullptr, app.RenderDefaults());
+	noExports.Initialize();
+	noExports.NewScene();
+	ASSERT_TRUE(app.SaveProject(absentFile, noExports, layout, error)) << error;
+	{
+		std::ifstream input(absentFile);
+		const std::string contents((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+		EXPECT_EQ(contents.find("proj_exports"), std::string::npos);
+	}
+	ASSERT_TRUE(app.LoadProject(absentFile, reader, layout, error)) << error;
+	EXPECT_TRUE(reader.GetExportState().entries.empty());
+}
+
 TEST(ProjectRoundtrip, NestedDocumentUsesSameAssetForApplicationAndLibraryOpen)
 {
 	namespace fs = std::filesystem;
@@ -419,8 +489,15 @@ TEST(ProjectRoundtrip, NestedDocumentUsesSameAssetForApplicationAndLibraryOpen)
 	ASSERT_TRUE(app.LoadProject(document, reader, layout, error)) << error;
 	check(reader.GetResourceManager());
 	const auto utf8 = document.generic_u8string();
-	check(*LoadResourcePool(AssetPath(std::string(utf8.begin(), utf8.end()))));
-	check(*LoadResourcePool(package.Bind("documents/scene.json")));
+	for (const AssetPath path : {AssetPath(std::string(utf8.begin(), utf8.end())),
+	                             package.Bind("documents/scene.json")})
+	{
+		ResourceManager resources;
+		project::Project project;
+		project.Register<project::ResourceComponent>(resources);
+		project.Load(path);
+		check(resources);
+	}
 }
 
 TEST(ProjectRoundtrip, MixedPoolContentLoads)
@@ -464,6 +541,13 @@ TEST(ProjectRoundtrip, MixedPoolContentLoads)
 	ASSERT_TRUE(shader->CompileToSpv());
 	ASSERT_EQ(inactiveGraph->nodes.at(5)->name, "compose");
 	inactiveGraph->nodes.at(5)->data.Pass()->shader = shader;
+	inactiveGraph->SyncMember(*inactiveGraph->nodes.at(5));
+	const int inactiveComposeUid = inactiveGraph->NodeUid(*inactiveGraph->nodes.at(5));
+	const auto inactiveComposeDefinition = source.Get<RenderGraphNodeData>(inactiveComposeUid);
+	ASSERT_TRUE(inactiveComposeDefinition);
+	ASSERT_TRUE(inactiveComposeDefinition->Pass());
+	ASSERT_TRUE(inactiveComposeDefinition->Pass()->shader);
+	EXPECT_EQ(inactiveComposeDefinition->Pass()->shader.id(), shader->GetObjectID());
 	std::string error, layout;
 	ASSERT_TRUE(app.SaveProject(projectFile, writer, layout, error)) << error;
 

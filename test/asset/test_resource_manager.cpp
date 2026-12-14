@@ -35,7 +35,6 @@
 
 #include "asset/ResourceManager.hpp"
 #include "asset/ResourceImport.hpp"
-#include "asset/ResourcePoolLoader.hpp"
 #include "asset/AssetCopyContext.hpp"
 #include "asset/AssetStore.hpp"
 #include "asset/Project.hpp"
@@ -911,8 +910,11 @@ TEST(ResourceManagerTest, ContextualFactoryImportsFilesAndPreservesDeferredSaveA
 	sourceProject.Register<project::ResourceComponent>(original);
 	sourceProject.Save((sourceRoot / "source.neurus.json").string());
 
-	// The one-argument factory and ordinary project loading use the same reader.
-	auto source = LoadResourcePool(assets.Bind("source.neurus.json"));
+	// Bound and unbound ordinary project loading use the same reader.
+	auto source = std::make_unique<ResourceManager>();
+	project::Project sourceReader;
+	sourceReader.Register<project::ResourceComponent>(*source);
+	sourceReader.Load(assets.Bind("source.neurus.json"));
 	EXPECT_FALSE(source->GetLive(mesh->GetObjectID()));
 	ResourceManager ordinary;
 	project::Project ordinaryProject;
@@ -939,7 +941,10 @@ TEST(ResourceManagerTest, ContextualFactoryImportsFilesAndPreservesDeferredSaveA
 	savedProject.Register<project::ResourceComponent>(destination);
 	savedProject.Save((savedRoot / "saved.neurus.json").string());
 	destination.Clear(); // Drop the imported transient asset stores.
-	auto deferred = LoadResourcePool(AssetStore::Open(savedRoot).Bind("saved.neurus.json"));
+	auto deferred = std::make_unique<ResourceManager>();
+	project::Project deferredReader;
+	deferredReader.Register<project::ResourceComponent>(*deferred);
+	deferredReader.Load(AssetStore::Open(savedRoot).Bind("saved.neurus.json"));
 	ASSERT_FALSE(deferred->GetLive(copiedMesh.rootUid));
 	project::Project saveAs;
 	saveAs.Register<project::ResourceComponent>(*deferred);
@@ -947,11 +952,14 @@ TEST(ResourceManagerTest, ContextualFactoryImportsFilesAndPreservesDeferredSaveA
 	EXPECT_FALSE(deferred->GetLive(copiedMesh.rootUid));
 	deferred.reset();
 	std::filesystem::remove_all(savedRoot);
-	auto reopened = LoadResourcePool(AssetStore::Open(relocatedRoot).Bind("renamed.neurus.json"));
-	ASSERT_TRUE(reopened->Get<MeshData>(copiedMesh.rootUid));
-	EXPECT_EQ(reopened->Get<MeshData>(copiedMesh.rootUid)->GetMeshData().indexArray.size(), 3u);
-	ASSERT_TRUE(reopened->Get<ImageData>(copiedImage.rootUid));
-	EXPECT_EQ(reopened->Get<ImageData>(copiedImage.rootUid)->GetWidth(), 2u);
+	ResourceManager reopened;
+	project::Project reopenedReader;
+	reopenedReader.Register<project::ResourceComponent>(reopened);
+	reopenedReader.Load(AssetStore::Open(relocatedRoot).Bind("renamed.neurus.json"));
+	ASSERT_TRUE(reopened.Get<MeshData>(copiedMesh.rootUid));
+	EXPECT_EQ(reopened.Get<MeshData>(copiedMesh.rootUid)->GetMeshData().indexArray.size(), 3u);
+	ASSERT_TRUE(reopened.Get<ImageData>(copiedImage.rootUid));
+	EXPECT_EQ(reopened.Get<ImageData>(copiedImage.rootUid)->GetWidth(), 2u);
 }
 
 TEST(ResourceManagerTest, AssetCopyFailureRollsBackFilesAndKeepsSharedReferences)
@@ -1005,15 +1013,18 @@ TEST(ResourceManagerTest, ContextualSaveRetainsUnreadableDeferredPayload)
 		"data":{"value0":{},"first":"invalid-reference","second":-1}},
 		{"key":2,"type":"test::PairResource","data":{"value0":{},"first":2,"second":-1}}]}}})";
 	std::ofstream(source, std::ios::binary) << bytes;
-	auto pool = LoadResourcePool(AssetStore::Open(files.root).Bind("source.neurus.json"));
-	ASSERT_TRUE(pool->Contains(1));
-	ASSERT_FALSE(pool->GetLive(1));
-	const auto original = pool->ArchivedRecord(1);
-	const auto cyclic = pool->ArchivedRecord(2);
+	ResourceManager resources;
+	project::Project reader;
+	reader.Register<project::ResourceComponent>(resources);
+	reader.Load(AssetStore::Open(files.root).Bind("source.neurus.json"));
+	ASSERT_TRUE(resources.Contains(1));
+	ASSERT_FALSE(resources.GetLive(1));
+	const auto original = resources.ArchivedRecord(1);
+	const auto cyclic = resources.ArchivedRecord(2);
 	ASSERT_TRUE(original);
 	ASSERT_TRUE(cyclic);
 	project::Project project;
-	project.Register<project::ResourceComponent>(*pool);
+	project.Register<project::ResourceComponent>(resources);
 	// An opaque record cannot prove independence from the original bundle.
 	EXPECT_THROW(project.Save(sibling.string()), std::runtime_error);
 	EXPECT_FALSE(std::filesystem::exists(sibling));
@@ -1024,24 +1035,26 @@ TEST(ResourceManagerTest, ContextualSaveRetainsUnreadableDeferredPayload)
 		retained << input.rdbuf();
 		EXPECT_EQ(retained.str(), bytes);
 	}
-	EXPECT_EQ(pool->ArchivedRecord(1), original);
-	EXPECT_EQ(pool->ArchivedRecord(2), cyclic);
-	EXPECT_FALSE(pool->GetLive(1));
-	EXPECT_FALSE(pool->GetLive(2));
+	EXPECT_EQ(resources.ArchivedRecord(1), original);
+	EXPECT_EQ(resources.ArchivedRecord(2), cyclic);
+	EXPECT_FALSE(resources.GetLive(1));
+	EXPECT_FALSE(resources.GetLive(2));
 
 	// Keeping the same document identity allows verbatim deferred passthrough.
 	ASSERT_NO_THROW(project.Save(source.string()));
-	EXPECT_TRUE(pool->Contains(1));
-	EXPECT_FALSE(pool->GetLive(1));
-	ASSERT_TRUE(pool->ArchivedRecord(1));
-	EXPECT_EQ(*pool->ArchivedRecord(1), *original);
-	EXPECT_TRUE(pool->Contains(2));
-	EXPECT_FALSE(pool->GetLive(2));
-	ASSERT_TRUE(pool->ArchivedRecord(2));
-	EXPECT_EQ(*pool->ArchivedRecord(2), *cyclic);
-	auto reopened = LoadResourcePool(AssetStore::Open(files.root).Bind("source.neurus.json"));
-	ASSERT_TRUE(reopened->ArchivedRecord(1));
-	EXPECT_EQ(*reopened->ArchivedRecord(1), *original);
-	ASSERT_TRUE(reopened->ArchivedRecord(2));
-	EXPECT_EQ(*reopened->ArchivedRecord(2), *cyclic);
+	EXPECT_TRUE(resources.Contains(1));
+	EXPECT_FALSE(resources.GetLive(1));
+	ASSERT_TRUE(resources.ArchivedRecord(1));
+	EXPECT_EQ(*resources.ArchivedRecord(1), *original);
+	EXPECT_TRUE(resources.Contains(2));
+	EXPECT_FALSE(resources.GetLive(2));
+	EXPECT_EQ(*resources.ArchivedRecord(2), *cyclic);
+	ResourceManager reopenedResources;
+	project::Project reopenedReader;
+	reopenedReader.Register<project::ResourceComponent>(reopenedResources);
+	reopenedReader.Load(AssetStore::Open(files.root).Bind("source.neurus.json"));
+	ASSERT_TRUE(reopenedResources.ArchivedRecord(1));
+	EXPECT_EQ(*reopenedResources.ArchivedRecord(1), *original);
+	ASSERT_TRUE(reopenedResources.ArchivedRecord(2));
+	EXPECT_EQ(*reopenedResources.ArchivedRecord(2), *cyclic);
 }

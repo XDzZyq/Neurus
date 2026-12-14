@@ -145,7 +145,7 @@ struct ScriptEngine::Impl
 		return true;
 	}
 
-	/// @brief Finalize CPython exactly once. Safe to call repeatedly.
+	/// @brief Finalize CPython and pybind11's interpreter-local bindings exactly once.
 	void Shutdown()
 	{
 		if (!sc_ready)
@@ -169,8 +169,9 @@ struct ScriptEngine::Impl
 		// must not happen after the interpreter is gone.
 		sc_neuru = pybind11::module_();
 		// Never invoked from a finalizer/atexit path, and guarded above so a
-		// second call is a no-op (design section 8).
-		Py_FinalizeEx();
+		// second call is a no-op (design section 8). pybind11 must also discard
+		// its type registry before a later engine initializes a new interpreter.
+		pybind11::finalize_interpreter();
 	}
 
 	/// @brief True between a successful `Init()` and `Shutdown()`.

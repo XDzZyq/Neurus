@@ -9,6 +9,8 @@ add_library(neurus_asset_data STATIC
 	ResourcePoolArchive.cpp
 	ResourceImport.hpp
 	ResourceImport.cpp
+	ShaderExportArchive.hpp
+	ShaderExportArchive.cpp
 	ResourceRef.hpp
 	ResourceInputArchive.hpp
 	ResourceInputArchive.cpp
@@ -32,8 +34,6 @@ add_library(neurus_asset_data STATIC
 	data/RenderGraphNodeData.hpp
 	data/render_graph/GraphEndpoint.hpp
 	data/render_graph/GraphOutputTag.hpp
-	data/render_graph/GraphTemplate.hpp
-	data/render_graph/GraphTemplate.cpp
 	data/render_graph/RenderGraphRecord.hpp
 	data/render_graph/RenderGraphRecord.cpp
 	data/render_graph/PassShaderCatalog.hpp
@@ -70,13 +70,13 @@ target_compile_features(neurus_asset_data PUBLIC cxx_std_20)
 
 # Project components persist CPU resources and scene state.
 add_library(neurus_asset STATIC
-	ResourcePoolLoader.hpp
-	ResourcePoolLoader.cpp
 	Project.hpp
 	Project.cpp
 	Serializable.hpp
 	components/ConfigComponent.hpp
 	components/ConfigComponent.cpp
+	components/ExportComponent.hpp
+	components/ExportComponent.cpp
 	components/GraphComponent.hpp
 	components/GraphComponent.cpp
 	components/SceneComponent.hpp

@@ -11,9 +11,11 @@
 #include "editor/contexts/ShaderEditorView.hpp"
 #include "editor/viewport/EditorViewport.hpp"
 #include "editor/events/EventBus.hpp"
+#include "editor/events/ExportEvents.hpp"
 #include "editor/operations/HistoryView.hpp"
 #include "editor/operations/OperationManager.hpp"
 #include "asset/ResourceManager.hpp"
+#include "asset/components/ExportComponent.hpp"
 #include "core/RenderConfig.hpp"
 
 // The one render header Editor.hpp needs: BuildSnapshot() returns a
@@ -38,7 +40,6 @@ namespace editor::intent { struct CreateMeshShader; }
 namespace editor::intent { struct CreateDefaultMeshShader; }
 namespace editor::intent { struct ImportShader; }
 namespace editor::intent { struct ImportMesh; }
-namespace editor::intent { struct AddPreparedPassTemplate; }
 namespace editor::intent { struct AddGraphDocumentTemplate; }
 namespace editor::intent { struct ApplyGraphDocumentTemplate; }
 namespace editor::intent { struct AddCamera; }
@@ -147,6 +148,8 @@ public:	/**
 	 * against it on load.
 	 */
 	ResourceManager& GetResourceManager() { return *ed_resources; }
+	project::ExportState& GetExportState() { return ed_exports; }
+	const project::ExportState& GetExportState() const { return ed_exports; }
 
 	/**
 	 * @brief Returns the editor's viewport: its camera, screen space and overlays.
@@ -354,9 +357,10 @@ private:
 	void OnCreateDefaultMeshShader(const editor::intent::CreateDefaultMeshShader& e);   // UI: default pair
 	void OnShaderCreate(const editor::intent::CreateMeshShader& e);    // script: compose + link
 	void OnImportShader(const editor::intent::ImportShader& e); // pool only
-	void OnAddPreparedPassTemplate(const editor::intent::AddPreparedPassTemplate& e);
 	void OnAddGraphDocumentTemplate(const editor::intent::AddGraphDocumentTemplate& e);
 	void OnApplyGraphDocumentTemplate(const editor::intent::ApplyGraphDocumentTemplate& e);
+	void OnAppendShaderExport(const editor::intent::AppendShaderExport& e);
+	void InitializeShaderExportMembership();
 	void OnSceneObjectGpuUpload(int objectUid);
 
 	/**
@@ -404,6 +408,7 @@ private:
 	// --- Owned state ---
 	std::unique_ptr<Scene> ed_scene;
 	std::unique_ptr<ResourceManager> ed_resources;  ///< App-scoped UID object pool
+	project::ExportState ed_exports; ///< Stable binding for project export persistence.
 
 	/**
 	 * @brief The Editor's render state: document, pass shaders and config.

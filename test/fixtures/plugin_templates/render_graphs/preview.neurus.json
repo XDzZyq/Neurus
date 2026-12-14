@@ -1088,6 +1088,11 @@
     },
     "proj_render_graph": {
       "uid": 2
+    },
+    "proj_exports": {
+      "exports": [
+        {"id": "preview", "uid": 2, "type": "neurus::RenderGraphData"}
+      ]
     }
   }
 }

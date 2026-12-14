@@ -177,6 +177,14 @@ See [Models](models.md) for `LogModel`, `LogFilterProxy` and `LogDelegate`.
   conflicting controls while running and write errors to the log. Open
   Configuration opens the saved `config.jsonc` in the user's associated editor;
   the page does not rewrite its comments.
+- The render-graph editor's **Shift+A** menu lists enabled providers' typed
+  project exports: **Plugins → Provider** inserts exported node resources;
+  **Apply Render Graph → Provider** applies exported graph resources. Labels
+  come from stable provider-qualified export IDs, not compact pass/graph
+  template declarations. Menu selection carries the catalog generation and
+  graph target; stale selections fail without a partial edit. Catalog listing
+  uses metadata and does not construct shaders or GPU resources. See
+  [Plugins](../script/plugins.md).
 - It connects to `I18n::languageChanged()` so it retranslates while open.
 - The language combo's **row 0 is "System default"**, carrying `"auto"` as item data - `I18n::supportedLanguages()` lists catalogs only, so without that row the shipped default would be unreachable from the UI. It is the only row `Retranslate()` touches; the rest name their own language.
 - "Reset to Defaults" resets to `"auto"`, 60 FPS, empty script roots/modules/preload, network/subprocess/ctypes off, a 30 s wall clock and no memory limit - the shipped defaults, not the currently detected system code.

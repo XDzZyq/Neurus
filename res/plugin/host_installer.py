@@ -29,7 +29,11 @@ import zipfile
 MAX_FILES = 10_000
 MAX_BYTES = 256 * 1024 * 1024
 MAX_MANIFEST = 1024 * 1024
+MAX_UID = 2**31 - 1
 IDENTIFIER = re.compile(r"^[a-z][a-z0-9_]*$")
+EXPORT_IDENTIFIER = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
+REGISTERED_TYPES = frozenset(json.loads(
+    Path(__file__).with_name("resource_types.json").read_text(encoding="utf-8")))
 PROVIDER_IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 MODULE_ENTRY = re.compile(r"^[a-zA-Z_]\w*(?:\.[a-zA-Z_]\w*)*:[a-zA-Z_]\w*$")
 VERSION = re.compile(r"^[0-9]+(?:\.[0-9]+)*(?:[a-zA-Z0-9._+-]*)$")
@@ -144,6 +148,76 @@ def safe_relative(raw: str) -> PurePosixPath:
                 part.split(".", 1)[0].casefold() in WINDOWS_DEVICES):
             fail("invalid_path", f"Non-portable package path: {raw!r}")
     return path
+
+
+def index_libraries(plugin: dict, contents: dict[str, bytes], provider: str) -> tuple[list[dict], list[dict]]:
+    entries = plugin.get("libraries", [])
+    if not isinstance(entries, list):
+        fail("invalid_manifest", "libraries must be an array of tables")
+    libraries: list[dict] = []
+    exports: list[dict] = []
+    seen_sources: set[str] = set()
+    seen_ids: dict[str, str] = {}
+    for entry in entries:
+        if not isinstance(entry, dict) or not isinstance(entry.get("source"), str):
+            fail("invalid_manifest", "Library source must be a package-relative project path")
+        source = entry["source"]
+        safe_relative(source)
+        if not source.endswith(".neurus.json"):
+            fail("invalid_manifest", f"Library source must be a .neurus.json document: {source}")
+        if source.casefold() in seen_sources:
+            fail("invalid_manifest", f"Duplicate library source: {source}")
+        seen_sources.add(source.casefold())
+        if source not in contents:
+            fail("missing_asset", f"Missing library document: {source}")
+        try:
+            document = json.loads(contents[source])
+        except (UnicodeError, json.JSONDecodeError) as error:
+            fail("invalid_library", f"Invalid library document {source}: {error}")
+        if not isinstance(document, dict) or not isinstance(document.get("project"), dict):
+            fail("invalid_library", f"Library is not a project document: {source}")
+        project = document["project"]
+        resources = project.get("m_resources")
+        if not isinstance(resources, dict) or not isinstance(resources.get("resources_"), list):
+            fail("invalid_library", f"Missing resource records in {source}")
+        records: dict[int, str] = {}
+        for record in resources["resources_"]:
+            if (not isinstance(record, dict) or type(record.get("key")) is not int
+                    or not 0 < record["key"] < MAX_UID or not isinstance(record.get("type"), str)
+                    or not record["type"] or record["key"] in records):
+                fail("invalid_library", f"Invalid resource metadata in {source}")
+            if record["type"] not in REGISTERED_TYPES:
+                fail("invalid_library", f"Unknown resource type {record['type']} in {source}")
+            if not isinstance(record.get("data"), dict):
+                fail("invalid_library", f"Invalid resource payload shape for UID {record['key']} in {source}")
+            records[record["key"]] = record["type"]
+        next_uid = resources.get("next_uid")
+        if (type(next_uid) is not int or not max(records, default=0) < next_uid <= MAX_UID):
+            fail("invalid_library", f"Invalid resource pool next_uid in {source}")
+        component = project.get("proj_exports", {})
+        if not isinstance(component, dict) or not isinstance(component.get("exports", []), list):
+            fail("invalid_library", f"Invalid exports in {source}")
+        for item in component.get("exports", []):
+            if not isinstance(item, dict) or set(item) != {"id", "uid", "type"}:
+                fail("invalid_library", f"Invalid export in {source}")
+            identifier, uid, resource_type = item.get("id"), item.get("uid"), item.get("type")
+            if not isinstance(identifier, str) or not EXPORT_IDENTIFIER.fullmatch(identifier):
+                fail("invalid_library", f"Invalid export ID in {source}: {identifier!r}")
+            if (type(uid) is not int or not 0 < uid < MAX_UID
+                    or not isinstance(resource_type, str)):
+                fail("invalid_library", f"Invalid export {identifier} in {source}")
+            if resource_type not in REGISTERED_TYPES:
+                fail("invalid_library", f"Export {identifier} has unregistered type {resource_type} in {source}")
+            if records.get(uid) != resource_type:
+                fail("invalid_library", f"Export {identifier} has missing target or wrong type in {source}")
+            previous = seen_ids.get(identifier.casefold())
+            if previous is not None:
+                fail("duplicate_export", f"Export {identifier} in {source} conflicts with {previous}")
+            seen_ids[identifier.casefold()] = source
+            exports.append({"id": f"{provider}:{identifier}", "uid": uid,
+                            "type": resource_type, "source": source})
+        libraries.append({"source": source})
+    return libraries, exports
 
 
 def package_files(source: Path) -> tuple[list[tuple[str, bytes]], str]:
@@ -262,42 +336,6 @@ def jsonc(value: str) -> object:
     return parsed
 
 
-def validate_graph_document(document: object, source: str) -> None:
-    """Check archive structure; the host owns graph deserialization and semantics."""
-    if not isinstance(document, dict) or not isinstance(document.get("project"), dict):
-        fail("invalid_template", f"Render graph source is not a project document: {source}")
-    project = document["project"]
-    pool = project.get("m_resources")
-    active = project.get("proj_render_graph")
-    if not isinstance(pool, dict) or not isinstance(active, dict):
-        fail("invalid_template", f"Missing project resource pool or active graph: {source}")
-    records = pool.get("resources_")
-    next_uid = pool.get("next_uid")
-    selected = active.get("uid")
-    if (not isinstance(records, list) or type(next_uid) is not int or next_uid < 1
-            or type(selected) is not int or selected < 1):
-        fail("invalid_template", f"Invalid project resource pool or active graph UID: {source}")
-    seen: set[int] = set()
-    graph_record = None
-    for record in records:
-        if not isinstance(record, dict):
-            fail("invalid_template", f"Invalid resource record in {source}")
-        key = record.get("key")
-        kind = record.get("type")
-        if (type(key) is not int or key < 1 or key in seen
-                or not isinstance(kind, str) or not kind
-                or not isinstance(record.get("data"), dict)):
-            fail("invalid_template", f"Invalid resource record in {source}")
-        seen.add(key)
-        if key == selected:
-            graph_record = record
-    if next_uid <= max(seen, default=0):
-        fail("invalid_template", f"Invalid next_uid in {source}")
-    if (graph_record is None or graph_record["type"] != "neurus::RenderGraphData"
-            or not isinstance(graph_record["data"].get("topology"), dict)):
-        fail("invalid_template", f"Active UID does not name a render graph resource: {source}")
-
-
 def normalized_manifest(files: list[tuple[str, bytes]], digest: str) -> dict:
     contents = dict(files)
     raw = contents.get("pyproject.toml", b"")
@@ -362,9 +400,12 @@ def normalized_manifest(files: list[tuple[str, bytes]], digest: str) -> dict:
     display_name = plugin.get("display-name", name)
     if not isinstance(display_name, str) or not display_name.strip():
         fail("invalid_manifest", "display-name must be nonempty")
+    for obsolete in ("passes", "render-graphs"):
+        if obsolete in plugin:
+            fail("invalid_manifest", f"{obsolete} declarations are unsupported; export resources from libraries")
+    libraries, exports = index_libraries(plugin, contents, namespace)
     contributions = []
-    for table_name, kind in (("scripts", "script"), ("commands", "command"),
-                             ("passes", "pass"), ("render-graphs", "render_graph")):
+    for table_name, kind in (("scripts", "script"), ("commands", "command")):
         entries = plugin.get(table_name, [])
         if not isinstance(entries, list):
             fail("invalid_manifest", f"{table_name} must be an array of tables")
@@ -385,33 +426,14 @@ def normalized_manifest(files: list[tuple[str, bytes]], digest: str) -> dict:
                 fail("invalid_manifest", f"Invalid {table_name} label")
             normalized = {"kind": kind, "id": identifier, "label": label,
                           "entry": "", "source": ""}
-            if kind in ("script", "command"):
-                callable_entry = entry.get("entry")
-                if not isinstance(callable_entry, str) or not MODULE_ENTRY.fullmatch(callable_entry):
-                    fail("invalid_manifest", f"Invalid callable entry for {identifier}")
-                module = callable_entry.split(":", 1)[0].replace(".", "/")
-                if (f"{python_root}/{module}.py" not in contents
-                        and f"{python_root}/{module}/__init__.py" not in contents):
-                    fail("missing_asset", f"Missing callable module for {identifier}")
-                normalized["entry"] = callable_entry
-            else:
-                source = entry.get("source")
-                if not isinstance(source, str):
-                    fail("invalid_manifest", f"Missing source for {identifier}")
-                safe_relative(source)
-                if kind == "render_graph" and not source.endswith(".neurus.json"):
-                    fail("invalid_manifest", f"Render graph source must be a .neurus.json document: {source}")
-                if source not in contents:
-                    fail("missing_asset", f"Missing template source: {source}")
-                try:
-                    template = json.loads(contents[source])
-                except (UnicodeError, json.JSONDecodeError) as error:
-                    fail("invalid_template", f"Invalid template {source}: {error}")
-                if kind == "render_graph":
-                    validate_graph_document(template, source)
-                elif not isinstance(template, dict) or template.get("schema_version") != 1:
-                    fail("invalid_template", f"Unsupported pass template schema: {source}")
-                normalized["source"] = source
+            callable_entry = entry.get("entry")
+            if not isinstance(callable_entry, str) or not MODULE_ENTRY.fullmatch(callable_entry):
+                fail("invalid_manifest", f"Invalid callable entry for {identifier}")
+            module = callable_entry.split(":", 1)[0].replace(".", "/")
+            if (f"{python_root}/{module}.py" not in contents
+                    and f"{python_root}/{module}/__init__.py" not in contents):
+                fail("missing_asset", f"Missing callable module for {identifier}")
+            normalized["entry"] = callable_entry
             contributions.append(normalized)
     tests = plugin.get("tests", {})
     if not isinstance(tests, dict):
@@ -454,25 +476,13 @@ def normalized_manifest(files: list[tuple[str, bytes]], digest: str) -> dict:
         status = case.get("expected-status", "success")
         if status not in ("success", "failure"):
             fail("invalid_manifest", "Validation case expected-status is invalid")
-        covers = case.get("covers", [])
-        if not isinstance(covers, list) or any(not isinstance(item, str) or ":" not in item
-                                                   for item in covers):
-            fail("invalid_manifest", "Validation case covers must list kind:id strings")
-        for covered in covers:
-            kind, identifier = covered.split(":", 1)
-            if (kind, identifier) not in known or kind not in ("pass", "render_graph"):
-                fail("invalid_manifest", f"Invalid validation coverage target: {covered}")
-        graph_nodes = case.get("expected-graph-nodes")
-        graph_edges = case.get("expected-graph-edges")
-        if covers and (not isinstance(graph_nodes, int) or graph_nodes < 1
-                       or not isinstance(graph_edges, int) or graph_edges < 0):
-            fail("invalid_manifest", "Template coverage requires expected graph node/edge counts")
+        for obsolete in ("covers", "expected-graph-nodes", "expected-graph-edges"):
+            if obsolete in case:
+                fail("invalid_manifest", f"{obsolete} validation is unsupported; use library exports")
         normalized_cases.append({"kind": identity[0], "id": identity[1],
-                                 "argv": argv, "expected_status": status,
-                                 "expected_result": case.get("expected-result"),
-                                 "has_expected_result": "expected-result" in case,
-                                 "covers": covers, "expected_graph_nodes": graph_nodes,
-                                 "expected_graph_edges": graph_edges})
+                                  "argv": argv, "expected_status": status,
+                                  "expected_result": case.get("expected-result"),
+                                  "has_expected_result": "expected-result" in case})
     if "config.jsonc" in contents:
         try:
             jsonc(contents["config.jsonc"].decode("utf-8"))
@@ -482,6 +492,7 @@ def normalized_manifest(files: list[tuple[str, bytes]], digest: str) -> dict:
             "namespace": namespace, "version": version, "display_name": display_name,
             "python_root": python_root, "requires_python": requires_python,
             "dependencies": normalized_dependencies, "contributions": contributions,
+            "libraries": libraries, "exports": exports,
             "tests": tests, "validation_cases": normalized_cases, "manifest_digest": digest}
 
 
@@ -547,7 +558,8 @@ def descriptor(store: Path, record: dict) -> dict:
             "active_enabled": record["enabled"] and not record.get("pending_restart", False),
             "pending_restart": record.get("pending_restart", False),
             "diagnostic": record.get("diagnostic", ""),
-            "contributions": manifest["contributions"]}
+            "contributions": manifest["contributions"],
+            "libraries": manifest.get("libraries", []), "exports": manifest.get("exports", [])}
 
 
 def snapshot(store: Path) -> dict:
@@ -968,20 +980,6 @@ def wait_host_state(cli: Path, env: dict[str, str], session_name: str,
     return False, catalog
 
 
-def png_dimensions(path: Path) -> tuple[int, int] | None:
-    if not path.is_file() or path.stat().st_size < 64:
-        return None
-    with path.open("rb") as stream:
-        header = stream.read(24)
-    if header[:8] != b"\x89PNG\r\n\x1a\n" or header[12:16] != b"IHDR":
-        return None
-    width = int.from_bytes(header[16:20], "big")
-    height = int.from_bytes(header[20:24], "big")
-    if width < 1 or height < 1 or width > 32768 or height > 32768:
-        return None
-    return width, height
-
-
 def _validate(store: Path, environment: Path, cli: Path, source: Path,
               static_only: bool, stages: list[dict], temporary_root: Path | None) -> dict:
     files, digest = package_files(source)
@@ -1010,8 +1008,6 @@ def _validate(store: Path, environment: Path, cli: Path, source: Path,
         session_name = f"plugin-validate-{os.getpid()}"
         opened = False
         host_pid = 0
-        saved_graph: tuple[int, int] | None = None
-        saved_project = temporary_root / "portable.neurus.json"
         try:
             installed = install(test_store, environment, source, provision=False)
             validation_stage(stages, "install", installed["ok"])
@@ -1066,75 +1062,9 @@ def _validate(store: Path, environment: Path, cli: Path, source: Path,
                 invocation_passed = passed
                 if invocation_passed:
                     covered.add(identity)
-                if passed and case["covers"]:
-                    status_code, status_out, status_err = run_cli(
-                        cli, env, ["render", "graph", "status", "--session", session_name,
-                                   "--format", "json"])
-                    try:
-                        graph = json.loads(status_out)["graph"] if status_code == 0 else {}
-                        passed = (graph.get("node_count") == case["expected_graph_nodes"]
-                                  and graph.get("edge_count") == case["expected_graph_edges"]
-                                  and not graph.get("diagnostics"))
-                    except (ValueError, KeyError, TypeError):
-                        passed = False
-                    if passed:
-                        undo_code, _, _ = run_cli(cli, env, ["history", "undo", "--session",
-                                                             session_name, "--format", "json"])
-                        redo_code, _, _ = run_cli(cli, env, ["history", "redo", "--session",
-                                                             session_name, "--format", "json"])
-                        status_code, status_out, _ = run_cli(
-                            cli, env, ["render", "graph", "status", "--session", session_name,
-                                       "--format", "json"])
-                        try:
-                            redone = json.loads(status_out)["graph"] if status_code == 0 else {}
-                            passed = (undo_code == 0 and redo_code == 0
-                                      and redone.get("node_count") == case["expected_graph_nodes"]
-                                      and redone.get("edge_count") == case["expected_graph_edges"])
-                        except (ValueError, KeyError, TypeError):
-                            passed = False
-                    if passed:
-                        save_code, save_out, save_err = run_cli(
-                            cli, env, ["project", "save", "--session", session_name,
-                                       "--path", str(saved_project), "--format", "json"])
-                        passed = save_code == 0 and saved_project.is_file()
-                        if passed:
-                            saved_graph = (case["expected_graph_nodes"],
-                                           case["expected_graph_edges"])
-                            validation_stage(stages, "template_history_save", True, save_err or save_out)
-                            image = temporary_root / "template-capture.png"
-                            for capture_attempt in range(20):
-                                capture_code, capture_out, capture_err = run_cli(
-                                    cli, env, ["snapshot", "capture", "--session", session_name,
-                                               "--path", str(image), "--format", "json"], 15)
-                                if capture_code == 0 or "no frame" not in (capture_out + capture_err).lower():
-                                    break
-                                time.sleep(0.5)
-                            if capture_code == 0:
-                                try:
-                                    returned = Path(json.loads(capture_out)["snapshot"]["path"]).resolve()
-                                    if not returned.is_relative_to(temporary_root.resolve()):
-                                        fail("invalid_capture_path", "Host snapshot escaped validation directory")
-                                    image = returned
-                                except (ValueError, KeyError, TypeError) as error:
-                                    fail("invalid_capture_path", f"Host returned invalid snapshot path: {error}")
-                            dimensions = png_dimensions(image)
-                            if capture_code != 0:
-                                stages.append({"name": "render_capture", "status": "untested",
-                                               "detail": capture_err or capture_out})
-                            else:
-                                validation_stage(stages, "render_capture", dimensions is not None,
-                                                 (capture_err or capture_out) +
-                                                 (f" PNG {dimensions[0]}x{dimensions[1]}"
-                                                  if dimensions else ""))
-                            passed = capture_code == 0 and dimensions is not None
-                    else:
-                        validation_stage(stages, "template_history_save", False,
-                                         status_err or status_out)
                 contribution_results.append({"kind": identity[0], "id": identity[1],
                                              "status": "passed" if invocation_passed else "failed",
                                              "detail": stderr or stdout})
-                if passed:
-                    covered.update(tuple(item.split(":", 1)) for item in case["covers"])
             validation_stage(stages, "invocations",
                              all(item["status"] != "failed" for item in contribution_results))
 
@@ -1201,21 +1131,6 @@ def _validate(store: Path, environment: Path, cli: Path, source: Path,
                 validation_stage(stages, "uninstall", removed and code != 0, stderr or stdout)
             else:
                 validation_stage(stages, "uninstall", removed, json.dumps(catalog))
-            if saved_graph:
-                open_code, open_out, open_err = run_cli(
-                    cli, env, ["project", "open", "--session", session_name, "--path",
-                               str(saved_project), "--force", "--format", "json"])
-                status_code, status_out, status_err = run_cli(
-                    cli, env, ["render", "graph", "status", "--session", session_name,
-                               "--format", "json"])
-                try:
-                    graph = json.loads(status_out)["graph"] if status_code == 0 else {}
-                    passed = (open_code == 0 and graph.get("node_count") == saved_graph[0]
-                              and graph.get("edge_count") == saved_graph[1])
-                except (ValueError, KeyError, TypeError):
-                    passed = False
-                validation_stage(stages, "reopen_without_plugin", passed,
-                                 open_err or status_err or status_out)
         finally:
             if opened:
                 code, stdout, stderr = run_cli(cli, env, ["close", "--session", session_name,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import builtins
 import importlib.util
 import json
 from pathlib import Path
@@ -13,8 +14,6 @@ import zipfile
 
 
 HELPER = Path(__file__).resolve().parents[2] / "res" / "plugin" / "host_installer.py"
-GRAPH_FIXTURE = (Path(__file__).resolve().parents[1] / "fixtures" / "plugin_templates"
-                 / "render_graphs" / "preview.neurus.json")
 SPEC = importlib.util.spec_from_file_location("neurus_plugin_host_installer", HELPER)
 assert SPEC is not None and SPEC.loader is not None
 helper = importlib.util.module_from_spec(SPEC)
@@ -33,6 +32,19 @@ id = "run"
 entry = "tools:run"
 """
 
+LIBRARY_MANIFEST = """[project]
+name = "test-tools"
+version = "1.0.0"
+[tool.neurus.plugin]
+schema-version = 1
+api-version = 1
+provider = "test_tools"
+[[tool.neurus.plugin.libraries]]
+source = "assets/first.neurus.json"
+[[tool.neurus.plugin.libraries]]
+source = "assets/examples/second.neurus.json"
+"""
+
 
 class PackageTests(unittest.TestCase):
     @staticmethod
@@ -49,67 +61,282 @@ class PackageTests(unittest.TestCase):
         _, digest = helper.package_files(source)
         return {"ok": True, "manifest": {"manifest_digest": digest}}
 
-    def test_saved_project_graph_source_is_accepted(self) -> None:
-        manifest = MANIFEST + """
-[[tool.neurus.plugin.render-graphs]]
-id = "preview"
-source = "render_graphs/preview.neurus.json"
-"""
-        with tempfile.TemporaryDirectory() as temporary:
-            package = self.make_package(Path(temporary), manifest)
-            source = package / "render_graphs" / "preview.neurus.json"
-            source.parent.mkdir()
-            source.write_bytes(GRAPH_FIXTURE.read_bytes())
-            files, digest = helper.package_files(package)
-            normalized = helper.normalized_manifest(files, digest)
-            self.assertEqual(normalized["contributions"][-1]["source"],
-                             "render_graphs/preview.neurus.json")
+    @staticmethod
+    def make_library_documents(package: Path) -> tuple[Path, Path]:
+        # Installer discovery reads archive metadata, not C++ resource payloads.
+        first = package / "assets" / "first.neurus.json"
+        second = package / "assets" / "examples" / "second.neurus.json"
+        first.parent.mkdir(parents=True)
+        second.parent.mkdir(parents=True)
+        first.write_text(json.dumps({"project": {
+            "m_resources": {"next_uid": 4, "resources_": [
+                {"key": 1, "type": "neurus::ComputeShader", "data": {}},
+                {"key": 2, "type": "neurus::RenderGraphNodeData", "data": {}},
+                {"key": 3, "type": "neurus::RenderGraphData", "data": {}},
+            ]},
+            "proj_exports": {"exports": [
+                {"id": "warm", "uid": 1, "type": "neurus::ComputeShader"},
+                {"id": "tint_node", "uid": 2, "type": "neurus::RenderGraphNodeData"},
+                {"id": "preview", "uid": 3, "type": "neurus::RenderGraphData"},
+            ]},
+        }}), encoding="utf-8")
+        second.write_text(json.dumps({"project": {
+            "m_resources": {"next_uid": 2, "resources_": [
+                {"key": 1, "type": "neurus::ComputeShader", "data": {}},
+            ]},
+            "proj_exports": {"exports": [
+                {"id": "cool", "uid": 1, "type": "neurus::ComputeShader"},
+            ]},
+        }}), encoding="utf-8")
+        return first, second
 
-    def test_graph_source_requires_selected_standard_resource(self) -> None:
-        manifest = MANIFEST + """
-[[tool.neurus.plugin.render-graphs]]
-id = "preview"
-source = "render_graphs/preview.neurus.json"
-"""
-        original = json.loads(GRAPH_FIXTURE.read_text(encoding="utf-8"))
-        wrong_type = json.loads(json.dumps(original))
-        selected = wrong_type["project"]["proj_render_graph"]["uid"]
-        for record in wrong_type["project"]["m_resources"]["resources_"]:
-            if record["key"] == selected:
-                record["type"] = "neurus::ComputeShader"
+    def test_libraries_index_ordinary_project_exports_without_importing_python(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
-            package = self.make_package(Path(temporary), manifest)
-            source = package / "render_graphs" / "preview.neurus.json"
-            source.parent.mkdir()
-            variants = {
-                "legacy graph template": {"schema_version": 1, "nodes": [], "edges": []},
-                "unknown selected uid": {**original, "project": {**original["project"],
-                    "proj_render_graph": {"uid": 999}}},
-                "selected non-graph resource": wrong_type,
-                "invalid allocator": {**original, "project": {**original["project"],
-                    "m_resources": {**original["project"]["m_resources"], "next_uid": 2}}},
-            }
-            for description, document in variants.items():
-                with self.subTest(description=description):
-                    source.write_text(json.dumps(document), encoding="utf-8")
+            package = self.make_package(Path(temporary), LIBRARY_MANIFEST)
+            self.make_library_documents(package)
+            original_import = builtins.__import__
+
+            def forbid_plugin_import(name, *args, **kwargs):
+                if name == "tools" or name.startswith("neurus_plugins"):
+                    raise AssertionError(f"Installer imported plugin Python: {name}")
+                return original_import(name, *args, **kwargs)
+
+            with patch.object(builtins, "__import__", side_effect=forbid_plugin_import):
+                files, digest = helper.package_files(package)
+                normalized = helper.normalized_manifest(files, digest)
+            self.assertEqual(normalized["namespace"], "test_tools")
+            self.assertEqual([item["source"] for item in normalized["libraries"]], [
+                "assets/first.neurus.json", "assets/examples/second.neurus.json"])
+            self.assertEqual({(item["id"], item["uid"], item["type"], item["source"])
+                              for item in normalized["exports"]}, {
+                ("test_tools:warm", 1, "neurus::ComputeShader", "assets/first.neurus.json"),
+                ("test_tools:tint_node", 2, "neurus::RenderGraphNodeData", "assets/first.neurus.json"),
+                ("test_tools:preview", 3, "neurus::RenderGraphData", "assets/first.neurus.json"),
+                ("test_tools:cool", 1, "neurus::ComputeShader", "assets/examples/second.neurus.json"),
+            })
+
+    def test_library_export_identity_is_independent_of_display_name(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            package = self.make_package(Path(temporary), LIBRARY_MANIFEST)
+            first, _ = self.make_library_documents(package)
+            files, digest = helper.package_files(package)
+            before = helper.normalized_manifest(files, digest)["exports"]
+            document = json.loads(first.read_text(encoding="utf-8"))
+            document["project"]["m_resources"]["resources_"][0]["data"] = {"m_name": "Renamed"}
+            first.write_text(json.dumps(document), encoding="utf-8")
+            files, digest = helper.package_files(package)
+            after = helper.normalized_manifest(files, digest)["exports"]
+            self.assertEqual([(item["id"], item["uid"], item["type"], item["source"])
+                              for item in before],
+                             [(item["id"], item["uid"], item["type"], item["source"])
+                              for item in after])
+
+    def test_library_exports_share_one_canonical_id_space(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            package = self.make_package(Path(temporary), LIBRARY_MANIFEST)
+            first, second = self.make_library_documents(package)
+            original = second.read_bytes()
+            for identifier in ("warm", "Warm"):
+                with self.subTest(identifier=identifier):
+                    document = json.loads(original)
+                    document["project"]["proj_exports"]["exports"][0]["id"] = identifier
+                    second.write_text(json.dumps(document), encoding="utf-8")
                     files, digest = helper.package_files(package)
                     with self.assertRaises(helper.PluginError) as error:
                         helper.normalized_manifest(files, digest)
-                    self.assertEqual(error.exception.code, "invalid_template")
+                    self.assertIn("assets/first.neurus.json", str(error.exception))
+                    self.assertIn("assets/examples/second.neurus.json", str(error.exception))
+            second.write_bytes(original)
 
-    def test_pass_source_keeps_compact_schema(self) -> None:
-        manifest = MANIFEST + """
-[[tool.neurus.plugin.passes]]
-id = "tint"
-source = "passes/tint.json"
-"""
+    def test_library_exports_reject_missing_target_wrong_type_and_bad_id(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
-            package = self.make_package(Path(temporary), manifest)
-            source = package / "passes" / "tint.json"
-            source.parent.mkdir()
-            source.write_text('{"schema_version":1,"kind":"CustomComputePass"}', encoding="utf-8")
+            package = self.make_package(Path(temporary), LIBRARY_MANIFEST)
+            first, _ = self.make_library_documents(package)
+            original = json.loads(first.read_text(encoding="utf-8"))
+            for field, value in (("uid", 999), ("type", "neurus::RenderGraphData"),
+                                 ("id", "bad:id"), ("id", "")):
+                with self.subTest(field=field, value=value):
+                    document = json.loads(json.dumps(original))
+                    document["project"]["proj_exports"]["exports"][0][field] = value
+                    first.write_text(json.dumps(document), encoding="utf-8")
+                    files, digest = helper.package_files(package)
+                    with self.assertRaises(helper.PluginError) as error:
+                        helper.normalized_manifest(files, digest)
+                    self.assertIn("assets/first.neurus.json", str(error.exception))
+
+    def test_library_exports_reject_matching_unregistered_archive_type(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            package = self.make_package(Path(temporary), LIBRARY_MANIFEST)
+            first, _ = self.make_library_documents(package)
+            document = json.loads(first.read_text(encoding="utf-8"))
+            document["project"]["m_resources"]["resources_"][0]["type"] = "neurus::NotRegistered"
+            document["project"]["proj_exports"]["exports"][0]["type"] = "neurus::NotRegistered"
+            first.write_text(json.dumps(document), encoding="utf-8")
             files, digest = helper.package_files(package)
-            self.assertEqual(helper.normalized_manifest(files, digest)["contributions"][-1]["kind"], "pass")
+            with self.assertRaises(helper.PluginError) as error:
+                helper.normalized_manifest(files, digest)
+            self.assertIn("neurus::NotRegistered", str(error.exception))
+            self.assertIn("assets/first.neurus.json", str(error.exception))
+
+    def test_library_rejects_unknown_unexported_resource_type(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            package = self.make_package(Path(temporary), LIBRARY_MANIFEST)
+            first, _ = self.make_library_documents(package)
+            document = json.loads(first.read_text(encoding="utf-8"))
+            document["project"]["m_resources"]["resources_"].append(
+                {"key": 4, "type": "neurus::NotRegistered", "data": {}})
+            document["project"]["m_resources"]["next_uid"] = 5
+            first.write_text(json.dumps(document), encoding="utf-8")
+            files, digest = helper.package_files(package)
+            with self.assertRaises(helper.PluginError) as error:
+                helper.normalized_manifest(files, digest)
+            self.assertIn("neurus::NotRegistered", str(error.exception))
+            self.assertIn("assets/first.neurus.json", str(error.exception))
+
+    def test_library_resource_uid_and_allocator_boundary(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            package = self.make_package(Path(temporary), LIBRARY_MANIFEST)
+            first, _ = self.make_library_documents(package)
+            original = json.loads(first.read_text(encoding="utf-8"))
+            max_uid = 2**31 - 1
+            for export_maximum in (False, True):
+                with self.subTest(export_maximum=export_maximum):
+                    document = json.loads(json.dumps(original))
+                    document["project"]["m_resources"]["resources_"][0]["key"] = max_uid
+                    if export_maximum:
+                        document["project"]["proj_exports"]["exports"][0]["uid"] = max_uid
+                    document["project"]["m_resources"]["next_uid"] = max_uid
+                    first.write_text(json.dumps(document), encoding="utf-8")
+                    files, digest = helper.package_files(package)
+                    with self.assertRaises(helper.PluginError):
+                        helper.normalized_manifest(files, digest)
+            for next_uid in (None, True, max_uid + 1, 3):
+                with self.subTest(next_uid=next_uid):
+                    document = json.loads(json.dumps(original))
+                    if next_uid is None:
+                        del document["project"]["m_resources"]["next_uid"]
+                    else:
+                        document["project"]["m_resources"]["next_uid"] = next_uid
+                    first.write_text(json.dumps(document), encoding="utf-8")
+                    files, digest = helper.package_files(package)
+                    with self.assertRaises(helper.PluginError):
+                        helper.normalized_manifest(files, digest)
+            boundary = json.loads(json.dumps(original))
+            boundary["project"]["m_resources"]["resources_"][0]["key"] = max_uid - 1
+            boundary["project"]["proj_exports"]["exports"][0]["uid"] = max_uid - 1
+            boundary["project"]["m_resources"]["next_uid"] = max_uid
+            first.write_text(json.dumps(boundary), encoding="utf-8")
+            files, digest = helper.package_files(package)
+            self.assertIn({"id": "test_tools:warm", "uid": max_uid - 1,
+                           "type": "neurus::ComputeShader", "source": "assets/first.neurus.json"},
+                          helper.normalized_manifest(files, digest)["exports"])
+
+    def test_library_exports_reject_malformed_uid_and_record_shape(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            package = self.make_package(Path(temporary), LIBRARY_MANIFEST)
+            first, _ = self.make_library_documents(package)
+            original = json.loads(first.read_text(encoding="utf-8"))
+            variants = {
+                "boolean export UID": lambda doc: doc["project"]["proj_exports"]["exports"][0].update(uid=True),
+                "out-of-range export UID": lambda doc: doc["project"]["proj_exports"]["exports"][0].update(uid=2**31),
+                "boolean resource key": lambda doc: doc["project"]["m_resources"]["resources_"][0].update(key=True),
+                "out-of-range resource key": lambda doc: doc["project"]["m_resources"]["resources_"][0].update(key=2**31),
+                "missing export type": lambda doc: doc["project"]["proj_exports"]["exports"][0].pop("type"),
+                "extra export field": lambda doc: doc["project"]["proj_exports"]["exports"][0].update(body={}),
+                "non-object export": lambda doc: doc["project"]["proj_exports"]["exports"].__setitem__(0, []),
+                "non-array exports": lambda doc: doc["project"]["proj_exports"].update(exports={}),
+            }
+            for description, mutate in variants.items():
+                with self.subTest(description=description):
+                    document = json.loads(json.dumps(original))
+                    mutate(document)
+                    first.write_text(json.dumps(document), encoding="utf-8")
+                    files, digest = helper.package_files(package)
+                    with self.assertRaises(helper.PluginError) as error:
+                        helper.normalized_manifest(files, digest)
+                    self.assertIn("assets/first.neurus.json", str(error.exception))
+
+    def test_library_exports_reject_duplicate_ids_in_one_document(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            package = self.make_package(Path(temporary), LIBRARY_MANIFEST)
+            first, _ = self.make_library_documents(package)
+            document = json.loads(first.read_text(encoding="utf-8"))
+            document["project"]["proj_exports"]["exports"][1]["id"] = "Warm"
+            first.write_text(json.dumps(document), encoding="utf-8")
+            files, digest = helper.package_files(package)
+            with self.assertRaises(helper.PluginError) as error:
+                helper.normalized_manifest(files, digest)
+            self.assertIn("assets/first.neurus.json", str(error.exception))
+            self.assertIn("Warm", str(error.exception))
+
+    def test_library_without_exports_has_no_asset_ids(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            package = self.make_package(Path(temporary), LIBRARY_MANIFEST)
+            first, second = self.make_library_documents(package)
+            for source in (first, second):
+                document = json.loads(source.read_text(encoding="utf-8"))
+                del document["project"]["proj_exports"]
+                source.write_text(json.dumps(document), encoding="utf-8")
+            files, digest = helper.package_files(package)
+            normalized = helper.normalized_manifest(files, digest)
+            self.assertEqual(normalized["exports"], [])
+            self.assertEqual(len(normalized["libraries"]), 2)
+
+    def test_installed_library_snapshot_uses_persisted_index(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            package = self.make_package(root, LIBRARY_MANIFEST)
+            self.make_library_documents(package)
+            store = root / "store"
+            helper.install(store, root / "env", package)
+            with patch.object(helper, "normalized_manifest",
+                              side_effect=AssertionError("discovery reparsed package")):
+                plugins = helper.snapshot(store)["plugins"]
+            self.assertEqual(len(plugins), 1)
+            self.assertEqual(len(plugins[0]["libraries"]), 2)
+            self.assertEqual(len(plugins[0]["exports"]), 4)
+
+    def test_library_source_paths_are_canonical_existing_project_documents(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            package = self.make_package(Path(temporary), LIBRARY_MANIFEST)
+            self.make_library_documents(package)
+            for source in ("../first.neurus.json", "assets/./first.neurus.json",
+                           "assets\\first.neurus.json", "assets/FIRST.neurus.json",
+                           "assets/missing.neurus.json", "assets/first.json"):
+                with self.subTest(source=source):
+                    (package / "pyproject.toml").write_text(
+                        LIBRARY_MANIFEST.replace("assets/first.neurus.json", source),
+                        encoding="utf-8")
+                    files, digest = helper.package_files(package)
+                    with self.assertRaises(helper.PluginError):
+                        helper.normalized_manifest(files, digest)
+
+    def test_obsolete_resource_contributions_are_rejected(self) -> None:
+        for table in ("passes", "render-graphs"):
+            with self.subTest(table=table), tempfile.TemporaryDirectory() as temporary:
+                manifest = MANIFEST + f"\n[[tool.neurus.plugin.{table}]]\n"
+                package = self.make_package(Path(temporary), manifest)
+                files, digest = helper.package_files(package)
+                with self.assertRaises(helper.PluginError) as error:
+                    helper.normalized_manifest(files, digest)
+                self.assertEqual(error.exception.code, "invalid_manifest")
+                self.assertIn(table, str(error.exception))
+
+    def test_obsolete_template_validation_fields_are_rejected(self) -> None:
+        for field, value in (("covers", '["pass:tint"]'),
+                             ("expected-graph-nodes", "1"), ("expected-graph-edges", "0")):
+            with self.subTest(field=field), tempfile.TemporaryDirectory() as temporary:
+                package = self.make_package(Path(temporary), MANIFEST + f"""
+[[tool.neurus.plugin.validation.cases]]
+kind = "command"
+id = "run"
+{field} = {value}
+""")
+                files, digest = helper.package_files(package)
+                with self.assertRaises(helper.PluginError) as error:
+                    helper.normalized_manifest(files, digest)
+                self.assertEqual(error.exception.code, "invalid_manifest")
+                self.assertIn(field, str(error.exception))
 
     def test_run_cli_reports_silent_failure(self) -> None:
         args = ["plugin", "Neurus", "preview", "--format", "json"]

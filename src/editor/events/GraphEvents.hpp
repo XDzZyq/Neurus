@@ -13,7 +13,7 @@
 #include <utility>
 #include <vector>
 
-namespace neurus::project { struct RenderGraphNodeRecord; struct PreparedPassTemplate; }
+namespace neurus::project { struct RenderGraphNodeRecord; }
 
 namespace neurus {
 
@@ -47,7 +47,7 @@ struct AddGraphDocumentNode
 	std::string kind = "CustomComputePass";
 };
 
-/// Instantiates an installed pass contribution into the captured document.
+/// Appends an installed typed node export into the captured document.
 struct AddGraphDocumentTemplate
 {
 	GraphDocumentTarget target;
@@ -65,17 +65,6 @@ struct ApplyGraphDocumentTemplate
 	GraphDocumentTarget target;
 	std::string qualifiedId;
 	std::uint64_t catalogGeneration = 0;
-	std::string* error = nullptr;
-};
-
-/// Detached data used inside Editor after resolving an installed contribution.
-struct AddPreparedPassTemplate
-{
-	GraphDocumentTarget target;
-	std::shared_ptr<const project::PreparedPassTemplate> prepared;
-	std::string id;
-	float x = 0, y = 0;
-	std::string* createdId = nullptr;
 	std::string* error = nullptr;
 };
 

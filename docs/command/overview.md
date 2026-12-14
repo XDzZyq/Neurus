@@ -298,10 +298,14 @@ without installing dependencies. Management commands accept `--format json`.
 `sync` repairs the shared `lib/.venv` dependency set. Environment changes may
 require the running application to close before they can be applied.
 `plugins list` and `plugins info NAMESPACE` inspect the local registry by
-default; pass `--session NAME` to query a running host's current catalog.
+default; pass `--session NAME` to query a running host's current catalog. The
+catalog includes provider-qualified, typed exports indexed from declared
+ordinary `.neurus.json` libraries; listing them does not load shader/image
+resources or import plugin Python. This is metadata discovery, not a separate
+CLI command for appending a resource.
 
 `neurus plugin NAMESPACE COMMAND --session NAME -- [ARGS...]` invokes one
-declared command in a running session. The `--` separates host options from
+declared Python command in a running session, not a library export. The `--` separates host options from
 plugin arguments; every following token reaches the callable unchanged. Use
 `script:ID` in place of `COMMAND` to invoke a declared menu script under the
 external host policy. `neurus plugin NAMESPACE test --session NAME` runs the

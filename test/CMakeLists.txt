@@ -125,6 +125,7 @@ set(NEURUS_TEST_SOURCES
 	command/test_session_registry.cpp
 	command/test_ipc_roundtrip.cpp
 	command/test_cli_parse.cpp
+	cli/test_plugin_discovery.cpp
 	command/test_process_launch.cpp
 	command/test_terminal_binding.cpp
 	app/test_app_args.cpp
@@ -322,6 +323,8 @@ add_executable(neurus_cpu_test
 	asset/test_imagedata.cpp
 	asset/test_pass_ports.cpp
 	asset/test_graph_component.cpp
+	asset/test_project_exports.cpp
+	plugin/test_plugin_catalog.cpp
 	asset/test_project_lazy_save.cpp
 	asset/test_shader_data.cpp
 	asset/test_shader_data_source.cpp
@@ -347,6 +350,7 @@ target_link_libraries(neurus_cpu_test PRIVATE
 	neurus_render_api
 	neurus_asset
 	neurus_scene
+	neurus_plugin
 	gtest
 	nlohmann_json
 )

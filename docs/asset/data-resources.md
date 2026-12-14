@@ -106,8 +106,9 @@ declaring document's directory: `res/default.neurus.json` names `obj/sphere.obj`
 There is no CWD or ancestor search. Only unbound paths use `ResolveAssetPath()`
 to map built-in `res/...` names to `NEURUS_RES_DIR`; other names pass through.
 
-For packages, the package root is a containment boundary, not the lookup base.
-`passes/tint.json` can name `../res/shaders/tint.comp.glsl` within the package.
+For plugin libraries, the package root is a containment boundary, not the
+lookup base. A shader path `shaders/tint.comp.glsl` in
+`assets/library.neurus.json` resolves to `assets/shaders/tint.comp.glsl`.
 Rooted paths and canonical escapes, including through symlinks, are rejected.
 
 Each shader include resolves relative to the including file under the same

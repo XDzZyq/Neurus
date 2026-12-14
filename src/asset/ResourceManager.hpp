@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <functional>
+#include <unordered_set>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -68,6 +69,15 @@ class RenderGraphNodeData;
 class ResourceManager : public IResourceLookup
 {
 public:
+	struct ExportGuard
+	{
+		std::weak_ptr<const int> owner;
+		std::unordered_set<int> ids;
+	};
+	/// Guards are owned by export state, not by a component wrapper or the pool.
+	std::shared_ptr<ExportGuard> CreateExportGuard();
+	bool OwnsExportGuard(const std::shared_ptr<ExportGuard>& guard) const;
+	void UpdateExportGuard(const std::shared_ptr<ExportGuard>& guard, const std::vector<int>& ids);
 	ResourceManager() = default;
 	~ResourceManager() = default;
 
@@ -154,6 +164,8 @@ public:
 
 	/// Registry name of a live or deferred resource, or an empty string for an unnamed UID.
 	std::string RegisteredName(int id) const;
+	/// Exact registered dynamic type, including deferred records; does not load the resource.
+	std::string RegisteredTypeName(int id) const;
 
 	/// Snapshot registered identities for project persistence without running their loaders.
 	std::vector<int> RegisteredIds() const;
@@ -330,6 +342,9 @@ private:
 	/// Logical-const Get materializes a deferred resource on the main thread.
 	mutable std::unordered_map<int, DeferredResource> res_deferred;
 	mutable std::unordered_map<int, std::shared_ptr<UID>> res_live;
+	std::shared_ptr<const int> res_guardIdentity = std::make_shared<const int>(0);
+	mutable std::vector<std::weak_ptr<ExportGuard>> res_exportGuards;
+	bool IsExported(int id) const;
 
 	/**
 	 * @brief Returns @p base or the first free "base.NNN" for @p type.

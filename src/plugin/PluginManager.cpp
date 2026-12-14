@@ -4,12 +4,16 @@
 #include "platform/PlatformPaths.hpp"
 #include "platform/PlatformFile.hpp"
 #include "plugin/neurus_plugin_config.hpp"
+#include "plugin/resource_types.hpp"
 
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <chrono>
 #include <fstream>
+#include <limits>
+#include <map>
+#include <set>
 #include <stdexcept>
 #include <system_error>
 #include <thread>
@@ -21,6 +25,7 @@ namespace
 {
 
 using Json = nlohmann::json;
+using Document = nlohmann::ordered_json;
 
 class EnvironmentLock
 {
@@ -89,10 +94,6 @@ ContributionKind ReadKind(const std::string& value)
 		return ContributionKind::Script;
 	if (value == "command")
 		return ContributionKind::Command;
-	if (value == "pass")
-		return ContributionKind::Pass;
-	if (value == "render_graph")
-		return ContributionKind::RenderGraph;
 	throw std::runtime_error("Unknown plugin contribution kind: " + value);
 }
 
@@ -141,6 +142,50 @@ bool SafeDigest(const std::string& value)
 	});
 }
 
+bool SafeExportId(const std::string& id)
+{
+	if (id.empty() || !((id.front() >= 'a' && id.front() <= 'z') ||
+	                    (id.front() >= 'A' && id.front() <= 'Z')))
+		return false;
+	return std::all_of(id.begin(), id.end(), [](char ch)
+	{
+		return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+		       (ch >= '0' && ch <= '9') || ch == '_';
+	});
+}
+
+bool RegisteredType(const std::string& type)
+{
+	return std::binary_search(pluginResourceTypes.begin(), pluginResourceTypes.end(), type);
+}
+
+std::string SafeLibrarySource(const Json& item)
+{
+	if (!item.is_object() || !item.contains("source") || !item.at("source").is_string())
+		throw std::runtime_error("Invalid library source metadata.");
+	const auto source = item.at("source").get<std::string>();
+	if (source.empty() || source.front() == '/' || source.find('\\') != std::string::npos ||
+	    source.find(':') != std::string::npos || !source.ends_with(".neurus.json"))
+		throw std::runtime_error("Unsafe library source: " + source);
+	std::size_t start = 0;
+	while (start < source.size())
+	{
+		const auto end = source.find('/', start);
+		const auto part = source.substr(start, end == std::string::npos ? end : end - start);
+		const auto folded = FoldProvider(part);
+		const auto stem = folded.substr(0, folded.find('.'));
+		if (part.empty() || part == "." || part == ".." || part.back() == '.' ||
+		    part.back() == ' ' || stem == "con" || stem == "prn" ||
+		    stem == "aux" || stem == "nul" ||
+		    (stem.size() == 4 && (stem.starts_with("com") || stem.starts_with("lpt")) &&
+		     stem.back() >= '1' && stem.back() <= '9'))
+			throw std::runtime_error("Unsafe library source: " + source);
+		if (end == std::string::npos) break;
+		start = end + 1;
+	}
+	return source;
+}
+
 PluginDescriptor ReadDescriptor(const Json& value)
 {
 	PluginDescriptor descriptor;
@@ -175,7 +220,145 @@ PluginDescriptor ReadDescriptor(const Json& value)
 		contribution.source = item.value("source", "");
 		descriptor.contributions.push_back(std::move(contribution));
 	}
+	const Json libraries = value.value("libraries", Json::array());
+	const Json exports = value.value("exports", Json::array());
+	if (!libraries.is_array() || !exports.is_array())
+		throw std::runtime_error("Invalid library index arrays.");
+	std::set<std::string> sources;
+	std::set<std::string> exactSources;
+	for (const auto& item : libraries)
+	{
+		const auto source = SafeLibrarySource(item);
+		if (!sources.insert(FoldProvider(source)).second)
+			throw std::runtime_error("Duplicate library source: " + source);
+		exactSources.insert(source);
+		descriptor.libraries.push_back({source});
+	}
+	std::map<std::string, std::string> ids;
+	for (const auto& item : exports)
+	{
+		if (!item.is_object() || !item.contains("id") || !item.at("id").is_string() ||
+		    !item.contains("type") || !item.at("type").is_string() ||
+		    !item.contains("uid") || !item.at("uid").is_number_integer())
+			throw std::runtime_error("Invalid typed export metadata.");
+		const auto source = SafeLibrarySource(item);
+		if (!exactSources.contains(source))
+			throw std::runtime_error("Export source is not a declared library: " + source);
+		const auto id = item.at("id").get<std::string>();
+		const auto prefix = descriptor.nameSpace + ":";
+		if (!id.starts_with(prefix) || !SafeExportId(id.substr(prefix.size())))
+			throw std::runtime_error("Invalid qualified export ID: " + id + " in " + source);
+		const auto& uidField = item.at("uid");
+		if (uidField.is_number_unsigned() && uidField.get<std::uint64_t>() >
+		    static_cast<std::uint64_t>(std::numeric_limits<int>::max()))
+			throw std::runtime_error("Invalid typed export UID: " + id + " in " + source);
+		const auto uid = uidField.get<std::int64_t>();
+		const auto type = item.at("type").get<std::string>();
+		if (uid <= 0 || uid >= std::numeric_limits<int>::max())
+			throw std::runtime_error("Invalid typed export: " + id + " in " + source);
+		if (!RegisteredType(type))
+			throw std::runtime_error("Export " + id + " has unregistered type " + type + " in " + source);
+		const auto [it, inserted] = ids.emplace(FoldProvider(id), source);
+		if (!inserted)
+			throw std::runtime_error("Export " + id + " in " + source + " conflicts with " + it->second);
+		descriptor.exports.push_back({id, static_cast<int>(uid), type, source});
+	}
 	return descriptor;
+}
+
+void VerifyLibraryIndex(PluginDescriptor& descriptor)
+{
+	for (auto& library : descriptor.libraries)
+	{
+		const auto source = library.source.generic_string();
+		const auto path = PluginManager::ResolveAssetPath(descriptor.packageRoot, library.source);
+		std::ifstream input(path, std::ios::binary);
+		if (!input) throw std::runtime_error("Cannot open library: " + source);
+		Document document;
+		try { input >> document; }
+		catch (const Json::exception& error)
+		{
+			throw std::runtime_error("Invalid library " + source + ": " + error.what());
+		}
+		if (!document.is_object() || !document.contains("project") ||
+		    !document.at("project").is_object())
+			throw std::runtime_error("Invalid project library: " + source);
+		const auto& project = document.at("project");
+		if (!project.contains("m_resources") || !project.at("m_resources").is_object() ||
+		    !project.at("m_resources").contains("resources_") ||
+		    !project.at("m_resources").at("resources_").is_array())
+			throw std::runtime_error("Invalid resources in " + source);
+		std::map<int, std::string> records;
+		for (const auto& record : project.at("m_resources").at("resources_"))
+		{
+			if (!record.is_object() || !record.contains("key") || !record.at("key").is_number_integer() ||
+			    !record.contains("type") || !record.at("type").is_string() ||
+			    !record.contains("data") || !record.at("data").is_object())
+				throw std::runtime_error("Invalid resource metadata in " + source);
+			const auto& keyField = record.at("key");
+			if (keyField.is_number_unsigned() && keyField.get<std::uint64_t>() >
+			    static_cast<std::uint64_t>(std::numeric_limits<int>::max()))
+				throw std::runtime_error("Invalid resource UID in " + source);
+			const auto key = keyField.get<std::int64_t>();
+			if (key <= 0 || key >= std::numeric_limits<int>::max() ||
+			    !records.emplace(static_cast<int>(key), record.at("type").get<std::string>()).second)
+				throw std::runtime_error("Invalid resource UID in " + source);
+			const auto& type = record.at("type").get_ref<const std::string&>();
+			if (!RegisteredType(type))
+				throw std::runtime_error("Unknown resource type " + type + " in " + source);
+		}
+		const auto& pool = project.at("m_resources");
+		if (!pool.contains("next_uid") || !pool.at("next_uid").is_number_integer())
+			throw std::runtime_error("Invalid resource pool next_uid in " + source);
+		const auto& nextField = pool.at("next_uid");
+		if (nextField.is_number_unsigned() && nextField.get<std::uint64_t>() >
+		    static_cast<std::uint64_t>(std::numeric_limits<int>::max()))
+			throw std::runtime_error("Invalid resource pool next_uid in " + source);
+		const auto nextUid = nextField.get<std::int64_t>();
+		if (nextUid <= (records.empty() ? 0 : records.rbegin()->first) ||
+		    nextUid < 1 || nextUid > std::numeric_limits<int>::max())
+			throw std::runtime_error("Invalid resource pool next_uid in " + source);
+		Document documentExports = Document::array();
+		if (project.contains("proj_exports"))
+		{
+			const auto& component = project.at("proj_exports");
+			if (!component.is_object() || !component.contains("exports") || !component.at("exports").is_array())
+				throw std::runtime_error("Invalid exports in " + source);
+			documentExports = component.at("exports");
+		}
+		std::map<std::string, const Export*> indexed;
+		for (const auto& item : descriptor.exports)
+			if (item.source == library.source)
+				indexed.emplace(FoldProvider(item.id.substr(descriptor.nameSpace.size() + 1)), &item);
+		if (documentExports.size() != indexed.size())
+			throw std::runtime_error("Stale export index in " + source);
+		std::set<std::string> seenDocumentIds;
+		for (const auto& item : documentExports)
+		{
+			if (!item.is_object() || item.size() != 3 || !item.contains("id") || !item.at("id").is_string() ||
+			    !item.contains("uid") || !item.at("uid").is_number_integer() ||
+			    !item.contains("type") || !item.at("type").is_string())
+				throw std::runtime_error("Invalid export metadata in " + source);
+			const auto id = item.at("id").get<std::string>();
+			if (!SafeExportId(id) || !seenDocumentIds.insert(FoldProvider(id)).second)
+				throw std::runtime_error("Duplicate or invalid export ID " + id + " in " + source);
+			const auto found = indexed.find(FoldProvider(id));
+			const auto& uidField = item.at("uid");
+			if (uidField.is_number_unsigned() && uidField.get<std::uint64_t>() >
+			    static_cast<std::uint64_t>(std::numeric_limits<int>::max()))
+				throw std::runtime_error("Invalid export UID in " + source);
+			const auto uid = uidField.get<std::int64_t>();
+			const auto type = item.at("type").get<std::string>();
+			if (!RegisteredType(type))
+				throw std::runtime_error("Export " + id + " has unregistered type " + type + " in " + source);
+			if (uid <= 0 || uid >= std::numeric_limits<int>::max() || found == indexed.end() ||
+			    found->second->id != descriptor.nameSpace + ":" + id ||
+			    found->second->uid != uid || found->second->type != type ||
+			    records.find(static_cast<int>(uid)) == records.end() || records.at(static_cast<int>(uid)) != type)
+				throw std::runtime_error("Stale or mismatched export " + id + " in " + source);
+		}
+		library.document = std::make_shared<const Document>(std::move(document));
+	}
 }
 
 Json Invoke(const PluginPaths& paths, const std::vector<std::string>& arguments)
@@ -447,6 +630,20 @@ void PluginManager::Refresh()
 				descriptor["pending_restart"] = record.value("pending_restart", false);
 				descriptor["diagnostic"] = record.value("diagnostic", "");
 				auto parsed = ReadDescriptor(descriptor);
+				const auto identity = nameSpace + ":" + version + ":" + digest;
+				const auto cached = m_librarySnapshots.find(identity);
+				if (cached != m_librarySnapshots.end())
+				{
+					if (cached->second.first != manifest.dump())
+						throw std::runtime_error("Installed library index changed without a new package revision.");
+					parsed.libraries = cached->second.second;
+				}
+				else
+				{
+					VerifyLibraryIndex(parsed);
+					m_librarySnapshots.emplace(identity,
+					                        std::make_pair(manifest.dump(), parsed.libraries));
+				}
 				if (!std::filesystem::is_regular_file(root / "manifest.json"))
 				{
 					parsed.activeEnabled = false;

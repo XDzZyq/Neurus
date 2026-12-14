@@ -2,9 +2,12 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
+
+#include <nlohmann/json.hpp>
 
 namespace neurus::plugin
 {
@@ -12,9 +15,7 @@ namespace neurus::plugin
 enum class ContributionKind
 {
 	Script,
-	Command,
-	Pass,
-	RenderGraph
+	Command
 };
 
 struct Contribution
@@ -23,6 +24,20 @@ struct Contribution
 	std::string id;
 	std::string label;
 	std::string entry;
+	std::filesystem::path source;
+};
+
+struct Library
+{
+	std::filesystem::path source;
+	std::shared_ptr<const nlohmann::ordered_json> document;
+};
+
+struct Export
+{
+	std::string id;
+	int uid = 0;
+	std::string type;
 	std::filesystem::path source;
 };
 
@@ -46,6 +61,8 @@ struct PluginDescriptor
 	bool pendingRestart = false;
 	std::string diagnostic;
 	std::vector<Contribution> contributions;
+	std::vector<Library> libraries;
+	std::vector<Export> exports;
 };
 
 struct CatalogSnapshot

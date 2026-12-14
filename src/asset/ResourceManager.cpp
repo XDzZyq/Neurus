@@ -4,6 +4,7 @@
  */
 
 #include "asset/ResourceManager.hpp"
+#include "asset/ResourceType.hpp"
 #include "asset/AssetStore.hpp"
 
 #include <algorithm>
@@ -11,6 +12,43 @@
 
 namespace neurus
 {
+
+std::shared_ptr<ResourceManager::ExportGuard> ResourceManager::CreateExportGuard()
+{
+	auto guard = std::make_shared<ExportGuard>();
+	guard->owner = res_guardIdentity;
+	res_exportGuards.push_back(guard);
+	return guard;
+}
+
+bool ResourceManager::OwnsExportGuard(const std::shared_ptr<ExportGuard>& guard) const
+{
+	return guard && !guard->owner.expired() &&
+		!guard->owner.owner_before(res_guardIdentity) && !res_guardIdentity.owner_before(guard->owner);
+}
+
+void ResourceManager::UpdateExportGuard(const std::shared_ptr<ExportGuard>& guard, const std::vector<int>& ids)
+{
+	if (!OwnsExportGuard(guard)) throw std::invalid_argument("Export guard belongs to another resource pool");
+	std::unordered_set<int> updated(ids.begin(), ids.end());
+	for (int id : updated)
+		if (!Contains(id)) throw std::invalid_argument("Missing export target UID " + std::to_string(id));
+	guard->ids.swap(updated);
+}
+
+bool ResourceManager::IsExported(int id) const
+{
+	for (auto it = res_exportGuards.begin(); it != res_exportGuards.end(); )
+	{
+		if (auto guard = it->lock())
+		{
+			if (guard->ids.contains(id)) return true;
+			++it;
+		}
+		else it = res_exportGuards.erase(it);
+	}
+	return false;
+}
 
 int ResourceManager::Register(std::shared_ptr<UID> obj)
 {
@@ -94,6 +132,12 @@ std::shared_ptr<UID> ResourceManager::Get(int id) const
 		{
 			if (!record.archivedRecord && !record.backing)
 				throw std::runtime_error("Deferred resource could not be loaded");
+			if (IsExported(id))
+			{
+				if (attached) object->m_membership.reset();
+				record.loading = false;
+				return nullptr;
+			}
 			record.loading = false;
 			EraseResource(id);
 			return nullptr;
@@ -144,6 +188,14 @@ std::string ResourceManager::RegisteredName(int id) const
 {
 	const auto found = res_nameById.find(id);
 	return found == res_nameById.end() ? std::string{} : found->second.name;
+}
+
+std::string ResourceManager::RegisteredTypeName(int id) const
+{
+	const auto found = res_entries.find(id);
+	if (found == res_entries.end()) return {};
+	const auto* registration = ResourceTypeRegistration::Find(found->second.type);
+	return registration ? registration->name : std::string{};
 }
 
 std::vector<int> ResourceManager::RegisteredIds() const
@@ -199,6 +251,7 @@ void ResourceManager::ForEachOfType(
 
 bool ResourceManager::Remove(int id)
 {
+	if (IsExported(id)) return false;
 	return EraseResource(id);
 }
 
@@ -210,6 +263,7 @@ bool ResourceManager::EraseResource(int id) const
 	const auto deferred = res_deferred.find(id);
 	if (deferred != res_deferred.end() && deferred->second.loading)
 		throw std::logic_error("Cannot remove a loading resource: " + std::to_string(id));
+	if (IsExported(id)) return false;
 
 	EraseName(id);
 	auto tracked = res_idsByType.find(type->second.type);
@@ -233,6 +287,8 @@ void ResourceManager::Clear()
 	res_nameById.clear();
 	res_idsByType.clear();
 	res_entries.clear();
+	for (auto& weak : res_exportGuards)
+		if (auto guard = weak.lock()) guard->ids.clear();
 }
 
 std::string ResourceManager::UniqueName(std::type_index type, const std::string& base) const

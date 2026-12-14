@@ -26,6 +26,8 @@
 
 namespace neurus {
 
+namespace project { struct ExportState; }
+
 class BuiltInRenderData;
 namespace render { class RenderRequestSink; }
 class ResourceManager;
@@ -108,6 +110,8 @@ public:
 	void RegisterShader(const std::shared_ptr<ShaderData>& shader);
 	std::shared_ptr<RenderGraphNodeData> CreateNode(std::string name);
 	void DiscardCreation(int uid);
+	/// Borrowed editor-owned exports protect pooled resources from rejected-creation cleanup.
+	void SetExportState(const project::ExportState* state) { m_exports = state; }
 
 	/// @brief Whether an explicit graph node references this pooled shader.
 	bool ReferencesShader(int uid) const;
@@ -118,6 +122,7 @@ public:
 
 private:
 	ResourceManager&   m_resources;
+	const project::ExportState* m_exports = nullptr;
 	render::RenderRequestSink* m_sink;
 	std::shared_ptr<const BuiltInRenderData> m_renderDefaults;
 	std::shared_ptr<RenderConfig> m_config;

@@ -1,4 +1,5 @@
 #include "editor/RenderManager.hpp"
+#include "asset/components/ExportComponent.hpp"
 #include "editor/contexts/RenderGraphView.hpp"
 
 #include "shader/BuiltInRenderData.hpp"
@@ -165,6 +166,9 @@ std::shared_ptr<RenderGraphNodeData> RenderManager::CreateNode(std::string name)
 
 void RenderManager::DiscardCreation(int uid)
 {
+	if (m_exports)
+		for (const auto& entry : m_exports->entries)
+			if (entry.uid == uid) return;
 	if (m_resources.Get<RenderGraphData>(uid))
 	{
 		// A failed graph creation owns its freshly registered default definitions.

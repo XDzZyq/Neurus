@@ -151,23 +151,25 @@ void ShaderGraphEditor::ShowAddMenu()
 		if (!owner.activeEnabled) continue;
 		QMenu* passesMenu = nullptr;
 		QMenu* graphsMenu = nullptr;
-		for (const auto& item : owner.contributions)
+		for (const auto& item : owner.exports)
 		{
-			const auto id = owner.nameSpace + ":" + item.id;
+			// Export IDs are already qualified; Editor resolves their source and UID.
+			const auto& id = item.id;
+			const auto label = QString::fromStdString(id.substr(owner.nameSpace.size() + 1));
 			const auto generation = m_plugins.generation;
-			if (item.kind == plugin::ContributionKind::Pass)
+			if (item.type == "neurus::RenderGraphNodeData")
 			{
 				if (!passesMenu) passesMenu = plugins->addMenu(QString::fromStdString(owner.nameSpace));
-				connect(passesMenu->addAction(QString::fromStdString(item.label)), &QAction::triggered, this,
+				connect(passesMenu->addAction(label), &QAction::triggered, this,
 					[this, target, position, id, generation] {
 						emit templateAddRequested({target, id, {}, generation,
 							static_cast<float>(position.x()), static_cast<float>(position.y())});
 					});
 			}
-			else if (item.kind == plugin::ContributionKind::RenderGraph)
+			else if (item.type == "neurus::RenderGraphData")
 			{
 				if (!graphsMenu) graphsMenu = graphs->addMenu(QString::fromStdString(owner.nameSpace));
-				connect(graphsMenu->addAction(QString::fromStdString(item.label)), &QAction::triggered, this,
+				connect(graphsMenu->addAction(label), &QAction::triggered, this,
 					[this, target, id, generation] { emit templateApplyRequested({target, id, generation}); });
 			}
 		}

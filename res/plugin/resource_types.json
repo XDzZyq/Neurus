@@ -1,0 +1,18 @@
+[
+  "neurus::Camera",
+  "neurus::ComputeShader",
+  "neurus::DebugLine",
+  "neurus::DebugMesh",
+  "neurus::DebugPoints",
+  "neurus::Environment",
+  "neurus::ImageData",
+  "neurus::Light",
+  "neurus::Mesh",
+  "neurus::MeshData",
+  "neurus::ObjectID",
+  "neurus::RenderGraphData",
+  "neurus::RenderGraphNodeData",
+  "neurus::RenderShader",
+  "neurus::Sprite",
+  "neurus::UID"
+]

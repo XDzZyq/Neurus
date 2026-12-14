@@ -12,6 +12,7 @@
 #include <cereal/types/polymorphic.hpp>
 
 #include "editor/operations/ConfigOperations.hpp"
+#include "editor/operations/ExportOperations.hpp"
 #include "editor/operations/GraphOperations.hpp"
 #include "editor/operations/GraphTopologyOperations.hpp"
 #include "editor/operations/PassShaderStageOperation.hpp"
@@ -57,6 +58,8 @@ CEREAL_REGISTER_TYPE(neurus::CompositeOp)
 CEREAL_REGISTER_TYPE(neurus::NamedCompositeOp)
 CEREAL_REGISTER_TYPE(neurus::ScriptRunOp)
 CEREAL_REGISTER_TYPE(neurus::SetRenderConfigOp)
+CEREAL_REGISTER_TYPE(neurus::SetExportEntryOp)
+CEREAL_REGISTER_TYPE(neurus::AppendShaderExportOp)
 CEREAL_REGISTER_TYPE(neurus::CreateRenderGraphOp)
 CEREAL_REGISTER_TYPE(neurus::GraphNodeOp)
 CEREAL_REGISTER_TYPE(neurus::GraphSelectionOp)
@@ -110,6 +113,8 @@ CEREAL_REGISTER_POLYMORPHIC_RELATION(neurus::Operation, neurus::CompositeOp)
 CEREAL_REGISTER_POLYMORPHIC_RELATION(neurus::Operation, neurus::NamedCompositeOp)
 CEREAL_REGISTER_POLYMORPHIC_RELATION(neurus::Operation, neurus::ScriptRunOp)
 CEREAL_REGISTER_POLYMORPHIC_RELATION(neurus::Operation, neurus::SetRenderConfigOp)
+CEREAL_REGISTER_POLYMORPHIC_RELATION(neurus::Operation, neurus::SetExportEntryOp)
+CEREAL_REGISTER_POLYMORPHIC_RELATION(neurus::Operation, neurus::AppendShaderExportOp)
 CEREAL_REGISTER_POLYMORPHIC_RELATION(neurus::Operation, neurus::CreateRenderGraphOp)
 CEREAL_REGISTER_POLYMORPHIC_RELATION(neurus::Operation, neurus::GraphNodeOp)
 CEREAL_REGISTER_POLYMORPHIC_RELATION(neurus::Operation, neurus::GraphSelectionOp)

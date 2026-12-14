@@ -37,6 +37,7 @@ class Scene;
 class RenderConfig;
 class EditorViewport;
 class RenderManager;
+namespace project { struct ExportState; class ExportComponent; }
 
 /**
  * @brief The three controller-facing interfaces plus editor singleton access.
@@ -71,6 +72,10 @@ struct ControllerContext
 	std::function<std::shared_ptr<RenderConfig>&()> configData;
 	/// Editor-owned render document and its resource publication service.
 	RenderManager* render = nullptr;
+	/// Editor-owned project export records; identity is stable across load/reset.
+	std::function<project::ExportState&()> exports;
+	/// Editor binds its pool to the export validator without exposing pool writes.
+	std::function<project::ExportComponent(project::ExportState&)> exportComponent;
 };
 
 } // namespace neurus

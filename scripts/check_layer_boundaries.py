@@ -36,6 +36,7 @@ SHARED_EDITOR_HEADERS = {
     "editor/Input.hpp",
     "editor/events/AssetEvents.hpp",
     "editor/events/ConfigEvents.hpp",
+    "editor/events/ExportEvents.hpp",
     "editor/events/GraphEvents.hpp",
     "editor/events/SceneEvents.hpp",
     "editor/events/ShaderEvents.hpp",

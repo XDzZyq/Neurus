@@ -7,8 +7,11 @@
 #include <string>
 
 #include "asset/data/render_graph/CPUGraphValidation.hpp"
+#include "asset/data/RenderGraphNodeData.hpp"
 #include "editor/events/GraphEvents.hpp"
+#include "editor/events/ExportEvents.hpp"
 #include "script/bindings/Bindings.hpp"
+#include "script/proxies/ObjectProxy.hpp"
 #include "script/proxies/ShaderProxies.hpp"
 
 namespace py = pybind11;
@@ -122,6 +125,53 @@ struct NodeProxy
 		throw py::value_error("Stale graph node '" + name + "'");
 	}
 };
+
+int ExportUid(py::handle resource, const ScriptView* view)
+{
+	if (py::isinstance<GraphProxy>(resource))
+	{
+		const auto& graph = py::cast<const GraphProxy&>(resource);
+		if (graph.view != view)
+			throw py::value_error("Resource proxy belongs to another script view");
+		const auto uid = graph.Read().uid;
+		if (!uid)
+			throw py::value_error("Built-in render graph is not a pooled resource; call create() first");
+		const auto* pool = view && view->ctx ? view->ctx->resources : nullptr;
+		if (!pool || !pool->Get<RenderGraphData>(*uid))
+			throw std::runtime_error("Render graph proxy refers to a missing graph");
+		return *uid;
+	}
+	if (py::isinstance<NodeProxy>(resource))
+	{
+		const auto& node = py::cast<const NodeProxy&>(resource);
+		if (node.graph.view != view)
+			throw py::value_error("Resource proxy belongs to another script view");
+		node.Get(); // Reject stale handles before their UID can address another resource.
+		if (node.uid <= 0)
+			throw py::value_error("Built-in graph nodes are not pooled resources");
+		const auto* pool = view && view->ctx ? view->ctx->resources : nullptr;
+		if (!pool || !pool->Get<RenderGraphNodeData>(node.uid))
+			throw std::runtime_error("Graph node proxy refers to a missing definition");
+		return node.uid;
+	}
+	if (py::isinstance<ShaderProxy>(resource))
+	{
+		const auto& shader = py::cast<const ShaderProxy&>(resource);
+		if (shader.view != view)
+			throw py::value_error("Resource proxy belongs to another script view");
+		shader.Resolve();
+		return shader.uid;
+	}
+	if (py::isinstance<ObjectProxy>(resource))
+	{
+		const auto& object = py::cast<const ObjectProxy&>(resource);
+		if (object.view != view)
+			throw py::value_error("Resource proxy belongs to another script view");
+		object.Resolve();
+		return object.uid;
+	}
+	throw py::type_error("Expected a pooled render graph, graph node, shader, or object proxy");
+}
 
 enum class SocketKind { Input, Output, SceneOutput };
 
@@ -379,6 +429,30 @@ void RegisterGraphBindings(py::module_& render)
 void InstallGraphProxy(py::module_& render, const ScriptView* view)
 {
 	render.attr("graph") = py::cast(GraphProxy{{0, view}, std::make_shared<NodeGenerations>()});
+}
+
+void InstallAssetBindings(py::module_& assets, const ScriptView* view)
+{
+	assets.def("mark_export", [view](py::object resource, const std::string& id) {
+		const int uid = ExportUid(resource, view);
+		EmitCheckedEvent(ProxyBase{uid, view}, editor::intent::MarkExport{uid, id});
+	}, py::arg("resource"), py::arg("id"));
+	assets.def("unmark_export", [view](const std::string& id) {
+		EmitCheckedEvent(ProxyBase{0, view}, editor::intent::UnmarkExport{id});
+	}, py::arg("id"));
+	assets.def("retarget_export", [view](const std::string& id, py::object resource) {
+		const int uid = ExportUid(resource, view);
+		EmitCheckedEvent(ProxyBase{uid, view}, editor::intent::RetargetExport{id, uid});
+	}, py::arg("id"), py::arg("resource"));
+	assets.def("append_shader", [view](const std::string& qualifiedId) {
+		int uid = 0;
+		EmitCheckedEvent(ProxyBase{0, view}, editor::intent::AppendShaderExport{qualifiedId, 0, &uid});
+		if (uid <= 0)
+			throw std::runtime_error("No shader was appended");
+		ShaderProxy shader(uid, view);
+		shader.Resolve();
+		return shader;
+	}, py::arg("qualified_id"));
 }
 
 } // namespace neurus::script
