@@ -399,6 +399,12 @@ defaulted `operator==`) are never recorded. `SetRenderConfigOp` is scene-level
 
 ## RenderGraphController
 
+A graph edit projects separately pooled `RenderGraphNodeData` definitions into
+ordered `RenderGraphData` memberships. Each definition has its own UID and may
+belong to only one mutable graph; graph-local names, layout, aliases and edges
+belong to the graph. The controller records membership and presentation changes
+through operations, so removal and undo preserve the identity of the member.
+
 A topology request describes one user edit. Renaming a node records the old and new names. Connecting an occupied input or scene output emits one `editor::event::GraphProducerSetRequested` event. The controller records a composite with two children that unlink the previous producer and link the new one. One undo restores the previous connection. Reconnecting the same producer leaves history untouched.
 
 The graph controller also handles assigning a pooled shader to a pass node; data nodes have no shader ownership. It checks individual edits before changing the document. A script can temporarily disconnect a required input and reconnect it within the same operation scope. Both graph and shader controllers emit mutation facts and submit history describing the change they have already made.

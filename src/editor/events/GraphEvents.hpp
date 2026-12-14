@@ -143,6 +143,7 @@ struct GraphAliasSetRequested
 	int graphUid;
 	GraphAliasTarget item;
 	std::string alias;
+	int nodeUid = 0;
 };
 
 } // namespace editor::event
@@ -195,6 +196,15 @@ struct AddRenderGraphNode
 	std::string* createdId;
 	std::string* error = nullptr;
 	std::optional<std::pair<float, float>> position;
+};
+/// Copies an authored node into a new independent definition. The shader is
+/// shared unless deepCopyShader is requested; connections are not copied.
+struct DuplicateRenderGraphNode
+{
+	std::string node, name;
+	bool deepCopyShader = false;
+	std::string* createdId = nullptr;
+	std::string* error = nullptr;
 };
 /// Adds a saved node with its exact sockets, layout, aliases and shader identity.
 /// The record is borrowed for synchronous Editor dispatch only.
@@ -279,6 +289,7 @@ struct GraphNodePositionSetRequested
 	int graphUid;
 	std::string node;
 	float x, y;
+	int nodeUid = 0;
 };
 
 struct GraphNodeWidthSetRequested
@@ -286,6 +297,7 @@ struct GraphNodeWidthSetRequested
 	int graphUid;
 	std::string node;
 	float width, x;
+	int nodeUid = 0;
 };
 
 struct GraphNodeMembershipSetRequested
@@ -306,6 +318,7 @@ struct GraphSocketMembershipSetRequested
 	CPUPort port;
 	std::size_t index;
 	bool present;
+	int nodeUid = 0;
 };
 
 struct GraphNodeRenameRequested
@@ -313,6 +326,7 @@ struct GraphNodeRenameRequested
 	int graphUid;
 	const std::string& from;
 	const std::string& to;
+	int nodeUid = 0;
 };
 
 struct GraphProducerSetRequested
@@ -320,6 +334,7 @@ struct GraphProducerSetRequested
 	int graphUid;
 	const GraphEndpoint& destination;
 	std::optional<GraphEndpoint> before, after;
+	int destinationUid = 0, beforeUid = 0, afterUid = 0;
 };
 
 struct GraphOutputTagSetRequested
@@ -327,6 +342,7 @@ struct GraphOutputTagSetRequested
 	int graphUid;
 	const GraphEndpoint& output;
 	const std::optional<GraphOutputTag>& tag;
+	int nodeUid = 0;
 };
 
 // A shader assignment owns only the socket declarations it changes, not graph topology.
@@ -341,6 +357,7 @@ struct GraphNodeShaderSetRequested
 	const std::string& node;
 	int shaderUid;
 	const GraphShaderSockets* sockets = nullptr;
+	int nodeUid = 0;
 };
 
 } // namespace editor::event

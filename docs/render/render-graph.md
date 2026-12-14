@@ -10,15 +10,20 @@ normal loading rules. Present malformed display metadata is rejected.
 
 The CPU document, `RenderGraphData`, derives from `UID` and `Graph<CPUPort, CPUNode>`. The editor keeps the authored graph in the resource pool. The built-in default and published snapshots use the same type and stay outside the pool.
 
-- a node payload, `CPUNode`, holds either a `PassNode` (pass kind and shader selection) or a `DataNode` (resource-source kind). Layout and aliases are shared editor metadata. Only pass nodes can select or create shaders. `Graph::Node::name` is the document id. Hover over either card side and drag to change its width; the layout edit is undoable and does not compile the graph.
+- a standalone, pooled `RenderGraphNodeData : UID` owns its **resource name**, either a `PassNode` (pass kind and shader selection) or a `DataNode` (resource-source kind), and the declared input/output sockets (including output tags). Only pass nodes can select or create shaders. Definitions can exist outside a graph.
+- an ordered membership in `RenderGraphData` refers to a node definition by UID. The graph owns a **separate graph-local name**, position, width, display/socket aliases, connections, scene outputs and ordered selection. Its editable `CPUNode` projection combines definition payload with graph-local presentation. `Graph::Node::name` is the graph-local script ID: renaming it does not rename the pooled resource. Hover over either card side and drag to change its width; the layout edit is undoable and does not compile the graph.
 - a socket payload, `CPUPort`, mirrors one shader port (name, direction, GLSL type, binding, location), and an output additionally carries a `GraphOutputTag`;
-- an edge is an ordinary `Graph` connection, so there is no string reference between nodes. The saved form keys each edge by node name and port.
+- an edge is an ordinary `Graph` connection in memory. Version 4 saves edge endpoints as `(node UID, port name)`, not graph-local node names.
 
 `GraphOutputTag` (`src/asset/data/render_graph/GraphOutputTag.hpp`) is the closed set described in [Resources](#resources).
 
 `RenderManager` holds a nullable `ResourceRef<RenderGraphData>` selecting the active graph. Without an authored graph, the effective topology comes from `BuiltInRenderData`. Reading the graph leaves the pointer null. Calling `neurus.render.graph.create()` copies the built-in topology into the pool and selects it. Rendering passes initially use built-in shaders; the Camera source has no shader.
 
-The pool stores each authored graph's nodes, input and output sockets, output tags, edges and selected scene outputs in its `topology` record. `GraphComponent` saves the active UID in `proj_render_graph`, omitting that key when the pointer is null. `RenderGraphData` restores the saved sockets and connections, resolves shader UIDs through the pool, and reports missing shaders or discrepancies between saved sockets and shader declarations. A shader diagnostic preserves the saved topology. `GraphComponent` selects the graph by UID. The editor prepares it for rendering at the end of loading. See [Project Serialization](../asset/project-serialization.md#optional-config-and-render-graph).
+The pool stores authored node definitions separately from graph resources. A graph's version 4 `topology` record contains ordered `nodes` entries with `uid`, graph-local `name`, layout and aliases; `edges` with node UIDs and port names; `outputs` with node UID and port; and `selectedNodes` (ordered UIDs) plus `activeNode` (UID, or zero). Selection order is independent of membership order. `GraphComponent` saves the active graph UID in `proj_render_graph`, omitting that key when the pointer is null. Restoring a graph resolves each member definition through the pool, rejects missing or duplicate node UIDs and multiple graph ownership, reconstructs sockets and connections and reports discrepancies between saved node sockets and shader declarations. A shader diagnostic preserves the saved topology. `GraphComponent` selects the graph by UID. The editor prepares it for rendering at the end of loading. See [Project Serialization](../asset/project-serialization.md#optional-config-and-render-graph).
+
+On graph restoration or import, node UID remapping also covers **both** endpoints of every edge, every scene-output node, ordered selection and active node. Graph-local names remain useful to scripts and the editor but are not the persisted edge identity. One mutable pooled node definition can belong to at most one graph; mounting it again requires a distinct node UID. Node membership and connected edges are undoable, and replay retains the node definition needed to restore a removed member. Addressed graph history resolves mounted nodes by UID, so a graph-local rename does not redirect a later position, alias, connection or shader replay to another node. Graph-selection history stores ordered node UIDs and an active UID separately from membership order. A graph snapshot owns independent copies of its definitions instead of sharing mutable pooled node state.
+
+The Editor has a typed `DuplicateRenderGraphNode` intent: it creates a new independent node definition and an unconnected membership, copying sockets and presentation but not incident connections. By default the pass keeps a reference to the same pooled shader, so edits to that shader can affect both nodes. With `deepCopyShader`, an assigned shader is copied to a new pooled resource instead; a pass using only a built-in recipe still has no project shader to copy. This intent is an Editor contract, not a claim that a Duplicate action is exposed in the current graph UI or Python API.
 
 `RenderManager::ResetConfig()` clears the stored config pointer. `ResetGraph()`
 clears the stored graph pointer while preserving config. New-scene creation calls
@@ -27,7 +32,7 @@ per-field defaults; an absent config stays null. `FinishLoad()` publishes the se
 uses the built-in graph when there is no selection. Read-only queries and rendering never materialize
 project defaults. Explicit edits create stored data, and undo can restore absence.
 
-Explicit project shaders remain pooled, and live nodes own references to them. Publication builds an owned, unpooled clone and records each node's selection as a plain `render::PublishedShader {uid, version}` value in `render::CompileRenderGraphRequest::shaders`, then clears every clone node's shader reference so no pooled `ResourceRef` reaches the render thread. The project selection keeps its original UID. CPU preparation deduplicates selected shaders by UID and posts owned `render::MakeUploadShaderRequest` payloads before graph compilation. The renderer resolves the published UIDs against the GPU cache and rejects a selection whose resident version, type or stage set fell behind the upload. Null shader selections follow built-in recipes through CPU preparation, upload and caching. Rendering never calls back into the Editor or changes which project values are serialized.
+Explicit project shaders remain pooled, and live nodes own references to them. Publication builds an owned, unpooled graph clone with independently owned node definitions and records each node's shader selection as a plain `render::PublishedShader {uid, version}` value in `render::CompileRenderGraphRequest::shaders`, then clears every clone node's shader reference so no pooled `ResourceRef` reaches the render thread. The project selection keeps its original UID. CPU preparation deduplicates selected shaders by UID and posts owned `render::MakeUploadShaderRequest` payloads before graph compilation. The renderer resolves the published UIDs against the GPU cache and rejects a selection whose resident version, type or stage set fell behind the upload. Null shader selections follow built-in recipes through CPU preparation, upload and caching. Rendering never calls back into the Editor or changes which project values are serialized.
 
 The editor checks the pass contract - port roles, descriptor and push-constant interface - when assigning a shader and when publishing a graph, and it owns that CPU validation: the document `ValidateCPUGraph` run and the per-node `ValidatePassShader` calls happen before any request is posted. For specialized built-in passes, if the selected shader is missing or incompatible during publication, the editor reconciles socket names with built-in port roles on the snapshot and validates the result before upload. The renderer repeats only the GPU-resident checks the CPU cannot see: the uploaded shader must match the published version, type and stage set.
 
@@ -207,15 +212,13 @@ including camera movement and viewport aspect changes. Matrices
 are column-major float32, at byte offsets 0 and 64. Arrays, row-major matrices,
 different offsets and other uniform blocks are rejected before publication.
 
-Version 3 saved nodes store either a `pass` kind with an optional shader or a
-`data` kind without a shader. Camera is stored as `data: "Camera"`. A node with
-both payloads, or a data node with a shader, is rejected.
-
-Saved graphs must declare version 3 and already contain their Camera data nodes,
-camera sockets and explicit connections. Loading restores the recorded topology
-without adding nodes, sockets or edges, and preserves disconnected drafts.
-Older formats and Camera pass payloads are unsupported. Saved projects, plugin
-graph templates and saved history must be updated directly to the current format.
+Saved node **definitions** store either a `pass` kind with an optional shader or a
+`data` kind without a shader. Camera definitions store `data: "Camera"`. A node
+with both payloads, or a data node with a shader, is rejected. Version 4 graph
+members reference those definitions by UID; graphs must already contain their
+Camera memberships, sockets and explicit connections. Loading restores the
+recorded topology without adding nodes, sockets or edges and preserves
+disconnected drafts.
 
 ## G-buffer and screen coordinates
 
@@ -299,7 +302,7 @@ Barriers remain pass-owned: a pass transitions the resources it is about to use 
 
 ## Ownership boundary
 
-- The Editor owns the project pool and the nullable active graph and config pointers. `RenderManager` posts `render::MakeCompileRenderGraphRequest` - an owned clone whose node shader references are replaced by a `{uid, version}` map - or a null request for the built-in. A document that fails CPU validation posts nothing, so the previous graph keeps drawing.
+- The Editor owns the project pool, independent node definitions and nullable active graph and config pointers. `RenderManager` posts `render::MakeCompileRenderGraphRequest` - an owned graph clone with independent definition copies whose node shader references are replaced by a `{uid, version}` map - or a null request for the built-in. A document that fails CPU validation posts nothing, so the previous graph keeps drawing.
 - Renderer: owns `PassFactory`, the uploader, the runtime `RenderGraph`, the compiled binding plan and every GPU resource. It never calls back into the Editor and never reads the Editor's pool.
 - Overlay: still uses `AttachmentName` and `PassIO`; it is not part of the document yet.
 - `RenderConfig` is copied into every published frame and supplies per-frame pass parameters; it no longer decides the graph topology, and the graph document never lives in `RenderConfig` or `RenderFrameSnapshot`.

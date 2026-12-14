@@ -54,7 +54,8 @@ struct ResourceTypeRegistration
 
 	template<class T>
 	ResourceTypeRegistration(std::type_identity<T>, std::string archive_name, int depth,
-	                         PayloadCheck valid = {}, ObjectCheck check = {})
+	                         PayloadCheck valid = {}, ObjectCheck check = {},
+	                         std::string serializedNameField = "m_name")
 		: type(typeid(T)), name(std::move(archive_name)), name_depth(depth),
 		  ValidPayload(std::move(valid)), Usable(std::move(check))
 	{
@@ -73,7 +74,7 @@ struct ResourceTypeRegistration
 		}
 		else if constexpr (requires(T object) { object.SetName(object.GetName()); })
 		{
-			name_field = "m_name";
+			name_field = std::move(serializedNameField);
 			WriteName = [](UID& uid, const std::string& name) { static_cast<T&>(uid).SetName(name); };
 			ReadName = [](const UID& uid) { return static_cast<const T&>(uid).GetName(); };
 		}

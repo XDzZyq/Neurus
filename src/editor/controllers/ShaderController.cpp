@@ -680,9 +680,32 @@ bool ReconcileStagePorts(const ControllerContext& ctx, const ShaderData& shader)
 	bool reconciled = false;
 	for (auto& [node, ports] : changed)
 	{
-		const auto before = project::ToRecord(*node);
+		const auto beforePresentation = project::ToRecord(*node);
+		const auto beforeSceneOutputs = graph->sceneOutputs;
+		const auto beforeInputs = [&] {
+			std::vector<CPUPort> result;
+			for (const auto& socket : node->inputs) result.push_back(socket->data);
+			return result;
+		}();
+		const auto beforeOutputs = [&] {
+			std::vector<CPUPort> result;
+			for (const auto& socket : node->outputs) result.push_back(socket->data);
+			return result;
+		}();
 		ReconcilePassPorts(*graph, *node, ports);
-		reconciled |= before != project::ToRecord(*node);
+		const auto changedInterface = [&](const auto& sockets, const auto& before) {
+			if (sockets.size() != before.size()) return true;
+			for (std::size_t i = 0; i < sockets.size(); ++i)
+				if (sockets[i]->data != before[i]) return true;
+			return false;
+		};
+		if (changedInterface(node->inputs, beforeInputs) || changedInterface(node->outputs, beforeOutputs))
+		{
+			graph->SyncMember(*node);
+			reconciled = true;
+		}
+		reconciled |= beforePresentation != project::ToRecord(*node)
+		           || beforeSceneOutputs != graph->sceneOutputs;
 	}
 	return reconciled;
 }

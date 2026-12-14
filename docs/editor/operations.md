@@ -100,10 +100,10 @@ label is the same in the undo list, the redo list and after a save/reload. See a
   selection appends to undo without discarding a pending redo, which is safe
   because ops are absolute. Selection is scene-level SET state, so it replays via
   the absolute `editor::event::SelectionRestoreRequested` event + `Selections::RestoreState`. Its endpoint
-  includes scene object UIDs and the graph UID, selected canonical node IDs and active node.
+  includes scene object UIDs and the graph UID, selected node UIDs in order and active node UID.
   Selecting a node clears object selection and selecting an object clears graph selection;
   one undo restores both domains atomically. Live selection is also persisted independently
-  of history by `SceneComponent` (object UIDs) and `RenderGraphRecord` (node IDs),
+  of history by `SceneComponent` (object UIDs) and `RenderGraphRecord` (ordered node UIDs and active UID),
   so a reopened project restores its selection even with an empty
   undo/redo history.
 - `SetActiveCameraOp` (`SceneOperations.hpp`) makes "look through this camera"
@@ -125,7 +125,9 @@ label is the same in the undo list, the redo list and after a save/reload. See a
   reversed, individually-inverted operations (`o = h*g*f` implies
   `o^-1 = f^-1 * g^-1 * h^-1`), so inversion is an involution. It serializes its
   contained ops polymorphically (same pattern as the manager stacks).
-- Render graph operations describe the affected node, connection, output tag or shader assignment. A connection identifies its source and destination sockets. Replacing a producer is a composite with two children in execution order, unlink the old producer and link the new one. Undo inverts these children in reverse order. That composite is one history entry for a standalone request and one child of a script's history entry when grouped.
+- Render graph operations describe the affected node, connection, output tag or shader assignment. A connection records graph-local source and destination socket names **and** their node UIDs; replay resolves the mounted UID to the current local name. Replacing a producer is a composite with two children in execution order, unlink the old producer and link the new one. Undo inverts these children in reverse order. That composite is one history entry for a standalone request and one child of a script's history entry when grouped. Rename, layout, alias, socket, output-tag and shader operations likewise retain node UID so subsequent replay survives a graph-local rename without retargeting another node.
+- Graph node definitions are pooled `RenderGraphNodeData` resources with names independent of graph-local member names. `GraphNodeOp` stores a member's node UID, graph-local presentation and insertion index; undoing removal can remount the retained definition at its original position without changing its resource name. Removing a selected node records a `GraphSelectionOp` with before/after scene-object UIDs, ordered graph-node UIDs and active UID, as well as its connection and membership edits; undo restores the member before its selection and links. Graph selection order is independent of member order. Version 4 persistence and restoration remap edge endpoints, scene outputs, selection and active node by node UID.
+- Applying an imported graph to an existing document retains the destination graph UID. Its operation scope first records clearing the old scene/graph selection, then removes old members and mounts imported members and connections, then records the imported ordered selection and active UID. Undo reverses these steps and restores the original selection; a failed scope rolls back rather than leaving an intermediate selection. `editor::intent::DuplicateRenderGraphNode` creates an independent, unconnected member and definition; its default shader reference is shared, while `deepCopyShader` copies an assigned shader as another resource. This is an Editor intent, not a documented graph UI or script duplication command.
 - Render graph events live in `GraphEvents.hpp`. Queued UI requests own their values and carry the displayed document's project epoch, graph UID and revision. Synchronous requests support borrowed reply slots. Mutation events provide the absolute values used by both controllers and history replay.
 - `editor::intent::MoveGraphDocumentNode` identifies one graph and one node with destination coordinates. `SetGraphNodePositionOp` records that node's before and after position. Applying or replaying the edit marks the project dirty and refreshes the canvas without recompiling the render graph.
 - `SceneObjectAddOp` (membership toggle) makes Add/Delete undoable. It stores the

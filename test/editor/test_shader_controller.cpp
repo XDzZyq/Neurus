@@ -23,6 +23,12 @@
 #include "editor/operations/registrations/OperationRegistration.hpp"
 #include "editor/operations/ShaderOperations.hpp"
 #include "asset/ResourceManager.hpp"
+#include "asset/components/GraphComponent.hpp"
+#include "asset/components/ResourceComponent.hpp"
+#include "asset/data/RenderGraphNodeData.hpp"
+#include "editor/Editor.hpp"
+#include "editor/RenderManager.hpp"
+#include "editor/events/GraphEvents.hpp"
 #include "core/RenderConfig.hpp"
 #include "core/Log.hpp"
 #include "shader/RenderShader.hpp"
@@ -116,6 +122,72 @@ protected:
 	ShaderController m_controller;
 	std::shared_ptr<Mesh> m_mesh;
 };
+
+TEST(ShaderControllerGraphPorts, UnaliasedCustomInputSurvivesImmediateSaveAndReplay)
+{
+	Editor editor(nullptr);
+	editor.Initialize();
+	editor.NewScene();
+	auto& events = editor.GetEventQueue();
+	events.Emit(editor::intent::CreateRenderGraph{});
+	events.Emit(editor::intent::AddRenderGraphNode{"CustomComputePass", "probe", nullptr});
+	int shaderUid = -1;
+	events.Emit(editor::intent::CreateRenderGraphShader{"probe", &shaderUid});
+	const auto shader = editor.GetResourceManager().Get<ShaderData>(shaderUid);
+	ASSERT_TRUE(shader);
+	auto graph = editor.GetRenderManager().GraphData();
+	ASSERT_TRUE(graph);
+	const auto* node = graph->FindNode("probe");
+	ASSERT_NE(node, nullptr);
+	const int nodeUid = graph->NodeUid(*node);
+	ASSERT_GT(nodeUid, 0);
+	const auto definition = editor.GetResourceManager().Get<RenderGraphNodeData>(nodeUid);
+	ASSERT_TRUE(definition);
+	const auto original = shader->GetStage(ShaderType::COMPUTE).code;
+	const auto marker = original.find("void main");
+	ASSERT_NE(marker, std::string::npos);
+	auto edited = original;
+	edited.insert(marker, "layout(binding = 2) uniform sampler2D extraInput;\n");
+	const auto history = editor.GetHistory().undo.size();
+	std::string error;
+	events.Emit(editor::intent::SetShaderUnitCode{
+		shaderUid, static_cast<int>(ShaderType::COMPUTE), edited, &error});
+	ASSERT_TRUE(error.empty()) << error;
+	ASSERT_NE(graph->FindNode("probe")->FindInput("extraInput"), nullptr);
+	const auto hasDefinitionInput = [&] {
+		return std::ranges::any_of(definition->inputs, [](const CPUPort& port) {
+			return port.name == "extraInput";
+		});
+	};
+	EXPECT_TRUE(hasDefinitionInput()) << "Live custom socket was not synchronized to its pooled node definition";
+
+	// Persist immediately: no unrelated graph operation may repair the definition.
+	std::ostringstream saved;
+	{
+		cereal::JSONOutputArchive archive(saved);
+		project::ResourceComponent(editor.GetResourceManager()).Save(archive);
+		project::GraphComponent(graph, editor.GetResourceManager(), editor.GetRenderManager().Problems()).Save(archive);
+	}
+	Editor reopened(nullptr);
+	reopened.Initialize();
+	reopened.BeginLoad();
+	project::ResourceComponent(reopened.GetResourceManager()).LoadJson(saved.str());
+	project::GraphComponent(reopened.GetRenderManager().GraphData(), reopened.GetResourceManager(),
+	                        reopened.GetRenderManager().Problems()).LoadJson(saved.str());
+	reopened.FinishLoad();
+	ASSERT_TRUE(reopened.GetRenderManager().GraphData());
+	const auto* restored = reopened.GetRenderGraph().FindNode("probe");
+	ASSERT_NE(restored, nullptr);
+	EXPECT_NE(restored->FindInput("extraInput"), nullptr);
+
+	EXPECT_EQ(editor.GetHistory().undo.size(), history + 1);
+	editor.GetOperations().Undo();
+	EXPECT_EQ(graph->FindNode("probe")->FindInput("extraInput"), nullptr);
+	EXPECT_FALSE(hasDefinitionInput());
+	editor.GetOperations().Redo();
+	EXPECT_NE(graph->FindNode("probe")->FindInput("extraInput"), nullptr);
+	EXPECT_TRUE(hasDefinitionInput());
+}
 
 // --- Code-edit gesture ------------------------------------------------------
 

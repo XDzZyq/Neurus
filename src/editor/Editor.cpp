@@ -608,6 +608,9 @@ void Editor::Initialize()
 	ed_eventBus.Subscribe<editor::event::SelectionRestoreRequested>([this](const editor::event::SelectionRestoreRequested&) {
 		ed_viewport.MarkGizmoDirty();
 	});
+	ed_eventBus.Subscribe<editor::event::GraphSelectionRestoreRequested>([this](const editor::event::GraphSelectionRestoreRequested&) {
+		ed_viewport.MarkGizmoDirty();
+	});
 	ed_eventBus.Subscribe<editor::event::GraphNodeSelectionRequested>([this](const editor::event::GraphNodeSelectionRequested&) {
 		ed_viewport.MarkGizmoDirty();
 	});

@@ -1,6 +1,7 @@
 #include "editor/Editor.hpp"
 
 #include "asset/data/RenderGraphData.hpp"
+#include "asset/data/RenderGraphNodeData.hpp"
 #include "asset/Project.hpp"
 #include "asset/AssetStore.hpp"
 #include "asset/ResourceImport.hpp"
@@ -13,15 +14,19 @@
 #include "editor/RenderManager.hpp"
 #include "editor/events/GraphEvents.hpp"
 #include "editor/events/OperationEvents.hpp"
+#include "editor/events/SceneEvents.hpp"
 #include "editor/events/ShaderEvents.hpp"
+#include "editor/operations/GraphTopologyOperations.hpp"
 #include "plugin/PluginManager.hpp"
 #include "shader/BuiltInRenderData.hpp"
 #include "shader/ComputeShader.hpp"
 #include "shader/ShaderParser.hpp"
+#include "scene/Scene.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <memory>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -32,6 +37,20 @@ namespace neurus
 {
 namespace
 {
+
+GraphSelectionState CaptureGraphSelection(const Scene& scene, const RenderGraphData* graph)
+{
+	GraphSelectionState state;
+	SnapshotSelectionUids(scene.selections, state.selectedUids, state.activeUid);
+	if (!graph) return state;
+	state.graphUid = graph->GetObjectID();
+	for (const auto& name : graph->selections.GetSelectedList())
+		if (const auto* node = graph->FindNode(name))
+			state.selectedNodeUids.push_back(graph->NodeUid(*node));
+	if (const auto* active = graph->FindNode(graph->selections.GetActiveObject()))
+		state.activeNodeUid = graph->NodeUid(*active);
+	return state;
+}
 
 std::shared_ptr<ComputeShader> prepareShader(const std::string& source, const std::string& name)
 {
@@ -226,6 +245,8 @@ void Editor::OnApplyGraphDocumentTemplate(const editor::intent::ApplyGraphDocume
 {
 	std::string error;
 	std::vector<int> importedUids;
+	int importedGraphUid = 0;
+	GraphSelectionState originalSelection;
 	const bool ownScope = !ed_operations.HasOpenScope();
 	bool scopeStarted = false;
 	bool importTracked = false;
@@ -233,6 +254,7 @@ void Editor::OnApplyGraphDocumentTemplate(const editor::intent::ApplyGraphDocume
 	{
 		requireTemplateTarget(GetRenderGraphView(), e.target, "application");
 		if (!ed_plugins) throw std::runtime_error("Plugin catalog is not initialized");
+		originalSelection = CaptureGraphSelection(GetScene(), ed_renderManager->GraphData().get());
 		auto source = loadGraphTemplate(*ed_plugins, e.qualifiedId, e.catalogGeneration);
 		const auto diagnostics = ValidateCPUGraph(*source->graph, ed_renderManager->Defaults());
 		if (!diagnostics.empty())
@@ -246,18 +268,36 @@ void Editor::OnApplyGraphDocumentTemplate(const editor::intent::ApplyGraphDocume
 			if (!scopeStarted) throw std::logic_error("Could not open graph template operation scope");
 		}
 		const auto imported = ImportResources(*ed_resources, *source->resources, source->graph.id());
+		importedGraphUid = imported.rootUid;
 		for (const auto& [sourceUid, destinationUid] : imported.uidMap)
 			importedUids.push_back(destinationUid);
-		for (const int uid : importedUids)
-			ed_eventBus.Emit(editor::event::GraphResourceCreated{uid});
-		importTracked = true;
 		const auto importedGraph = ed_resources->Get<RenderGraphData>(imported.rootUid);
 		if (!importedGraph) throw std::invalid_argument("Imported plugin graph is unavailable");
 		const auto record = project::ToRecord(*importedGraph);
-		ed_resources->Remove(imported.rootUid); // Keep the current document's graph UID.
+		std::map<int, std::string> importedNames;
+		for (const auto& node : record.nodes)
+			importedNames.emplace(node.uid, node.name);
+		// The imported graph claims its definitions until its membership is released.
+		// Transfer only the definitions: the destination graph keeps its own UID.
+		while (!importedGraph->nodes.empty())
+			importedGraph->RemoveNode(importedGraph->nodes.back().get());
+		ed_resources->Remove(imported.rootUid);
+		for (const int uid : importedUids)
+			if (uid != imported.rootUid)
+				ed_eventBus.Emit(editor::event::GraphResourceCreated{uid});
+		importTracked = true;
 		const auto view = GetRenderGraphView();
 		if (!view.graph)
 			ed_eventBus.Emit(editor::intent::CreateRenderGraph{&error});
+		if (error.empty())
+		{
+			GraphSelectionState cleared;
+			cleared.graphUid = ed_renderManager->GraphData()->GetObjectID();
+			ed_eventBus.Emit(editor::event::GraphSelectionRestoreRequested{
+				cleared.selectedUids, cleared.activeUid, cleared.graphUid,
+				cleared.selectedNodeUids, cleared.activeNodeUid});
+			ed_operations.Submit(std::make_unique<GraphSelectionOp>(originalSelection, cleared));
+		}
 		if (error.empty())
 		{
 			std::vector<std::string> oldNames;
@@ -272,22 +312,33 @@ void Editor::OnApplyGraphDocumentTemplate(const editor::intent::ApplyGraphDocume
 		for (const auto& node : record.nodes)
 		{
 			if (!error.empty()) break;
-			const bool selected = std::find(record.selectedNodes.begin(), record.selectedNodes.end(), node.name)
-				!= record.selectedNodes.end();
 			ed_eventBus.Emit(editor::intent::AddRenderGraphNodeRecord{
-				node, selected, node.name == record.activeNode, &error});
+				node, false, false, &error});
 		}
 		for (const auto& edge : record.edges)
 		{
 			if (!error.empty()) break;
 			ed_eventBus.Emit(editor::intent::ConnectRenderGraph{
-				{edge.from, edge.fromPort}, {edge.to, edge.toPort}, &error});
+				{importedNames.at(edge.from), edge.fromPort}, {importedNames.at(edge.to), edge.toPort}, &error});
 		}
 		for (const auto& output : record.outputs)
 		{
 			if (!error.empty()) break;
 			ed_eventBus.Emit(editor::intent::ConnectRenderGraph{
-				{output.node, output.port}, {{}, output.name}, &error});
+				{importedNames.at(output.node), output.port}, {{}, output.name}, &error});
+		}
+		if (error.empty())
+		{
+			GraphSelectionState cleared;
+			cleared.graphUid = ed_renderManager->GraphData()->GetObjectID();
+			GraphSelectionState selected;
+			selected.graphUid = cleared.graphUid;
+			selected.selectedNodeUids = record.selectedNodes;
+			selected.activeNodeUid = record.activeNode;
+			ed_eventBus.Emit(editor::event::GraphSelectionRestoreRequested{
+				selected.selectedUids, selected.activeUid, selected.graphUid,
+				selected.selectedNodeUids, selected.activeNodeUid});
+			ed_operations.Submit(std::make_unique<GraphSelectionOp>(std::move(cleared), std::move(selected)));
 		}
 		if (error.empty())
 		{
@@ -306,8 +357,15 @@ void Editor::OnApplyGraphDocumentTemplate(const editor::intent::ApplyGraphDocume
 	if (!error.empty())
 	{
 		if (!importTracked)
+		{
+			// The temporary graph has already been removed. Release imported
+			// definitions before their shared shader regardless of source UID order.
 			for (const int uid : importedUids)
-				ed_renderManager->DiscardCreation(uid);
+				if (ed_resources->Get<RenderGraphNodeData>(uid)) ed_renderManager->DiscardCreation(uid);
+			for (const int uid : importedUids)
+				if (uid != importedGraphUid && ed_resources->Contains(uid))
+					ed_renderManager->DiscardCreation(uid);
+		}
 		NEURUS_ERR("[Editor] Graph template: " << error);
 	}
 	if (e.error) *e.error = error;

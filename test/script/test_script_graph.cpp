@@ -263,6 +263,58 @@ for read in (lambda: old.kind, lambda: old_output.name):
 )PY")) << engine.LastRunMessage();
 }
 
+TEST_F(ScriptGraphTest, StaleProxyCannotEditReplacement)
+{
+	ASSERT_TRUE(Run(R"PY(
+g.create()
+old = g.add("CustomComputePass", id="reused")
+old_uid = old.uid
+old_output = old.outputs["outputImage"]
+g.remove("reused")
+replacement = g.add("CustomComputePass", id="reused")
+replacement_shader = replacement.create_shader()
+replacement_shader_uid = replacement_shader.uid
+replacement_tag = replacement.outputs["outputImage"].tag
+replacement_tag_fields = (replacement_tag.format, replacement_tag.usage,
+                          replacement_tag.extent, replacement_tag.layers)
+)PY")) << engine.LastRunMessage();
+	const auto history = editor.GetHistory().undo.size();
+	// Neither a retained node nor one of its sockets may resolve by the reused
+	// script name and write to the new resource.
+	for (const char* edit : {
+		"old.shader = None",
+		"old_output.tag = neurus.render.OutputTag(neurus.render.GraphFormat.rgba8_unorm, neurus.render.GraphUsage.storage_sampled)"})
+	{
+		EXPECT_FALSE(Run(edit)) << edit;
+		EXPECT_TRUE(Run(R"PY(
+assert g.nodes["reused"].shader.uid == replacement_shader_uid
+tag = g.nodes["reused"].outputs["outputImage"].tag
+assert (tag.format, tag.usage, tag.extent, tag.layers) == replacement_tag_fields
+)PY")) << engine.LastRunMessage();
+		EXPECT_EQ(editor.GetHistory().undo.size(), history);
+	}
+	// Identity is independent of the graph-local name, even after reuse.
+	EXPECT_TRUE(Run("assert old_uid != replacement.uid")) << engine.LastRunMessage();
+}
+
+TEST_F(ScriptGraphTest, RenameRetainsNodeAndSocketProxyIdentity)
+{
+	ASSERT_TRUE(Run(R"PY(
+g.create()
+node = g.nodes["compose"]
+output = node.outputs["outputComposed"]
+original_uid = node.uid
+renamed = g.rename("compose", "postprocess")
+assert renamed.uid == original_uid
+assert node.uid == original_uid and node.name == "postprocess"
+assert output.node == "postprocess"
+assert g.nodes["postprocess"].uid == original_uid
+assert g.nodes["fxaa"].inputs["gInput"].source.node == "postprocess"
+g.connect(output, g.outputs["color"])
+assert g.outputs["color"].source.node == "postprocess"
+)PY")) << engine.LastRunMessage();
+}
+
 TEST_F(ScriptGraphTest, PooledShaderCodeDraftWaitsForExplicitCompile)
 {
 	const auto* editScript = R"PY(

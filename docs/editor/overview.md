@@ -361,8 +361,11 @@ Live graph nodes own pooled shaders through `PassShaderRef`;
 null selects a built-in recipe. Script and Editor edits still target the mutable
 pooled resource. `render::MakeUploadShaderRequest` copies compiled SPIR-V and required
 reflection/port metadata on the CPU before an upload request crosses the boundary.
-`RenderManager` holds the active pooled `RenderGraphData`. Publication validates this document and posts `render::MakeCompileRenderGraphRequest(graph)` after those uploads. The request carries an unpooled clone without
-shader references and a plain `{uid, version}` per node; the renderer resolves
+`RenderManager` holds the active pooled `RenderGraphData`, whose ordered members
+refer to separately pooled `RenderGraphNodeData` definitions. Publication validates
+this document and posts `render::MakeCompileRenderGraphRequest(graph)` after those
+uploads. The request carries an unpooled clone with independent copies of node
+definitions, without shader references and with a plain `{uid, version}` per node; the renderer resolves
 `ShaderGPU` in its cache and never reads CPU shader data. A document that fails
 validation posts nothing, so the previous graph keeps drawing.
 

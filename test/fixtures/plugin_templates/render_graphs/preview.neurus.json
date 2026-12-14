@@ -1,7 +1,7 @@
 {
   "project": {
     "m_resources": {
-      "next_uid": 3,
+      "next_uid": 12,
       "resources_": [
         {
           "key": 1,
@@ -90,11 +90,11 @@
           "data": {
             "value0": {},
             "topology": {
-              "version": 3,
+              "version": 4,
               "nodes": [
                 {
+                  "uid": 3,
                   "name": "geometry",
-                  "pass": "GeometryPass",
                   "x": 0.0,
                   "y": 0.0,
                   "width": 0.0,
@@ -138,144 +138,11 @@
                       "key": "gPosition",
                       "value": "Position"
                     }
-                  ],
-                  "inputs": [
-                    {
-                      "name": "camera",
-                      "type": "CameraUBO",
-                      "binding": 0,
-                      "location": 0,
-                      "tag": {
-                        "nullopt": true
-                      }
-                    }
-                  ],
-                  "outputs": [
-                    {
-                      "name": "gPosition",
-                      "type": "vec4",
-                      "binding": 0,
-                      "location": 0,
-                      "tag": {
-                        "nullopt": false,
-                        "data": {
-                          "format": 1,
-                          "usage": 1,
-                          "extent": 0,
-                          "layers": 0
-                        }
-                      }
-                    },
-                    {
-                      "name": "gNormal",
-                      "type": "vec4",
-                      "binding": 0,
-                      "location": 1,
-                      "tag": {
-                        "nullopt": false,
-                        "data": {
-                          "format": 1,
-                          "usage": 1,
-                          "extent": 0,
-                          "layers": 0
-                        }
-                      }
-                    },
-                    {
-                      "name": "gAlbedo",
-                      "type": "vec4",
-                      "binding": 0,
-                      "location": 2,
-                      "tag": {
-                        "nullopt": false,
-                        "data": {
-                          "format": 2,
-                          "usage": 1,
-                          "extent": 0,
-                          "layers": 0
-                        }
-                      }
-                    },
-                    {
-                      "name": "gMetallicRoughness",
-                      "type": "vec4",
-                      "binding": 0,
-                      "location": 3,
-                      "tag": {
-                        "nullopt": false,
-                        "data": {
-                          "format": 3,
-                          "usage": 1,
-                          "extent": 0,
-                          "layers": 0
-                        }
-                      }
-                    },
-                    {
-                      "name": "gObjectID",
-                      "type": "uint",
-                      "binding": 0,
-                      "location": 4,
-                      "tag": {
-                        "nullopt": false,
-                        "data": {
-                          "format": 5,
-                          "usage": 1,
-                          "extent": 0,
-                          "layers": 0
-                        }
-                      }
-                    },
-                    {
-                      "name": "gEmissionColor",
-                      "type": "vec3",
-                      "binding": 0,
-                      "location": 5,
-                      "tag": {
-                        "nullopt": false,
-                        "data": {
-                          "format": 1,
-                          "usage": 1,
-                          "extent": 0,
-                          "layers": 0
-                        }
-                      }
-                    },
-                    {
-                      "name": "gEmissionStrength",
-                      "type": "float",
-                      "binding": 0,
-                      "location": 6,
-                      "tag": {
-                        "nullopt": false,
-                        "data": {
-                          "format": 7,
-                          "usage": 1,
-                          "extent": 0,
-                          "layers": 0
-                        }
-                      }
-                    },
-                    {
-                      "name": "depth",
-                      "type": "d32_sfloat",
-                      "binding": 0,
-                      "location": 0,
-                      "tag": {
-                        "nullopt": false,
-                        "data": {
-                          "format": 6,
-                          "usage": 3,
-                          "extent": 0,
-                          "layers": 0
-                        }
-                      }
-                    }
                   ]
                 },
                 {
+                  "uid": 4,
                   "name": "shadow_depth",
-                  "pass": "ShadowDepthPass",
                   "x": 0.0,
                   "y": 300.0,
                   "width": 0.0,
@@ -294,59 +161,11 @@
                       "key": "sun_shadow",
                       "value": "Sun Shadow"
                     }
-                  ],
-                  "inputs": [],
-                  "outputs": [
-                    {
-                      "name": "point_shadow",
-                      "type": "logical",
-                      "binding": 0,
-                      "location": 0,
-                      "tag": {
-                        "nullopt": false,
-                        "data": {
-                          "format": 0,
-                          "usage": 0,
-                          "extent": 0,
-                          "layers": 0
-                        }
-                      }
-                    },
-                    {
-                      "name": "sun_shadow",
-                      "type": "logical",
-                      "binding": 0,
-                      "location": 1,
-                      "tag": {
-                        "nullopt": false,
-                        "data": {
-                          "format": 0,
-                          "usage": 0,
-                          "extent": 0,
-                          "layers": 0
-                        }
-                      }
-                    },
-                    {
-                      "name": "spot_shadow",
-                      "type": "logical",
-                      "binding": 0,
-                      "location": 2,
-                      "tag": {
-                        "nullopt": false,
-                        "data": {
-                          "format": 0,
-                          "usage": 0,
-                          "extent": 0,
-                          "layers": 0
-                        }
-                      }
-                    }
                   ]
                 },
                 {
+                  "uid": 5,
                   "name": "shadow_intensity",
-                  "pass": "ShadowIntensityPass",
                   "x": 400.0,
                   "y": 0.0,
                   "width": 0.0,
@@ -374,66 +193,11 @@
                       "key": "outputShadow",
                       "value": "Shadows"
                     }
-                  ],
-                  "inputs": [
-                    {
-                      "name": "gPosition",
-                      "type": "sampler2D",
-                      "binding": 0,
-                      "location": 0,
-                      "tag": {
-                        "nullopt": true
-                      }
-                    },
-                    {
-                      "name": "u_ShadowCube",
-                      "type": "samplerCube",
-                      "binding": 1,
-                      "location": 0,
-                      "tag": {
-                        "nullopt": true
-                      }
-                    },
-                    {
-                      "name": "u_SunShadowMap",
-                      "type": "sampler2D",
-                      "binding": 1,
-                      "location": 0,
-                      "tag": {
-                        "nullopt": true
-                      }
-                    },
-                    {
-                      "name": "spot_shadow",
-                      "type": "logical",
-                      "binding": 0,
-                      "location": 2,
-                      "tag": {
-                        "nullopt": true
-                      }
-                    }
-                  ],
-                  "outputs": [
-                    {
-                      "name": "outputShadow",
-                      "type": "image2DArray",
-                      "binding": 2,
-                      "location": 0,
-                      "tag": {
-                        "nullopt": false,
-                        "data": {
-                          "format": 4,
-                          "usage": 2,
-                          "extent": 0,
-                          "layers": 1
-                        }
-                      }
-                    }
                   ]
                 },
                 {
+                  "uid": 6,
                   "name": "ssao",
-                  "pass": "SSAOPass",
                   "x": 400.0,
                   "y": 260.0,
                   "width": 0.0,
@@ -457,57 +221,11 @@
                       "key": "outputSSAO",
                       "value": "Occlusion"
                     }
-                  ],
-                  "inputs": [
-                    {
-                      "name": "gPosition",
-                      "type": "sampler2D",
-                      "binding": 0,
-                      "location": 0,
-                      "tag": {
-                        "nullopt": true
-                      }
-                    },
-                    {
-                      "name": "gNormal",
-                      "type": "sampler2D",
-                      "binding": 1,
-                      "location": 0,
-                      "tag": {
-                        "nullopt": true
-                      }
-                    },
-                    {
-                      "name": "gAlpha",
-                      "type": "sampler2D",
-                      "binding": 2,
-                      "location": 0,
-                      "tag": {
-                        "nullopt": true
-                      }
-                    }
-                  ],
-                  "outputs": [
-                    {
-                      "name": "outputSSAO",
-                      "type": "image2D",
-                      "binding": 3,
-                      "location": 0,
-                      "tag": {
-                        "nullopt": false,
-                        "data": {
-                          "format": 4,
-                          "usage": 2,
-                          "extent": 0,
-                          "layers": 0
-                        }
-                      }
-                    }
                   ]
                 },
                 {
+                  "uid": 7,
                   "name": "lighting",
-                  "pass": "LightingPass",
                   "x": 820.0,
                   "y": 0.0,
                   "width": 0.0,
@@ -559,120 +277,11 @@
                       "key": "outputImage",
                       "value": "HDR Color"
                     }
-                  ],
-                  "inputs": [
-                    {
-                      "name": "U_LTC2",
-                      "type": "sampler2D",
-                      "binding": 14,
-                      "location": 0,
-                      "tag": {
-                        "nullopt": true
-                      }
-                    },
-                    {
-                      "name": "U_ShadowArray",
-                      "type": "sampler2DArray",
-                      "binding": 10,
-                      "location": 0,
-                      "tag": {
-                        "nullopt": true
-                      }
-                    },
-                    {
-                      "name": "U_LTC1",
-                      "type": "sampler2D",
-                      "binding": 13,
-                      "location": 0,
-                      "tag": {
-                        "nullopt": true
-                      }
-                    },
-                    {
-                      "name": "U_Irradiance",
-                      "type": "samplerCube",
-                      "binding": 8,
-                      "location": 0,
-                      "tag": {
-                        "nullopt": true
-                      }
-                    },
-                    {
-                      "name": "U_Prefiltered",
-                      "type": "samplerCube",
-                      "binding": 9,
-                      "location": 0,
-                      "tag": {
-                        "nullopt": true
-                      }
-                    },
-                    {
-                      "name": "gPosition",
-                      "type": "sampler2D",
-                      "binding": 0,
-                      "location": 0,
-                      "tag": {
-                        "nullopt": true
-                      }
-                    },
-                    {
-                      "name": "gNormal",
-                      "type": "sampler2D",
-                      "binding": 1,
-                      "location": 0,
-                      "tag": {
-                        "nullopt": true
-                      }
-                    },
-                    {
-                      "name": "gAlbedo",
-                      "type": "sampler2D",
-                      "binding": 2,
-                      "location": 0,
-                      "tag": {
-                        "nullopt": true
-                      }
-                    },
-                    {
-                      "name": "gMetallicRoughness",
-                      "type": "sampler2D",
-                      "binding": 3,
-                      "location": 0,
-                      "tag": {
-                        "nullopt": true
-                      }
-                    },
-                    {
-                      "name": "U_AO",
-                      "type": "sampler2D",
-                      "binding": 7,
-                      "location": 0,
-                      "tag": {
-                        "nullopt": true
-                      }
-                    }
-                  ],
-                  "outputs": [
-                    {
-                      "name": "outputImage",
-                      "type": "image2D",
-                      "binding": 4,
-                      "location": 0,
-                      "tag": {
-                        "nullopt": false,
-                        "data": {
-                          "format": 1,
-                          "usage": 2,
-                          "extent": 0,
-                          "layers": 0
-                        }
-                      }
-                    }
                   ]
                 },
                 {
+                  "uid": 8,
                   "name": "compose",
-                  "pass": "ComposePass",
                   "x": 1240.0,
                   "y": 0.0,
                   "width": 0.0,
@@ -696,96 +305,21 @@
                       "key": "outputComposed",
                       "value": "Color"
                     }
-                  ],
-                  "inputs": [
-                    {
-                      "name": "gHDRColor",
-                      "type": "sampler2D",
-                      "binding": 0,
-                      "location": 0,
-                      "tag": {
-                        "nullopt": true
-                      }
-                    },
-                    {
-                      "name": "gEmissionColor",
-                      "type": "sampler2D",
-                      "binding": 2,
-                      "location": 0,
-                      "tag": {
-                        "nullopt": true
-                      }
-                    },
-                    {
-                      "name": "gEmissionStrength",
-                      "type": "sampler2D",
-                      "binding": 3,
-                      "location": 0,
-                      "tag": {
-                        "nullopt": true
-                      }
-                    }
-                  ],
-                  "outputs": [
-                    {
-                      "name": "outputComposed",
-                      "type": "image2D",
-                      "binding": 1,
-                      "location": 0,
-                      "tag": {
-                        "nullopt": false,
-                        "data": {
-                          "format": 1,
-                          "usage": 2,
-                          "extent": 0,
-                          "layers": 0
-                        }
-                      }
-                    }
                   ]
                 },
                 {
+                  "uid": 9,
                   "name": "tint",
-                  "pass": "CustomComputePass",
-                  "shader": 1,
                   "x": 1500.0,
                   "y": 0.0,
                   "width": 0.0,
                   "alias": "",
                   "inputAliases": [],
-                  "outputAliases": [],
-                  "inputs": [
-                    {
-                      "name": "inputImage",
-                      "type": "sampler2D",
-                      "binding": 0,
-                      "location": 0,
-                      "tag": {
-                        "nullopt": true
-                      }
-                    }
-                  ],
-                  "outputs": [
-                    {
-                      "name": "outputImage",
-                      "type": "image2D",
-                      "binding": 1,
-                      "location": 0,
-                      "tag": {
-                        "nullopt": false,
-                        "data": {
-                          "format": 1,
-                          "usage": 2,
-                          "extent": 0,
-                          "layers": 0
-                        }
-                      }
-                    }
-                  ]
+                  "outputAliases": []
                 },
                 {
+                  "uid": 10,
                   "name": "fxaa",
-                  "pass": "FXAAPass",
                   "x": 1780.0,
                   "y": 0.0,
                   "width": 0.0,
@@ -801,39 +335,11 @@
                       "key": "outputFXAA",
                       "value": "Color"
                     }
-                  ],
-                  "inputs": [
-                    {
-                      "name": "gInput",
-                      "type": "sampler2D",
-                      "binding": 0,
-                      "location": 0,
-                      "tag": {
-                        "nullopt": true
-                      }
-                    }
-                  ],
-                  "outputs": [
-                    {
-                      "name": "outputFXAA",
-                      "type": "image2D",
-                      "binding": 1,
-                      "location": 0,
-                      "tag": {
-                        "nullopt": false,
-                        "data": {
-                          "format": 1,
-                          "usage": 2,
-                          "extent": 0,
-                          "layers": 0
-                        }
-                      }
-                    }
                   ]
                 },
                 {
+                  "uid": 11,
                   "name": "camera",
-                  "data": "Camera",
                   "x": -340.0,
                   "y": 0.0,
                   "width": 0.0,
@@ -844,163 +350,738 @@
                       "key": "camera",
                       "value": "Camera"
                     }
-                  ],
-                  "inputs": [],
-                  "outputs": [
-                    {
-                      "name": "camera",
-                      "type": "CameraUBO",
-                      "binding": 0,
-                      "location": 0,
-                      "tag": {
-                        "nullopt": false,
-                        "data": {
-                          "format": 0,
-                          "usage": 0,
-                          "extent": 0,
-                          "layers": 0
-                        }
-                      }
-                    }
                   ]
                 }
               ],
               "edges": [
                 {
-                  "from": "camera",
+                  "from": 11,
                   "fromPort": "camera",
-                  "to": "geometry",
+                  "to": 3,
                   "toPort": "camera"
                 },
                 {
-                  "from": "geometry",
+                  "from": 3,
                   "fromPort": "gPosition",
-                  "to": "shadow_intensity",
+                  "to": 5,
                   "toPort": "gPosition"
                 },
                 {
-                  "from": "shadow_depth",
+                  "from": 4,
                   "fromPort": "point_shadow",
-                  "to": "shadow_intensity",
+                  "to": 5,
                   "toPort": "u_ShadowCube"
                 },
                 {
-                  "from": "shadow_depth",
+                  "from": 4,
                   "fromPort": "sun_shadow",
-                  "to": "shadow_intensity",
+                  "to": 5,
                   "toPort": "u_SunShadowMap"
                 },
                 {
-                  "from": "shadow_depth",
+                  "from": 4,
                   "fromPort": "spot_shadow",
-                  "to": "shadow_intensity",
+                  "to": 5,
                   "toPort": "spot_shadow"
                 },
                 {
-                  "from": "geometry",
+                  "from": 3,
                   "fromPort": "gPosition",
-                  "to": "ssao",
+                  "to": 6,
                   "toPort": "gPosition"
                 },
                 {
-                  "from": "geometry",
+                  "from": 3,
                   "fromPort": "gNormal",
-                  "to": "ssao",
+                  "to": 6,
                   "toPort": "gNormal"
                 },
                 {
-                  "from": "geometry",
+                  "from": 3,
                   "fromPort": "gAlbedo",
-                  "to": "ssao",
+                  "to": 6,
                   "toPort": "gAlpha"
                 },
                 {
-                  "from": "shadow_intensity",
+                  "from": 5,
                   "fromPort": "outputShadow",
-                  "to": "lighting",
+                  "to": 7,
                   "toPort": "U_ShadowArray"
                 },
                 {
-                  "from": "geometry",
+                  "from": 3,
                   "fromPort": "gPosition",
-                  "to": "lighting",
+                  "to": 7,
                   "toPort": "gPosition"
                 },
                 {
-                  "from": "geometry",
+                  "from": 3,
                   "fromPort": "gNormal",
-                  "to": "lighting",
+                  "to": 7,
                   "toPort": "gNormal"
                 },
                 {
-                  "from": "geometry",
+                  "from": 3,
                   "fromPort": "gAlbedo",
-                  "to": "lighting",
+                  "to": 7,
                   "toPort": "gAlbedo"
                 },
                 {
-                  "from": "geometry",
+                  "from": 3,
                   "fromPort": "gMetallicRoughness",
-                  "to": "lighting",
+                  "to": 7,
                   "toPort": "gMetallicRoughness"
                 },
                 {
-                  "from": "ssao",
+                  "from": 6,
                   "fromPort": "outputSSAO",
-                  "to": "lighting",
+                  "to": 7,
                   "toPort": "U_AO"
                 },
                 {
-                  "from": "lighting",
+                  "from": 7,
                   "fromPort": "outputImage",
-                  "to": "compose",
+                  "to": 8,
                   "toPort": "gHDRColor"
                 },
                 {
-                  "from": "geometry",
+                  "from": 3,
                   "fromPort": "gEmissionColor",
-                  "to": "compose",
+                  "to": 8,
                   "toPort": "gEmissionColor"
                 },
                 {
-                  "from": "geometry",
+                  "from": 3,
                   "fromPort": "gEmissionStrength",
-                  "to": "compose",
+                  "to": 8,
                   "toPort": "gEmissionStrength"
                 },
                 {
-                  "from": "compose",
+                  "from": 8,
                   "fromPort": "outputComposed",
-                  "to": "tint",
+                  "to": 9,
                   "toPort": "inputImage"
                 },
                 {
-                  "from": "tint",
+                  "from": 9,
                   "fromPort": "outputImage",
-                  "to": "fxaa",
+                  "to": 10,
                   "toPort": "gInput"
                 }
               ],
               "outputs": [
                 {
                   "name": "color",
-                  "node": "fxaa",
+                  "node": 10,
                   "port": "outputFXAA"
                 },
                 {
                   "name": "depth",
-                  "node": "geometry",
+                  "node": 3,
                   "port": "depth"
                 },
                 {
                   "name": "object_id",
-                  "node": "geometry",
+                  "node": 3,
                   "port": "gObjectID"
                 }
               ],
               "selectedNodes": [],
-              "activeNode": ""
+              "activeNode": 0
             }
+          }
+        },
+        {
+          "key": 3,
+          "type": "neurus::RenderGraphNodeData",
+          "data": {
+            "value0": {},
+            "name": "geometry",
+            "pass": "GeometryPass",
+            "inputs": [
+              {
+                "name": "camera",
+                "type": "CameraUBO",
+                "binding": 0,
+                "location": 0,
+                "tag": {
+                  "nullopt": true
+                }
+              }
+            ],
+            "outputs": [
+              {
+                "name": "gPosition",
+                "type": "vec4",
+                "binding": 0,
+                "location": 0,
+                "tag": {
+                  "nullopt": false,
+                  "data": {
+                    "format": 1,
+                    "usage": 1,
+                    "extent": 0,
+                    "layers": 0
+                  }
+                }
+              },
+              {
+                "name": "gNormal",
+                "type": "vec4",
+                "binding": 0,
+                "location": 1,
+                "tag": {
+                  "nullopt": false,
+                  "data": {
+                    "format": 1,
+                    "usage": 1,
+                    "extent": 0,
+                    "layers": 0
+                  }
+                }
+              },
+              {
+                "name": "gAlbedo",
+                "type": "vec4",
+                "binding": 0,
+                "location": 2,
+                "tag": {
+                  "nullopt": false,
+                  "data": {
+                    "format": 2,
+                    "usage": 1,
+                    "extent": 0,
+                    "layers": 0
+                  }
+                }
+              },
+              {
+                "name": "gMetallicRoughness",
+                "type": "vec4",
+                "binding": 0,
+                "location": 3,
+                "tag": {
+                  "nullopt": false,
+                  "data": {
+                    "format": 3,
+                    "usage": 1,
+                    "extent": 0,
+                    "layers": 0
+                  }
+                }
+              },
+              {
+                "name": "gObjectID",
+                "type": "uint",
+                "binding": 0,
+                "location": 4,
+                "tag": {
+                  "nullopt": false,
+                  "data": {
+                    "format": 5,
+                    "usage": 1,
+                    "extent": 0,
+                    "layers": 0
+                  }
+                }
+              },
+              {
+                "name": "gEmissionColor",
+                "type": "vec3",
+                "binding": 0,
+                "location": 5,
+                "tag": {
+                  "nullopt": false,
+                  "data": {
+                    "format": 1,
+                    "usage": 1,
+                    "extent": 0,
+                    "layers": 0
+                  }
+                }
+              },
+              {
+                "name": "gEmissionStrength",
+                "type": "float",
+                "binding": 0,
+                "location": 6,
+                "tag": {
+                  "nullopt": false,
+                  "data": {
+                    "format": 7,
+                    "usage": 1,
+                    "extent": 0,
+                    "layers": 0
+                  }
+                }
+              },
+              {
+                "name": "depth",
+                "type": "d32_sfloat",
+                "binding": 0,
+                "location": 0,
+                "tag": {
+                  "nullopt": false,
+                  "data": {
+                    "format": 6,
+                    "usage": 3,
+                    "extent": 0,
+                    "layers": 0
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "key": 4,
+          "type": "neurus::RenderGraphNodeData",
+          "data": {
+            "value0": {},
+            "name": "shadow_depth",
+            "pass": "ShadowDepthPass",
+            "inputs": [],
+            "outputs": [
+              {
+                "name": "point_shadow",
+                "type": "logical",
+                "binding": 0,
+                "location": 0,
+                "tag": {
+                  "nullopt": false,
+                  "data": {
+                    "format": 0,
+                    "usage": 0,
+                    "extent": 0,
+                    "layers": 0
+                  }
+                }
+              },
+              {
+                "name": "sun_shadow",
+                "type": "logical",
+                "binding": 0,
+                "location": 1,
+                "tag": {
+                  "nullopt": false,
+                  "data": {
+                    "format": 0,
+                    "usage": 0,
+                    "extent": 0,
+                    "layers": 0
+                  }
+                }
+              },
+              {
+                "name": "spot_shadow",
+                "type": "logical",
+                "binding": 0,
+                "location": 2,
+                "tag": {
+                  "nullopt": false,
+                  "data": {
+                    "format": 0,
+                    "usage": 0,
+                    "extent": 0,
+                    "layers": 0
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "key": 5,
+          "type": "neurus::RenderGraphNodeData",
+          "data": {
+            "value0": {},
+            "name": "shadow_intensity",
+            "pass": "ShadowIntensityPass",
+            "inputs": [
+              {
+                "name": "gPosition",
+                "type": "sampler2D",
+                "binding": 0,
+                "location": 0,
+                "tag": {
+                  "nullopt": true
+                }
+              },
+              {
+                "name": "u_ShadowCube",
+                "type": "samplerCube",
+                "binding": 1,
+                "location": 0,
+                "tag": {
+                  "nullopt": true
+                }
+              },
+              {
+                "name": "u_SunShadowMap",
+                "type": "sampler2D",
+                "binding": 1,
+                "location": 0,
+                "tag": {
+                  "nullopt": true
+                }
+              },
+              {
+                "name": "spot_shadow",
+                "type": "logical",
+                "binding": 0,
+                "location": 2,
+                "tag": {
+                  "nullopt": true
+                }
+              }
+            ],
+            "outputs": [
+              {
+                "name": "outputShadow",
+                "type": "image2DArray",
+                "binding": 2,
+                "location": 0,
+                "tag": {
+                  "nullopt": false,
+                  "data": {
+                    "format": 4,
+                    "usage": 2,
+                    "extent": 0,
+                    "layers": 1
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "key": 6,
+          "type": "neurus::RenderGraphNodeData",
+          "data": {
+            "value0": {},
+            "name": "ssao",
+            "pass": "SSAOPass",
+            "inputs": [
+              {
+                "name": "gPosition",
+                "type": "sampler2D",
+                "binding": 0,
+                "location": 0,
+                "tag": {
+                  "nullopt": true
+                }
+              },
+              {
+                "name": "gNormal",
+                "type": "sampler2D",
+                "binding": 1,
+                "location": 0,
+                "tag": {
+                  "nullopt": true
+                }
+              },
+              {
+                "name": "gAlpha",
+                "type": "sampler2D",
+                "binding": 2,
+                "location": 0,
+                "tag": {
+                  "nullopt": true
+                }
+              }
+            ],
+            "outputs": [
+              {
+                "name": "outputSSAO",
+                "type": "image2D",
+                "binding": 3,
+                "location": 0,
+                "tag": {
+                  "nullopt": false,
+                  "data": {
+                    "format": 4,
+                    "usage": 2,
+                    "extent": 0,
+                    "layers": 0
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "key": 7,
+          "type": "neurus::RenderGraphNodeData",
+          "data": {
+            "value0": {},
+            "name": "lighting",
+            "pass": "LightingPass",
+            "inputs": [
+              {
+                "name": "U_LTC2",
+                "type": "sampler2D",
+                "binding": 14,
+                "location": 0,
+                "tag": {
+                  "nullopt": true
+                }
+              },
+              {
+                "name": "U_ShadowArray",
+                "type": "sampler2DArray",
+                "binding": 10,
+                "location": 0,
+                "tag": {
+                  "nullopt": true
+                }
+              },
+              {
+                "name": "U_LTC1",
+                "type": "sampler2D",
+                "binding": 13,
+                "location": 0,
+                "tag": {
+                  "nullopt": true
+                }
+              },
+              {
+                "name": "U_Irradiance",
+                "type": "samplerCube",
+                "binding": 8,
+                "location": 0,
+                "tag": {
+                  "nullopt": true
+                }
+              },
+              {
+                "name": "U_Prefiltered",
+                "type": "samplerCube",
+                "binding": 9,
+                "location": 0,
+                "tag": {
+                  "nullopt": true
+                }
+              },
+              {
+                "name": "gPosition",
+                "type": "sampler2D",
+                "binding": 0,
+                "location": 0,
+                "tag": {
+                  "nullopt": true
+                }
+              },
+              {
+                "name": "gNormal",
+                "type": "sampler2D",
+                "binding": 1,
+                "location": 0,
+                "tag": {
+                  "nullopt": true
+                }
+              },
+              {
+                "name": "gAlbedo",
+                "type": "sampler2D",
+                "binding": 2,
+                "location": 0,
+                "tag": {
+                  "nullopt": true
+                }
+              },
+              {
+                "name": "gMetallicRoughness",
+                "type": "sampler2D",
+                "binding": 3,
+                "location": 0,
+                "tag": {
+                  "nullopt": true
+                }
+              },
+              {
+                "name": "U_AO",
+                "type": "sampler2D",
+                "binding": 7,
+                "location": 0,
+                "tag": {
+                  "nullopt": true
+                }
+              }
+            ],
+            "outputs": [
+              {
+                "name": "outputImage",
+                "type": "image2D",
+                "binding": 4,
+                "location": 0,
+                "tag": {
+                  "nullopt": false,
+                  "data": {
+                    "format": 1,
+                    "usage": 2,
+                    "extent": 0,
+                    "layers": 0
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "key": 8,
+          "type": "neurus::RenderGraphNodeData",
+          "data": {
+            "value0": {},
+            "name": "compose",
+            "pass": "ComposePass",
+            "inputs": [
+              {
+                "name": "gHDRColor",
+                "type": "sampler2D",
+                "binding": 0,
+                "location": 0,
+                "tag": {
+                  "nullopt": true
+                }
+              },
+              {
+                "name": "gEmissionColor",
+                "type": "sampler2D",
+                "binding": 2,
+                "location": 0,
+                "tag": {
+                  "nullopt": true
+                }
+              },
+              {
+                "name": "gEmissionStrength",
+                "type": "sampler2D",
+                "binding": 3,
+                "location": 0,
+                "tag": {
+                  "nullopt": true
+                }
+              }
+            ],
+            "outputs": [
+              {
+                "name": "outputComposed",
+                "type": "image2D",
+                "binding": 1,
+                "location": 0,
+                "tag": {
+                  "nullopt": false,
+                  "data": {
+                    "format": 1,
+                    "usage": 2,
+                    "extent": 0,
+                    "layers": 0
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "key": 9,
+          "type": "neurus::RenderGraphNodeData",
+          "data": {
+            "value0": {},
+            "name": "tint",
+            "pass": "CustomComputePass",
+            "shader": 1,
+            "inputs": [
+              {
+                "name": "inputImage",
+                "type": "sampler2D",
+                "binding": 0,
+                "location": 0,
+                "tag": {
+                  "nullopt": true
+                }
+              }
+            ],
+            "outputs": [
+              {
+                "name": "outputImage",
+                "type": "image2D",
+                "binding": 1,
+                "location": 0,
+                "tag": {
+                  "nullopt": false,
+                  "data": {
+                    "format": 1,
+                    "usage": 2,
+                    "extent": 0,
+                    "layers": 0
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "key": 10,
+          "type": "neurus::RenderGraphNodeData",
+          "data": {
+            "value0": {},
+            "name": "fxaa",
+            "pass": "FXAAPass",
+            "inputs": [
+              {
+                "name": "gInput",
+                "type": "sampler2D",
+                "binding": 0,
+                "location": 0,
+                "tag": {
+                  "nullopt": true
+                }
+              }
+            ],
+            "outputs": [
+              {
+                "name": "outputFXAA",
+                "type": "image2D",
+                "binding": 1,
+                "location": 0,
+                "tag": {
+                  "nullopt": false,
+                  "data": {
+                    "format": 1,
+                    "usage": 2,
+                    "extent": 0,
+                    "layers": 0
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "key": 11,
+          "type": "neurus::RenderGraphNodeData",
+          "data": {
+            "value0": {},
+            "name": "camera",
+            "data": "Camera",
+            "inputs": [],
+            "outputs": [
+              {
+                "name": "camera",
+                "type": "CameraUBO",
+                "binding": 0,
+                "location": 0,
+                "tag": {
+                  "nullopt": false,
+                  "data": {
+                    "format": 0,
+                    "usage": 0,
+                    "extent": 0,
+                    "layers": 0
+                  }
+                }
+              }
+            ]
           }
         }
       ]

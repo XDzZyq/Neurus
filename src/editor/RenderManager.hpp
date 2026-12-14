@@ -30,6 +30,7 @@ class BuiltInRenderData;
 namespace render { class RenderRequestSink; }
 class ResourceManager;
 class ShaderData;
+class RenderGraphNodeData;
 struct CPUGraphDiagnostic;
 struct RenderGraphView;
 
@@ -105,6 +106,7 @@ public:
 
 	/// Takes ownership of a pass shader created by an edit or restored from history.
 	void RegisterShader(const std::shared_ptr<ShaderData>& shader);
+	std::shared_ptr<RenderGraphNodeData> CreateNode(std::string name);
 	void DiscardCreation(int uid);
 
 	/// @brief Whether an explicit graph node references this pooled shader.

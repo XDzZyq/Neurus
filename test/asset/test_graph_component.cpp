@@ -16,6 +16,7 @@
 #include "core/Log.hpp"
 #include "core/RenderConfig.hpp"
 #include "asset/data/RenderGraphData.hpp"
+#include "asset/data/RenderGraphNodeData.hpp"
 #include "asset/data/render_graph/CPUGraphValidation.hpp"
 #include "shader/ComputeShader.hpp"
 
@@ -28,11 +29,20 @@
 
 #include <nlohmann/json.hpp>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
 
 namespace {
+
+template<class Json>
+auto& PoolEntry(Json& pool, int uid)
+{
+	for (auto& entry : pool.at("m_resources").at("resources_"))
+		if (entry.at("key") == uid) return entry;
+	throw std::logic_error("Missing pool entry " + std::to_string(uid));
+}
 
 class GraphComponent : public ::testing::Test
 {
@@ -88,11 +98,21 @@ TEST_F(GraphComponent, ActiveUidSelectsOnePooledPayload)
 
 	const auto savedPool = SavePool(pool);
 	const auto& entries = savedPool.at("m_resources").at("resources_");
-	ASSERT_EQ(entries.size(), 1u);
-	const auto& payload = entries[0].at("data").at("topology");
-	EXPECT_EQ(payload.at("nodes").size(), expected.nodes.size());
-	ASSERT_EQ(payload.at("nodes")[5].at("inputs").size(), expected.nodes[5].inputs.size());
-	EXPECT_EQ(payload.at("nodes")[5].at("inputs")[0].at("binding"), expected.nodes[5].inputs[0].binding);
+	ASSERT_EQ(entries.size(), expected.nodes.size() + 1u);
+	const auto& payload = PoolEntry(savedPool, graph->GetObjectID()).at("data").at("topology");
+	EXPECT_EQ(payload.at("version"), 4);
+	ASSERT_EQ(payload.at("nodes").size(), expected.nodes.size());
+	const auto& membership = payload.at("nodes").at(5);
+	EXPECT_FALSE(membership.contains("inputs"));
+	const int uid = membership.at("uid").get<int>();
+	EXPECT_EQ(uid, expected.nodes.at(5).uid);
+	const auto definition = pool.Get<neurus::RenderGraphNodeData>(uid);
+	ASSERT_TRUE(definition);
+	const auto& entry = PoolEntry(savedPool, uid);
+	EXPECT_EQ(entry.at("type"), "neurus::RenderGraphNodeData");
+	const auto& inputs = entry.at("data").at("inputs");
+	ASSERT_EQ(inputs.size(), definition->inputs.size());
+	EXPECT_EQ(inputs.at(0).at("binding"), definition->inputs.at(0).binding);
 	EXPECT_EQ(payload.at("edges").size(), expected.edges.size());
 
 	neurus::project::ResourceComponent(resources).LoadJson(savedPool.dump());
@@ -104,7 +124,7 @@ TEST_F(GraphComponent, ActiveUidSelectsOnePooledPayload)
 	// A save after editing must read the live topology, not the original record.
 	selected->nodes.front()->data.x = 32.0f;
 	const auto edited = SavePool(resources);
-	EXPECT_EQ(edited.at("m_resources").at("resources_")[0]
+	EXPECT_EQ(PoolEntry(edited, graph->GetObjectID())
 	              .at("data").at("topology").at("nodes")[0].at("x"), 32.0f);
 }
 
@@ -188,12 +208,17 @@ TEST_F(GraphComponent, CustomComputeInvalidInlineSourceSurvivesPoolAndGraphReloa
 	data.Pass()->shader = shader;
 	auto* custom = graph->AddNode("custom", data);
 	neurus::ReconcilePassPorts(*graph, *custom, neurus::EffectivePassPorts(data, catalog.Ports()));
+	graph->RegisterNode(pool, *custom);
 	ASSERT_TRUE(graph->Connect(graph->nodes[6]->outputs.front().get(), custom->inputs.front().get()));
 	graph->sceneOutputs["color"] = {"custom", "outputImage"};
 	const auto validSource = shader->GetStage(neurus::ShaderType::COMPUTE).code;
 	shader->GetStage(neurus::ShaderType::COMPUTE).code = "unfinished custom compute source";
 	const auto expected = neurus::project::ToRecord(*graph);
-	neurus::project::ResourceComponent(resources).LoadJson(SavePool(pool).dump());
+	const auto saved = SavePool(pool);
+	const auto& membership = PoolEntry(saved, graph->GetObjectID()).at("data").at("topology").at("nodes").back();
+	EXPECT_FALSE(membership.contains("shader"));
+	EXPECT_EQ(PoolEntry(saved, membership.at("uid").get<int>()).at("data").at("shader"), shader->GetObjectID());
+	neurus::project::ResourceComponent(resources).LoadJson(saved.dump());
 	Load(Save(graph));
 	ASSERT_TRUE(selected);
 	const auto loaded = resources.Get<neurus::ComputeShader>(shader->GetObjectID());
@@ -236,6 +261,8 @@ TEST_F(GraphComponent, InactiveGraphResolvesShadersStoredLaterInPool)
 		second->AddInput(input->name)->data = input->data;
 	for (const auto& output : compose->outputs)
 		second->AddOutput(output->name)->data = output->data;
+	graph->RegisterNode(pool, *second);
+	graph->SyncMembers();
 	ASSERT_TRUE(graph->Connect(compose->outputs.front().get(), second->inputs.front().get()));
 	// The second composition still consumes both geometry emission inputs.
 	for (size_t i = 1; i < compose->inputs.size(); ++i)
@@ -248,11 +275,11 @@ TEST_F(GraphComponent, InactiveGraphResolvesShadersStoredLaterInPool)
 	neurus::ResourceManager restored;
 	auto saved = SavePool(pool);
 	auto& entries = saved.at("m_resources").at("resources_");
-	ASSERT_EQ(entries.size(), 2u);
-	if (entries[0].at("key") != graph->GetObjectID())
-		std::swap(entries[0], entries[1]);
+	ASSERT_EQ(entries.size(), graph->nodes.size() + 2u);
+	std::swap(entries.front(), PoolEntry(saved, graph->GetObjectID()));
+	std::swap(entries.back(), PoolEntry(saved, shader->GetObjectID()));
 	neurus::project::ResourceComponent(restored).LoadJson(saved.dump());
-	ASSERT_EQ(restored.Size(), 2u);
+	ASSERT_EQ(restored.Size(), entries.size());
 	const auto loaded = restored.Get<neurus::RenderGraphData>(graph->GetObjectID());
 	ASSERT_TRUE(loaded);
 	const auto loadedShader = restored.Get<neurus::ComputeShader>(shader->GetObjectID());
@@ -268,12 +295,25 @@ TEST_F(GraphComponent, ReportsSocketMismatchWithoutChangingSavedGraph)
 {
 	neurus::ResourceManager pool;
 	const auto graph = pool.Load<neurus::RenderGraphData>(catalog.Ports());
-	const auto shader = catalog.CreatePassShader(graph->nodes.at(5)->data.Kind(), "ArchivedCompose");
+	const auto shader = std::dynamic_pointer_cast<neurus::ComputeShader>(
+		catalog.CreatePassShader("CustomComputePass", "ArchivedCustom"));
+	ASSERT_TRUE(shader);
 	pool.Register(shader);
-	graph->nodes[5]->data.Pass()->shader = shader;
-	graph->nodes[5]->inputs.front()->data.binding = 29;
+	neurus::CPUNode data;
+	data.Pass()->kind = "CustomComputePass";
+	data.Pass()->shader = shader;
+	auto* custom = graph->AddNode("custom", data);
+	neurus::ReconcilePassPorts(*graph, *custom, neurus::EffectivePassPorts(data, catalog.Ports()));
+	graph->RegisterNode(pool, *custom);
+	ASSERT_TRUE(graph->Connect(graph->nodes[6]->outputs.front().get(), custom->inputs.front().get()));
+	graph->sceneOutputs["color"] = {"custom", "outputImage"};
 	const auto graphUid = graph->GetObjectID();
-	const auto socketName = graph->nodes[5]->inputs.front()->name;
+	ASSERT_FALSE(custom->inputs.empty());
+	const auto socketName = custom->inputs.front()->name;
+	const auto declaredBinding = custom->inputs.front()->data.binding;
+	ASSERT_NE(declaredBinding, 29u);
+	custom->inputs.front()->data.binding = 29;
+	graph->SyncMembers();
 
 	neurus::project::ResourceComponent(resources).LoadJson(SavePool(pool).dump());
 	ASSERT_FALSE(resources.GetLive(graphUid));
@@ -281,9 +321,9 @@ TEST_F(GraphComponent, ReportsSocketMismatchWithoutChangingSavedGraph)
 	const auto first = log.HeadSeq() + 1;
 	const auto loaded = resources.Get<neurus::RenderGraphData>(graphUid);
 	ASSERT_TRUE(loaded);
-	EXPECT_EQ(loaded->nodes[5]->inputs.front()->data.binding, 29u);
-	ASSERT_TRUE(loaded->nodes[5]->data.Pass()->shader);
-	EXPECT_EQ(loaded->nodes[5]->data.Pass()->shader->GetObjectID(), shader->GetObjectID());
+	EXPECT_EQ(loaded->nodes.back()->inputs.front()->data.binding, 29u);
+	ASSERT_TRUE(loaded->nodes.back()->data.Pass()->shader);
+	EXPECT_EQ(loaded->nodes.back()->data.Pass()->shader->GetObjectID(), shader->GetObjectID());
 
 	bool diagnosed = false;
 	for (auto seq = first; seq <= log.HeadSeq(); ++seq)
@@ -294,6 +334,46 @@ TEST_F(GraphComponent, ReportsSocketMismatchWithoutChangingSavedGraph)
 			diagnosed = true;
 	}
 	EXPECT_TRUE(diagnosed);
+	const auto restoredShader = resources.Get<neurus::ComputeShader>(shader->GetObjectID());
+	ASSERT_TRUE(restoredShader);
+	neurus::ReconcilePassPorts(*loaded, *loaded->nodes.back(),
+		neurus::EffectivePassPorts(loaded->nodes.back()->data, catalog.Ports()));
+	EXPECT_EQ(loaded->nodes.back()->inputs.front()->data.binding, declaredBinding);
+	EXPECT_TRUE(neurus::ValidateCPUGraph(*loaded, catalog).empty());
+}
+
+TEST_F(GraphComponent, FixedComposeRejectsForgedSocketWithSelectedShader)
+{
+	neurus::ResourceManager pool;
+	const auto graph = pool.Load<neurus::RenderGraphData>(catalog.Ports());
+	const auto shader = catalog.CreatePassShader("ComposePass", "SelectedCompose");
+	pool.Register(shader);
+	graph->nodes[5]->data.Pass()->shader = shader;
+	graph->nodes[5]->inputs.front()->data.binding = 29;
+	graph->SyncMembers();
+	const auto graphUid = graph->GetObjectID();
+	const auto saved = SavePool(pool);
+	neurus::project::ResourceComponent(resources).LoadJson(saved.dump());
+	EXPECT_FALSE(resources.Get<neurus::RenderGraphData>(graphUid));
+	EXPECT_FALSE(resources.Contains(graphUid));
+	EXPECT_TRUE(resources.Get<neurus::ComputeShader>(shader->GetObjectID()));
+}
+
+TEST_F(GraphComponent, IncompatibleCompiledShaderCannotAuthorizeInventedFixedSocket)
+{
+	neurus::ResourceManager pool;
+	const auto graph = pool.Load<neurus::RenderGraphData>(catalog.Ports());
+	const auto shader = catalog.CreatePassShader("FXAAPass", "WrongForCompose");
+	pool.Register(shader);
+	ASSERT_TRUE(shader->IsValid());
+	graph->nodes[5]->data.Pass()->shader = shader;
+	graph->nodes[5]->inputs.front()->data.binding = 29;
+	graph->SyncMembers();
+	const auto graphUid = graph->GetObjectID();
+	neurus::project::ResourceComponent(resources).LoadJson(SavePool(pool).dump());
+	EXPECT_FALSE(resources.Get<neurus::RenderGraphData>(graphUid));
+	EXPECT_FALSE(resources.Contains(graphUid));
+	EXPECT_TRUE(resources.Get<neurus::ComputeShader>(shader->GetObjectID()));
 }
 
 TEST_F(GraphComponent, LookingUpDeferredGraphRestoresItsShader)
@@ -303,6 +383,7 @@ TEST_F(GraphComponent, LookingUpDeferredGraphRestoresItsShader)
 	const auto shader = catalog.CreatePassShader(graph->nodes.at(5)->data.Kind(), "ArchivedCompose");
 	source.Register(shader);
 	graph->nodes[5]->data.Pass()->shader = shader;
+	graph->SyncMembers();
 
 	neurus::ResourceManager restored;
 	neurus::project::ResourceComponent(restored)
@@ -356,26 +437,33 @@ TEST_F(GraphComponent, PoolReaderRejectsMalformedTopology)
 	neurus::ResourceManager source;
 	const auto graph = source.Load<neurus::RenderGraphData>(catalog.Ports());
 	const auto saved = SavePool(source);
-	auto topology = [](auto& pool) -> auto& {
-		return pool.at("m_resources").at("resources_")[0].at("data").at("topology");
+	auto topology = [&](auto& pool) -> auto& {
+		return PoolEntry(pool, graph->GetObjectID()).at("data").at("topology");
+	};
+	auto definition = [&](auto& pool) -> auto& {
+		return PoolEntry(pool, graph->members.front().id()).at("data");
 	};
 	std::vector<nlohmann::ordered_json> corrupt;
 	corrupt.push_back(saved);
-	topology(corrupt.back())["nodes"][0]["pass"] = 42;
+	definition(corrupt.back())["pass"] = 42;
 	corrupt.push_back(saved);
-	topology(corrupt.back())["nodes"][0]["shader"] = "bad";
+	definition(corrupt.back())["shader"] = "bad";
 	corrupt.push_back(saved);
 	topology(corrupt.back())["nodes"][0]["x"] = "bad";
 	corrupt.push_back(saved);
-	topology(corrupt.back())["nodes"][0]["outputs"][0]["binding"] = -1;
+	definition(corrupt.back())["outputs"][0]["binding"] = -1;
 	corrupt.push_back(saved);
-	topology(corrupt.back())["nodes"][0]["outputs"][0]["tag"]["nullopt"] = "bad";
+	definition(corrupt.back())["outputs"][0]["tag"]["nullopt"] = "bad";
 	corrupt.push_back(saved);
-	topology(corrupt.back())["nodes"][0]["outputs"][0]["tag"]["data"]["extent"] = 42;
+	definition(corrupt.back())["outputs"][0]["tag"]["data"]["extent"] = 42;
 	corrupt.push_back(saved);
-	topology(corrupt.back())["nodes"][0]["outputs"][0]["tag"]["data"]["extent"] = 256;
+	definition(corrupt.back())["outputs"][0]["tag"]["data"]["extent"] = 256;
 	corrupt.push_back(saved);
-	topology(corrupt.back())["nodes"][0]["shader"] = -1;
+	definition(corrupt.back())["shader"] = -1;
+	corrupt.push_back(saved);
+	topology(corrupt.back())["nodes"][0]["uid"] = -1;
+	corrupt.push_back(saved);
+	topology(corrupt.back())["edges"][0]["from"] = "bad";
 	corrupt.push_back(saved);
 	topology(corrupt.back())["edges"][0]["from"] = 42;
 	for (const auto& document : corrupt)

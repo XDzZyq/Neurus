@@ -14,6 +14,7 @@
 #include "editor/components/HistoryComponent.hpp"
 #include "editor/events/ConfigEvents.hpp"
 #include "editor/events/GraphEvents.hpp"
+#include "editor/events/SceneEvents.hpp"
 #include "editor/events/ScriptEvents.hpp"
 #include "editor/events/ShaderEvents.hpp"
 #include "asset/ResourceManager.hpp"
@@ -21,6 +22,7 @@
 #include "asset/components/GraphComponent.hpp"
 #include "asset/components/ResourceComponent.hpp"
 #include "asset/data/RenderGraphData.hpp"
+#include "asset/data/RenderGraphNodeData.hpp"
 #include "asset/data/ShaderData.hpp"
 #include "asset/data/render_graph/CPUGraphValidation.hpp"
 #include "asset/data/render_graph/GraphTemplate.hpp"
@@ -28,6 +30,7 @@
 #include "render_api/RenderRequestSink.hpp"
 #include "render_api/RenderRequests.hpp"
 #include "plugin/PluginManager.hpp"
+#include "scene/Scene.hpp"
 #include "scene/Mesh.hpp"
 #include "script/ScriptContext.hpp"
 #include "shader/BuiltInRenderData.hpp"
@@ -42,7 +45,9 @@
 #include <fstream>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <sstream>
+#include <set>
 #include <variant>
 #include <utility>
 #include <vector>
@@ -275,6 +280,35 @@ TEST(EditorRenderGraph, PluginGraphTemplateReplacesAndRestoresAuthoredGraph)
 		std::filesystem::create_directories((package / path).parent_path());
 		std::filesystem::copy_file(root / path, package / path);
 	}
+	// A second, inactive node references the same source shader. Importing the
+	// graph must copy that shader once for both definitions, not once per node.
+	const auto graphPath = package / "render_graphs/preview.neurus.json";
+	// Preserve cereal's field order when editing the staged shader archive.
+	nlohmann::ordered_json graphFixture;
+	{
+		std::ifstream input(graphPath);
+		input >> graphFixture;
+	}
+	auto& pool = graphFixture["project"]["m_resources"];
+	auto& entries = pool["resources_"];
+	auto graphEntry = std::ranges::find_if(entries, [](const auto& entry) { return entry["key"] == 2; });
+	auto tintEntry = std::ranges::find_if(entries, [](const auto& entry) { return entry["key"] == 9; });
+	ASSERT_NE(graphEntry, entries.end());
+	ASSERT_NE(tintEntry, entries.end());
+	auto second = *tintEntry;
+	second["key"] = 12;
+	second["data"]["name"] = "tint_shared";
+	auto secondLayout = (*graphEntry)["data"]["topology"]["nodes"][6];
+	secondLayout["uid"] = 12;
+	secondLayout["name"] = "tint_shared";
+	auto& layouts = (*graphEntry)["data"]["topology"]["nodes"];
+	layouts.insert(layouts.end() - 1, secondLayout);
+	// This order differs from membership order, and the active node is not last.
+	(*graphEntry)["data"]["topology"]["selectedNodes"] = {12, 9, 3};
+	(*graphEntry)["data"]["topology"]["activeNode"] = 12;
+	entries.push_back(std::move(second));
+	pool["next_uid"] = 13;
+	std::ofstream(graphPath) << graphFixture.dump();
 	const nlohmann::json manifest = {
 		{"name", "Neurus"}, {"namespace", "Neurus"}, {"version", "1.0"},
 		{"display_name", "Neurus"}, {"manifest_digest", digest}, {"python_root", "res/python"},
@@ -321,41 +355,79 @@ TEST(EditorRenderGraph, PluginGraphTemplateReplacesAndRestoresAuthoredGraph)
 	neurus::Editor editor(nullptr, {}, &plugins);
 	editor.Initialize();
 	editor.NewScene();
+	auto sceneMesh = editor.GetResourceManager().Load<neurus::Mesh>();
+	editor.GetScene().UseMesh(sceneMesh);
 	editor.GetEventQueue().Emit(neurus::editor::intent::CreateRenderGraph{});
+	editor.GetEventQueue().Emit(neurus::editor::intent::SelectObject{sceneMesh->GetObjectID(), 0});
+	ASSERT_EQ(editor.GetScene().selections.GetActiveObject(), sceneMesh.get());
+	const auto beforeFirstImport = editor.GetHistory().undo.size();
 	const auto view = editor.GetRenderGraphView();
 	std::string error;
 	editor.GetEventQueue().Emit(neurus::editor::intent::ApplyGraphDocumentTemplate{
 		{view.projectEpoch, view.graph->GetObjectID(), view.revision}, "Neurus:preview", 5, &error});
 	ASSERT_TRUE(error.empty()) << error;
-	ASSERT_EQ(editor.GetRenderGraph().nodes.size(), 9u);
+	ASSERT_EQ(editor.GetRenderGraph().nodes.size(), 10u);
+	const std::vector<std::string> importedSelection{"tint_shared", "tint", "geometry"};
+	EXPECT_EQ(editor.GetRenderGraph().selections.GetSelectedList(), importedSelection);
+	EXPECT_EQ(editor.GetRenderGraph().selections.GetActiveObject(), "tint_shared");
+	EXPECT_EQ(editor.GetScene().selections.GetSelectionCount(), 0u);
 	EXPECT_EQ(editor.GetRenderGraph().sceneOutputs.at("color").node, "fxaa");
 	const auto firstRecord = neurus::project::ToRecord(editor.GetRenderGraph());
-	ASSERT_EQ(firstRecord.nodes.size(), 9u);
-	EXPECT_EQ(firstRecord.version, 3u);
+	ASSERT_EQ(firstRecord.nodes.size(), 10u);
+	EXPECT_EQ(firstRecord.version, 4u);
+	const auto uidOf = [&](const std::string& name) {
+		const auto* node = editor.GetRenderGraph().FindNode(name);
+		return node ? editor.GetRenderGraph().NodeUid(*node) : 0;
+	};
+	EXPECT_EQ(firstRecord.selectedNodes,
+	          (std::vector<int>{uidOf("tint_shared"), uidOf("tint"), uidOf("geometry")}));
+	EXPECT_EQ(firstRecord.activeNode, uidOf("tint_shared"));
 	EXPECT_EQ(firstRecord.nodes[0].alias, "Geometry");
-	EXPECT_EQ(firstRecord.nodes.back().data, "Camera");
-	ASSERT_EQ(firstRecord.nodes[0].inputs.size(), 1u);
-	EXPECT_EQ(firstRecord.nodes[0].inputs[0].type, "CameraUBO");
+	EXPECT_EQ(editor.GetResourceManager().Get<neurus::RenderGraphNodeData>(firstRecord.nodes.back().uid)->Kind(), "Camera");
+	const auto geometryDefinition = editor.GetResourceManager().Get<neurus::RenderGraphNodeData>(firstRecord.nodes[0].uid);
+	ASSERT_TRUE(geometryDefinition);
+	ASSERT_EQ(geometryDefinition->inputs.size(), 1u);
+	EXPECT_EQ(geometryDefinition->inputs[0].type, "CameraUBO");
 	EXPECT_EQ(firstRecord.nodes[6].x, 1500.0f);
-	ASSERT_EQ(firstRecord.nodes[6].inputs.size(), 1u);
-	EXPECT_EQ(firstRecord.nodes[6].inputs[0].name, "inputImage");
-	ASSERT_EQ(firstRecord.nodes[6].outputs.size(), 1u);
-	EXPECT_EQ(firstRecord.nodes[6].outputs[0].name, "outputImage");
+	const auto tintDefinition = editor.GetResourceManager().Get<neurus::RenderGraphNodeData>(firstRecord.nodes[6].uid);
+	ASSERT_TRUE(tintDefinition);
+	ASSERT_EQ(tintDefinition->inputs.size(), 1u);
+	EXPECT_EQ(tintDefinition->inputs[0].name, "inputImage");
+	ASSERT_EQ(tintDefinition->outputs.size(), 1u);
+	EXPECT_EQ(tintDefinition->outputs[0].name, "outputImage");
 	const auto* firstTint = editor.GetRenderGraph().FindNode("tint");
 	ASSERT_NE(firstTint, nullptr);
 	ASSERT_TRUE(firstTint->data.Pass()->shader);
 	const int firstShaderUid = firstTint->data.Pass()->shader.id();
+	const auto* firstShared = editor.GetRenderGraph().FindNode("tint_shared");
+	ASSERT_NE(firstShared, nullptr);
+	ASSERT_TRUE(firstShared->data.Pass()->shader);
+	EXPECT_EQ(firstShared->data.Pass()->shader.id(), firstShaderUid);
+	EXPECT_EQ(editor.GetRenderGraph().Definition(editor.GetRenderGraph().NodeUid(*firstShared))->Pass()->shader.id(), firstShaderUid);
 	const auto& firstSource = firstTint->data.Pass()->shader->GetStage(neurus::ShaderType::COMPUTE).code;
 	EXPECT_NE(firstSource.find("ApplyTint"), std::string::npos);
 	EXPECT_EQ(firstSource.find("#include"), std::string::npos);
-	ASSERT_EQ(editor.GetHistory().undo.size(), 2u);
+	ASSERT_EQ(editor.GetHistory().undo.size(), beforeFirstImport + 1);
 	const int graphUid = editor.GetRenderGraph().GetObjectID();
 	editor.GetOperations().Undo();
 	EXPECT_EQ(editor.GetRenderGraph().nodes.size(), 8u);
 	EXPECT_EQ(editor.GetRenderGraph().GetObjectID(), graphUid);
+	EXPECT_EQ(editor.GetScene().selections.GetActiveObject(), sceneMesh.get());
+	EXPECT_TRUE(editor.GetRenderGraph().selections.GetSelectedList().empty());
 	editor.GetOperations().Redo();
-	EXPECT_EQ(editor.GetRenderGraph().nodes.size(), 9u);
+	EXPECT_EQ(editor.GetRenderGraph().nodes.size(), 10u);
 	EXPECT_EQ(editor.GetRenderGraph().GetObjectID(), graphUid);
+	EXPECT_EQ(editor.GetRenderGraph().selections.GetSelectedList(), importedSelection);
+	EXPECT_EQ(editor.GetRenderGraph().selections.GetActiveObject(), "tint_shared");
+	EXPECT_EQ(editor.GetScene().selections.GetSelectionCount(), 0u);
+	// Import the same authored order with deliberately no active node next.
+	// The first import and its redo above still exercise an active node that is
+	// not last in the selection list.
+	auto importedGraphEntry = std::ranges::find_if(entries, [](const auto& entry) { return entry["key"] == 2; });
+	ASSERT_NE(importedGraphEntry, entries.end());
+	(*importedGraphEntry)["data"]["topology"]["activeNode"] = 0;
+	std::ofstream(graphPath) << graphFixture.dump();
+	const auto beforeSecondImport = editor.GetHistory().undo.size();
 	const auto secondView = editor.GetRenderGraphView();
 	editor.GetEventQueue().Emit(neurus::editor::intent::ApplyGraphDocumentTemplate{
 		{secondView.projectEpoch, graphUid, secondView.revision}, "Neurus:preview", 5, &error});
@@ -365,17 +437,54 @@ TEST(EditorRenderGraph, PluginGraphTemplateReplacesAndRestoresAuthoredGraph)
 	ASSERT_TRUE(secondTint->data.Pass()->shader);
 	const int secondShaderUid = secondTint->data.Pass()->shader.id();
 	EXPECT_NE(secondShaderUid, firstShaderUid);
+	EXPECT_EQ(editor.GetRenderGraph().FindNode("tint_shared")->data.Pass()->shader.id(), secondShaderUid);
+	const auto secondRecord = neurus::project::ToRecord(editor.GetRenderGraph());
+	std::vector<int> secondDefinitionUids;
+	for (const auto& node : secondRecord.nodes) secondDefinitionUids.push_back(node.uid);
+	EXPECT_EQ(secondRecord.selectedNodes,
+	          (std::vector<int>{uidOf("tint_shared"), uidOf("tint"), uidOf("geometry")}));
+	EXPECT_EQ(secondRecord.activeNode, 0);
+	EXPECT_EQ(editor.GetRenderGraph().selections.GetSelectedList(), importedSelection);
+	EXPECT_TRUE(editor.GetRenderGraph().selections.GetActiveObject().empty());
 	EXPECT_EQ(editor.GetRenderGraph().GetObjectID(), graphUid);
-	ASSERT_EQ(editor.GetHistory().undo.size(), 3u);
+	ASSERT_EQ(editor.GetHistory().undo.size(), beforeSecondImport + 1);
+	// Ordinary scene-selection history must also restore an ordered graph
+	// selection whose active node is explicitly absent (rather than the last).
+	editor.GetEventQueue().Emit(neurus::editor::intent::SelectObject{sceneMesh->GetObjectID(), 0});
+	EXPECT_EQ(editor.GetScene().selections.GetActiveObject(), sceneMesh.get());
+	EXPECT_TRUE(editor.GetRenderGraph().selections.GetSelectedList().empty());
+	editor.GetOperations().Undo();
+	EXPECT_EQ(editor.GetScene().selections.GetSelectionCount(), 0u);
+	EXPECT_EQ(editor.GetRenderGraph().selections.GetSelectedList(), importedSelection);
+	EXPECT_TRUE(editor.GetRenderGraph().selections.GetActiveObject().empty());
+	editor.GetOperations().Redo();
+	EXPECT_EQ(editor.GetScene().selections.GetActiveObject(), sceneMesh.get());
+	editor.GetOperations().Undo();
+	EXPECT_EQ(editor.GetRenderGraph().selections.GetSelectedList(), importedSelection);
+	EXPECT_TRUE(editor.GetRenderGraph().selections.GetActiveObject().empty());
 	editor.GetOperations().Undo();
 	const auto* restoredTint = editor.GetRenderGraph().FindNode("tint");
 	ASSERT_NE(restoredTint, nullptr);
 	ASSERT_TRUE(restoredTint->data.Pass()->shader);
 	EXPECT_EQ(restoredTint->data.Pass()->shader.id(), firstShaderUid);
 	EXPECT_EQ(neurus::project::ToRecord(editor.GetRenderGraph()).nodes[0].alias, "Geometry");
+	EXPECT_EQ(editor.GetRenderGraph().selections.GetSelectedList(), importedSelection);
+	EXPECT_EQ(editor.GetRenderGraph().selections.GetActiveObject(), "tint_shared");
+	EXPECT_EQ(editor.GetScene().selections.GetSelectionCount(), 0u);
 	editor.GetOperations().Redo();
 	EXPECT_EQ(editor.GetRenderGraph().FindNode("tint")->data.Pass()->shader.id(), secondShaderUid);
+	EXPECT_EQ(editor.GetRenderGraph().selections.GetSelectedList(), importedSelection);
+	EXPECT_TRUE(editor.GetRenderGraph().selections.GetActiveObject().empty());
+	EXPECT_EQ(editor.GetScene().selections.GetSelectionCount(), 0u);
 	const auto beforeRejectedImport = editor.GetHistory().undo.size();
+	const auto poolUids = [&] {
+		std::set<int> ids;
+		editor.GetResourceManager().ForEachUID([&](const std::shared_ptr<neurus::UID>& resource) {
+			ids.insert(resource->GetObjectID());
+		});
+		return ids;
+	};
+	const auto poolBeforeRejectedImport = poolUids();
 	const auto scopeView = editor.GetRenderGraphView();
 	editor.GetOperations().BeginScriptScope("Rejected graph import");
 	editor.GetEventQueue().Emit(neurus::editor::intent::ApplyGraphDocumentTemplate{
@@ -386,17 +495,158 @@ TEST(EditorRenderGraph, PluginGraphTemplateReplacesAndRestoresAuthoredGraph)
 	ASSERT_TRUE(rejectedTint->data.Pass()->shader);
 	const int rejectedGraphShaderUid = rejectedTint->data.Pass()->shader.id();
 	EXPECT_NE(rejectedGraphShaderUid, secondShaderUid);
+	EXPECT_EQ(editor.GetRenderGraph().FindNode("tint_shared")->data.Pass()->shader.id(), rejectedGraphShaderUid);
+	EXPECT_EQ(editor.GetRenderGraph().selections.GetSelectedList(), importedSelection);
+	EXPECT_TRUE(editor.GetRenderGraph().selections.GetActiveObject().empty());
+	EXPECT_EQ(editor.GetScene().selections.GetSelectionCount(), 0u);
+	const auto poolDuringRejectedImport = poolUids();
+	EXPECT_TRUE(std::ranges::includes(poolDuringRejectedImport, poolBeforeRejectedImport));
+	EXPECT_GT(poolDuringRejectedImport.size(), poolBeforeRejectedImport.size());
 	editor.GetOperations().EndScriptScope(false);
 	EXPECT_EQ(editor.GetRenderGraph().FindNode("tint")->data.Pass()->shader.id(), secondShaderUid);
 	EXPECT_FALSE(editor.GetResourceManager().Contains(rejectedGraphShaderUid));
+	EXPECT_EQ(poolUids(), poolBeforeRejectedImport);
+	EXPECT_EQ(editor.GetRenderGraph().FindNode("tint_shared")->data.Pass()->shader.id(), secondShaderUid);
+	EXPECT_EQ(editor.GetRenderGraph().selections.GetSelectedList(), importedSelection);
+	EXPECT_TRUE(editor.GetRenderGraph().selections.GetActiveObject().empty());
+	EXPECT_EQ(editor.GetScene().selections.GetSelectionCount(), 0u);
 	EXPECT_EQ(editor.GetHistory().undo.size(), beforeRejectedImport);
+	// Branch from the first import: dropping redo must not serialize its temporary
+	// graph root or remove the still-referenced first shared shader/definitions.
+	editor.GetOperations().Undo();
+	EXPECT_EQ(editor.GetRenderGraph().FindNode("tint")->data.Pass()->shader.id(), firstShaderUid);
+	for (const int uid : secondDefinitionUids)
+	{
+		EXPECT_TRUE(editor.GetResourceManager().Contains(uid));
+		EXPECT_EQ(editor.GetRenderGraph().FindNodeUid(uid), nullptr);
+	}
+	EXPECT_TRUE(editor.GetResourceManager().Contains(secondShaderUid));
+	EXPECT_EQ(editor.GetRenderGraph().selections.GetSelectedList(), importedSelection);
+	EXPECT_EQ(editor.GetRenderGraph().selections.GetActiveObject(), "tint_shared");
+	EXPECT_EQ(editor.GetScene().selections.GetSelectionCount(), 0u);
+	const int firstTintUid = editor.GetRenderGraph().NodeUid(*editor.GetRenderGraph().FindNode("tint"));
+	const int firstSharedUid = editor.GetRenderGraph().NodeUid(*editor.GetRenderGraph().FindNode("tint_shared"));
+	editor.GetEventQueue().Emit(neurus::editor::intent::RenameRenderGraphNode{"fxaa", "fxaa_branch", &error});
+	ASSERT_TRUE(error.empty()) << error;
+	EXPECT_TRUE(editor.GetHistory().redo.empty());
+	EXPECT_EQ(editor.GetRenderGraph().selections.GetSelectedList(), importedSelection);
+	EXPECT_EQ(editor.GetRenderGraph().selections.GetActiveObject(), "tint_shared");
+	EXPECT_TRUE(editor.GetResourceManager().Contains(firstShaderUid));
+	EXPECT_TRUE(editor.GetResourceManager().Contains(firstTintUid));
+	EXPECT_TRUE(editor.GetResourceManager().Contains(firstSharedUid));
+	for (const int uid : secondDefinitionUids)
+	{
+		EXPECT_TRUE(editor.GetResourceManager().Contains(uid));
+		EXPECT_EQ(editor.GetRenderGraph().FindNodeUid(uid), nullptr);
+	}
+	EXPECT_TRUE(editor.GetResourceManager().Contains(secondShaderUid));
+	int graphRoots = 0;
+	editor.GetResourceManager().ForEachUID([&](const std::shared_ptr<neurus::UID>& resource) {
+		if (const auto root = std::dynamic_pointer_cast<neurus::RenderGraphData>(resource))
+		{
+			++graphRoots;
+			EXPECT_EQ(root->GetObjectID(), graphUid);
+		}
+	});
+	EXPECT_EQ(graphRoots, 1);
 	const auto saved = SaveOptionalRenderState(editor);
 	std::filesystem::remove_all(package);
 	neurus::Editor reopened(nullptr);
 	reopened.Initialize();
 	LoadOptionalRenderState(reopened, saved);
-	EXPECT_EQ(reopened.GetRenderGraph().nodes.size(), 9u);
+	EXPECT_EQ(reopened.GetRenderGraph().nodes.size(), 10u);
+	EXPECT_EQ(reopened.GetRenderGraph().GetObjectID(), graphUid);
+	EXPECT_NE(reopened.GetRenderGraph().FindNode("fxaa_branch"), nullptr);
+	EXPECT_EQ(reopened.GetRenderGraph().selections.GetSelectedList(), importedSelection);
+	EXPECT_EQ(reopened.GetRenderGraph().selections.GetActiveObject(), "tint_shared");
+	EXPECT_TRUE(reopened.GetResourceManager().Contains(firstShaderUid));
+	EXPECT_TRUE(reopened.GetResourceManager().Contains(firstTintUid));
+	EXPECT_TRUE(reopened.GetResourceManager().Contains(firstSharedUid));
+	for (std::size_t index = 0; index < secondDefinitionUids.size(); ++index)
+	{
+		const int uid = secondDefinitionUids[index];
+		const auto standalone = reopened.GetResourceManager().Get<neurus::RenderGraphNodeData>(uid);
+		ASSERT_TRUE(standalone) << "Discarding redo must retain independent node definitions";
+		EXPECT_EQ(reopened.GetRenderGraph().FindNodeUid(uid), nullptr);
+		if (secondRecord.nodes[index].name == "tint" || secondRecord.nodes[index].name == "tint_shared")
+		{
+			ASSERT_TRUE(standalone->Pass());
+			ASSERT_TRUE(standalone->Pass()->shader);
+			EXPECT_EQ(standalone->Pass()->shader.id(), secondShaderUid);
+		}
+	}
+	EXPECT_TRUE(reopened.GetResourceManager().Contains(secondShaderUid));
+	int reopenedRoots = 0;
+	reopened.GetResourceManager().ForEachUID([&](const std::shared_ptr<neurus::UID>& resource) {
+		if (const auto root = std::dynamic_pointer_cast<neurus::RenderGraphData>(resource))
+		{
+			++reopenedRoots;
+			EXPECT_EQ(root->GetObjectID(), graphUid);
+		}
+	});
+	EXPECT_EQ(reopenedRoots, 1);
 	EXPECT_NE(reopened.GetRenderGraph().FindNode("tint"), nullptr);
+	EXPECT_EQ(reopened.GetRenderGraph().FindNode("tint_shared")->data.Pass()->shader.id(),
+	          reopened.GetRenderGraph().FindNode("tint")->data.Pass()->shader.id());
+}
+
+TEST(EditorRenderGraph, GraphLocalNameDoesNotRenameIndependentResourceLabel)
+{
+	neurus::Editor editor(nullptr);
+	editor.Initialize();
+	editor.NewScene();
+	auto& events = editor.GetEventQueue();
+	events.Emit(neurus::editor::intent::CreateRenderGraph{});
+	auto& graph = *editor.GetRenderManager().GraphData();
+	const int graphUid = graph.GetObjectID();
+	const auto* compose = graph.FindNode("compose");
+	ASSERT_NE(compose, nullptr);
+	const int nodeUid = graph.NodeUid(*compose);
+	const auto definition = editor.GetResourceManager().Get<neurus::RenderGraphNodeData>(nodeUid);
+	ASSERT_TRUE(definition);
+	// The pool's resource label is not a graph-local membership identifier.
+	const std::string label = editor.GetResourceManager().SetName(nodeUid, "Shared composition resource");
+	ASSERT_EQ(editor.GetResourceManager().RegisteredName(nodeUid), label);
+	definition->name = label;
+	EXPECT_EQ(graph.FindNode("compose")->name, "compose");
+	const auto* output = graph.FindNode("compose")->FindOutput("outputComposed");
+	ASSERT_NE(output, nullptr);
+	ASSERT_FALSE(output->targets.empty());
+	const auto originalTarget = output->targets.front()->owner->name;
+	std::string error;
+	events.Emit(neurus::editor::intent::RenameRenderGraphNode{"compose", "local_composition", &error});
+	ASSERT_TRUE(error.empty()) << error;
+	ASSERT_NE(graph.FindNode("local_composition"), nullptr);
+	EXPECT_EQ(graph.NodeUid(*graph.FindNode("local_composition")), nodeUid);
+	EXPECT_EQ(definition->name, label);
+	EXPECT_EQ(editor.GetResourceManager().RegisteredName(nodeUid), label);
+	ASSERT_FALSE(graph.FindNode("local_composition")->FindOutput("outputComposed")->targets.empty());
+	EXPECT_EQ(graph.FindNode("local_composition")->FindOutput("outputComposed")->targets.front()->owner->name,
+	          originalTarget);
+	// Bypass the middle node so removal leaves the required FXAA input valid.
+	events.Emit(neurus::editor::intent::ConnectRenderGraph{
+		{"lighting", "outputImage"}, {"fxaa", "gInput"}, &error});
+	ASSERT_TRUE(error.empty()) << error;
+	const auto beforeRemoval = neurus::project::ToRecord(graph);
+	events.Emit(neurus::editor::intent::RemoveRenderGraphNode{"local_composition", &error});
+	ASSERT_TRUE(error.empty()) << error;
+	EXPECT_EQ(graph.FindNode("local_composition"), nullptr);
+	editor.GetOperations().Undo();
+	ASSERT_NE(graph.FindNode("local_composition"), nullptr);
+	EXPECT_EQ(neurus::project::ToRecord(graph), beforeRemoval);
+	EXPECT_EQ(graph.NodeUid(*graph.FindNode("local_composition")), nodeUid);
+	EXPECT_EQ(graph.GetObjectID(), graphUid);
+	EXPECT_EQ(definition->name, label);
+	EXPECT_EQ(editor.GetResourceManager().RegisteredName(nodeUid), label);
+	const auto saved = SaveOptionalRenderState(editor);
+	neurus::Editor reopened(nullptr);
+	reopened.Initialize();
+	LoadOptionalRenderState(reopened, saved);
+	EXPECT_EQ(neurus::project::ToRecord(reopened.GetRenderGraph()), beforeRemoval);
+	EXPECT_EQ(reopened.GetResourceManager().RegisteredName(nodeUid), label);
+	const auto restoredDefinition = reopened.GetResourceManager().Get<neurus::RenderGraphNodeData>(nodeUid);
+	ASSERT_TRUE(restoredDefinition);
+	EXPECT_EQ(restoredDefinition->name, label);
 }
 
 TEST(EditorRenderGraph, GraphViewTracksAuthoringUndoAndProjectReplacement)
@@ -960,6 +1210,7 @@ TEST(EditorRenderGraph, PublicationRetainsShaderIdentityAndUploadsBeforeMapping)
 	ASSERT_TRUE(shader->CompileToSpv());
 	auto graph = editor.GetRenderGraph().Clone();
 	graph->nodes[5]->data.Pass()->shader = shader;
+	graph->SnapshotNode(*graph->nodes[5]);
 	sink.posted.clear();
 	editor.SetRenderGraph(std::move(graph));
 	ASSERT_EQ(sink.posted.size(), 2u);
@@ -1069,6 +1320,7 @@ TEST(EditorRenderGraph, ReopenPreservesAuthoredSocketsAndPublishesBuiltInShaderF
 	const auto sourceNode = input.incoming.from->owner->name;
 	input.name = input.data.name = "gInput";
 	output.name = output.data.name = "outputFXAA";
+	authored->SyncMembers();
 	const auto saved = SaveOptionalRenderState(editor);
 
 	sink.posted.clear();
@@ -1464,8 +1716,13 @@ TEST(EditorRenderGraph, ReplaysAShaderPortRenameBeforeConnectionsUsingTheNewName
 	ASSERT_TRUE(error.empty()) << error;
 	const auto after = neurus::project::ToRecord(editor.GetRenderGraph());
 	EXPECT_EQ(editor.GetRenderGraph().sceneOutputs.at("color"), renamed);
+	const auto* composeNode = editor.GetRenderGraph().FindNode("compose");
+	const auto* fxaaNode = editor.GetRenderGraph().FindNode("fxaa");
+	ASSERT_NE(composeNode, nullptr);
+	ASSERT_NE(fxaaNode, nullptr);
 	EXPECT_TRUE(std::ranges::any_of(after.edges, [&](const auto& edge) {
-		return edge.from == "compose" && edge.fromPort == newPort && edge.to == "fxaa" && edge.toPort == "gInput";
+		return edge.from == editor.GetRenderGraph().NodeUid(*composeNode) && edge.fromPort == newPort
+		    && edge.to == editor.GetRenderGraph().NodeUid(*fxaaNode) && edge.toPort == "gInput";
 	}));
 	EXPECT_EQ(editor.GetHistory().undo.size(), history + 1);
 
@@ -1562,6 +1819,7 @@ TEST(EditorRenderGraph, LoadingIncompatiblePooledShaderPreservesAuthoredReferenc
 	const int shaderUid = shader->GetObjectID();
 	auto graph = render.CreateGraph(false);
 	graph->nodes[5]->data.Pass()->shader = shader;
+	graph->SyncMembers();
 	LoadOptionalRenderState(editor, SaveOptionalRenderState(editor));
 	ASSERT_TRUE(render.GraphData());
 	EXPECT_EQ(render.Graph().nodes.size(), 8u);
@@ -1594,10 +1852,16 @@ TEST(EditorRenderGraph, ReplacingAnOccupiedSocketRecordsUnlinkThenLink)
 		if (destination.node.empty())
 			EXPECT_EQ(editor.GetRenderGraph().sceneOutputs.at(destination.port), source);
 		else
+		{
+			const auto* sourceNode = editor.GetRenderGraph().FindNode(source.node);
+			const auto* destinationNode = editor.GetRenderGraph().FindNode(destination.node);
+			ASSERT_NE(sourceNode, nullptr);
+			ASSERT_NE(destinationNode, nullptr);
 			EXPECT_TRUE(std::ranges::any_of(after.edges, [&](const auto& edge) {
-				return edge.from == source.node && edge.fromPort == source.port &&
-				       edge.to == destination.node && edge.toPort == destination.port;
+				return edge.from == editor.GetRenderGraph().NodeUid(*sourceNode) && edge.fromPort == source.port &&
+				       edge.to == editor.GetRenderGraph().NodeUid(*destinationNode) && edge.toPort == destination.port;
 			}));
+		}
 
 		ASSERT_EQ(ops.GetUndoStack().size(), initialCount + 1);
 		const auto* rewire = dynamic_cast<const neurus::CompositeOp*>(ops.GetUndoStack().back().get());
@@ -1697,7 +1961,21 @@ TEST(EditorRenderGraph, StandaloneTagRenameAndRemoveUndoIndependently)
 	                                     neurus::GraphExtent::Shadow};
 	bus.Emit(neurus::editor::intent::SetRenderGraphTag{{"shadow_depth", "point_shadow"}, logical});
 	const auto tagged = neurus::project::ToRecord(editor.GetRenderGraph());
-	EXPECT_NE(tagged, original);
+	EXPECT_EQ(tagged, original); // Tag is authored in the pooled node definition, not graph layout.
+	const int shadowUid = editor.GetRenderGraph().NodeUid(*editor.GetRenderGraph().FindNode("shadow_depth"));
+	const auto shadow = editor.GetResourceManager().Get<neurus::RenderGraphNodeData>(shadowUid);
+	ASSERT_TRUE(shadow);
+	const auto tagOf = [&] {
+		const auto port = std::ranges::find(shadow->outputs, "point_shadow", &neurus::CPUPort::name);
+		return port == shadow->outputs.end() ? std::optional<neurus::GraphOutputTag>{} : port->tag;
+	};
+	EXPECT_EQ(tagOf(), logical);
+	auto taggedSnapshot = editor.GetRenderGraph().Clone();
+	const auto* taggedDefinition = taggedSnapshot->Definition(shadowUid);
+	ASSERT_NE(taggedDefinition, nullptr);
+	const auto taggedPort = std::ranges::find(taggedDefinition->outputs, "point_shadow", &neurus::CPUPort::name);
+	ASSERT_NE(taggedPort, taggedDefinition->outputs.end());
+	EXPECT_EQ(taggedPort->tag, logical);
 	bus.Emit(neurus::editor::intent::RenameRenderGraphNode{"compose", "standby"});
 	const auto renamed = neurus::project::ToRecord(editor.GetRenderGraph());
 	EXPECT_NE(renamed, tagged);
@@ -1722,7 +2000,10 @@ TEST(EditorRenderGraph, StandaloneTagRenameAndRemoveUndoIndependently)
 	EXPECT_EQ(neurus::project::ToRecord(editor.GetRenderGraph()), tagged);
 	ops.Undo();
 	EXPECT_EQ(neurus::project::ToRecord(editor.GetRenderGraph()), original);
+	EXPECT_NE(tagOf(), logical);
+	EXPECT_EQ(taggedSnapshot->Definition(shadowUid)->outputs[std::distance(taggedDefinition->outputs.begin(), taggedPort)].tag, logical);
 	ops.Redo();
+	EXPECT_EQ(tagOf(), logical);
 	ops.Redo();
 	ops.Redo();
 	EXPECT_EQ(neurus::project::ToRecord(editor.GetRenderGraph()), removed);
@@ -2277,4 +2558,413 @@ TEST(EditorRenderGraph, CameraSourceCreationIsUndoableAndRejectsShaderAuthoring)
 	EXPECT_EQ(editor.GetRenderGraphView().graph, nullptr);
 	editor.GetOperations().Redo();
 	EXPECT_EQ(neurus::project::ToRecord(editor.GetRenderGraph()), before);
+}
+
+TEST(EditorRenderGraph, MiddleNodeUndoRestoresUidMembershipSelectionAndWires)
+{
+	neurus::Editor editor(nullptr);
+	editor.Initialize();
+	editor.NewScene();
+	auto& events = editor.GetEventQueue();
+	events.Emit(neurus::editor::intent::CreateRenderGraph{});
+	const auto& graph = editor.GetRenderGraph();
+	const int graphUid = graph.GetObjectID();
+	ASSERT_NE(graph.FindNode("compose"), nullptr);
+	ASSERT_NE(graph.FindNode("fxaa"), nullptr);
+	ASSERT_LT(graph.NodeIndex(graph.FindNode("compose")), graph.nodes.size() - 1);
+	std::string error;
+	// Bypass compose before removal so fxaa's required input stays connected.
+	events.Emit(neurus::editor::intent::ConnectRenderGraph{
+		{"lighting", "outputImage"}, {"fxaa", "gInput"}, &error});
+	ASSERT_TRUE(error.empty()) << error;
+	// The middle node retains its incoming wires, restored on undo.
+	events.Emit(neurus::editor::event::SelectionRestoreRequested{
+		{}, 0, graphUid, {graph.NodeUid(*graph.FindNode("fxaa")), graph.NodeUid(*graph.FindNode("compose")),
+		                 graph.NodeUid(*graph.FindNode("geometry"))}, graph.NodeUid(*graph.FindNode("fxaa"))});
+	ASSERT_EQ(graph.selections.GetSelectedList(),
+	          (std::vector<std::string>{"fxaa", "compose", "geometry"}));
+	ASSERT_EQ(graph.selections.GetActiveObject(), "fxaa");
+	const auto before = neurus::project::ToRecord(graph);
+	const auto saved = SaveOptionalRenderState(editor);
+	const auto beforeHistory = editor.GetHistory().undo.size();
+	events.Emit(neurus::editor::intent::RemoveRenderGraphNode{"compose", &error});
+	ASSERT_TRUE(error.empty()) << error;
+	EXPECT_EQ(editor.GetHistory().undo.size(), beforeHistory + 1);
+	ASSERT_EQ(graph.FindNode("compose"), nullptr);
+	const auto removed = neurus::project::ToRecord(graph);
+	EXPECT_EQ(graph.selections.GetSelectedList(),
+	          (std::vector<std::string>{"fxaa", "geometry"}));
+	EXPECT_EQ(graph.selections.GetActiveObject(), "fxaa");
+	EXPECT_EQ(graph.sceneOutputs.at("color"), (neurus::GraphEndpoint{"fxaa", "outputFXAA"}));
+	ASSERT_NE(graph.FindNode("fxaa")->FindInput("gInput")->incoming.from, nullptr);
+	EXPECT_EQ(graph.FindNode("fxaa")->FindInput("gInput")->incoming.from->owner->name, "lighting");
+
+	for (int cycle = 0; cycle < 2; ++cycle)
+	{
+		editor.GetOperations().Undo();
+		EXPECT_EQ(neurus::project::ToRecord(graph), before);
+		EXPECT_EQ(graph.selections.GetSelectedList(),
+		          (std::vector<std::string>{"fxaa", "compose", "geometry"}));
+		EXPECT_EQ(graph.selections.GetActiveObject(), "fxaa");
+		EXPECT_EQ(graph.GetObjectID(), graphUid);
+		ASSERT_NE(graph.FindNode("compose"), nullptr);
+		const auto composeRecord = std::ranges::find(before.nodes, "compose", &neurus::project::RenderGraphNodeRecord::name);
+		ASSERT_NE(composeRecord, before.nodes.end());
+		EXPECT_EQ(graph.NodeUid(*graph.FindNode("compose")), composeRecord->uid);
+		EXPECT_EQ(graph.sceneOutputs.at("color"), (neurus::GraphEndpoint{"fxaa", "outputFXAA"}));
+		for (size_t index = 0; index < before.nodes.size(); ++index)
+			EXPECT_EQ(graph.NodeUid(*graph.nodes[index]), before.nodes[index].uid);
+		editor.GetOperations().Redo();
+		EXPECT_EQ(neurus::project::ToRecord(graph), removed);
+	}
+	editor.GetOperations().Undo();
+	EXPECT_EQ(neurus::project::ToRecord(graph), before);
+	neurus::Editor reopened(nullptr);
+	reopened.Initialize();
+	LoadOptionalRenderState(reopened, saved);
+	EXPECT_EQ(neurus::project::ToRecord(reopened.GetRenderGraph()), before);
+}
+
+TEST(EditorRenderGraph, DuplicateGraphNodeDeepCopyAndRejectedScope)
+{
+	neurus::Editor editor(nullptr);
+	editor.Initialize();
+	editor.NewScene();
+	auto& events = editor.GetEventQueue();
+	auto& ops = editor.GetOperations();
+	events.Emit(neurus::editor::intent::CreateRenderGraph{});
+	std::string error, source;
+	events.Emit(neurus::editor::intent::AddRenderGraphNode{
+		"CustomComputePass", "deep_source", &source, &error});
+	ASSERT_TRUE(error.empty()) << error;
+	int shaderUid = 0;
+	events.Emit(neurus::editor::intent::CreateRenderGraphShader{source, &shaderUid, &error});
+	ASSERT_TRUE(error.empty()) << error;
+	ASSERT_GT(shaderUid, 0);
+	const int sourceUid = editor.GetRenderGraph().NodeUid(*editor.GetRenderGraph().FindNode(source));
+	std::string copy;
+	events.Emit(neurus::editor::intent::DuplicateRenderGraphNode{
+		source, "deep_copy", true, &copy, &error});
+	ASSERT_TRUE(error.empty()) << error;
+	const auto& graph = editor.GetRenderGraph();
+	const auto* copied = graph.FindNode(copy);
+	ASSERT_NE(copied, nullptr);
+	const int copyUid = graph.NodeUid(*copied);
+	ASSERT_TRUE(copied->data.Pass()->shader);
+	const int copyShaderUid = copied->data.Pass()->shader.id();
+	EXPECT_NE(copyUid, sourceUid);
+	EXPECT_NE(copyShaderUid, shaderUid);
+	EXPECT_TRUE(editor.GetResourceManager().Contains(copyShaderUid));
+	const auto sourceShader = editor.GetResourceManager().Get<neurus::ShaderData>(shaderUid);
+	const auto deepShader = editor.GetResourceManager().Get<neurus::ShaderData>(copyShaderUid);
+	ASSERT_TRUE(sourceShader);
+	ASSERT_TRUE(deepShader);
+	EXPECT_EQ(deepShader->GetStage(neurus::ShaderType::COMPUTE).code,
+	          sourceShader->GetStage(neurus::ShaderType::COMPUTE).code);
+	const auto copyBefore = neurus::project::ToRecord(graph);
+	editor.GetOperations().Undo();
+	EXPECT_EQ(graph.FindNode(copy), nullptr);
+	editor.GetOperations().Redo();
+	ASSERT_NE(graph.FindNode(copy), nullptr);
+	EXPECT_EQ(graph.NodeUid(*graph.FindNode(copy)), copyUid);
+	EXPECT_EQ(graph.FindNode(copy)->data.Pass()->shader.id(), copyShaderUid);
+	EXPECT_EQ(neurus::project::ToRecord(graph), copyBefore);
+	const auto history = editor.GetHistory().undo.size();
+	ops.BeginScriptScope("Reject duplicate");
+	std::string rejected;
+	events.Emit(neurus::editor::intent::DuplicateRenderGraphNode{
+		source, "discarded_copy", true, &rejected, &error});
+	ASSERT_TRUE(error.empty()) << error;
+	ASSERT_NE(graph.FindNode(rejected), nullptr);
+	const int rejectedUid = graph.NodeUid(*graph.FindNode(rejected));
+	const int rejectedShaderUid = graph.FindNode(rejected)->data.Pass()->shader.id();
+	EXPECT_NE(rejectedShaderUid, shaderUid);
+	EXPECT_NE(rejectedShaderUid, copyShaderUid);
+	ops.EndScriptScope(false);
+	EXPECT_EQ(graph.FindNode(rejected), nullptr);
+	EXPECT_FALSE(editor.GetResourceManager().Contains(rejectedUid));
+	EXPECT_FALSE(editor.GetResourceManager().Contains(rejectedShaderUid));
+	EXPECT_TRUE(editor.GetResourceManager().Contains(sourceUid));
+	EXPECT_TRUE(editor.GetResourceManager().Contains(shaderUid));
+	EXPECT_TRUE(editor.GetResourceManager().Contains(copyUid));
+	EXPECT_TRUE(editor.GetResourceManager().Contains(copyShaderUid));
+	EXPECT_EQ(editor.GetHistory().undo.size(), history);
+	EXPECT_EQ(neurus::project::ToRecord(graph), copyBefore);
+}
+
+TEST(EditorRenderGraph, ReusedGraphNodeNameCannotRedirectRecordedEdit)
+{
+	neurus::Editor editor(nullptr);
+	editor.Initialize();
+	editor.NewScene();
+	auto& events = editor.GetEventQueue();
+	events.Emit(neurus::editor::intent::CreateRenderGraph{});
+	const auto& graph = editor.GetRenderGraph();
+	const int originalUid = graph.NodeUid(*graph.FindNode("compose"));
+	std::string error, replacement;
+	events.Emit(neurus::editor::intent::RenameRenderGraphNode{"compose", "old_compose", &error});
+	ASSERT_TRUE(error.empty()) << error;
+	events.Emit(neurus::editor::intent::AddRenderGraphNode{
+		"ComposePass", "compose", &replacement, &error});
+	ASSERT_TRUE(error.empty()) << error;
+	ASSERT_NE(graph.FindNode(replacement), nullptr);
+	const int replacementUid = graph.NodeUid(*graph.FindNode(replacement));
+	ASSERT_NE(originalUid, replacementUid);
+	const auto view = editor.GetRenderGraphView();
+	editor.OnUIEvent(neurus::editor::intent::MoveGraphDocumentNode{
+		{view.projectEpoch, graph.GetObjectID(), view.revision}, "old_compose", 83.f, -17.f});
+	editor.Edit();
+	ASSERT_EQ(graph.FindNode("old_compose")->data.x, 83.f);
+	std::ostringstream savedMove;
+	{
+		cereal::JSONOutputArchive archive(savedMove);
+		neurus::project::HistoryComponent(editor.GetOperations()).Save(archive);
+	}
+	const auto movedX = graph.FindNode("old_compose")->data.x;
+	events.Emit(neurus::editor::intent::RenameRenderGraphNode{"old_compose", "renamed_again", &error});
+	ASSERT_TRUE(error.empty()) << error;
+	std::string reused;
+	events.Emit(neurus::editor::intent::AddRenderGraphNode{
+		"ComposePass", "old_compose", &reused, &error});
+	ASSERT_TRUE(error.empty()) << error;
+	ASSERT_EQ(reused, "old_compose");
+	const int reusedUid = graph.NodeUid(*graph.FindNode(reused));
+	const auto reusedX = graph.FindNode(reused)->data.x;
+	// Replay only the previously recorded move against the renamed original and
+	// an unrelated node now using its old spelling.
+	neurus::project::HistoryComponent(editor.GetOperations()).LoadJson(savedMove.str());
+	editor.GetOperations().Undo();
+	ASSERT_NE(graph.FindNode("renamed_again"), nullptr);
+	EXPECT_EQ(graph.NodeUid(*graph.FindNode("renamed_again")), originalUid);
+	EXPECT_NE(graph.FindNode("renamed_again")->data.x, movedX);
+	EXPECT_EQ(graph.NodeUid(*graph.FindNode(reused)), reusedUid);
+	EXPECT_EQ(graph.FindNode(reused)->data.x, reusedX);
+	editor.GetOperations().Redo();
+	EXPECT_EQ(graph.FindNode("renamed_again")->data.x, 83.f);
+	EXPECT_EQ(graph.FindNode(reused)->data.x, reusedX);
+	// The recorded move followed its UID, not the node now using its old name.
+	ASSERT_NE(graph.FindNode("renamed_again"), nullptr);
+	EXPECT_EQ(graph.NodeUid(*graph.FindNode("renamed_again")), originalUid);
+	ASSERT_NE(graph.FindNode(replacement), nullptr);
+	EXPECT_EQ(graph.NodeUid(*graph.FindNode(replacement)), replacementUid);
+	EXPECT_EQ(graph.NodeUid(*graph.FindNode("old_compose")), reusedUid);
+}
+
+TEST(EditorRenderGraph, RenameDuplicateReplayAndSnapshotOwnership)
+{
+	RecordingSink sink;
+	neurus::Editor editor(&sink);
+	editor.Initialize();
+	editor.NewScene();
+	auto& events = editor.GetEventQueue();
+	events.Emit(neurus::editor::intent::CreateRenderGraph{});
+	auto& graph = editor.GetRenderGraph();
+	const int graphUid = graph.GetObjectID();
+	std::string error;
+	std::string original;
+	events.Emit(neurus::editor::intent::AddRenderGraphNode{
+		"CustomComputePass", "original", &original, &error});
+	ASSERT_TRUE(error.empty()) << error;
+	int shaderUid = -1;
+	events.Emit(neurus::editor::intent::CreateRenderGraphShader{original, &shaderUid, &error});
+	ASSERT_TRUE(error.empty()) << error;
+	ASSERT_GT(shaderUid, 0);
+	const auto shader = editor.GetResourceManager().Get<neurus::ShaderData>(shaderUid);
+	ASSERT_TRUE(shader);
+	const auto stage = neurus::ShaderType::COMPUTE;
+	auto structure = shader->GetStage(stage).parsed;
+	const int extraBinding = static_cast<int>(structure.uniform_list.size());
+	structure.uniform_list.push_back({"authoredInput", neurus::ShaderStruct::ParseType("sampler2D"),
+		1, extraBinding, {}, "sampler2D", {}});
+	events.Emit(neurus::editor::intent::SetShaderUnitStruct{
+		shaderUid, static_cast<int>(stage), structure, &error});
+	ASSERT_TRUE(error.empty()) << error;
+	ASSERT_NE(graph.FindNode(original)->FindInput("authoredInput"), nullptr);
+	const int sourceUid = graph.NodeUid(*graph.FindNode(original));
+	const auto sourceDefinition = editor.GetResourceManager().Get<neurus::RenderGraphNodeData>(sourceUid);
+	ASSERT_TRUE(sourceDefinition);
+	const auto authoredOutput = graph.FindNode(original)->outputs.front()->name;
+	// The shader declares an image output: its authored tag must match that
+	// attachment, rather than turning the image into a logical ordering token.
+	const auto authoredTag = graph.FindNode(original)->FindOutput(authoredOutput)->data.tag;
+	ASSERT_TRUE(authoredTag.has_value());
+	EXPECT_EQ(authoredTag->usage, neurus::GraphUsage::StorageSampled);
+	EXPECT_NE(authoredTag->format, neurus::GraphFormat::None);
+	ASSERT_EQ(graph.FindNode(original)->FindOutput(authoredOutput)->data.tag, authoredTag);
+	const auto* camera = graph.FindNode("camera");
+	ASSERT_NE(camera, nullptr);
+	const auto cameraPorts = camera->outputs.size();
+	error.clear();
+	events.Emit(neurus::editor::intent::CreateRenderGraphShader{"camera", nullptr, &error});
+	EXPECT_FALSE(error.empty()) << "Fixed Camera interfaces cannot be extended by a shader";
+	EXPECT_EQ(graph.FindNode("camera")->outputs.size(), cameraPorts);
+	error.clear();
+	events.Emit(neurus::editor::intent::ConnectRenderGraph{
+		{"fxaa", "outputFXAA"}, {original, "inputImage"}, &error});
+	ASSERT_TRUE(error.empty()) << error;
+
+	// Public duplication copies the authored node. By default only the shader is shared.
+	std::string duplicate;
+	events.Emit(neurus::editor::intent::DuplicateRenderGraphNode{
+		original, "duplicate", false, &duplicate, &error});
+	ASSERT_TRUE(error.empty()) << error;
+	ASSERT_NE(graph.FindNode(original), nullptr);
+	ASSERT_NE(graph.FindNode(duplicate), nullptr);
+	const int copiedUid = graph.NodeUid(*graph.FindNode(duplicate));
+	EXPECT_NE(copiedUid, sourceUid);
+	EXPECT_TRUE(editor.GetResourceManager().Contains(copiedUid));
+	ASSERT_TRUE(graph.FindNode(original)->data.Pass()->shader);
+	ASSERT_TRUE(graph.FindNode(duplicate)->data.Pass()->shader);
+	EXPECT_EQ(graph.FindNode(original)->data.Pass()->shader.id(), shaderUid);
+	EXPECT_EQ(graph.FindNode(duplicate)->data.Pass()->shader.id(), shaderUid);
+	EXPECT_NE(graph.FindNode(duplicate)->FindInput("authoredInput"), nullptr);
+	EXPECT_EQ(graph.FindNode(duplicate)->FindOutput(authoredOutput)->data.tag, authoredTag);
+	const auto copiedDefinition = editor.GetResourceManager().Get<neurus::RenderGraphNodeData>(copiedUid);
+	ASSERT_TRUE(copiedDefinition);
+	EXPECT_EQ(copiedDefinition->inputs,
+	          sourceDefinition->inputs);
+	EXPECT_EQ(copiedDefinition->outputs,
+	          sourceDefinition->outputs);
+	// Image tags are constrained by the shader interface. Edit the duplicate's
+	// independent graph-local output alias instead, leaving both valid image tags.
+	const auto sourceTag = graph.FindNode(original)->FindOutput(authoredOutput)->data.tag;
+	const auto originalAlias = graph.FindNode(original)->data.outputAliases;
+	const auto duplicateBeforeAlias = graph.FindNode(duplicate)->data.outputAliases;
+	const auto duplicateView = editor.GetRenderGraphView();
+	editor.OnUIEvent(neurus::editor::intent::SetGraphDocumentAlias{
+		{duplicateView.projectEpoch, graphUid, duplicateView.revision},
+		{duplicate, neurus::PortDirection::Output, authoredOutput}, "Duplicate image"});
+	editor.Edit();
+	EXPECT_EQ(graph.FindNode(original)->data.outputAliases, originalAlias);
+	EXPECT_EQ(graph.FindNode(duplicate)->data.outputAliases.at(authoredOutput), "Duplicate image");
+	EXPECT_EQ(graph.FindNode(original)->FindOutput(authoredOutput)->data.tag, sourceTag);
+	EXPECT_EQ(graph.FindNode(duplicate)->FindOutput(authoredOutput)->data.tag, sourceTag);
+	editor.GetOperations().Undo();
+	EXPECT_EQ(graph.FindNode(duplicate)->data.outputAliases, duplicateBeforeAlias);
+	editor.GetOperations().Redo();
+	EXPECT_EQ(graph.FindNode(duplicate)->data.outputAliases.at(authoredOutput), "Duplicate image");
+	const auto duplicateRecord = neurus::project::ToRecord(graph);
+	editor.GetOperations().Undo(); // Independent alias edit.
+	editor.GetOperations().Undo(); // Duplicate membership.
+	EXPECT_EQ(graph.FindNode(duplicate), nullptr);
+	EXPECT_TRUE(editor.GetResourceManager().Contains(copiedUid)); // Redo retains its definition.
+	editor.GetOperations().Redo();
+	ASSERT_NE(graph.FindNode(duplicate), nullptr);
+	EXPECT_EQ(graph.NodeUid(*graph.FindNode(duplicate)), copiedUid);
+	editor.GetOperations().Redo();
+	EXPECT_EQ(neurus::project::ToRecord(graph), duplicateRecord);
+
+	// Selection order is intentionally different from membership order; active is
+	// independent even of the last selected node.
+	events.Emit(neurus::editor::event::SelectionRestoreRequested{
+		{}, 0, graphUid, {copiedUid, sourceUid}, copiedUid});
+	ASSERT_EQ(graph.selections.GetSelectedList(), (std::vector<std::string>{duplicate, original}));
+	ASSERT_EQ(graph.selections.GetActiveObject(), duplicate);
+	const auto selected = graph.selections.GetSelectedList();
+	const auto beforeRename = neurus::project::ToRecord(graph);
+	const auto savedBeforeRename = SaveOptionalRenderState(editor);
+	const auto pooledBeforeRename = editor.GetResourceManager().Size();
+	const auto originalUid = [&]() -> std::optional<int> {
+		const auto json = nlohmann::json::parse(savedBeforeRename);
+		std::optional<int> found;
+		const auto scan = [&](const auto& self, const nlohmann::json& value) -> void {
+			if (value.is_object())
+			{
+				if (value.contains("name") && value["name"] == original && value.contains("uid")
+				    && value["uid"].is_number_integer()) found = value["uid"].get<int>();
+				for (const auto& [key, child] : value.items()) self(self, child);
+			}
+			else if (value.is_array())
+				for (const auto& child : value) self(self, child);
+		};
+		scan(scan, json);
+		return found;
+	}();
+	events.Emit(neurus::editor::intent::RenameRenderGraphNode{original, "renamed", &error});
+	ASSERT_TRUE(error.empty()) << error;
+	ASSERT_NE(graph.FindNode("renamed"), nullptr);
+	ASSERT_TRUE(graph.FindNode("renamed")->FindInput("inputImage"));
+	EXPECT_TRUE(graph.FindNode("renamed")->FindInput("inputImage")->IsConnected());
+	EXPECT_EQ(editor.GetResourceManager().Size(), pooledBeforeRename);
+	const auto savedRenamed = SaveOptionalRenderState(editor);
+
+	// Identity-bearing fields must be numeric node UIDs rather than mutable names.
+	// Check the public saved document, not a private graph implementation detail.
+	const auto document = nlohmann::json::parse(savedRenamed);
+	std::optional<int> renamedUid, duplicateUid;
+	bool foundUidSelection = false;
+	bool foundUidEdge = false;
+	const auto inspect = [&](const auto& self, const nlohmann::json& value) -> void {
+		if (value.is_object())
+		{
+			if (value.contains("name") && value["name"].is_string()
+			    && value.contains("uid") && value["uid"].is_number_integer())
+			{
+				if (value["name"] == "renamed") renamedUid = value["uid"].get<int>();
+				if (value["name"] == duplicate) duplicateUid = value["uid"].get<int>();
+			}
+			if (value.contains("selectedNodes") && value["selectedNodes"].is_array()
+			    && !value["selectedNodes"].empty())
+				foundUidSelection = value["selectedNodes"].front().is_number_integer();
+			if (value.contains("edges") && value["edges"].is_array())
+				for (const auto& edge : value["edges"])
+					if (edge.is_object())
+						for (const auto& [key, endpoint] : edge.items())
+							if (endpoint.is_number_integer()
+							    || (endpoint.is_object() && endpoint.contains("uid")
+							        && endpoint["uid"].is_number_integer()))
+								foundUidEdge = true;
+			for (const auto& [key, child] : value.items()) self(self, child);
+		}
+		else if (value.is_array())
+			for (const auto& child : value) self(self, child);
+	};
+	inspect(inspect, document);
+	EXPECT_TRUE(renamedUid.has_value()) << "A renamed node needs its own persistent resource UID";
+	EXPECT_TRUE(duplicateUid.has_value()) << "A duplicate needs its own persistent resource UID";
+	EXPECT_TRUE(originalUid.has_value()) << "The source node needs a persistent UID before rename";
+	if (originalUid && renamedUid) EXPECT_EQ(*originalUid, *renamedUid);
+	if (renamedUid && duplicateUid)
+	{
+		EXPECT_NE(*renamedUid, *duplicateUid);
+		EXPECT_TRUE(editor.GetResourceManager().Contains(*renamedUid));
+		EXPECT_TRUE(editor.GetResourceManager().Contains(*duplicateUid));
+	}
+	EXPECT_TRUE(foundUidSelection) << "Selection must persist node UIDs, not script names";
+	EXPECT_TRUE(foundUidEdge) << "Connections must address stable node UIDs";
+
+	// Snapshot/clone mutations must not reach back into the live editor graph.
+	auto clone = graph.Clone();
+	ASSERT_NE(clone->FindNode("renamed"), nullptr);
+	clone->FindNode("renamed")->data.alias = "detached";
+	EXPECT_NE(graph.FindNode("renamed")->data.alias, "detached");
+	const auto liveBeforeLayout = neurus::project::ToRecord(graph);
+	const auto hashBeforeLayout = graph.Hash();
+	sink.posted.clear();
+	const auto view = editor.GetRenderGraphView();
+	editor.OnUIEvent(neurus::editor::intent::MoveGraphDocumentNode{
+		{view.projectEpoch, graphUid, view.revision}, "renamed", 37.f, -19.f});
+	editor.Edit();
+	EXPECT_EQ(graph.Hash(), hashBeforeLayout);
+	EXPECT_TRUE(std::ranges::none_of(sink.posted, [](const auto& request) {
+		return std::holds_alternative<neurus::render::CompileRenderGraphRequest>(request);
+	}));
+	const auto laidOut = neurus::project::ToRecord(graph);
+	editor.GetOperations().Undo();
+	EXPECT_EQ(neurus::project::ToRecord(graph), liveBeforeLayout);
+	editor.GetOperations().Undo();
+	EXPECT_EQ(neurus::project::ToRecord(graph), beforeRename);
+	editor.GetOperations().Redo();
+	EXPECT_EQ(neurus::project::ToRecord(graph), liveBeforeLayout);
+	editor.GetOperations().Redo();
+	EXPECT_EQ(neurus::project::ToRecord(graph), laidOut);
+	EXPECT_EQ(graph.GetObjectID(), graphUid);
+
+	neurus::Editor reopened(nullptr);
+	reopened.Initialize();
+	LoadOptionalRenderState(reopened, savedBeforeRename);
+	EXPECT_EQ(neurus::project::ToRecord(reopened.GetRenderGraph()), beforeRename);
+	EXPECT_EQ(reopened.GetRenderGraph().selections.GetSelectedList(), selected);
+	EXPECT_EQ(reopened.GetRenderGraph().selections.GetActiveObject(), duplicate);
+	EXPECT_EQ(neurus::project::ToRecord(graph), laidOut);
 }

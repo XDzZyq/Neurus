@@ -50,6 +50,8 @@ namespace cereal { class JSONOutputArchive; class JSONInputArchive; }
 namespace neurus
 {
 struct DeferredAssetRecord;
+class RenderGraphData;
+class RenderGraphNodeData;
 
 /**
  * @brief Single factory + registry for all UID objects (scene + data).
@@ -104,6 +106,12 @@ public:
 		{
 			resource->o_name = SetName(id, resource->o_name);
 		}
+		else if constexpr (std::is_same_v<T, RenderGraphNodeData>)
+		{
+			resource->SetName(SetName(id, resource->GetName()));
+		}
+		if constexpr (std::is_same_v<T, RenderGraphData>)
+			resource->RegisterNodes(*this);
 
 		return resource;
 	}

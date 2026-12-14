@@ -29,6 +29,7 @@ add_library(neurus_asset_data STATIC
 	data/AssetPath.cpp
 	data/RenderGraphData.hpp
 	data/RenderGraphData.cpp
+	data/RenderGraphNodeData.hpp
 	data/render_graph/GraphEndpoint.hpp
 	data/render_graph/GraphOutputTag.hpp
 	data/render_graph/GraphTemplate.hpp
