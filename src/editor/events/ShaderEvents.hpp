@@ -325,6 +325,7 @@ struct SetShaderUnitStruct
 	int           stage = 0;      ///< ShaderType as int.
 	ShaderStruct  parsed;         ///< New IR for the stage.
 	std::string* error = nullptr; ///< Optional synchronous edit diagnostic.
+	std::string origin;          ///< Transient source location of this edit.
 };
 
 /**

@@ -84,10 +84,11 @@ Explicit compilation replaces SPIR-V and publishes only on success. The current 
 structure drives graph ports, validation and metadata even when compilation fails; do not
 cache a separate compiled structure. Structure edits refresh the graph view immediately,
 reconciling compatible socket names and showing unsupported interfaces as diagnostics.
-Graph-managed data inputs are available to every pass through the asset data-resource
-catalog. Keep resource ABI and producer/type policy there, not in generic shader
-reflection or per-pass Camera allowlists. Preserve pass-owned descriptor contracts;
-write connected data to every descriptor set consumed by the selected pass shader.
+Built-in passes keep their fixed catalog socket roles and descriptor contracts,
+including Geometry.camera; only custom compute passes define additional sockets.
+Check proposed links against local CPU producer/consumer and scene-output
+contracts before mutating the graph or submitting history. Leave incomplete graph
+drafts editable, and do not compile shaders just to inspect sockets or links.
 Code, semantic Structure and Shader Graph edits share one pooled shader and history.
 Code history records source text; the controller reparses its passive AST and graph
 projection on replay. Graph history records addressed nodes, sockets, links and

@@ -3,20 +3,29 @@
 #include "asset/data/shader/ShaderUnit.hpp"
 #include "editor/events/ShaderEvents.hpp"
 
-#include <optional>
+#include <memory>
+#include <string>
 
 namespace neurus {
 
-/// Domain-owned completion record for a deferred shader edit. History consumes
-/// its snapshots; the coordinator never holds or inspects an operation.
-struct ShaderDraft
+/// History owns only the stage transition, never a pending compiler request.
+struct ShaderStageTransition
 {
 	int uid = 0;
 	ShaderType stage{};
 	ShaderUnit before, after;
-	std::optional<PassShaderEditSource> source;
 	bool portsChanged = false;
 	bool noOp = false;
+};
+
+/// The transaction completes the final transition in place. Earlier transitions
+/// keep the CPU sockets that subsequent topology operations addressed.
+struct ShaderDraft
+{
+	PassShaderEditSource source;
+	std::shared_ptr<ShaderStageTransition> transition;
+	std::string origin;
+	bool mergeable = true;
 };
 
 } // namespace neurus

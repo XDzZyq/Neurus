@@ -66,6 +66,11 @@ HISTORY_CONTRACTS = {
 }
 INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*([<"])([^>"\n]+)[>"]', re.MULTILINE)
 COMMENTS = re.compile(r'/\*.*?\*/|//[^\n]*', re.DOTALL)
+# Editor wires the graph controller; graph edit policy and commit handling live there.
+EDITOR_GRAPH_POLICY = re.compile(
+    r'\b(?:ValidateCPUGraph|ValidatePassShader|GraphFlushRequested|GraphCommitRequested|'
+    r'GraphEditCoordinator|PassShaderDraftCompileRequested)\b|'
+    r'\bSubscribe\s*<\s*(?:editor::event::)?OperationCommitRequested\s*>')
 
 
 def without_comments(text):
@@ -125,6 +130,10 @@ def main():
                      or source.relative_to(SOURCE_ROOT).with_suffix("") == Path("asset/data/ShaderData"))
         in_history_manager = in_operations and source.stem == "OperationManager"
         text = without_comments(source.read_text(encoding="utf-8-sig"))
+        if source.relative_to(SOURCE_ROOT) == Path("editor/Editor.cpp"):
+            for match in EDITOR_GRAPH_POLICY.finditer(text):
+                line = text.count("\n", 0, match.start()) + 1
+                errors.append(f"src/editor/Editor.cpp:{line}: graph edit policy belongs to GraphEditController: {match.group()}")
         for match in INCLUDE.finditer(text):
             opener, header = match.groups()
             family = external_family(header)

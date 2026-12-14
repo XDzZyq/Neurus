@@ -126,7 +126,7 @@ class LayerBoundariesTest(unittest.TestCase):
         self.write("editor/operations/GraphOperation.hpp", "// graph edit\n")
         for header in ["editor/operations/GraphOperation.hpp", "GraphOperation.hpp",
                        "editor/operations/ShaderEditOperations.hpp", "editor/events/GraphEvents.hpp",
-                       "editor/GraphEditCoordinator.hpp", "asset/data/RenderGraphData.hpp"]:
+                        "editor/controllers/GraphEditController.hpp", "asset/data/RenderGraphData.hpp"]:
             with self.subTest(header=header):
                 self.write("editor/operations/OperationManager.cpp", f'#include "{header}"\n')
                 result, errors = self.check("", "editor/operations")
@@ -139,6 +139,23 @@ class LayerBoundariesTest(unittest.TestCase):
                    '#include "editor/operations/ScriptOperations.hpp"\n'
                    '#include "editor/events/OperationEvents.hpp"\n')
         result, errors = self.check("", "editor/operations")
+        self.assertEqual(result, 0, errors)
+
+    def test_editor_wires_graph_controller_without_owning_graph_policy(self):
+        for policy in ["ValidateCPUGraph(graph, ports);", "ValidatePassShader(kind, shader, catalog);",
+                       "events.Emit(editor::event::GraphFlushRequested{});",
+                       "events.Subscribe<editor::event::OperationCommitRequested>(handler);",
+                       "GraphEditCoordinator coordinator;"]:
+            with self.subTest(policy=policy):
+                self.write("editor/Editor.cpp", f"void Wire() {{ {policy} }}\n")
+                result, errors = self.check("", "editor")
+                self.assertEqual(result, 1)
+                self.assertIn("graph edit policy belongs to GraphEditController", errors)
+
+        self.write("editor/Editor.cpp",
+                   '#include "editor/controllers/GraphEditController.hpp"\n'
+                   'void Wire() { ed_graphEdits = std::make_unique<GraphEditController>(ed_ctx); }\n')
+        result, errors = self.check("", "editor")
         self.assertEqual(result, 0, errors)
 
     def test_ui_and_script_can_use_their_editor_contracts(self):

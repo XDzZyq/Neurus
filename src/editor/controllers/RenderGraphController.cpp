@@ -8,7 +8,6 @@
 #include "editor/operations/GraphOperations.hpp"
 #include "editor/operations/GraphTopologyOperations.hpp"
 #include "asset/data/render_graph/CPUGraphValidation.hpp"
-#include "asset/data/render_graph/DataKinds.hpp"
 #include "asset/data/render_graph/PortSource.hpp"
 #include "shader/BuiltInRenderData.hpp"
 #include "scene/Scene.hpp"
@@ -27,8 +26,6 @@ void SubscribeGraphEdit(ControllerContext& ctx, Edit edit)
 	ctx.events.Subscribe<Event>([&ctx, edit](const Event& request) {
 		try
 		{
-			// Topology requests address the sockets exposed by earlier shader writes.
-			ctx.events.Emit(editor::event::GraphFlushRequested{});
 			edit(request);
 		}
 		catch (const std::exception& failure)
@@ -259,8 +256,7 @@ void PruneObsoleteSocket(const ControllerContext& ctx, const GraphEndpoint& endp
 	if (endpoint.node.empty()) return;
 	const auto& graph = Document(ctx);
 	const auto& node = FindNode(graph, endpoint.node);
-	const bool custom = node.data.Kind() == "CustomComputePass";
-	if (!custom && !HasDataInputExtensions(node, ctx.render->Defaults().Ports())) return;
+	if (node.data.Kind() != "CustomComputePass") return;
 	const auto ports = EffectivePassPorts(node.data, ctx.render->Defaults().Ports());
 	if (!ports.problems.empty()) return;
 	const auto prune = [&](const auto& sockets) {
@@ -268,7 +264,6 @@ void PruneObsoleteSocket(const ControllerContext& ctx, const GraphEndpoint& endp
 		{
 			const auto& socket = *sockets[index];
 			if (socket.name != endpoint.port) continue;
-			if (!custom && !IsDataResourceInput(socket.data)) return;
 			if (const auto* port = ports.Find(socket.name, direction); port && port->type == socket.data.type)
 				return;
 			if constexpr (requires { socket.IsConnected(); })
@@ -293,6 +288,15 @@ void SetProducer(const ControllerContext& ctx, const GraphEndpoint& destination,
 	const auto old = Producer(graph, destination);
 	if (old == source)
 		return;
+	if (source)
+	{
+		const auto& output = Output(graph, *source);
+		const auto problems = destination.node.empty()
+		    ? CPUSceneOutputProblems(output.data, destination.port)
+		    : CPUEdgeProblems(output, Input(graph, destination), ctx.render->Defaults().Ports());
+		if (!problems.empty())
+			throw std::invalid_argument(problems.front());
+	}
 
 	// A replacement emits one producer change. History records unlink then link so undo restores the old producer.
 	const int uid = graph.GetObjectID();
@@ -323,9 +327,8 @@ void ChangeNodeMembership(const ControllerContext& ctx, const editor::event::Gra
 	auto node = project::FromRecord(e.node, ctx.resources);
 	if (e.node.shaderUid && (!node->data.Pass() || !node->data.Pass()->shader))
 		throw std::invalid_argument("Missing or invalid pooled shader UID " + std::to_string(*e.node.shaderUid));
-	// Saved extensible nodes may be authored drafts; publication validates their shaders.
-	if (node->data.Pass() && node->data.Pass()->shader && node->data.Kind() != "CustomComputePass"
-	    && !HasDataInputExtensions(*node, ctx.render->Defaults().Ports()))
+	// The saved custom node is an authored draft; publication validates its shader.
+	if (node->data.Pass() && node->data.Pass()->shader && node->data.Kind() != "CustomComputePass")
 		ValidatePassShader(node->data.Kind(), *node->data.Pass()->shader, ctx.render->Defaults());
 	graph.nodes.insert(graph.nodes.begin() + e.index, std::move(node));
 	if (e.selected)
@@ -364,9 +367,9 @@ void RemoveNode(const ControllerContext& ctx, const std::string& name)
 	ctx.ops.Submit(std::move(history));
 }
 
-std::optional<editor::event::GraphShaderSockets> ShaderSockets(const NodeType& node, const IPortSource& catalog)
+std::optional<editor::event::GraphShaderSockets> ShaderSockets(const NodeType& node)
 {
-	if (node.data.Kind() != "CustomComputePass" && !HasDataInputExtensions(node, catalog)) return {};
+	if (node.data.Kind() != "CustomComputePass") return {};
 	editor::event::GraphShaderSockets sockets;
 	for (const auto& input : node.inputs) sockets.inputs.push_back(input->data);
 	for (const auto& output : node.outputs) sockets.outputs.push_back(output->data);
@@ -387,7 +390,7 @@ void ChangeNodeShader(const ControllerContext& ctx, const editor::event::GraphNo
 		if (!data.Pass()->shader)
 			throw std::invalid_argument("Unknown pooled shader UID " + std::to_string(e.shaderUid));
 	}
-	if (e.sockets)
+	if (e.sockets && data.Kind() == "CustomComputePass")
 	{
 		// History restores authored declarations even when the pooled shader is an invalid draft.
 		CPUPorts ports;
@@ -402,7 +405,7 @@ void ChangeNodeShader(const ControllerContext& ctx, const editor::event::GraphNo
 					return socket->name == declarations[i].name;
 				});
 				if (found == sockets.end() || i >= sockets.size())
-					throw std::invalid_argument("Missing saved shader socket");
+					throw std::invalid_argument("Missing saved custom shader socket");
 				std::iter_swap(sockets.begin() + i, found);
 				sockets[i]->data = declarations[i];
 			}
@@ -538,10 +541,10 @@ void RenderGraphController::Init(ControllerContext& ctx)
 			return;
 		const int before = node.data.Pass()->shader.id();
 		const int after = e.uid.value_or(0);
-		const auto beforeSockets = ShaderSockets(node, ctx.render->Defaults().Ports());
+		const auto beforeSockets = ShaderSockets(node);
 		ctx.events.Emit(editor::event::GraphNodeShaderSetRequested{graph.GetObjectID(), e.node, after});
 		ctx.ops.Submit(std::make_unique<SetGraphShaderOp>(graph.GetObjectID(), e.node, before, after,
-		                                              beforeSockets, ShaderSockets(node, ctx.render->Defaults().Ports())));
+		                                              beforeSockets, ShaderSockets(node)));
 	});
 	SubscribeGraphEdit<editor::intent::CreateRenderGraph>(ctx, [&ctx](const auto&) {
 		if (!ctx.render->GraphData())
@@ -559,7 +562,7 @@ void RenderGraphController::Init(ControllerContext& ctx)
 			throw std::invalid_argument("Data source nodes do not have shaders");
 		if (!node.data.Pass()->shader)
 		{
-			const auto beforeSockets = ShaderSockets(node, ctx.render->Defaults().Ports());
+			const auto beforeSockets = ShaderSockets(node);
 			auto shader = ctx.render->Defaults().CreatePassShader(node.data.Kind(), node.name + " Shader");
 			ctx.render->RegisterShader(shader);
 			const int uid = shader->GetObjectID();
@@ -574,7 +577,7 @@ void RenderGraphController::Init(ControllerContext& ctx)
 			}
 			ctx.events.Emit(editor::event::GraphResourceCreated{uid});
 			ctx.ops.Submit(std::make_unique<SetGraphShaderOp>(graph.GetObjectID(), node.name, 0, uid,
-			                                              beforeSockets, ShaderSockets(node, ctx.render->Defaults().Ports())));
+			                                              beforeSockets, ShaderSockets(node)));
 		}
 		if (request.uid)
 			*request.uid = node.data.Pass()->shader.id();

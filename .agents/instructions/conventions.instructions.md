@@ -56,7 +56,7 @@ responsibility shared by callers, and keep it with the family that uses it.
   action names such as `SetPosition` and `SelectObject`. Raw input may describe
   a received fact (`ObjectClicked`, `ViewportFocusLost`). Internal Editor
   communication uses `neurus::editor::event`: completed facts (`SceneModified`),
-  invalidations (`LightingInvalidated`), and work requests (`GraphCommitRequested`,
+  invalidations (`LightingInvalidated`), and work requests (`GraphFlushRequested`,
   `ShaderCodeSetRequested`). Renderer work uses `neurus::render::*Request`.
   Keep these namespaces visible at call sites; do not add `Event` or `Evt`
   suffixes or introduce another `command` namespace for Editor edits. Domain

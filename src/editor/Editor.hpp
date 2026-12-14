@@ -420,7 +420,6 @@ private:
 	// --- Editor infrastructure ---
 	EventQueue ed_eventBus;                        ///< Editor-owned event dispatch queue.
 	OperationManager ed_operations;                ///< Undo/redo history over event-replay ops.
-	std::unique_ptr<class GraphEditCoordinator> ed_graphEdits;
 
 	/**
 	 * @brief The controller-facing interfaces + editor singleton access.
@@ -435,6 +434,7 @@ private:
 	                         [this]() { return &ed_viewport; },
 	                         [this]() -> std::shared_ptr<RenderConfig>& { return GetRenderConfigData(); } };
 
+	std::unique_ptr<class GraphEditController> ed_graphEdits;
 	std::vector<std::unique_ptr<Controllers>> ed_controllers;
 
 	// --- Non-owning references ---

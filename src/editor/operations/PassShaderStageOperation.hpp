@@ -6,12 +6,12 @@
 
 namespace neurus {
 
-/// A completed stage transition, or a deferred domain-owned completion record.
+/// A replayable snapshot at the original position of the stage edit.
 class SetPassShaderStageOp : public GraphOperation
 {
 public:
 	SetPassShaderStageOp() = default;
-	explicit SetPassShaderStageOp(std::shared_ptr<ShaderDraft> draft) : m_value(std::move(draft)) {}
+	explicit SetPassShaderStageOp(std::shared_ptr<ShaderStageTransition> value) : m_value(std::move(value)) {}
 
 	bool IsNoOp() const override { return m_value->noOp; }
 	void Apply(OperationContext& ctx) override
@@ -22,9 +22,8 @@ public:
 	}
 	std::unique_ptr<Operation> Inverse() const override
 	{
-		auto inverse = std::make_shared<ShaderDraft>(*m_value);
+		auto inverse = std::make_shared<ShaderStageTransition>(*m_value);
 		std::swap(inverse->before, inverse->after);
-		inverse->source.reset();
 		return std::make_unique<SetPassShaderStageOp>(std::move(inverse));
 	}
 	std::string Label() const override { return "Edit Pass Shader Stage"; }
@@ -42,7 +41,7 @@ public:
 	}
 
 private:
-	std::shared_ptr<ShaderDraft> m_value = std::make_shared<ShaderDraft>();
+	std::shared_ptr<ShaderStageTransition> m_value = std::make_shared<ShaderStageTransition>();
 };
 
 } // namespace neurus

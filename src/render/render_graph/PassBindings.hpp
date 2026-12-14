@@ -44,9 +44,9 @@ void AppendImageBinding(std::vector<GraphImageBinding>& bindings, std::string_vi
                         std::span<const uint32_t> selfManaged);
 
 /**
- * @brief Writes shared image, buffer and external-image descriptors into every pass set.
+ * @brief Writes image, buffer and external-image descriptors into the pass's set.
  *
- * @param pass       Pass whose frame sets receive the same resolved resources.
+ * @param pass       Pass whose set is written.
  * @param cache      Resource cache for buffer/external-image collection.
  * @param ctx        Per-frame context (frame index).
  * @param resources  Resolved image and buffer resources for this node.

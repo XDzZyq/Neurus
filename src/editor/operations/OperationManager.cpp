@@ -13,6 +13,27 @@
 #include <algorithm>
 
 namespace neurus {
+namespace {
+
+// Always close compensation, even when a stale operation cannot restore its
+// target. A failed inverse must not strand the next edit in rollback mode.
+template<class Fn>
+void Compensate(EventQueue& events, Fn&& restore)
+{
+	try
+	{
+		events.Emit(editor::event::OperationRollbackStarted{});
+		restore();
+	}
+	catch (...)
+	{
+		events.Emit(editor::event::OperationRollbackFinished{});
+		throw;
+	}
+	events.Emit(editor::event::OperationRollbackFinished{});
+}
+
+} // namespace
 
 const char* OperationManager::PhaseName(Phase phase)
 {
@@ -61,9 +82,7 @@ void OperationManager::Submit(std::unique_ptr<Operation> op)
 	}
 	catch (...)
 	{
-		op_bus.Emit(editor::event::OperationRollbackStarted{});
-		Apply(*op->Inverse());
-		op_bus.Emit(editor::event::OperationRollbackFinished{});
+		Compensate(op_bus, [&] { Apply(*op->Inverse()); });
 		throw;
 	}
 	op_bus.Emit(editor::event::OperationCommitFinished{});
@@ -207,19 +226,34 @@ void OperationManager::BeginScriptScope(std::string name)
 
 void OperationManager::RollbackRequests()
 {
-	op_bus.Emit(editor::event::OperationRollbackStarted{});
-	for (auto it = op_scriptOps.rbegin(); it != op_scriptOps.rend(); ++it)
-	{
-		if ((*it)->OnFailure() != Operation::FailurePolicy::Rollback)
-			continue;
-		Apply(*(*it)->Inverse());
-		it->reset();
-	}
-	std::erase(op_scriptOps, nullptr);
-	for (const auto& operation : op_scriptOps)
-		if (operation->OnFailure() == Operation::FailurePolicy::Reapply)
-			Apply(*operation);
-	op_bus.Emit(editor::event::OperationRollbackFinished{});
+	op_phase = Phase::Idle;
+	Compensate(op_bus, [&] {
+		auto restore = [&](Operation& op, bool inverse) {
+			try
+			{
+				if (inverse) Apply(*op.Inverse());
+				else Apply(op);
+			}
+			catch (const std::exception& failure)
+			{
+				NEURUS_ERR("[OperationManager] Rollback of '" << op.Label() << "' failed: " << failure.what());
+			}
+			catch (...)
+			{
+				NEURUS_ERR("[OperationManager] Rollback of '" << op.Label() << "' threw a non-standard exception");
+			}
+		};
+		for (auto it = op_scriptOps.rbegin(); it != op_scriptOps.rend(); ++it)
+		{
+			if ((*it)->OnFailure() != Operation::FailurePolicy::Rollback) continue;
+			restore(**it, true);
+			it->reset();
+		}
+		std::erase(op_scriptOps, nullptr);
+		for (const auto& operation : op_scriptOps)
+			if (operation->OnFailure() == Operation::FailurePolicy::Reapply)
+				restore(*operation, false);
+	});
 }
 
 void OperationManager::RejectScope(const std::string& error)
@@ -248,6 +282,10 @@ std::string OperationManager::EndScriptScope(bool success)
 		catch (const std::exception& failure)
 		{
 			error = failure.what();
+		}
+		catch (...)
+		{
+			error = "Operation commit threw a non-standard exception";
 		}
 	}
 	if (!success || !error.empty())
@@ -338,9 +376,7 @@ bool OperationManager::Replay(Operation& op)
 		}
 		catch (...)
 		{
-			op_bus.Emit(editor::event::OperationRollbackStarted{});
-			Apply(*op.Inverse());
-			op_bus.Emit(editor::event::OperationRollbackFinished{});
+			Compensate(op_bus, [&] { Apply(*op.Inverse()); });
 			throw;
 		}
 		op_bus.Emit(editor::event::OperationCommitFinished{});

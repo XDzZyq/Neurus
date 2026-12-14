@@ -38,9 +38,8 @@ void WritePassBindings(Pass& pass,
                        const std::span<const GraphImageBinding> bindings,
                        const std::span<const GraphBufferPortBinding> bufferBindings)
 {
-	auto sets = pass.GraphDescriptorSets(ctx.frameIndex);
-	std::erase(sets, nullptr);
-	if (sets.empty())
+	DescriptorSet* set = pass.GraphDescriptorSet(ctx.frameIndex);
+	if (!set)
 		return;
 
 	const vk::Sampler sampler = pass.GraphSampler();
@@ -58,11 +57,10 @@ void WritePassBindings(Pass& pass,
 				? sampler
 				: vk::Sampler{};
 
-		for (auto* set : sets)
-			set->WriteImage(binding.binding,
-			                vk::DescriptorImageInfo(bound, *image->ImageViewHandle(),
-			                                        binding.layout),
-			                binding.type);
+		set->WriteImage(binding.binding,
+		                vk::DescriptorImageInfo(bound, *image->ImageViewHandle(),
+		                                        binding.layout),
+		                binding.type);
 	}
 
 	for (const auto& binding : bufferBindings)
@@ -70,8 +68,7 @@ void WritePassBindings(Pass& pass,
 		const auto* buffer = resources.InputBuffer(binding.port);
 		if (!buffer || !buffer->buffer)
 			throw std::runtime_error("Graph buffer input '" + binding.port + "' is unavailable");
-		for (auto* set : sets)
-			set->WriteBuffer(binding.binding, *buffer, binding.type);
+		set->WriteBuffer(binding.binding, *buffer, binding.type);
 	}
 
 	std::vector<GraphBufferBinding> buffers;
@@ -79,8 +76,7 @@ void WritePassBindings(Pass& pass,
 	for (const GraphBufferBinding& buffer : buffers)
 	{
 		if (buffer.info.buffer)
-			for (auto* set : sets)
-				set->WriteBuffer(buffer.binding, buffer.info, buffer.type);
+			set->WriteBuffer(buffer.binding, buffer.info, buffer.type);
 	}
 
 	std::vector<GraphExternalImage> externals;
@@ -88,8 +84,7 @@ void WritePassBindings(Pass& pass,
 	for (const GraphExternalImage& external : externals)
 	{
 		if (external.info.imageView)
-			for (auto* set : sets)
-				set->WriteImage(external.binding, external.info, external.type);
+			set->WriteImage(external.binding, external.info, external.type);
 	}
 }
 

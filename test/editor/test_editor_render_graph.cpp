@@ -26,9 +26,11 @@
 #include "render_api/RenderRequestSink.hpp"
 #include "render_api/RenderRequests.hpp"
 #include "scene/Mesh.hpp"
+#include "script/ScriptContext.hpp"
 #include "shader/BuiltInRenderData.hpp"
 #include "shader/ComputeShader.hpp"
 #include "shader/RenderShader.hpp"
+#include "shader/ShaderLibrary.hpp"
 #include "shader/registrations/ShaderRegistration.hpp"
 
 #include <algorithm>
@@ -1106,16 +1108,16 @@ TEST(EditorRenderGraph, StageCodeDraftsWaitForExplicitCompile)
 	ASSERT_TRUE(shader);
 	const auto& unit = shader->GetStage(neurus::ShaderType::COMPUTE);
 	const std::string original = unit.code;
-	constexpr int stage = static_cast<int>(neurus::ShaderType::COMPUTE);
+	constexpr auto stage = neurus::ShaderType::COMPUTE;
 	const int version = shader->GetVersion();
 	const auto initialHistory = editor.GetHistory().undo.size();
 	sink.posted.clear();
 	editor.ClearDirty();
 
-	// Intermediate source may be incomplete; neither write compiles the stage.
+	// Interactive typing may be incomplete; neither write compiles the stage.
 	bus.Emit(neurus::editor::event::ScriptRunStarted{"Draft"});
-	bus.Emit(neurus::editor::intent::SetShaderUnitCode{uid, stage, "broken intermediate edit"});
-	bus.Emit(neurus::editor::intent::SetShaderUnitCode{uid, stage, original});
+	bus.Emit(neurus::editor::event::ShaderCodeSetRequested{uid, stage, "broken intermediate edit"});
+	bus.Emit(neurus::editor::event::ShaderCodeSetRequested{uid, stage, original});
 	std::string error;
 	bus.Emit(neurus::editor::event::ScriptRunFinished{true, &error});
 	ASSERT_TRUE(error.empty()) << error;
@@ -1125,7 +1127,7 @@ TEST(EditorRenderGraph, StageCodeDraftsWaitForExplicitCompile)
 	EXPECT_TRUE(unit.compileDirty);
 
 	bus.Emit(neurus::editor::event::ScriptRunStarted{"Invalid"});
-	bus.Emit(neurus::editor::intent::SetShaderUnitCode{uid, stage, "#version 450\ninvalid GLSL"});
+	bus.Emit(neurus::editor::event::ShaderCodeSetRequested{uid, stage, "#version 450\ninvalid GLSL"});
 	bus.Emit(neurus::editor::event::ScriptRunFinished{true, &error});
 	EXPECT_TRUE(error.empty()) << error;
 	EXPECT_EQ(unit.code, "#version 450\ninvalid GLSL");
@@ -1240,7 +1242,7 @@ TEST(EditorRenderGraph, ReplaysAShaderPortRenameBeforeConnectionsUsingTheNewName
 	EXPECT_EQ(neurus::project::ToRecord(editor.GetRenderGraph()), after);
 }
 
-TEST(EditorRenderGraph, ComposeCameraDraftPublishesAndRetainsWiringAcrossRenameRebindAndReplay)
+TEST(EditorRenderGraph, BuiltInCameraExtensionRejectedWithoutChangingShaderWiringOrHistory)
 {
 	RecordingSink sink;
 	neurus::Editor editor(&sink);
@@ -1248,110 +1250,49 @@ TEST(EditorRenderGraph, ComposeCameraDraftPublishesAndRetainsWiringAcrossRenameR
 	editor.NewScene();
 	auto& events = editor.GetEventQueue();
 	events.Emit(neurus::editor::intent::CreateRenderGraph{});
-	int shaderUid = -1;
-	events.Emit(neurus::editor::intent::CreateRenderGraphShader{"compose", &shaderUid});
-	const auto shader = editor.GetResourceManager().Get<neurus::ShaderData>(shaderUid);
-	ASSERT_TRUE(shader);
+	int uid = -1;
+	events.Emit(neurus::editor::intent::CreateRenderGraphShader{"compose", &uid});
+	const auto original = editor.GetResourceManager().Get<neurus::ShaderData>(uid);
+	ASSERT_TRUE(original);
 	constexpr auto stage = neurus::ShaderType::COMPUTE;
-	const auto& unit = shader->GetStage(stage);
-	const auto originalSpv = unit.spv;
-	auto cameraCode = unit.code;
-	const auto main = cameraCode.find("void main()");
-	ASSERT_NE(main, std::string::npos);
-	cameraCode.insert(main,
-		"layout(set = 0, binding = 5) uniform CameraUBO\n"
-		"{\n\tmat4 viewProj;\n\tmat4 view;\n} camera;\n\n");
-	const std::string hdrRead = "vec4 hdrSample = texelFetch(gHDRColor, pixelCoord, 0);";
-	const auto read = cameraCode.find(hdrRead);
-	ASSERT_NE(read, std::string::npos);
-	cameraCode.insert(read + hdrRead.size(), "\n\thdrSample.rgb += vec3(camera.view[0][0]);");
-	sink.posted.clear();
-	std::string error;
-	events.Emit(neurus::editor::intent::SetShaderUnitCode{
-		shaderUid, static_cast<int>(stage), cameraCode, &error});
-	ASSERT_TRUE(error.empty()) << error;
-	const auto* compose = editor.GetRenderGraph().FindNode("compose");
-	ASSERT_NE(compose, nullptr);
-	const auto* draftInput = compose->FindInput("camera");
-	ASSERT_NE(draftInput, nullptr);
-	EXPECT_EQ(draftInput->data.type, "CameraUBO");
-	EXPECT_EQ(draftInput->data.binding, 5u);
-	EXPECT_FALSE(draftInput->IsConnected());
-	EXPECT_EQ(unit.spv, originalSpv);
-	EXPECT_TRUE(sink.posted.empty());
-	events.Emit(neurus::editor::intent::ConnectRenderGraph{
-		{"camera", "camera"}, {"compose", "camera"}, &error});
-	ASSERT_TRUE(error.empty()) << error;
-	EXPECT_EQ(unit.spv, originalSpv);
-
-	auto compile = [&] {
-		neurus::ShaderCompileResult result;
-		events.Emit(neurus::editor::intent::CompileShaderUnit{shaderUid, static_cast<int>(stage), 0, &result});
-		EXPECT_TRUE(result.ok) << result.error;
-	};
-	auto checkWire = [&](const neurus::RenderGraphData& graph, const std::string& name, uint32_t binding) {
-		const auto* node = graph.FindNode("compose");
-		ASSERT_NE(node, nullptr);
-		const auto* input = node->FindInput(name);
-		ASSERT_NE(input, nullptr);
-		EXPECT_EQ(input->data.type, "CameraUBO");
-		EXPECT_EQ(input->data.binding, binding);
-		ASSERT_TRUE(input->IsConnected());
-		EXPECT_EQ(input->incoming.from->owner->name, "camera");
-		EXPECT_EQ(input->incoming.from->name, "camera");
-	};
-	checkWire(editor.GetRenderGraph(), "camera", 5);
-	compile();
-	ASSERT_TRUE(unit.compileError.empty()) << unit.compileError;
-	EXPECT_NE(unit.spv, originalSpv);
-	checkWire(editor.GetRenderGraph(), "camera", 5);
-	const auto lastPublished = [&]() -> const neurus::render::CompileRenderGraphRequest* {
-		for (auto it = sink.posted.rbegin(); it != sink.posted.rend(); ++it)
-			if (const auto* request = std::get_if<neurus::render::CompileRenderGraphRequest>(&*it)) return request;
-		return nullptr;
-	};
-	const auto* published = lastPublished();
-	ASSERT_NE(published, nullptr);
-	ASSERT_TRUE(published->graph);
-	checkWire(*published->graph, "camera", 5);
-	const auto beforeRename = neurus::project::ToRecord(editor.GetRenderGraph());
+	const auto before = neurus::project::ToRecord(editor.GetRenderGraph());
 	const auto history = editor.GetHistory().undo.size();
-
-	events.Emit(neurus::editor::event::ScriptRunStarted{"Rename and rebind compose camera"});
-	auto renamedCode = cameraCode;
-	for (auto pos = renamedCode.find("camera"); pos != std::string::npos;
-	     pos = renamedCode.find("camera", pos + std::string("sceneCamera").size()))
-		renamedCode.replace(pos, std::string("camera").size(), "sceneCamera");
-	events.Emit(neurus::editor::intent::SetShaderUnitCode{
-		shaderUid, static_cast<int>(stage), renamedCode, &error});
-	ASSERT_TRUE(error.empty()) << error;
-	checkWire(editor.GetRenderGraph(), "sceneCamera", 5);
-	compile();
-	const auto binding = renamedCode.find("binding = 5");
-	ASSERT_NE(binding, std::string::npos);
-	renamedCode.replace(binding, std::string("binding = 5").size(), "binding = 7");
-	events.Emit(neurus::editor::intent::SetShaderUnitCode{
-		shaderUid, static_cast<int>(stage), renamedCode, &error});
-	ASSERT_TRUE(error.empty()) << error;
-	checkWire(editor.GetRenderGraph(), "sceneCamera", 7);
-	compile();
-	events.Emit(neurus::editor::event::ScriptRunFinished{true, &error});
-	ASSERT_TRUE(error.empty()) << error;
-	EXPECT_EQ(editor.GetHistory().undo.size(), history + 1);
-	const auto afterRename = neurus::project::ToRecord(editor.GetRenderGraph());
-	published = lastPublished();
-	ASSERT_NE(published, nullptr);
-	ASSERT_TRUE(published->graph);
-	checkWire(*published->graph, "sceneCamera", 7);
-
-	editor.GetOperations().Undo();
-	EXPECT_EQ(unit.code, cameraCode);
-	EXPECT_EQ(neurus::project::ToRecord(editor.GetRenderGraph()), beforeRename);
-	checkWire(editor.GetRenderGraph(), "camera", 5);
-	editor.GetOperations().Redo();
-	EXPECT_EQ(unit.code, renamedCode);
-	EXPECT_EQ(neurus::project::ToRecord(editor.GetRenderGraph()), afterRename);
-	checkWire(editor.GetRenderGraph(), "sceneCamera", 7);
+	const auto code = original->GetStage(stage).code;
+	auto replacement = editor.GetResourceManager().Load<neurus::ComputeShader>(
+		"ExtendedCompose", "res/shaders/compute/compose.comp.glsl");
+	ASSERT_TRUE(replacement->ParseAndGenerate());
+	auto& candidate = replacement->GetStage(stage);
+	candidate.code.insert(candidate.code.find("void main"),
+		"layout(std140, binding=5) uniform CameraUBO { mat4 viewProj; mat4 view; } camera;\n");
+	ASSERT_NO_THROW(neurus::ShaderLibrary::CompileEditedUnit(candidate, stage, "ExtendedCompose", false));
+	ASSERT_TRUE(replacement->CompileToSpv());
+	sink.posted.clear();
+	const auto checkUnchanged = [&] {
+		EXPECT_EQ(neurus::project::ToRecord(editor.GetRenderGraph()), before);
+		const auto* compose = editor.GetRenderGraph().FindNode("compose");
+		ASSERT_NE(compose, nullptr);
+		EXPECT_EQ(compose->data.Pass()->shader, original);
+		EXPECT_EQ(compose->FindInput("camera"), nullptr);
+		EXPECT_EQ(original->GetStage(stage).code, code);
+		EXPECT_EQ(editor.GetHistory().undo.size(), history);
+		EXPECT_TRUE(sink.posted.empty());
+	};
+	std::string error;
+	events.Emit(neurus::editor::intent::SetRenderGraphShader{"compose", replacement->GetObjectID(), &error});
+	EXPECT_FALSE(error.empty());
+	checkUnchanged();
+	error.clear();
+	events.Emit(neurus::editor::intent::SetShaderUnitStruct{uid, static_cast<int>(stage), candidate.parsed, &error});
+	EXPECT_FALSE(error.empty());
+	checkUnchanged();
+	error.clear();
+	events.Emit(neurus::editor::intent::SetShaderUnitCode{uid, static_cast<int>(stage), candidate.code, &error});
+	EXPECT_FALSE(error.empty());
+	checkUnchanged();
+	error.clear();
+	events.Emit(neurus::editor::intent::ConnectRenderGraph{{"camera", "camera"}, {"compose", "camera"}, &error});
+	EXPECT_FALSE(error.empty());
+	checkUnchanged();
 }
 
 TEST(EditorRenderGraph, RejectsGraphReplacementWithIncompatiblePassShader)
@@ -1473,6 +1414,31 @@ TEST(EditorRenderGraph, RejectedStandaloneRewireKeepsTheProducerAndHistory)
 		EXPECT_TRUE(sink.posted.empty());
 		EXPECT_FALSE(editor.IsDirty());
 	}
+}
+
+TEST(EditorRenderGraph, WrongTypeLinkInGroupKeepsPreviousProducer)
+{
+	neurus::Editor editor(nullptr);
+	editor.Initialize();
+	editor.NewScene();
+	auto& bus = editor.GetEventQueue();
+	auto& ops = editor.GetOperations();
+	bus.Emit(neurus::editor::intent::CreateRenderGraph{});
+	const auto before = neurus::project::ToRecord(editor.GetRenderGraph());
+	const auto history = ops.GetUndoStack().size();
+	int changes = 0;
+	bus.Subscribe<neurus::editor::event::GraphProducerSetRequested>([&](const auto&) { ++changes; });
+
+	ops.BeginCommandScope("Reject wrong type");
+	std::string error;
+	bus.Emit(neurus::editor::intent::ConnectRenderGraph{{"camera", "camera"}, {"fxaa", "gInput"}, &error});
+	EXPECT_FALSE(error.empty());
+	EXPECT_EQ(changes, 0);
+	EXPECT_EQ(neurus::project::ToRecord(editor.GetRenderGraph()), before);
+	EXPECT_EQ(ops.GetUndoStack().size(), history);
+	EXPECT_EQ(ops.EndCommandScope(), error);
+	EXPECT_EQ(neurus::project::ToRecord(editor.GetRenderGraph()), before);
+	EXPECT_EQ(ops.GetUndoStack().size(), history);
 }
 
 TEST(EditorRenderGraph, StandaloneTagRenameAndRemoveUndoIndependently)
@@ -1691,6 +1657,137 @@ void AddUnsupportedCustomUniform(neurus::Editor& editor, int uid)
 }
 
 } // namespace
+
+TEST(EditorRenderGraph, ReadsDoNotPublishOrCompileTwice)
+{
+	RecordingSink sink;
+	neurus::Editor editor(&sink);
+	editor.Initialize();
+	editor.NewScene();
+	const int uid = CreateCustomDraftPass(editor, false);
+	auto& events = editor.GetEventQueue();
+	events.Emit(neurus::editor::intent::ConnectRenderGraph{{"fxaa", "outputFXAA"}, {"custom", "inputImage"}});
+	events.Emit(neurus::editor::intent::ConnectRenderGraph{{"custom", "outputImage"}, {{}, "color"}});
+	const auto shader = editor.GetResourceManager().Get<neurus::ShaderData>(uid);
+	ASSERT_TRUE(shader);
+	constexpr auto stage = neurus::ShaderType::COMPUTE;
+	const auto& unit = shader->GetStage(stage);
+	const auto bytes = unit.spv;
+	const int version = shader->GetVersion();
+	const int stageVersion = unit.GetVersion();
+	neurus::ScriptContext script;
+	editor.UpdateScriptContext(script);
+	const auto before = neurus::project::ToRecord(editor.GetRenderGraph());
+	const auto history = editor.GetHistory().undo.size();
+	sink.posted.clear();
+	auto& ops = editor.GetOperations();
+	ops.BeginScriptScope("Wire new custom inputs");
+	std::string error;
+	for (const std::string name : {"firstInput", "secondInput"})
+	{
+		auto parsed = unit.parsed;
+		const int binding = static_cast<int>(parsed.uniform_list.size());
+		parsed.uniform_list.push_back({name, neurus::ShaderStruct::ParseType("sampler2D"), 1, binding, {}, "sampler2D", {}});
+		events.Emit(neurus::editor::intent::SetShaderUnitStruct{uid, static_cast<int>(stage), parsed, &error});
+		ASSERT_TRUE(error.empty()) << error;
+		const auto draftVersion = unit.GetVersion();
+		const auto view = script.graphProvider();
+		ASSERT_TRUE(view.topology);
+		const auto* node = view.topology->FindNode("custom");
+		ASSERT_NE(node, nullptr);
+		ASSERT_NE(node->FindInput(name), nullptr);
+		EXPECT_FALSE(node->FindInput(name)->IsConnected());
+		events.Emit(neurus::editor::intent::ConnectRenderGraph{{"compose", "outputComposed"}, {"custom", name}, &error});
+		ASSERT_TRUE(error.empty()) << error;
+		const auto* connected = script.graphProvider().topology->FindNode("custom")->FindInput(name);
+		ASSERT_NE(connected, nullptr);
+		EXPECT_TRUE(connected->IsConnected());
+		EXPECT_EQ(unit.GetVersion(), draftVersion);
+		EXPECT_EQ(unit.spv, bytes);
+		EXPECT_EQ(shader->GetVersion(), version);
+		EXPECT_TRUE(sink.posted.empty());
+	}
+	error = ops.EndScriptScope();
+	ASSERT_TRUE(error.empty()) << error;
+	EXPECT_EQ(unit.GetVersion(), stageVersion + 1);
+	EXPECT_EQ(shader->GetVersion(), version + 1);
+	EXPECT_EQ(editor.GetHistory().undo.size(), history + 1);
+	ASSERT_EQ(sink.posted.size(), 3u);
+	const auto* upload = std::get_if<neurus::render::UploadShaderRequest>(&sink.posted.front());
+	ASSERT_NE(upload, nullptr);
+	EXPECT_EQ(upload->shaderId, uid);
+	EXPECT_EQ(upload->stages.at(stage).spv, unit.spv);
+	const auto* published = std::get_if<neurus::render::CompileRenderGraphRequest>(&sink.posted[1]);
+	ASSERT_NE(published, nullptr);
+	EXPECT_TRUE(std::holds_alternative<neurus::render::ResetAccumulationRequest>(sink.posted[2]));
+	ASSERT_TRUE(published->graph);
+	EXPECT_EQ(published->shaders.at("custom").version, shader->GetVersion());
+	const auto* custom = published->graph->FindNode("custom");
+	ASSERT_NE(custom, nullptr);
+	for (const auto* name : {"firstInput", "secondInput"})
+	{
+		ASSERT_NE(custom->FindInput(name), nullptr);
+		EXPECT_TRUE(custom->FindInput(name)->IsConnected());
+	}
+	const auto after = neurus::project::ToRecord(editor.GetRenderGraph());
+	const auto compiled = unit.spv;
+	ops.Undo();
+	EXPECT_EQ(neurus::project::ToRecord(editor.GetRenderGraph()), before);
+	EXPECT_EQ(unit.spv, bytes);
+	ops.Redo();
+	EXPECT_EQ(neurus::project::ToRecord(editor.GetRenderGraph()), after);
+	EXPECT_EQ(unit.spv, compiled);
+}
+
+TEST(EditorRenderGraph, FailedCommitDoesNotPoisonNextScope)
+{
+	RecordingSink sink;
+	neurus::Editor editor(&sink);
+	editor.Initialize();
+	editor.NewScene();
+	auto& events = editor.GetEventQueue();
+	auto& ops = editor.GetOperations();
+	events.Emit(neurus::editor::intent::CreateRenderGraph{});
+	const auto before = neurus::project::ToRecord(editor.GetRenderGraph());
+	const auto history = editor.GetHistory().undo.size();
+	sink.posted.clear();
+	ops.BeginScriptScope("Fail after requesting publication");
+	int discarded = -1;
+	events.Emit(neurus::editor::intent::CreateRenderGraphShader{"compose", &discarded});
+	ASSERT_TRUE(editor.GetResourceManager().Get<neurus::ShaderData>(discarded));
+	std::vector<neurus::CPUGraphDiagnostic> diagnostics;
+	events.Emit(neurus::editor::intent::PublishRenderGraph{&diagnostics});
+	ASSERT_TRUE(diagnostics.empty());
+	events.Emit(neurus::editor::intent::DisconnectRenderGraph{{{}, "color"}});
+	EXPECT_FALSE(ops.EndScriptScope().empty());
+	EXPECT_FALSE(editor.GetResourceManager().Get<neurus::ShaderData>(discarded));
+	EXPECT_EQ(neurus::project::ToRecord(editor.GetRenderGraph()), before);
+	EXPECT_EQ(editor.GetHistory().undo.size(), history);
+	EXPECT_TRUE(sink.posted.empty());
+
+	ops.BeginScriptScope("No pending publication");
+	EXPECT_TRUE(ops.EndScriptScope().empty());
+	EXPECT_TRUE(sink.posted.empty());
+	ops.BeginScriptScope("Route directly from compose");
+	std::string error;
+	events.Emit(neurus::editor::intent::ConnectRenderGraph{{"compose", "outputComposed"}, {{}, "color"}, &error});
+	ASSERT_TRUE(error.empty()) << error;
+	error = ops.EndScriptScope();
+	ASSERT_TRUE(error.empty()) << error;
+	ASSERT_EQ(sink.posted.size(), 2u);
+	const auto* request = std::get_if<neurus::render::CompileRenderGraphRequest>(&sink.posted.front());
+	ASSERT_NE(request, nullptr);
+	EXPECT_TRUE(std::holds_alternative<neurus::render::ResetAccumulationRequest>(sink.posted[1]));
+	ASSERT_TRUE(request->graph);
+	EXPECT_EQ(request->graph->sceneOutputs.at("color").node, "compose");
+	EXPECT_TRUE(request->shaders.empty());
+	EXPECT_EQ(editor.GetHistory().undo.size(), history + 1);
+	const auto after = neurus::project::ToRecord(editor.GetRenderGraph());
+	ops.Undo();
+	EXPECT_EQ(neurus::project::ToRecord(editor.GetRenderGraph()), before);
+	ops.Redo();
+	EXPECT_EQ(neurus::project::ToRecord(editor.GetRenderGraph()), after);
+}
 
 TEST(EditorRenderGraph, CustomStructureInputCanBeWiredBeforeExplicitCompilation)
 {

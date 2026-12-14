@@ -63,13 +63,11 @@ ShaderResourceInterface ReflectShaderResources(std::span<const uint32_t> words, 
 ShaderStruct ReflectBuiltInShaderInterface(std::span<const uint32_t> words, ShaderType stage);
 
 /// Returns a diagnostic if a shader changes the built-in pass's descriptors, push data or attachment interface.
-/// Additional descriptors must be validated by the caller against its resource contracts.
-std::string PassShaderInterfaceProblem(const ShaderUnit& expected, const ShaderUnit& selected, ShaderType stage,
-                                      std::span<const ShaderResource> validatedDescriptors = {});
+std::string PassShaderInterfaceProblem(const ShaderUnit& expected, const ShaderUnit& selected, ShaderType stage);
 
 std::string PassShaderInterfaceProblem(const ShaderStruct& expected, std::span<const uint32_t> expectedSpv,
                                        const ShaderStruct& selected, std::span<const uint32_t> selectedSpv,
-                                       ShaderType stage, std::span<const ShaderResource> validatedDescriptors = {});
+                                       ShaderType stage);
 
 /** Checks that every user fragment input has a compatible vertex output. */
 bool ValidateRenderShaderInterface(std::span<const uint32_t> vertex,

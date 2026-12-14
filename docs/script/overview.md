@@ -108,8 +108,10 @@ shader.compute.compile()
 
 Assigning stage `code` updates the CPU source and graph sockets immediately when
 the source parses, while retaining the last compiled artifact. Call
-`shader.compute.compile()` explicitly after editing code. Incomplete source stays
-editable and retains the last parseable socket interface. Assigning `parsed`
+`shader.compute.compile()` explicitly after editing code. A definite GLSL syntax
+error raises `RuntimeError` at assignment without changing the source or sockets.
+Constructs the editor parser cannot recognize are left for compilation. Incomplete
+text entered in the editor remains editable. Assigning `parsed`
 requests structure compilation as part of the current script group. A compatible
 shader port rename carries connected wires, output tags and scene endpoints with
 it. To edit an output's allocation tag, read `tag = socket.tag`, change a field
@@ -401,6 +403,10 @@ mesh.shader.remove()
   `.compile(by="code")`. `by="code"` parses the text into the IR before
   compiling; `by="struct"` regenerates GLSL from the IR. `.parsed` returns a
   copy; assign it back to write the whole IR. No version or SPIR-V is exposed.
+- Explicit and end-of-run compilation errors include the compiler message and the
+  Python `file:line` of edits to that shader stage in the current run. Replacing
+  `.code` supersedes earlier locations. Retrying in another run does not reuse
+  the original script's location.
 - A pooled shader is copied stage-by-stage at `create`; editing the source
   later does not change a mesh shader that was already created from it.
 - All writes go through typed events, so a script run is one undo entry.

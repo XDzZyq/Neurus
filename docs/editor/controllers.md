@@ -355,7 +355,8 @@ or reach a replacement project. The pooled shader holds current source, structur
 | Panel structure edit | `SetShaderFieldOp` records one addressed property; `InsertShaderElementOp` records one element and its index. |
 | Panel graph edit | Node, input connection and position operations record only the addressed graph element. The controller regenerates code and diagnostics on replay. |
 | Panel Compile | Submits `SetPassShaderStageOp` through transactional compilation. Only success updates the compiled resource and publishes to consumers. |
-| Synchronous pooled edit | Existing `editor::intent::SetShaderUnitCode` / `editor::intent::SetShaderUnitStruct` contracts retain their scripting behavior: graph shaders compile at the next graph read or group commit; other pooled shaders compile on request. |
+| `editor::intent::SetShaderUnitCode` | Checked assignments reject definite syntax errors before replacing the source. Raw code waits for explicit compilation. |
+| `editor::intent::SetShaderUnitStruct` | Pass structure edits reconcile CPU sockets immediately and queue compilation by shader UID and stage. Other pooled shaders compile on request. |
 
 `ShaderController` exposes only event registration. Its pending typing gesture is private
 interaction state: the shader UID/stage and starting source text. Editor emits
@@ -378,8 +379,11 @@ parallel compiled-structure cache.
 History replay restores editable values without compiling, or restores a compiled artifact
 and reconciles its ports.
 
-Editor retains shader creation routing, resource pooling and renderer publication. The graph assignment overrides
-only a pass's primary shader when that pass owns several recipes.
+Editor retains shader creation routing and resource pooling. The graph assignment overrides
+only a pass's primary shader when that pass owns several recipes. Before applying a checked
+replacement, `ShaderController` checks each built-in consumer's fixed port roles and descriptor
+bindings. A compatible rename is allowed; adding a camera input to Compose is not. Geometry
+already declares its camera input. Only custom compute passes can extend their interface.
 
 ## RenderConfigController
 
@@ -397,7 +401,22 @@ defaulted `operator==`) are never recorded. `SetRenderConfigOp` is scene-level
 
 A topology request describes one user edit. Renaming a node records the old and new names. Connecting an occupied input or scene output emits one `editor::event::GraphProducerSetRequested` event. The controller records a composite with two children that unlink the previous producer and link the new one. One undo restores the previous connection. Reconnecting the same producer leaves history untouched.
 
-The graph controller also handles assigning a pooled shader to a pass node; data nodes have no shader ownership. `ShaderController` handles edits to the shader's code or structure, addressed by shader UID and stage. Both controllers emit mutation facts and submit history describing the change they have already made. Editor's `GraphEditCoordinator` collects those facts and deferred shader completion records, then validates and publishes at the operation system's generic lifecycle boundaries. It never scans recorded operations. A standalone request validates before publishing. A script can temporarily disconnect a required input and reconnect it within the same operation scope. The scope validates the final graph and publishes the accepted changes together.
+The graph controller also handles assigning a pooled shader to a pass node; data nodes have no shader ownership. It checks individual edits before changing the document. A script can temporarily disconnect a required input and reconnect it within the same operation scope. Both graph and shader controllers emit mutation facts and submit history describing the change they have already made.
+
+## GraphEditController
+
+Editor constructs `GraphEditController` with `ControllerContext`. It listens for mutation facts
+and operation lifecycle events, not history entries. Reading a socket, validating the CPU graph
+or wiring a new input does not compile a shader or publish a graph. Repeated structure edits to
+one stage share a pending compilation. Explicit Compile targets that stage; explicit publication
+checks all pending stages and returns diagnostics. Otherwise the scope compiles pending stages
+at commit. Raw code and computation-graph drafts still require explicit Compile.
+
+`GraphEditController` validates the completed graph and asks `RenderManager` to publish accepted
+changes together. A publication requested inside a scope waits for successful completion.
+Rejection discards pending publication and releases resources created by the failed transaction.
+Script locations on pending structure edits qualify deferred compiler errors and diagnostics;
+they are not part of the shader, history or render requests.
 
 See [Editing the render graph](../script/overview.md#editing-the-render-graph) for examples.
 

@@ -3,11 +3,11 @@
 #include "asset/data/render_graph/GraphEndpoint.hpp"
 #include "asset/data/render_graph/GraphOutputTag.hpp"
 #include "asset/data/render_graph/CPUPorts.hpp"
+#include "asset/data/shader/ShaderStage.hpp"
 
 #include <cstddef>
 #include <cstdint>
 #include <optional>
-#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -128,24 +128,16 @@ struct SetGraphDocumentConnection
 
 namespace editor::event {
 
-/// Reply slots and edit payloads are borrowed for synchronous dispatch. A
-/// controller writes a failure to error when supplied and throws otherwise.
+/// Explicit compilation only. Reads and topology edits use the CPU sockets.
 struct GraphFlushRequested
 {
-	std::vector<CPUGraphDiagnostic>* diagnostics = nullptr;
+	int shaderUid = -1;
+	ShaderType stage{};
 	std::string* error = nullptr;
 };
 
-/// Validate the completed document and publish its changed resources once.
-struct GraphCommitRequested
-{
-	bool topologyChanged = false;
-	std::set<int> shaderUids;
-	/// Interactive topology edits can repair an incompatible custom shader draft.
-	bool allowCustomShaderDrafts = false;
-	/// Explicit publication must not send an artifact from before the current source edit.
-	bool requireCompiledDrafts = false;
-};
+/// A replacement source supersedes automatic structure compilation for this stage.
+struct ShaderSourceReplaced { int shaderUid; ShaderType stage; };
 
 /// Facts emitted only after successful document mutation, including replay.
 struct GraphDocumentChanged {};

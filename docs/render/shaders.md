@@ -334,4 +334,7 @@ Values are linear, and ComposePass adds their product before applying gamma.
 Keep both outputs assigned on every fragment path, including zero strength
 for non-emissive surfaces. New mesh shaders created from GeometryPass include
 both declarations and zero defaults in the editable structure and source.
-Graph-assigned shaders must match the full built-in port contract.
+Graph-assigned shaders must match the full built-in port contract: descriptor
+roles and compiled layouts remain fixed, including Geometry.camera. Port names
+may change while their roles stay identical; additional built-in shader inputs
+are rejected. Only custom compute shaders define additional graph sockets.

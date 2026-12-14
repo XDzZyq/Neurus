@@ -1,6 +1,6 @@
 #include "Editor.hpp"
 #include "RenderManager.hpp"
-#include "editor/GraphEditCoordinator.hpp"
+#include "editor/controllers/GraphEditController.hpp"
 #include "asset/data/render_graph/CPUGraphValidation.hpp"
 
 #include "editor/events/InputEvents.hpp"
@@ -58,7 +58,6 @@
 #include <cstring>
 #include <filesystem>
 #include <optional>
-#include <set>
 #include <span>
 #include <stdexcept>
 #include <system_error>
@@ -210,7 +209,7 @@ Editor::Editor(render::RenderRequestSink* renderer, std::shared_ptr<const BuiltI
 {
 	ed_renderManager = std::make_unique<RenderManager>(*ed_resources, renderer, std::move(renderDefaults));
 	ed_ctx.render = ed_renderManager.get();
-	ed_graphEdits = std::make_unique<GraphEditCoordinator>(ed_eventBus);
+	ed_graphEdits = std::make_unique<GraphEditController>(ed_ctx);
 }
 
 Editor::~Editor()
@@ -318,11 +317,6 @@ void Editor::Initialize()
 				ed_eventBus.Emit(editor::intent::AddRenderGraphNode{
 					request.kind, {}, &node, &error, std::pair{request.x, request.y}});
 			if (error.empty())
-			{
-				const auto diagnostics = ValidateCPUGraph(*ed_renderManager->GraphData(), ed_renderManager->Defaults());
-				if (!diagnostics.empty()) error = diagnostics.front().message;
-			}
-			if (error.empty())
 				ed_eventBus.Emit(editor::event::GraphNodeSelectionRequested{
 					ed_renderManager->GraphData()->GetObjectID(), node});
 		}
@@ -386,38 +380,6 @@ void Editor::Initialize()
 		{
 			ed_renderManager->SetGraphEditError(failure.what());
 		}
-	});
-	ed_eventBus.Subscribe<editor::event::GraphFlushRequested>([this](const editor::event::GraphFlushRequested& request) {
-		try
-		{
-			ed_graphEdits->FlushDrafts(request.diagnostics);
-		}
-		catch (const std::exception& failure)
-		{
-			ed_operations.RejectScope(failure.what());
-			if (!request.error)
-				throw;
-			*request.error = failure.what();
-		}
-	});
-	ed_eventBus.Subscribe<editor::intent::PublishRenderGraph>([this](const editor::intent::PublishRenderGraph& request) {
-		std::vector<CPUGraphDiagnostic> diagnostics;
-		ed_graphEdits->FlushDrafts(&diagnostics);
-		const auto graphDiagnostics = ed_renderManager->Diagnostics();
-		diagnostics.insert(diagnostics.end(), graphDiagnostics.begin(), graphDiagnostics.end());
-		for (const auto& node : ed_renderManager->Graph().nodes)
-		{
-			if (!node->data.Pass() || !node->data.Pass()->shader) continue;
-			for (const auto stage : {ShaderType::VERTEX, ShaderType::FRAGMENT, ShaderType::COMPUTE})
-			{
-				const auto* unit = node->data.Pass()->shader->FindStage(stage);
-				if (unit && unit->compileDirty)
-					diagnostics.push_back({node->name, ShaderData::TypeToString(stage),
-						"Shader source has uncompiled edits; call compile() before publishing"});
-			}
-		}
-		if (request.diagnostics) *request.diagnostics = diagnostics;
-		if (diagnostics.empty()) ed_graphEdits->RequestPublication();
 	});
 	ed_eventBus.Subscribe<editor::intent::Undo>([this](const editor::intent::Undo&) {
 		ed_eventBus.Emit(editor::event::ShaderEditingFinishRequested{});
@@ -591,68 +553,6 @@ void Editor::Initialize()
 		ed_viewport.MarkOverlaysDirty();
 	});
 
-	ed_eventBus.Subscribe<editor::event::GraphCommitRequested>([this](const editor::event::GraphCommitRequested& change) {
-		ed_renderManager->InvalidateGraphView();
-		auto diagnostics = ed_renderManager->Diagnostics();
-		if (change.requireCompiledDrafts)
-			for (const auto& node : ed_renderManager->Graph().nodes)
-			{
-				if (!node->data.Pass() || !node->data.Pass()->shader) continue;
-				for (const auto stage : {ShaderType::VERTEX, ShaderType::FRAGMENT, ShaderType::COMPUTE})
-					if (const auto* unit = node->data.Pass()->shader->FindStage(stage); unit && unit->compileDirty)
-						diagnostics.push_back({node->name, ShaderData::TypeToString(stage),
-							"Shader source has uncompiled edits; call compile() before publishing"});
-			}
-		if (change.allowCustomShaderDrafts)
-		{
-			// A structure draft can add a required input before it has matching
-			// bytecode. Let interactive wiring repair that node; publication below
-			// still requires a completely valid executable graph.
-			std::set<std::string> drafts;
-			for (const auto& node : ed_renderManager->Graph().nodes)
-			{
-				if (!node->data.Pass() || !node->data.Pass()->shader) continue;
-				if (node->data.Kind() != "CustomComputePass"
-				    && !HasDataInputExtensions(*node, ed_renderManager->Defaults().Ports())) continue;
-				try
-				{
-					ValidatePassShader(node->data.Kind(), *node->data.Pass()->shader, ed_renderManager->Defaults());
-				}
-				catch (const std::invalid_argument& failure)
-				{
-					NEURUS_LOG("[Editor] Keeping shader input draft while editing connections: " << failure.what());
-					drafts.insert(node->name);
-				}
-			}
-			std::erase_if(diagnostics, [&](const auto& diagnostic) { return drafts.contains(diagnostic.node); });
-		}
-		if (!diagnostics.empty())
-		{
-			const auto& d = diagnostics.front();
-			const auto location = d.port.empty() ? d.node : d.node + "." + d.port;
-			throw std::invalid_argument(location + ": " + d.message);
-		}
-
-		for (int uid : change.shaderUids)
-			if (const auto shader = ed_resources->Get<ShaderData>(uid))
-				shader->BumpVersion();
-		// A graph snapshot names shader versions as well as topology. Publish the
-		// updated identity together with its upload, even when sockets did not change.
-		const bool publishGraph = change.requireCompiledDrafts || change.topologyChanged || std::ranges::any_of(change.shaderUids,
-			[this](int uid) { return ed_renderManager->ReferencesShader(uid); });
-		if (publishGraph)
-			ed_renderManager->Publish();
-		for (int uid : change.shaderUids)
-			if (const auto shader = ed_resources->Get<ShaderData>(uid); shader && shader->IsValid())
-			{
-				if (!publishGraph || !ed_renderManager->ReferencesShader(uid))
-					ed_renderManager->UploadShader(*shader);
-				ed_eventBus.Emit(editor::event::ShaderCompiled{uid, true});
-			}
-		if (change.topologyChanged || !change.shaderUids.empty())
-			notify::Mutated(ed_eventBus);
-	});
-
 	// --- Warm the per-mesh pipeline when a shader actually compiled ---
 	//
 	// A controller cannot reach the renderer by design, so the Editor subscribes
@@ -661,8 +561,6 @@ void Editor::Initialize()
 	// and no frame draws with the pass default. Keyed on the shader's object id.
 	ed_eventBus.Subscribe<editor::event::ShaderCompiled>([this](const editor::event::ShaderCompiled& e) {
 		const bool usedByGraph = ed_renderManager->ReferencesShader(e.shaderObjectId);
-		if (usedByGraph)
-			ed_renderManager->InvalidateGraphView();
 		if (!ed_renderer) return;
 		auto shader = ed_resources->Get<ShaderData>(e.shaderObjectId);
 		if (!shader || !shader->IsValid()) return;
@@ -675,8 +573,6 @@ void Editor::Initialize()
 			if (mesh && mesh->o_shader && mesh->o_shader->GetObjectID() == e.shaderObjectId)
 				usedByMesh = true;
 		});
-		if (usedByGraph && !e.uploaded)
-			ed_renderManager->Publish();
 		if (usedByMesh && shader->GetType() == ShaderType::VERTEX)
 		{
 			if (!usedByGraph && !e.uploaded)
@@ -994,13 +890,8 @@ void Editor::UpdateScriptContext(ScriptContext& ctx)
 	ctx.config = &ed_renderManager->Config();
 	ctx.configProvider = [this]() { return &GetRenderConfig(); };
 	ctx.resources = ed_resources.get();
-	ctx.graphDiagnostics = [this]() {
-		std::vector<CPUGraphDiagnostic> problems;
-		ed_eventBus.Emit(editor::event::GraphFlushRequested{&problems});
-		return problems.empty() ? ed_renderManager->Diagnostics() : problems;
-	};
+	ctx.graphDiagnostics = [this]() { return ed_renderManager->Diagnostics(); };
 	ctx.graphProvider = [this]() {
-		ed_eventBus.Emit(editor::event::GraphFlushRequested{});
 		const auto& authored = ed_renderManager->GraphData();
 		ScriptGraphView view{ &ed_renderManager->Graph(), std::nullopt, ed_projectEpoch };
 		if (authored)

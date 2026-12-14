@@ -151,6 +151,66 @@ for operation in (lambda: setattr(stage, "code", "stale"),
 )PY")) << engine.LastRunMessage();
 }
 
+TEST_F(ScriptGraphTest, InvalidEditStopsAtCall)
+{
+	ASSERT_TRUE(Run(R"PY(
+g.create()
+compose = g.nodes["compose"]
+stage = compose.create_shader().compute
+original = stage.code
+edge_count = len(g.edges)
+)PY")) << engine.LastRunMessage();
+	const auto history = editor.GetHistory().undo.size();
+	// A caught rejection can still fail the enclosing transaction. Save the
+	// state seen in the handler so rollback cannot hide a partial mutation.
+	Run(R"PY(
+link_rejected = False
+try:
+    g.connect(g.nodes["fxaa"].outputs["outputFXAA"], compose.inputs["gHDRColor"])
+except RuntimeError:
+    link_rejected = compose.inputs["gHDRColor"].source.node == "lighting" and len(g.edges) == edge_count
+)PY");
+	ASSERT_TRUE(Run("assert link_rejected and compose.inputs['gHDRColor'].source.node == 'lighting'"))
+		<< engine.LastRunMessage();
+	Run(R"PY(
+syntax_rejected = False
+try:
+    stage.code = original + "\nvoid broken( {"
+except RuntimeError:
+    syntax_rejected = stage.code == original
+)PY");
+	ASSERT_TRUE(Run("assert syntax_rejected and stage.code == original")) << engine.LastRunMessage();
+	EXPECT_EQ(editor.GetHistory().undo.size(), history);
+	EXPECT_TRUE(Run(R"PY(
+g.disconnect(g.outputs["color"])
+assert g.outputs["color"].source is None
+g.connect(compose.outputs["outputComposed"], g.outputs["color"])
+assert g.outputs["color"].source.node == "compose"
+)PY")) << engine.LastRunMessage();
+	EXPECT_EQ(editor.GetHistory().undo.size(), history + 1);
+}
+
+TEST_F(ScriptGraphTest, BuiltInShaderCannotAddCameraInput)
+{
+	ASSERT_TRUE(Run(R"PY(
+g.create()
+compose = g.nodes["compose"]
+stage = compose.create_shader().compute
+original = stage.code
+camera = "layout(set = 0, binding = 5) uniform CameraUBO { mat4 viewProj; mat4 view; } camera;\n"
+extended = original.replace("void main", camera + "void main")
+assert extended != original
+)PY")) << engine.LastRunMessage();
+	const auto history = editor.GetHistory().undo.size();
+	EXPECT_FALSE(Run("stage.code = extended"));
+	EXPECT_TRUE(Run(R"PY(
+assert stage.code == original and "camera" not in compose.inputs
+assert compose.inputs["gHDRColor"].source.node == "lighting"
+assert g.nodes["geometry"].inputs["camera"].source.node == "camera"
+)PY")) << engine.LastRunMessage();
+	EXPECT_EQ(editor.GetHistory().undo.size(), history);
+}
+
 TEST_F(ScriptGraphTest, RenamePreservesEdgesAndShaderAssignment)
 {
 	ASSERT_TRUE(Run(R"PY(
@@ -209,17 +269,83 @@ neurus.data.shaders[s.uid].compute.code = red
 assert s.compute.code == red
 )PY";
 	ASSERT_TRUE(Run(editScript)) << engine.LastRunMessage();
+	const auto& shader = editor.GetRenderGraph().FindNode("compose")->data.Pass()->shader;
+	EXPECT_TRUE(shader->GetStage(ShaderType::COMPUTE).compileDirty);
+	ASSERT_TRUE(Run("s.compute.compile()")) << engine.LastRunMessage();
+	EXPECT_FALSE(shader->GetStage(ShaderType::COMPUTE).compileDirty);
+}
+
+TEST_F(ScriptGraphTest, DeferredFailureNamesOrigin)
+{
+	ASSERT_TRUE(Run(R"PY(
+g.create()
+first = g.nodes["compose"].create_shader().compute
+second = g.nodes["fxaa"].create_shader().compute
+bad_source = first.code + "\nfloat probe() { return missingProbeValue; }"
+)PY")) << engine.LastRunMessage();
 	const auto history = editor.GetHistory().undo.size();
+	// Use a named Python frame and inspect the exception itself, not the
+	// traceback (which would name the compile call even without attribution).
 	EXPECT_FALSE(Run(R"PY(
-g.nodes['compose'].shader.compute.code = 'this is invalid GLSL'
-shader_errors = [diagnostic.message for diagnostic in g.validate()]
+compile_error = ""
+exec(compile(r'''first.code = first.code + "\n// superseded"
+first.code = bad_source
+second.code = second.code + "\n// unrelated"
 try:
-    s.compute.compile()
+    first.compile()
 except RuntimeError as error:
     compile_error = str(error)
+''', 'edit_stages.py', 'exec'))
 )PY"));
 	EXPECT_EQ(editor.GetHistory().undo.size(), history + 1);
-	EXPECT_TRUE(Run("assert \"compose\" in compile_error and s.compute.code == 'this is invalid GLSL'")) << engine.LastRunMessage();
+	ASSERT_TRUE(Run(R"PY(
+assert first.code == bad_source
+assert "compose" in compile_error and "missingProbeValue" in compile_error, compile_error
+assert "edit_stages.py:2" in compile_error, compile_error
+assert "edit_stages.py:1" not in compile_error and "edit_stages.py:3" not in compile_error, compile_error
+)PY")) << engine.LastRunMessage();
+	EXPECT_FALSE(Run(R"PY(
+retry_error = ""
+try:
+    first.compile()
+except RuntimeError as error:
+    retry_error = str(error)
+)PY"));
+	EXPECT_TRUE(Run(R"PY(
+assert "missingProbeValue" in retry_error and "edit_stages.py" not in retry_error, retry_error
+)PY")) << engine.LastRunMessage();
+}
+
+TEST_F(ScriptGraphTest, AutomaticStructureCompileReportsOriginAndRollsBackAtScopeEnd)
+{
+	ASSERT_TRUE(Run(R"PY(
+g.create()
+compose = g.nodes["compose"]
+stage = compose.create_shader().compute
+original = stage.code
+finished_body = False
+)PY")) << engine.LastRunMessage();
+	const auto history = editor.GetHistory().undo.size();
+	const auto shader = editor.GetRenderGraph().FindNode("compose")->data.Pass()->shader;
+	const auto bytes = shader->GetStage(ShaderType::COMPUTE).spv;
+	ASSERT_FALSE(Run(R"PY(
+exec(compile('''ir = stage.parsed
+ir.functions.append(neurus.shader.Function(name="probe", return_type="float", body="return missingStructureValue;"))
+stage.parsed = ir
+g.connect(compose.outputs["outputComposed"], g.outputs["color"])
+finished_body = g.outputs["color"].source.node == "compose" and any(f.name == "probe" for f in stage.parsed.functions)
+''', 'edit_structure.py', 'exec'))
+)PY"));
+	const auto message = engine.LastRunMessage();
+	EXPECT_NE(message.find("edit_structure.py:3"), std::string::npos) << message;
+	EXPECT_NE(message.find("missingStructureValue"), std::string::npos) << message;
+	EXPECT_EQ(editor.GetHistory().undo.size(), history);
+	EXPECT_EQ(shader->GetStage(ShaderType::COMPUTE).spv, bytes);
+	EXPECT_TRUE(Run(R"PY(
+assert finished_body
+assert g.outputs["color"].source.node == "fxaa"
+assert stage.code == original and not any(f.name == "probe" for f in stage.parsed.functions)
+)PY")) << engine.LastRunMessage();
 }
 
 TEST_F(ScriptGraphTest, CustomComputeNodeUsesExistingGraphShaderAndHistoryContracts)

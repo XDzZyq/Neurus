@@ -81,9 +81,6 @@ public:
 	/// @brief Both the point-light cubemap and sun-light 2D eval shaders.
 	std::vector<const ShaderGPU*> GetShaders() const override;
 
-	/// Shared graph resources are needed by every per-light point/spot/area dispatch.
-	std::vector<DescriptorSet*> GraphDescriptorSets(uint32_t frameIndex) override;
-
 	/**
 	 * @brief Writes all descriptors (image) into the specified set.
 	 *
@@ -101,7 +98,6 @@ public:
 	                    std::shared_ptr<const ShaderGPU> sunLightShader);
 
 private:
-	uint32_t FrameSetOffset(uint32_t frameIndex) const;
 
 	/// @brief Bindings written by the per-light sets, not by the graph.
 	std::vector<uint32_t> SelfManagedBindings() const override { return {0, 1, 2}; }
