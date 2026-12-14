@@ -20,9 +20,7 @@
 #include "shader/ShaderParser.hpp"
 
 #include <algorithm>
-#include <array>
 #include <cmath>
-#include <map>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -145,6 +143,7 @@ void Editor::OnAddPreparedPassTemplate(const editor::intent::AddPreparedPassTemp
 {
 	std::string error;
 	int importedUid = 0;
+	std::string createdNode;
 	const bool ownScope = !ed_operations.HasOpenScope();
 	bool scopeStarted = false;
 	bool importTracked = false;
@@ -171,7 +170,7 @@ void Editor::OnAddPreparedPassTemplate(const editor::intent::AddPreparedPassTemp
 			if (!scopeStarted) throw std::logic_error("Could not open pass template operation scope");
 		}
 		importedUid = ImportResources(*ed_resources, sourcePool, sourceUid).rootUid;
-		ed_operations.TrackCreatedResources(std::array{importedUid});
+		ed_eventBus.Emit(editor::event::GraphResourceCreated{importedUid});
 		importTracked = true;
 		std::string node;
 		if (!currentUid)
@@ -203,7 +202,7 @@ void Editor::OnAddPreparedPassTemplate(const editor::intent::AddPreparedPassTemp
 		}
 		if (error.empty())
 		{
-			if (e.createdId) *e.createdId = node;
+			createdNode = node;
 			ed_eventBus.Emit(editor::event::GraphNodeSelectionRequested{
 				ed_renderManager->GraphData()->GetObjectID(), node});
 		}
@@ -218,6 +217,7 @@ void Editor::OnAddPreparedPassTemplate(const editor::intent::AddPreparedPassTemp
 		ed_eventBus.Emit(editor::event::OperationRejected{error});
 	if (!error.empty() && importedUid && !importTracked)
 		ed_renderManager->DiscardCreation(importedUid);
+	if (error.empty() && e.createdId) *e.createdId = std::move(createdNode);
 	if (e.error) *e.error = error;
 	else ed_renderManager->SetGraphEditError(error);
 }
@@ -248,7 +248,8 @@ void Editor::OnApplyGraphDocumentTemplate(const editor::intent::ApplyGraphDocume
 		const auto imported = ImportResources(*ed_resources, *source->resources, source->graph.id());
 		for (const auto& [sourceUid, destinationUid] : imported.uidMap)
 			importedUids.push_back(destinationUid);
-		ed_operations.TrackCreatedResources(importedUids);
+		for (const int uid : importedUids)
+			ed_eventBus.Emit(editor::event::GraphResourceCreated{uid});
 		importTracked = true;
 		const auto importedGraph = ed_resources->Get<RenderGraphData>(imported.rootUid);
 		if (!importedGraph) throw std::invalid_argument("Imported plugin graph is unavailable");

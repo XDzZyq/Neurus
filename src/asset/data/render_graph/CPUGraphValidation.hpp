@@ -20,6 +20,10 @@
 namespace neurus {
 
 class IPassShaderCatalog;
+class ShaderStruct;
+
+/// Checks descriptor bindings in an edited built-in stage without compiling it.
+std::string BuiltInStageBindingProblem(const ShaderStruct& expected, const ShaderStruct& selected);
 
 /**
  * @brief Throws if the selected shader cannot satisfy the pass's contract.
@@ -41,6 +45,13 @@ struct CPUGraphDiagnostic
 
 	bool operator==(const CPUGraphDiagnostic&) const = default;
 };
+
+/// Checks one proposed link without compiling shaders or inspecting unrelated graph edits.
+std::vector<std::string> CPUEdgeProblems(const RenderGraphData::SocketOutT& output,
+                                         const RenderGraphData::SocketInT& input, const IPortSource& ports);
+
+/// Checks one proposed public scene output assignment.
+std::vector<std::string> CPUSceneOutputProblems(const CPUPort& producer, std::string_view target);
 
 /**
  * @brief Collects every problem in @p graph.

@@ -266,6 +266,10 @@ compilation emits `editor::event::ShaderCompiled` for both render and compute sh
 Editor uploads changed data before republishing graphs referencing the shader.
 Mesh startup and successful compilation use the same owned shader upload path.
 
+Explicit compilation failures also emit `NEURUS_ERR` with the shader UID, stage
+and diagnostic. The same error remains available through `compileError` and the
+request/UI result; failed compilation retains the last successful GPU artifact.
+
 ## Persistence
 
 `ShaderData` serializes its name; the concrete leaf serializes the stage map
@@ -330,4 +334,7 @@ Values are linear, and ComposePass adds their product before applying gamma.
 Keep both outputs assigned on every fragment path, including zero strength
 for non-emissive surfaces. New mesh shaders created from GeometryPass include
 both declarations and zero defaults in the editable structure and source.
-Graph-assigned shaders must match the full built-in port contract.
+Graph-assigned shaders must match the full built-in port contract: descriptor
+roles and compiled layouts remain fixed, including Geometry.camera. Port names
+may change while their roles stay identical; additional built-in shader inputs
+are rejected. Only custom compute shaders define additional graph sockets.

@@ -3,12 +3,12 @@
 #include "asset/data/render_graph/GraphEndpoint.hpp"
 #include "asset/data/render_graph/GraphOutputTag.hpp"
 #include "asset/data/render_graph/CPUPorts.hpp"
+#include "asset/data/shader/ShaderStage.hpp"
 
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
-#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -39,11 +39,12 @@ struct GraphDocumentTarget
 
 namespace editor::intent {
 
-/// Adds a custom compute node. A zero graph UID addresses the unmaterialized default.
+/// Adds a node of the requested kind. A zero graph UID addresses the unmaterialized default.
 struct AddGraphDocumentNode
 {
 	GraphDocumentTarget target;
 	float x, y;
+	std::string kind = "CustomComputePass";
 };
 
 /// Instantiates an installed pass contribution into the captured document.
@@ -160,26 +161,33 @@ struct SetGraphDocumentConnection
 
 namespace editor::event {
 
-/// Reply slots and edit payloads are borrowed for synchronous dispatch. A
-/// controller writes a failure to error when supplied and throws otherwise.
+/// Explicit compilation only. Reads and topology edits use the CPU sockets.
 struct GraphFlushRequested
 {
-	std::vector<CPUGraphDiagnostic>* diagnostics = nullptr;
+	int shaderUid = -1;
+	ShaderType stage{};
 	std::string* error = nullptr;
 };
 
-/// Validate the completed document and publish its changed resources once.
-struct GraphCommitRequested
-{
-	bool topologyChanged = false;
-	std::set<int> shaderUids;
-	/// Interactive topology edits can repair an incompatible custom shader draft.
-	bool allowCustomShaderDrafts = false;
-};
+/// A replacement source supersedes automatic structure compilation for this stage.
+struct ShaderSourceReplaced { int shaderUid; ShaderType stage; };
+
+/// Facts emitted only after successful document mutation, including replay.
+struct GraphDocumentChanged {};
+struct GraphResourceCreated { int uid; };
+struct ShaderArtifactChanged { int uid; bool portsChanged = false; };
 
 } // namespace editor::event
 
 namespace editor::intent {
+
+/// Validate compiled drafts and request publication at the successful scope boundary.
+/// Diagnostics are returned without rejecting the script, so it can repair the draft.
+struct PublishRenderGraph
+{
+	std::vector<CPUGraphDiagnostic>* diagnostics;
+	std::string* error = nullptr;
+};
 
 struct AddRenderGraphNode
 {

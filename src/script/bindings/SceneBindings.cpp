@@ -412,7 +412,7 @@ void InstallSceneViews(py::module_& scene, const ScriptView* view)
 			return ProxyForUid(view, result.uid);
 		},
 		py::arg("object"), py::arg("name") = std::string{},
-		"Duplicate a pooled mesh or camera, add it to the scene and return its proxy.");
+		"Duplicate a pooled mesh, camera or light, add it to the scene and return its proxy.");
 }
 
 }  // namespace script

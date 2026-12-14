@@ -2,7 +2,7 @@
  * @file RenderGraph.hpp
  * @brief DAG orchestrator that owns render-pass nodes and their port edges.
  *
- * Nodes are built on top of the template `Graph<PassPort, PassBody>` from
+ * Nodes are built on top of the template `Graph<PassPort, NodeBody>` from
  * `core/Graph.hpp`. A scene pass declares ports from its shader; an overlay
  * pass keeps its historical PassIO names and is treated as a legacy node whose
  * unconnected inputs are external.
@@ -28,6 +28,7 @@
 #include <string_view>
 #include <set>
 #include <vector>
+#include <variant>
 
 namespace neurus {
 
@@ -64,7 +65,6 @@ public:
 	 */
 	struct PassBody
 	{
-		std::string              id;               ///< Document node id, for resource keys.
 		std::shared_ptr<Pass>     ownedPass;          ///< Custom instance retained by this runtime node.
 		Pass*                    pass = nullptr;   ///< Provides Record().
 		PassIO                   io;               ///< Cached I/O declaration.
@@ -73,9 +73,28 @@ public:
 
 		/// @brief Image descriptors the graph writes before Record().
 		std::vector<GraphImageBinding> imageBindings;
+		std::vector<GraphBufferPortBinding> bufferBindings;
 	};
 
-	using GraphT      = Graph<PassPort, PassBody>;
+	struct DataBody
+	{
+		std::string kind;
+		std::string_view OutputType(std::string_view port) const;
+		vk::DescriptorBufferInfo OutputBuffer(std::string_view port, const RenderCache& cache) const;
+	};
+
+	struct NodeBody
+	{
+		std::string id;
+		// GCC evaluates nested-type default construction before RenderGraph is complete.
+		std::variant<PassBody, DataBody> payload{PassBody{}};
+		PassBody* Pass() { return std::get_if<PassBody>(&payload); }
+		const PassBody* Pass() const { return std::get_if<PassBody>(&payload); }
+		DataBody* Data() { return std::get_if<DataBody>(&payload); }
+		const DataBody* Data() const { return std::get_if<DataBody>(&payload); }
+	};
+
+	using GraphT      = Graph<PassPort, NodeBody>;
 	using NodeT       = typename GraphT::NodeType;
 	using SocketInT   = typename GraphT::SocketInT;
 	using SocketOutT  = typename GraphT::SocketOutT;
@@ -114,8 +133,10 @@ public:
 	               std::string id = {});
 
 	/// Creates the payload for a pass node before it is added to a graph.
-	static PassBody MakePassBody(Pass& pass, std::vector<std::string> externalInputs,
+	static NodeBody MakePassBody(Pass& pass, std::vector<std::string> externalInputs,
 	                             std::string id, bool legacyExternal = false);
+	static NodeBody MakeDataBody(std::string kind, std::string id);
+	NodeT* AddDataSource(std::string kind, std::string id = {});
 
 	/**
 	 * @brief Adopts a graph built elsewhere, such as the uploader's target.
@@ -163,13 +184,13 @@ public:
 	             FrameProfile& frameProfile) const;
 
 	/** @return Number of registered passes. */
-	size_t PassCount() const { return m_isCompiled ? m_compiled.size() : m_graph.NodeCount(); }
+	size_t PassCount() const;
 
 	/**
 	 * @brief The underlying generic graph.
 	 *
 	 * Exposed so the uploader can map a CPU document onto it and so tests can
-	 * inspect sockets without going through Compile()/Execute().
+ * inspect sockets without going through Compile()/Execute().
 	 */
 	GraphT& GraphData() { return m_graph; }
 	const GraphT& GraphData() const { return m_graph; }

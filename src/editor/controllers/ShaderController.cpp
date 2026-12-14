@@ -30,6 +30,9 @@
 #include "shader/ShaderGraphTranslator.hpp"
 
 #include "core/Log.hpp"
+#include "asset/data/render_graph/PassKinds.hpp"
+#include "shader/ComputeShader.hpp"
+#include "shader/RenderShader.hpp"
 
 #include <algorithm>
 #include <memory>
@@ -42,6 +45,12 @@
 #include <set>
 
 namespace {
+void reportCompileError(int shaderUid, neurus::ShaderType stage, const std::string& error)
+{
+	NEURUS_ERR("[ShaderController] Shader compile failed: shader=" << shaderUid
+	           << " stage=" << neurus::ShaderData::TypeToString(stage) << ": " << error);
+}
+
 // The same container addressing is used for initial edits and history replay.
 template<class Fn>
 bool visitShaderList(neurus::ShaderStruct& parsed, neurus::ShaderSection section, int parentIndex, Fn&& fn)
@@ -199,20 +208,72 @@ neurus::ShaderData* ResolveShaderData(const neurus::ControllerContext& ctx, int 
 // Pooled edits use the same UID whether the caller reached it from a mesh or a pass.
 using neurus::PassShaderEditSource;
 
+// Check parsed declarations, not the previous artifact. Built-in buffers that
+// aren't graph ports still occupy fixed descriptor bindings (including cameras).
+void ValidateStageInterface(const neurus::ControllerContext& ctx, int uid, neurus::ShaderType stage,
+                            const neurus::ShaderStruct& parsed)
+{
+	using namespace neurus;
+	if (!ctx.render || !ctx.render->ReferencesShader(uid)) return;
+	const auto shader = ctx.resources.Get<ShaderData>(uid);
+	std::unique_ptr<ShaderData> candidate;
+	for (const auto& node : ctx.render->Graph().nodes)
+	{
+		const auto* pass = node->data.Pass();
+		if (!pass || pass->shader.get() != shader.get() || pass->kind == "CustomComputePass") continue;
+		const auto* kind = FindPassKind(pass->kind);
+		if (!kind || kind->shaders.empty()) throw std::invalid_argument(node->name + ": no shader recipe");
+		const auto expected = ctx.render->Defaults().ShaderFor(kind->shaders.front().name);
+		if (!expected || !expected->HasStage(stage)) throw std::invalid_argument(node->name + ": incompatible shader stage");
+		const auto& reference = expected->GetStage(stage).parsed;
+		if (const auto problem = BuiltInStageBindingProblem(reference, parsed); !problem.empty())
+			throw std::invalid_argument(node->name + ": " + problem);
+		if (!candidate)
+		{
+			if (shader->GetType() == ShaderType::COMPUTE) candidate = std::make_unique<ComputeShader>();
+			else candidate = std::make_unique<RenderShader>();
+			for (const auto type : {ShaderType::VERTEX, ShaderType::FRAGMENT, ShaderType::COMPUTE, ShaderType::GEOMETRY})
+				if (const auto* unit = shader->FindStage(type))
+					candidate->GetStage(type).parsed = type == stage ? parsed : unit->parsed;
+		}
+		const ShaderData* selected[] = {candidate.get()};
+		const ShaderData* builtin[] = {expected.get()};
+		const auto ports = ExtractPassPorts(pass->kind, selected);
+		if (!ports.problems.empty() || !ports.SameRoles(ExtractPassPorts(pass->kind, builtin)))
+			throw std::invalid_argument(node->name + ": shader changes the built-in port contract");
+	}
+}
+
+void QueueStage(const neurus::ControllerContext& ctx, int uid, neurus::ShaderType type,
+                const neurus::ShaderUnit& before, const neurus::ShaderUnit& after,
+                PassShaderEditSource source, bool portsChanged, const std::string& origin = {})
+{
+	using namespace neurus;
+	auto transition = std::make_shared<ShaderStageTransition>(ShaderStageTransition{uid, type, before, after, portsChanged});
+	ctx.events.Emit(editor::event::ShaderDraftQueued{std::make_shared<ShaderDraft>(ShaderDraft{source, transition, origin})});
+	ctx.ops.Submit(std::make_unique<SetPassShaderStageOp>(std::move(transition)));
+}
+
 template<class Write>
 bool EditPassStage(const neurus::ControllerContext& ctx, int uid, int stage, neurus::ShaderUnit& live,
-                   PassShaderEditSource source, Write write, std::string* error = nullptr)
+                   PassShaderEditSource source, Write write, std::string* error = nullptr, const std::string& origin = {})
 {
 	if (!ctx.render || !ctx.render->ReferencesShader(uid))
 		return false;
 	try
 	{
-		auto draft = live;
-		write(draft);
-		auto edit = std::make_unique<neurus::SetPassShaderStageOp>(
-			uid, static_cast<neurus::ShaderType>(stage), live, draft, source);
-		ctx.events.Emit(neurus::editor::event::PassShaderStageSetRequested{uid, static_cast<neurus::ShaderType>(stage), draft, false});
-		ctx.ops.Submit(std::move(edit));
+		const auto type = static_cast<neurus::ShaderType>(stage);
+		const auto before = live;
+		const bool structure = source == PassShaderEditSource::Structure;
+		if (structure)
+		{
+			auto draft = before;
+			write(draft);
+			ValidateStageInterface(ctx, uid, type, draft.parsed);
+			draft.compileDirty = true;
+			ctx.events.Emit(neurus::editor::event::PassShaderStageSetRequested{uid, type, draft, true, false});
+		}
+		QueueStage(ctx, uid, type, before, live, source, structure, origin);
 	}
 	catch (const std::exception& failure)
 	{
@@ -245,6 +306,26 @@ void OnUnitCodeSet(const neurus::editor::intent::SetShaderUnitCode& e, const neu
 {
 	auto* unit = FindUnit(ctx, e.shaderUid, e.stage, e.error);
 	if (!unit || unit->code == e.code) return;
+	// Checked assignments (including scripts) reject definite grammar errors.
+	// UI typing uses ShaderCodeSetRequested directly and may remain incomplete.
+	if (e.error || (ctx.render && ctx.render->ReferencesShader(e.shaderUid)))
+	{
+		const auto parsed = neurus::ShaderParser::ParseShaderStructure(e.code);
+		try
+		{
+			if (neurus::ShaderAstBackend::IsDefiniteSyntaxError(parsed.ast.error))
+				throw std::invalid_argument(parsed.ast.error);
+			if (parsed.ast.error.empty())
+				ValidateStageInterface(ctx, e.shaderUid, static_cast<neurus::ShaderType>(e.stage), parsed);
+		}
+		catch (const std::invalid_argument& failure)
+		{
+			ctx.events.Emit(neurus::editor::event::OperationRejected{failure.what()});
+			if (!e.error) throw;
+			*e.error = failure.what();
+			return;
+		}
+	}
 	ctx.events.Emit(neurus::editor::event::ShaderCodeSetRequested{
 		e.shaderUid, static_cast<neurus::ShaderType>(e.stage), e.code});
 }
@@ -271,7 +352,7 @@ void OnUnitStructSet(const neurus::editor::intent::SetShaderUnitStruct& e, const
 				neurus::ShaderGraphTranslator::UpdateInterface(*graph, ast);
 				stage.graph = std::move(graph);
 			}
-		}, e.error))
+		}, e.error, e.origin))
 		return;
 
 	ctx.events.Emit(neurus::editor::event::ShaderUnitStructSetRequested{e.shaderUid, e.stage, e.parsed});
@@ -281,7 +362,7 @@ void OnUnitStructSet(const neurus::editor::intent::SetShaderUnitStruct& e, const
  * @brief Handles editor::intent::CompileShaderUnit: parses/generates and compiles a stage.
  *
  * Returns compiler diagnostics through the request. For a pass shader, this
- * also flushes earlier edits in the current group. editor::event::ShaderCompiled identifies
+ * also flushes earlier edits to that stage. editor::event::ShaderCompiled identifies
  * the pooled resource when its compiled version becomes available.
  */
 void OnUnitCompile(const neurus::editor::intent::CompileShaderUnit& e,
@@ -307,8 +388,13 @@ void OnUnitCompile(const neurus::editor::intent::CompileShaderUnit& e,
 		                  e.unitType == 0 ? PassShaderEditSource::CompileCode : PassShaderEditSource::Structure, [](auto&) {}, error))
 		{
 			if (error && !error->empty())
+			{
+				reportCompileError(e.shaderUid, type, *error);
 				return;
-			ctx.events.Emit(neurus::editor::event::GraphFlushRequested{nullptr, error});
+			}
+			ctx.events.Emit(neurus::editor::event::GraphFlushRequested{e.shaderUid, type, error});
+			if (error && !error->empty())
+				reportCompileError(e.shaderUid, type, *error);
 			if (e.result)
 				e.result->ok = e.result->error.empty();
 			return;
@@ -333,6 +419,7 @@ void OnUnitCompile(const neurus::editor::intent::CompileShaderUnit& e,
 	{
 		unit->compileError = ex.what();
 		if (e.result != nullptr) e.result->error = ex.what();
+		reportCompileError(e.shaderUid, type, unit->compileError);
 	}
 }
 
@@ -530,17 +617,17 @@ void compileEditorShader(const ControllerContext& ctx, int shaderUid, ShaderType
 	auto* unit = shader ? shader->FindStage(stage) : nullptr;
 	if (!unit)
 		return;
-	const auto before = *unit;
 	try
 	{
-		ctx.ops.Submit(std::make_unique<SetPassShaderStageOp>(shaderUid, stage, before, before,
-			fromStructure ? PassShaderEditSource::Structure : PassShaderEditSource::CompileCode));
+		QueueStage(ctx, shaderUid, stage, *unit, *unit,
+			fromStructure ? PassShaderEditSource::Structure : PassShaderEditSource::CompileCode, false);
 		unit->compileError.clear();
 		unit->compileDirty = false;
 	}
 	catch (const std::exception& failure)
 	{
 		unit->compileError = failure.what();
+		reportCompileError(shaderUid, stage, unit->compileError);
 	}
 }
 
@@ -562,13 +649,13 @@ bool ReconcileStagePorts(const ControllerContext& ctx, const ShaderData& shader)
 	std::vector<std::pair<RenderGraphData::NodeType*, CPUPorts>> changed;
 	for (const auto& node : graph->nodes)
 	{
-		if (node->data.shader.get() != &shader)
+		if (!node->data.Pass() || node->data.Pass()->shader.get() != &shader)
 			continue;
 		const auto& catalog = ctx.render->Defaults().Ports();
 		auto ports = EffectivePassPorts(node->data, catalog);
 		if (!ports.problems.empty())
 			throw std::invalid_argument(node->name + ": " + ports.problems.front());
-		if (node->data.pass == "CustomComputePass")
+		if (node->data.Kind() == "CustomComputePass")
 		{
 			changed.emplace_back(node.get(), std::move(ports));
 			continue;
@@ -620,7 +707,7 @@ void refreshShaderStructure(const ControllerContext& ctx, int shaderUid)
 	}
 }
 
-// A code draft keeps its last compiled interface until explicit compilation.
+// Source is a CPU draft; only explicit compilation replaces bytecode.
 void markCodeEdited(ShaderUnit& unit)
 {
 	unit.graphAuthored = false;
@@ -628,6 +715,22 @@ void markCodeEdited(ShaderUnit& unit)
 	unit.graphError.clear();
 	unit.parsed.ast = {};
 	unit.compileDirty = true;
+}
+
+void refreshShaderCode(const ControllerContext& ctx, int uid, ShaderUnit& unit, ShaderType stage)
+{
+	if (!ctx.render || !ctx.render->ReferencesShader(uid)) return;
+	auto parsed = unit.graph ? ShaderParser::ParseShaderCode(unit.code, stage)
+		: ShaderParser::ParseShaderStructure(unit.code);
+	if (parsed.ast.error.empty())
+	{
+		unit.parsed = std::move(parsed);
+		if (unit.graph)
+			ShaderLibrary::RefreshGraph(unit, stage);
+	}
+	else
+		unit.parsed.ast = std::move(parsed.ast);
+	refreshShaderStructure(ctx, uid);
 }
 
 // Legacy field operations remain replayable; their edits also become visible in
@@ -713,7 +816,7 @@ void applyUnitEdit(const neurus::ControllerContext& ctx, int uid, int stage, Pas
 		write(*live);
 		ctx.events.Emit(neurus::editor::event::PassShaderDraftCompileRequested{uid, type, source, before, changed, portsChanged});
 		if (changed)
-			ctx.events.Emit(neurus::editor::event::GraphCommitRequested{portsChanged, {uid}});
+			ctx.events.Emit(neurus::editor::event::ShaderArtifactChanged{uid, portsChanged});
 	}
 	catch (...)
 	{
@@ -740,9 +843,11 @@ void CompileDraft(const ControllerContext& ctx, const editor::event::PassShaderD
 		auto compiled = live;
 		ShaderLibrary::CompileEditedUnit(compiled, e.stage, shader.GetName(), e.source == PassShaderEditSource::Structure);
 		if (compiled.code == e.before.code && compiled.spv == e.before.spv
-		    && e.source == PassShaderEditSource::Code)
+		    && (e.source == PassShaderEditSource::Code || (e.source == PassShaderEditSource::Structure
+		        && !e.before.compileDirty && !e.before.graphAuthored && e.before.compileError.empty())))
 		{
 			live = e.before;
+			if (ReconcileStagePorts(ctx, shader)) ctx.render->InvalidateGraphView();
 			return;
 		}
 
@@ -766,7 +871,7 @@ void CompileDraft(const ControllerContext& ctx, const editor::event::PassShaderD
 		if (ctx.render)
 		{
 			const auto& nodes = ctx.render->Graph().nodes;
-			const auto use = std::ranges::find_if(nodes, [&](const auto& n) { return n->data.shader.get() == &shader; });
+			const auto use = std::ranges::find_if(nodes, [&](const auto& n) { return n->data.Pass() && n->data.Pass()->shader.get() == &shader; });
 			if (use != nodes.end()) node = (*use)->name;
 		}
 		const auto port = ShaderData::TypeToString(e.stage);
@@ -818,13 +923,14 @@ void SetPassShaderStage(const ControllerContext& ctx, const editor::event::PassS
 	auto& shader = RequireShader(ctx, event.shaderUid, event.stage);
 	auto& live = shader.GetStage(event.stage);
 	auto target = event.unit;
-	target.m_version = live.m_version + 1;
+	// A grouped CPU draft does not advance the compiled revision on every edit.
+	target.m_version = live.m_version + (event.artifactChanged ? 1 : 0);
 	std::swap(live, target);
 	if (event.portsChanged)
 	{
 		try
 		{
-			ReconcileStagePorts(ctx, shader);
+			if (ReconcileStagePorts(ctx, shader)) ctx.render->InvalidateGraphView();
 		}
 		catch (...)
 		{
@@ -832,6 +938,8 @@ void SetPassShaderStage(const ControllerContext& ctx, const editor::event::PassS
 			throw;
 		}
 	}
+	if (event.artifactChanged)
+		ctx.events.Emit(editor::event::ShaderArtifactChanged{event.shaderUid, event.portsChanged});
 }
 
 } // namespace
@@ -882,6 +990,8 @@ void ShaderController::Init(ControllerContext& ctx)
 			unit->code = e.code;
 			markCodeEdited(*unit);
 			unit->BumpVersion();
+			refreshShaderCode(ctx, e.shaderUid, *unit, e.stage);
+			ctx.events.Emit(editor::event::ShaderSourceReplaced{e.shaderUid, e.stage});
 			ctx.events.Emit(editor::event::SceneModified{});
 			if (!IsEditing(e.shaderUid, e.stage))
 				recordCode(ctx, e.shaderUid, e.stage, std::move(before), *unit);
@@ -1180,6 +1290,7 @@ void ShaderController::Init(ControllerContext& ctx)
 		catch (const std::exception& failure)
 		{
 			unit->compileError = failure.what();
+			reportCompileError(e.shaderUid, e.stage, unit->compileError);
 		}
 	});
 	ctx.events.Subscribe<editor::event::ShaderFieldSetRequested>([this, ctx](const auto& e) {

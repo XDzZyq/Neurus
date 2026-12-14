@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include <memory>
 #include <stdexcept>
 #include <string>
 
@@ -38,7 +39,7 @@ inline const IResourceLookup* ShaderPool(const ScriptView* view)
  * @param uid Pooled shader UID.
  * @param what Lower-case proxy name used in the error message.
  */
-inline const ShaderData* ResolveShader(const ScriptView* view, int uid, const char* what)
+inline std::shared_ptr<const ShaderData> ResolveShader(const ScriptView* view, int uid, const char* what)
 {
 	const IResourceLookup* pool = ShaderPool(view);
 	if (pool == nullptr)
@@ -51,7 +52,7 @@ inline const ShaderData* ResolveShader(const ScriptView* view, int uid, const ch
 	{
 		throw std::runtime_error(std::string("neurus: ") + what + " proxy refers to a missing shader");
 	}
-	return shader.get();
+	return shader;
 }
 
 /// @brief The mesh's shader slot: create/remove and read the attached stages.
@@ -90,7 +91,7 @@ struct ShaderProxy : ProxyBase
 	ShaderProxy(int shaderUid, const ScriptView* view) : ProxyBase{shaderUid, view} {}
 
 	/// @brief Resolves the live shader or raises a clear error.
-	const ShaderData* Resolve() const { return ResolveShader(view, uid, "shader"); }
+	std::shared_ptr<const ShaderData> Resolve() const { return ResolveShader(view, uid, "shader"); }
 };
 
 /// @brief A view into one ShaderUnit (stage) of a pooled ShaderData.
@@ -105,15 +106,15 @@ struct ShaderUnitProxy : ProxyBase
 	{}
 
 	/// @brief Resolves the live stage unit or raises a clear error.
-	const ShaderUnit* ResolveUnit() const
+	std::shared_ptr<const ShaderUnit> ResolveUnit() const
 	{
-		const ShaderData* shader = ResolveShader(view, uid, "shader unit");
+		const auto shader = ResolveShader(view, uid, "shader unit");
 		const ShaderUnit* unit = shader->FindStage(static_cast<ShaderType>(stage));
 		if (!unit)
 		{
 			throw std::runtime_error("neurus: shader stage is not present");
 		}
-		return unit;
+		return {shader, unit};
 	}
 };
 

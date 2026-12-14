@@ -90,6 +90,7 @@
           "data": {
             "value0": {},
             "topology": {
+              "version": 3,
               "nodes": [
                 {
                   "name": "geometry",
@@ -98,7 +99,12 @@
                   "y": 0.0,
                   "width": 0.0,
                   "alias": "Geometry",
-                  "inputAliases": [],
+                  "inputAliases": [
+                    {
+                      "key": "camera",
+                      "value": "Camera"
+                    }
+                  ],
                   "outputAliases": [
                     {
                       "key": "depth",
@@ -133,7 +139,17 @@
                       "value": "Position"
                     }
                   ],
-                  "inputs": [],
+                  "inputs": [
+                    {
+                      "name": "camera",
+                      "type": "CameraUBO",
+                      "binding": 0,
+                      "location": 0,
+                      "tag": {
+                        "nullopt": true
+                      }
+                    }
+                  ],
                   "outputs": [
                     {
                       "name": "gPosition",
@@ -814,9 +830,48 @@
                       }
                     }
                   ]
+                },
+                {
+                  "name": "camera",
+                  "data": "Camera",
+                  "x": -340.0,
+                  "y": 0.0,
+                  "width": 0.0,
+                  "alias": "Camera",
+                  "inputAliases": [],
+                  "outputAliases": [
+                    {
+                      "key": "camera",
+                      "value": "Camera"
+                    }
+                  ],
+                  "inputs": [],
+                  "outputs": [
+                    {
+                      "name": "camera",
+                      "type": "CameraUBO",
+                      "binding": 0,
+                      "location": 0,
+                      "tag": {
+                        "nullopt": false,
+                        "data": {
+                          "format": 0,
+                          "usage": 0,
+                          "extent": 0,
+                          "layers": 0
+                        }
+                      }
+                    }
+                  ]
                 }
               ],
               "edges": [
+                {
+                  "from": "camera",
+                  "fromPort": "camera",
+                  "to": "geometry",
+                  "toPort": "camera"
+                },
                 {
                   "from": "geometry",
                   "fromPort": "gPosition",

@@ -143,8 +143,10 @@ duplicating it in the local test file.
 
 `CameraGPU` and `DebugCache` belong to `RenderCache`, and the **frame driver**
 (`DeferredRenderer::recordFrame()`) writes them once per frame *before* any pass
-records. `GeometryPass` and `DebugPass` only bind them, and both return early
-from `Record()` while `RenderCache::GetCameraGPU().IsValid()` is false. The
+records. The scene graph resolves the connected Camera source into Geometry's
+camera input and writes its descriptor; standalone pass tests supply that input
+through the shared test helper. `DebugPass` binds the camera directly in the
+overlay graph. Both passes skip drawing when their camera resource is absent. The
 other passes read what is being rendered from `ctx.Frame()` - the owned
 `RenderFrameSnapshot` the Editor published - so a pass sees a camera only when
 the frame carries one (`ctx.Frame().HasCamera()`).

@@ -24,7 +24,6 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
-#include <span>
 #include <string>
 #include <vector>
 
@@ -35,7 +34,6 @@
 namespace neurus {
 
 class EventQueue;
-struct CPUGraphDiagnostic;
 
 /**
  * @brief Owns the undo/redo history and drives synchronous replay.
@@ -69,11 +67,7 @@ public:
 	 */
 	void BeginScriptScope(std::string name = {}) override;
 	std::string EndScriptScope(bool success = true) override;
-	/// Compile drafts already recorded in the open group before a graph query.
-	void FlushGraphDrafts(std::vector<CPUGraphDiagnostic>* diagnostics = nullptr);
 	void RejectScope(const std::string& error);
-	/// Discard imported UIDs after inverse graph edits if this scope rolls back.
-	void TrackCreatedResources(std::span<const int> uids);
 
 	/**
 	 * @brief Opens a command's edit buffer, so all of its writes land as one entry.
@@ -146,9 +140,9 @@ private:
 	 *         op must be dropped.
 	 */
 	bool Replay(Operation& op);
-	void Apply(Operation& op, bool historyReplay);
+	void Apply(Operation& op);
 	void Record(std::unique_ptr<Operation> op);
-	void RollbackGraphRequests();
+	void RollbackRequests();
 
 	/**
 	 * @brief Evicts the oldest undo entries so the stack stays within the depth.
@@ -162,7 +156,6 @@ private:
 
 	/// Ops recorded while a script scope is open; committed as one ScriptRunOp.
 	std::vector<std::unique_ptr<Operation>> op_scriptOps;
-	std::vector<int> op_createdResources; ///< Imported resources owned by the open scope until commit.
 
 	/// History label of the open script run; empty means "Run Script".
 	std::string op_scriptName;

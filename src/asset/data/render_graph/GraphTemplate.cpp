@@ -30,7 +30,7 @@ std::filesystem::path packageFile(const std::filesystem::path& root, const std::
 
 std::filesystem::path packageSource(const TemplateAssetSource& source)
 {
-	return packageFile(source.packageRoot, source.sourcePath.lexically_relative(source.packageRoot));
+	return packageFile(source.packageRoot, std::filesystem::relative(source.sourcePath, source.packageRoot));
 }
 
 std::string readText(const std::filesystem::path& path)

@@ -3,7 +3,7 @@
  * @brief Builds and writes the descriptor bindings a graph node owns.
  *
  * The graph builds its plan from runtime sockets. Both the plan and the
- * descriptor writes use the same image-binding rules.
+ * descriptor writes use the same socket binding rules.
  */
 
 #pragma once
@@ -30,6 +30,14 @@ struct GraphImageBinding
 	vk::ImageLayout   layout = vk::ImageLayout::eShaderReadOnlyOptimal;
 };
 
+/** @brief One connected buffer input in a node's compiled binding plan. */
+struct GraphBufferPortBinding
+{
+	std::string port;
+	uint32_t binding = 0;
+	vk::DescriptorType type = vk::DescriptorType::eUniformBuffer;
+};
+
 /// Appends the graph-managed image descriptor for a single port, when applicable.
 void AppendImageBinding(std::vector<GraphImageBinding>& bindings, std::string_view name,
                         PortDirection direction, std::string_view type, uint32_t binding,
@@ -41,13 +49,15 @@ void AppendImageBinding(std::vector<GraphImageBinding>& bindings, std::string_vi
  * @param pass       Pass whose set is written.
  * @param cache      Resource cache for buffer/external-image collection.
  * @param ctx        Per-frame context (frame index).
- * @param resources  Resolved input/output images for this node.
+ * @param resources  Resolved image and buffer resources for this node.
  * @param bindings   Compiled image bindings.
+ * @param bufferBindings Compiled buffer input bindings.
  */
 void WritePassBindings(Pass& pass,
                        RenderCache& cache,
                        const RenderContext& ctx,
                        const PassResources& resources,
-                       std::span<const GraphImageBinding> bindings);
+                       std::span<const GraphImageBinding> bindings,
+                       std::span<const GraphBufferPortBinding> bufferBindings = {});
 
 } // namespace neurus

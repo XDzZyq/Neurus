@@ -10,6 +10,7 @@
 #pragma once
 
 #include <string>
+#include <memory>
 #include <cstddef>
 #include <vector>
 #include <variant>
@@ -324,6 +325,7 @@ struct SetShaderUnitStruct
 	int           stage = 0;      ///< ShaderType as int.
 	ShaderStruct  parsed;         ///< New IR for the stage.
 	std::string* error = nullptr; ///< Optional synchronous edit diagnostic.
+	std::string origin;          ///< Transient source location of this edit.
 };
 
 /**
@@ -356,8 +358,21 @@ struct ShaderUnitCodeSetRequested
 } // namespace editor::event
 
 enum class PassShaderEditSource { Code, Structure, CompileCode };
+struct ShaderStageTransition;
+
+/// The transaction completes the final transition in place. Earlier transitions
+/// keep the CPU sockets that subsequent topology operations addressed.
+struct ShaderDraft
+{
+	PassShaderEditSource source;
+	std::shared_ptr<ShaderStageTransition> transition;
+	std::string origin;
+	bool mergeable = true;
+};
 
 namespace editor::event {
+
+struct ShaderDraftQueued { std::shared_ptr<ShaderDraft> draft; };
 
 /// Compile the live draft for one stage. A changed result borrows the compiled stage.
 struct PassShaderDraftCompileRequested
@@ -378,6 +393,7 @@ struct PassShaderStageSetRequested
 	ShaderType stage;
 	const ShaderUnit& unit;
 	bool portsChanged;
+	bool artifactChanged = true;
 };
 
 /** @brief Sets a stage's parsed IR, shared by forward editing and history. */
