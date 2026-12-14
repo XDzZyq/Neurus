@@ -49,6 +49,7 @@ namespace cereal { class JSONOutputArchive; class JSONInputArchive; }
 
 namespace neurus
 {
+struct DeferredAssetRecord;
 
 /**
  * @brief Single factory + registry for all UID objects (scene + data).
@@ -140,7 +141,8 @@ public:
 	void RegisterDeferred(int id, std::type_index type, std::function<std::shared_ptr<UID>()> loader,
 	                      std::shared_ptr<const std::string> archivedRecord = {},
 	                      std::function<bool(UID&)> populate = {},
-	                      std::function<bool(UID&, const IResourceLookup&)> exportSnapshot = {});
+	                      std::function<bool(UID&, const IResourceLookup&)> exportSnapshot = {},
+	                      std::shared_ptr<DeferredAssetRecord> backing = {});
 
 	/// Registry name of a live or deferred resource, or an empty string for an unnamed UID.
 	std::string RegisteredName(int id) const;
@@ -313,6 +315,7 @@ private:
 		std::shared_ptr<const std::string> archivedRecord;
 		std::function<bool(UID&)> populate;
 		std::function<bool(UID&, const IResourceLookup&)> exportSnapshot;
+		std::shared_ptr<DeferredAssetRecord> backing;
 		bool loading = false;
 	};
 

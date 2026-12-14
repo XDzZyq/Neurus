@@ -33,6 +33,24 @@ AssetStore AssetStore::Open(std::filesystem::path root, bool allowExternalPaths)
 	return AssetStore(std::move(state));
 }
 
+AssetStore AssetStore::ForDocument(std::filesystem::path bundle) const
+{
+	if (!m_state) throw std::invalid_argument("A document requires a bound asset store");
+	auto state = std::make_shared<AssetStoreState>();
+	state->root = m_state->root;
+	state->allowExternalPaths = m_state->allowExternalPaths;
+	state->dependencies = m_state->dependencies;
+	state->bundle = std::move(bundle);
+	if (m_state->transient || m_state->owner) state->owner = m_state;
+	return AssetStore(std::move(state));
+}
+
+bool AssetStore::SameDocument(const AssetStore& other) const
+{
+	return m_state && other.m_state && Root() == other.Root()
+		&& m_state->bundle.lexically_normal() == other.m_state->bundle.lexically_normal();
+}
+
 AssetStore AssetStore::CreateTransient()
 {
 	static std::atomic<std::uint64_t> sequence{0};

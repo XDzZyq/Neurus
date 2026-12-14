@@ -993,10 +993,13 @@ TEST(ResourceManagerTest, AssetCopyFailureRollsBackFilesAndKeepsSharedReferences
 TEST(ResourceManagerTest, ContextualSaveRetainsUnreadableDeferredPayload)
 {
 	PoolAssetDirectory files;
-	std::ofstream(files.root / "source.neurus.json") << R"({"project":{"m_resources":{
+	const auto source = files.root / "source.neurus.json";
+	const auto sibling = files.root / "saved.neurus.json";
+	const std::string bytes = R"({"project":{"m_resources":{
 		"next_uid":3,"resources_":[{"key":1,"type":"test::PairResource",
 		"data":{"value0":{},"first":"invalid-reference","second":-1}},
 		{"key":2,"type":"test::PairResource","data":{"value0":{},"first":2,"second":-1}}]}}})";
+	std::ofstream(source, std::ios::binary) << bytes;
 	auto pool = LoadResourcePool(AssetStore::Open(files.root).Bind("source.neurus.json"));
 	ASSERT_TRUE(pool->Contains(1));
 	ASSERT_FALSE(pool->GetLive(1));
@@ -1006,7 +1009,23 @@ TEST(ResourceManagerTest, ContextualSaveRetainsUnreadableDeferredPayload)
 	ASSERT_TRUE(cyclic);
 	project::Project project;
 	project.Register<project::ResourceComponent>(*pool);
-	project.Save((files.root / "saved.neurus.json").string());
+	// An opaque record cannot prove independence from the original bundle.
+	EXPECT_THROW(project.Save(sibling.string()), std::runtime_error);
+	EXPECT_FALSE(std::filesystem::exists(sibling));
+	EXPECT_FALSE(std::filesystem::exists(sibling.string() + ".assets"));
+	{
+		std::ifstream input(source, std::ios::binary);
+		std::ostringstream retained;
+		retained << input.rdbuf();
+		EXPECT_EQ(retained.str(), bytes);
+	}
+	EXPECT_EQ(pool->ArchivedRecord(1), original);
+	EXPECT_EQ(pool->ArchivedRecord(2), cyclic);
+	EXPECT_FALSE(pool->GetLive(1));
+	EXPECT_FALSE(pool->GetLive(2));
+
+	// Keeping the same document identity allows verbatim deferred passthrough.
+	ASSERT_NO_THROW(project.Save(source.string()));
 	EXPECT_TRUE(pool->Contains(1));
 	EXPECT_FALSE(pool->GetLive(1));
 	ASSERT_TRUE(pool->ArchivedRecord(1));
@@ -1015,7 +1034,7 @@ TEST(ResourceManagerTest, ContextualSaveRetainsUnreadableDeferredPayload)
 	EXPECT_FALSE(pool->GetLive(2));
 	ASSERT_TRUE(pool->ArchivedRecord(2));
 	EXPECT_EQ(*pool->ArchivedRecord(2), *cyclic);
-	auto reopened = LoadResourcePool(AssetStore::Open(files.root).Bind("saved.neurus.json"));
+	auto reopened = LoadResourcePool(AssetStore::Open(files.root).Bind("source.neurus.json"));
 	ASSERT_TRUE(reopened->ArchivedRecord(1));
 	EXPECT_EQ(*reopened->ArchivedRecord(1), *original);
 	ASSERT_TRUE(reopened->ArchivedRecord(2));

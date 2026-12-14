@@ -4,11 +4,13 @@
  */
 
 #include "asset/ResourceManager.hpp"
+#include "asset/AssetCopyContext.hpp"
 #include "asset/ResourceOutputArchive.hpp"
 #include "asset/ResourceType.hpp"
 
 #include <cereal/archives/json.hpp>
 #include <nlohmann/json.hpp>
+#include <sstream>
 
 namespace neurus
 {
@@ -122,7 +124,9 @@ void writeJson(cereal::JSONOutputArchive& ar, const Json& value)
 void ResourceManager::save(cereal::JSONOutputArchive& ar) const
 {
 	std::unique_ptr<SnapshotLookup> snapshots;
-	if (dynamic_cast<ResourceOutputArchive*>(&ar))
+	auto* output = dynamic_cast<ResourceOutputArchive*>(&ar);
+	auto* copies = output ? output->m_context : nullptr;
+	if (output)
 		snapshots = std::make_unique<SnapshotLookup>(*this);
 	ar(cereal::make_nvp("next_uid", res_nextId));
 	ar.setNextName("resources_");
@@ -136,21 +140,39 @@ void ResourceManager::save(cereal::JSONOutputArchive& ar) const
 			const auto* type = ResourceTypeRegistration::Find(entry.at("type").get_ref<const std::string&>());
 			if (!type)
 				throw cereal::Exception("Unknown deferred resource type for UID " + std::to_string(id));
-			// A contextual export reconstructs a temporary object so its AssetPaths
-			// pass through ResourceOutputArchive. Keep the deferred pool entry intact.
+			// Export metadata into a separate record so the lazy loader can adopt
+			// the exact published paths without retaining the temporary object.
 			if (snapshots)
 			{
+				const auto backing = res_deferred.at(id).backing;
 				std::shared_ptr<UID> snapshot;
 				try { snapshot = snapshots->Get(id); }
 				catch (const std::exception&) { snapshot.reset(); }
 				if (snapshot && std::type_index(typeid(*snapshot)) == type->type)
 				{
+					if (copies && copies->m_files && backing)
+					{
+						std::ostringstream buffer;
+						{
+							ResourceOutputArchive metadata(buffer, copies);
+							metadata.m_deferredResource = true;
+							metadata(cereal::make_nvp("key", id), cereal::make_nvp("type", type->name));
+							type->WriteBody(metadata, *snapshot);
+						}
+						const auto saved = Json::parse(buffer.str());
+						auto payload = std::make_shared<const std::string>(saved.dump());
+						writeJson(ar, saved);
+						copies->m_deferred.push_back({backing, {std::move(payload), copies->Destination()}});
+						continue;
+					}
 					ar.startNode();
 					ar(cereal::make_nvp("key", id), cereal::make_nvp("type", type->name));
 					type->WriteBody(ar, *snapshot);
 					ar.finishNode();
 					continue;
 				}
+				if (copies && backing && !backing->store.SameDocument(copies->Destination()))
+					throw std::runtime_error("Cannot relocate unreadable deferred UID " + std::to_string(id));
 			}
 			const auto name = RegisteredName(id);
 			if (!type->name_field.empty() && !name.empty())
@@ -171,7 +193,9 @@ void ResourceManager::save(cereal::JSONOutputArchive& ar) const
 			throw cereal::Exception("Unregistered pooled resource type for UID " + std::to_string(id));
 		ar.startNode();
 		ar(cereal::make_nvp("key", id), cereal::make_nvp("type", type->name));
+		if (output) output->m_liveResource = true;
 		type->WriteBody(ar, object);
+		if (output) output->m_liveResource = false;
 		ar.finishNode();
 	}
 	ar.finishNode();

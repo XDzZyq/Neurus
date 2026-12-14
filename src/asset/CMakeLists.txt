@@ -58,7 +58,7 @@ add_library(neurus_asset_data STATIC
 	data/ShaderData.hpp
 	data/ShaderData.cpp
 )
-target_link_libraries(neurus_asset_data PUBLIC glm stb neurus_core cereal nlohmann_json)
+target_link_libraries(neurus_asset_data PUBLIC glm stb neurus_core cereal nlohmann_json PRIVATE neurus_platform_paths)
 target_include_directories(neurus_asset_data PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_include_directories(neurus_asset_data PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/.. ${Vulkan_INCLUDE_DIRS}) # SPIR-V enums
 target_compile_definitions(neurus_asset_data PRIVATE

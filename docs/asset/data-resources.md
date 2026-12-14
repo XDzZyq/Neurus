@@ -106,6 +106,21 @@ Asset path resolution keeps project files portable:
 - `MakePortableAssetPath(path)` is the inverse for files inside the res directory: it returns `res/...` when the path lies under the res directory, otherwise the path unchanged.
 - Paths stored in project files stay relative (`res/obj/sphere.obj`), so `.neurus.json` files never contain absolute paths.
 
+## Project saves and managed assets
+
+An ordinary save reuses managed files and preserves authored paths. Save As
+copies managed files and recorded dependencies into independent storage,
+preserving relative shader includes. Saving again without reopening reuses
+that storage. An unreadable deferred record can be preserved in place, but
+Save As rejects it when the document identity changes because its dependencies
+cannot be relocated safely.
+
+The project writer stages the JSON beside the destination and checks the
+stream before replacing the document. Until replacement succeeds, newly
+created assets can be rolled back and live and deferred resources keep their
+previous backing. The application updates the project path and clears the
+dirty flag only after the save succeeds.
+
 ## Data flow
 
 ```mermaid

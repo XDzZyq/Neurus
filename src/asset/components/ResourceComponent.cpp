@@ -73,14 +73,15 @@ std::pair<int, ResourceRecord> readRecord(const Json& entry)
 void registerRecord(ResourceManager& pool, int id, ResourceRecord& record,
 	                AssetStore assetStore)
 {
-	auto payload = std::make_shared<const std::string>(std::move(record.payload));
-	auto restore = [&pool, id, payload, type = record.type, assetStore]
+	auto backing = std::make_shared<DeferredAssetRecord>(DeferredAssetRecord{
+		std::make_shared<const std::string>(std::move(record.payload)), std::move(assetStore)});
+	auto restore = [&pool, id, backing, type = record.type]
 		(UID& resource, const IResourceLookup& lookup, bool metadataOnly)
 	{
 		try
 		{
-			std::istringstream stream(*payload);
-			ResourceInputArchive archive(stream, lookup, assetStore, metadataOnly);
+			std::istringstream stream(*backing->payload);
+			ResourceInputArchive archive(stream, lookup, backing->store, metadataOnly);
 			type->ReadBody(archive, resource);
 			if (!metadataOnly && !IsUsableResource(resource))
 			{
@@ -99,8 +100,8 @@ void registerRecord(ResourceManager& pool, int id, ResourceRecord& record,
 	auto populate = [restore, &pool](UID& resource) { return restore(resource, pool, false); };
 	auto snapshot = [restore](UID& resource, const IResourceLookup& lookup)
 		{ return restore(resource, lookup, true); };
-	pool.RegisterDeferred(id, record.type->type, record.type->Create, payload,
-		std::move(populate), std::move(snapshot));
+	pool.RegisterDeferred(id, record.type->type, record.type->Create, {},
+		std::move(populate), std::move(snapshot), std::move(backing));
 }
 
 } // namespace

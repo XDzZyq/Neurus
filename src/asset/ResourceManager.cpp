@@ -4,6 +4,7 @@
  */
 
 #include "asset/ResourceManager.hpp"
+#include "asset/AssetStore.hpp"
 
 #include <algorithm>
 #include <limits>
@@ -39,7 +40,8 @@ int ResourceManager::RegisterAt(int id, const std::shared_ptr<UID>& object)
 
 void ResourceManager::RegisterDeferred(int id, std::type_index type, std::function<std::shared_ptr<UID>()> loader,
                                        std::shared_ptr<const std::string> archivedRecord, std::function<bool(UID&)> populate,
-                                       std::function<bool(UID&, const IResourceLookup&)> exportSnapshot)
+                                       std::function<bool(UID&, const IResourceLookup&)> exportSnapshot,
+                                       std::shared_ptr<DeferredAssetRecord> backing)
 {
 	if (!loader)
 		throw std::invalid_argument("Missing resource loader for UID " + std::to_string(id));
@@ -47,7 +49,7 @@ void ResourceManager::RegisterDeferred(int id, std::type_index type, std::functi
 	try
 	{
 		res_deferred.emplace(id, DeferredResource{std::move(loader), std::move(archivedRecord),
-			std::move(populate), std::move(exportSnapshot)});
+			std::move(populate), std::move(exportSnapshot), std::move(backing)});
 	}
 	catch (...)
 	{
@@ -90,7 +92,7 @@ std::shared_ptr<UID> ResourceManager::Get(int id) const
 		}
 		if (!object || (record.populate && !record.populate(*object)))
 		{
-			if (!record.archivedRecord)
+			if (!record.archivedRecord && !record.backing)
 				throw std::runtime_error("Deferred resource could not be loaded");
 			record.loading = false;
 			EraseResource(id);
@@ -156,7 +158,9 @@ std::vector<int> ResourceManager::RegisteredIds() const
 std::shared_ptr<const std::string> ResourceManager::ArchivedRecord(int id) const
 {
 	const auto found = res_deferred.find(id);
-	return found == res_deferred.end() ? nullptr : found->second.archivedRecord;
+	if (found == res_deferred.end()) return nullptr;
+	const auto& record = found->second;
+	return record.backing ? record.backing->payload : record.archivedRecord;
 }
 
 bool ResourceManager::ExportSnapshot(int id, UID& resource, const IResourceLookup& lookup) const

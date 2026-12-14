@@ -1,6 +1,7 @@
 #pragma once
 
 #include "asset/AssetStore.hpp"
+#include "asset/detail/ProjectSaveIO.hpp"
 
 #include <filesystem>
 #include <string>
@@ -21,10 +22,32 @@ public:
 	AssetCopyContext& operator=(const AssetCopyContext&) = delete;
 	AssetPath Copy(const AssetPath& source);
 	const AssetStore& Destination() const { return m_destination; }
-	void Commit() { m_committed = true; }
+	void Commit() noexcept;
 	void Rollback() noexcept;
 
 private:
+	friend class ResourceOutputArchive;
+	friend class ResourceManager;
+	struct LiveBinding
+	{
+		const AssetPath* field;
+		AssetPath target;
+	};
+	struct DeferredBinding
+	{
+		std::shared_ptr<DeferredAssetRecord> record;
+		DeferredAssetRecord target;
+	};
+	std::vector<LiveBinding> m_live;
+	std::vector<DeferredBinding> m_deferred;
+	friend void project::detail::SaveProjectFile(const project::Project&, const std::string&,
+	                                            project::detail::ProjectSaveIO&);
+	project::detail::ProjectSaveIO* m_files = nullptr;
+	// Files connected to managed assets across the bundle boundary must move
+	// together, even when an authored include is serialized first.
+	using Paths = std::unordered_set<std::filesystem::path>;
+	const Paths& MixedDependencies(const AssetStore& store);
+	std::unordered_map<const AssetStoreState*, Paths> m_mixedDependencies;
 	AssetPath CopyOne(const AssetPath& source);
 	AssetStore m_destination;
 	std::string m_prefix;
@@ -33,7 +56,7 @@ private:
 	std::unordered_map<std::string, AssetPath> m_copied;
 	std::unordered_map<const AssetStoreState*, std::string> m_groups;
 	std::vector<std::filesystem::path> m_created;
-	std::vector<std::filesystem::path> m_createdGroups;
+	std::vector<std::filesystem::path> m_createdDirectories;
 	std::vector<std::pair<std::string, std::string>> m_addedDependencies;
 };
 

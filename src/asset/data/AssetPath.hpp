@@ -59,8 +59,9 @@ private:
 	friend class AssetCopyContext;
 	AssetPath(std::shared_ptr<AssetStoreState> store, std::string path)
 		: m_store(std::move(store)), m_path(std::move(path)) {}
-	std::shared_ptr<AssetStoreState> m_store;
-	std::string m_path;
+	// Saving can relocate the backing file without editing the owning resource.
+	mutable std::shared_ptr<AssetStoreState> m_store;
+	mutable std::string m_path;
 };
 
 
