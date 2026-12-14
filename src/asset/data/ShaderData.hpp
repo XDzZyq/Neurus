@@ -19,6 +19,7 @@
 
 namespace neurus
 {
+class ResourceOutputArchive;
 
 /**
  * @brief CPU-side shader bundle: a name and one ShaderUnit per stage.
@@ -69,15 +70,14 @@ public:
 		ar(cereal::base_class<UID>(this), cereal::make_nvp("m_name", sh_name));
 	}
 
-	/**
-	 * @brief Resolves a source path using the shader-directory and ancestor search order.
-	 * @param path Relative source path or absolute path, which passes through unchanged.
-	 * @return First existing candidate, or the original path when none exists.
-	 */
+	/// Discover include edges before the archive chooses any destination paths.
+	void PrepareSourceExport(const ResourceOutputArchive& output, bool deferred = false) const;
+
+	/// Resolve an explicitly named application shader, never search ancestor directories.
 	static std::string ResolveSourcePath(const std::string& path);
 
 	/**
-	 * @brief Reads raw shader source text without modifying any stage or compiling it.
+	 * @brief Reads and expands shader source without modifying any stage or compiling it.
 	 * @param path Source path to resolve and read.
 	 * @param error Receives an open/read/empty-file failure; cleared on entry.
 	 * @return Source text, or nullopt on failure. Failures log when no error sink is provided.

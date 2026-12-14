@@ -15,6 +15,7 @@ class ResourceOutputArchive final : public cereal::JSONOutputArchive
 public:
 	ResourceOutputArchive(std::ostream& stream, AssetCopyContext* context = nullptr);
 	std::string WriteAsset(const AssetPath& path) const;
+	AssetPath ExportSource(const AssetPath& path, bool deferred) const;
 	const AssetCopyContext* AssetCopies() const { return m_context; }
 
 private:

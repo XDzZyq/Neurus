@@ -92,7 +92,7 @@
                     "type": "neurus::MeshData",
                     "data": {
                         "value0": {},
-                        "m_path": "res/obj/shadow/grid1.obj"
+                        "m_path": "obj/shadow/grid1.obj"
                     }
                 },
                 {
@@ -295,7 +295,7 @@
                     "type": "neurus::MeshData",
                     "data": {
                         "value0": {},
-                        "m_path": "res/obj/shadow/grid2.obj"
+                        "m_path": "obj/shadow/grid2.obj"
                     }
                 },
                 {
@@ -338,7 +338,7 @@
                     "type": "neurus::MeshData",
                     "data": {
                         "value0": {},
-                        "m_path": "res/obj/shadow/ground.obj"
+                        "m_path": "obj/shadow/ground.obj"
                     }
                 },
                 {

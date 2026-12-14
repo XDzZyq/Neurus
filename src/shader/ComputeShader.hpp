@@ -154,9 +154,9 @@ public:
 		   cereal::make_nvp("stages", sh_stages));
 		if constexpr (Archive::is_loading::value)
 		{
-			if (!ShouldLoadResourceContent(ar)) return;
 			auto& unit = sh_stages[ShaderType::COMPUTE];
 			if (unit.path.empty()) unit.path = sh_compPath;
+			if (!ShouldLoadResourceContent(ar)) return;
 			if (unit.code.empty() && !unit.graphAuthored)
 			{
 				ReloadContent();

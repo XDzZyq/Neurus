@@ -2,9 +2,7 @@
  * @file AssetPath.hpp
  * @brief Asset path resolution helper (asset layer).
  *
- * Relative "res/..." paths resolve against the compile-time NEURUS_RES_DIR,
- * with a working-directory fallback for tests; absolute paths pass through.
- * Project files always store relative paths, so they stay portable.
+ * A bound path is relative to its declaring document, never to a search path.
  */
 
 #pragma once
@@ -35,11 +33,13 @@ public:
 	AssetPath(const char* path) : m_path(path ? path : "") {}
 	const std::string& Path() const { return m_path; }
 	std::filesystem::path Resolve() const;
+	std::string Description() const;
 	AssetStore Store() const;
 	AssetPath Relative(std::string_view path) const;
 	bool IsBound() const { return static_cast<bool>(m_store); }
 	bool empty() const { return m_path.empty(); }
 	void clear() { m_path.clear(); m_store.reset(); }
+	/// Equal spelling and shared resolution identity, not filesystem equivalence.
 	bool operator==(const AssetPath& other) const
 	{
 		return m_path == other.m_path && m_store == other.m_store;
@@ -66,9 +66,9 @@ private:
 
 
 /**
- * @brief Resolves a resource path to an existing file.
+ * @brief Maps explicitly named application resources to their configured directory.
  * @param path "res/..." relative path, CWD-relative path, or absolute path.
- * @return The first existing candidate, or @p path unchanged if none is found.
+ * @return The configured location for res/... or the input unchanged.
  */
 std::string ResolveAssetPath(const std::string& path);
 

@@ -76,7 +76,7 @@ void registerRecord(ResourceManager& pool, int id, ResourceRecord& record,
 	auto backing = std::make_shared<DeferredAssetRecord>(DeferredAssetRecord{
 		std::make_shared<const std::string>(std::move(record.payload)), std::move(assetStore)});
 	auto restore = [&pool, id, backing, type = record.type]
-		(UID& resource, const IResourceLookup& lookup, bool metadataOnly)
+		(UID& resource, const IResourceResolver& lookup, bool metadataOnly)
 	{
 		try
 		{
@@ -98,7 +98,7 @@ void registerRecord(ResourceManager& pool, int id, ResourceRecord& record,
 		}
 	};
 	auto populate = [restore, &pool](UID& resource) { return restore(resource, pool, false); };
-	auto snapshot = [restore](UID& resource, const IResourceLookup& lookup)
+	auto snapshot = [restore](UID& resource, const IResourceResolver& lookup)
 		{ return restore(resource, lookup, true); };
 	pool.RegisterDeferred(id, record.type->type, record.type->Create, {},
 		std::move(populate), std::move(snapshot), std::move(backing));

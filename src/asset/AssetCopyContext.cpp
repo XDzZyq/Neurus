@@ -23,6 +23,26 @@ std::string utf8GenericPath(const std::filesystem::path& path)
 	return {value.begin(), value.end()};
 }
 
+// A literal include names a location, not a file identity. Keep directory
+// aliases in the exported tree; only Resolve() authorizes the actual read.
+std::filesystem::path layoutPath(const AssetPath& source)
+{
+	const auto authored = source.Store().Root() / std::filesystem::u8path(source.Path());
+	const auto normalized = authored.lexically_normal();
+	if (normalized != authored)
+	{
+		// The filesystem follows a symlink before processing '..'. A copied
+		// directory cannot reproduce that traversal. Check each endpoint before
+		// using its normalized spelling as a graph node or deduplication key.
+		const auto resolved = source.Resolve();
+		std::error_code error;
+		if (std::filesystem::weakly_canonical(normalized, error) != resolved || error)
+			throw std::runtime_error("Cannot copy asset '" + source.Description()
+				+ "': normalizing its path changes the source. Use a direct path without symlink parent traversal.");
+	}
+	return normalized;
+}
+
 std::filesystem::path destinationPath(const AssetStore& destination,
 	                                  const std::filesystem::path& relative)
 {
@@ -85,6 +105,7 @@ void AssetCopyContext::Commit() noexcept
 		field->m_path = std::move(target.m_path);
 	}
 	for (auto& [record, target] : m_deferred) *record = std::move(target);
+	m_exportStores.clear();
 }
 
 void AssetCopyContext::Rollback() noexcept
@@ -96,7 +117,10 @@ void AssetCopyContext::Rollback() noexcept
 	{
 		const auto found = m_destination.m_state->dependencies.find(parent);
 		if (found != m_destination.m_state->dependencies.end())
+		{
 			found->second.erase(child);
+			if (found->second.empty()) m_destination.m_state->dependencies.erase(found);
+		}
 	}
 	m_addedDependencies.clear();
 	for (auto it = m_created.rbegin(); it != m_created.rend(); ++it)
@@ -114,69 +138,121 @@ void AssetCopyContext::Rollback() noexcept
 	m_copied.clear();
 	m_groups.clear();
 	m_mixedDependencies.clear();
+	m_exportStores.clear();
+	m_external = {};
+}
+
+AssetPath AssetCopyContext::ExportSource(const AssetPath& path)
+{
+	if (path.empty()) return {};
+	if (!path.IsBound())
+	{
+		// Newly selected files have no declaring document. Collect existing
+		// files into managed storage; retain unresolved editable references.
+		const auto file = path.Resolve();
+		if (!m_strict && !std::filesystem::is_regular_file(file))
+		{
+			const auto authored = std::filesystem::u8path(path.Path());
+			if (authored.is_absolute()) return path;
+			// A new, unresolved relative reference is editable only in place.
+			// Never reinterpret it against a different document directory.
+			if (std::filesystem::canonical(std::filesystem::current_path()) == m_destination.Root()
+			    && !std::filesystem::exists(file) && !std::filesystem::exists(m_destination.Root() / authored))
+				return path;
+			throw std::runtime_error("Cannot relocate missing relative asset: " + path.Description());
+		}
+		if (!m_external) m_external = AssetStore::Open(m_destination.Root(), AssetAccess::Project);
+		return m_external.Bind(utf8GenericPath(std::filesystem::absolute(file)));
+	}
+	const auto& key = path.m_store;
+	auto& snapshot = m_exportStores[key];
+	if (!snapshot) snapshot = path.Store().ForDocument(key->bundle);
+	return snapshot.Bind(path.Path());
 }
 
 AssetPath AssetCopyContext::Copy(const AssetPath& source)
 {
 	if (source.empty()) return source;
-	if (!source.IsBound() && !m_strict) return source;
-	return CopyOne(source);
+	const auto exported = ExportSource(source);
+	if (!exported.IsBound()) return exported;
+	return CopyOne(exported);
 }
 
-const AssetCopyContext::Paths& AssetCopyContext::MixedDependencies(const AssetStore& store)
+const AssetCopyContext::Layout& AssetCopyContext::DependencyLayout(const AssetStore& store)
 {
 	const auto* state = store.m_state.get();
-	if (const auto found = m_mixedDependencies.find(state); found != m_mixedDependencies.end())
+	if (const auto found = m_mixedDependencies.find(state); found != m_mixedDependencies.end()
+	    && found->second.revision == state->dependencyRevision)
 		return found->second;
 
-	Paths mixed;
-	if (!state->bundle.empty() && !store.SameDocument(m_destination))
+	Layout layout{state->dependencyRevision, {}, {}};
+	if (!state->dependencies.empty())
 	{
 		// Literal includes depend on the relative layout of both endpoints.
 		// Traverse in both directions so shared children and cycles get a single
 		// layout, regardless of which resource the archive visits first.
 		const auto bundle = state->root / state->bundle;
-		const auto managed = [&](const std::filesystem::path& file) {
-			const auto relative = file.lexically_relative(bundle);
+		const auto inside = [](const auto& file, const auto& directory) {
+			const auto relative = file.lexically_relative(directory);
 			return !relative.empty() && *relative.begin() != "..";
 		};
+		const bool relocating = !state->bundle.empty() && !store.SameDocument(m_destination);
 		std::unordered_map<std::filesystem::path, Paths> neighbors;
-		std::vector<std::filesystem::path> pending;
+		std::vector<std::filesystem::path> mixed, external;
 		for (const auto& [parent, children] : state->dependencies)
 		{
-			const auto from = store.Bind(parent).Resolve();
+			const auto from = layoutPath(store.Bind(parent));
 			for (const auto& child : children)
 			{
-				const auto to = store.Bind(child).Resolve();
+				const auto to = layoutPath(store.Bind(child));
 				neighbors[from].insert(to);
 				neighbors[to].insert(from);
-				if (managed(from) != managed(to)) pending.push_back(from);
+				if (relocating && inside(from, bundle) != inside(to, bundle)) mixed.push_back(from);
+				if (state->packageRoot.empty() && (!inside(from, state->root) || !inside(to, state->root)))
+					external.push_back(from);
 			}
 		}
-		while (!pending.empty())
-		{
-			const auto file = std::move(pending.back());
-			pending.pop_back();
-			if (!mixed.insert(file).second) continue;
-			const auto& adjacent = neighbors.at(file);
-			pending.insert(pending.end(), adjacent.begin(), adjacent.end());
-		}
+		const auto collect = [&](auto& pending, Paths& files) {
+			while (!pending.empty())
+			{
+				const auto file = std::move(pending.back());
+				pending.pop_back();
+				if (!files.insert(file).second) continue;
+				const auto& adjacent = neighbors.at(file);
+				pending.insert(pending.end(), adjacent.begin(), adjacent.end());
+			}
+		};
+		collect(mixed, layout.mixed);
+		collect(external, layout.external);
 	}
-	return m_mixedDependencies.emplace(state, std::move(mixed)).first->second;
+	return m_mixedDependencies.insert_or_assign(state, std::move(layout)).first->second;
 }
 
 AssetPath AssetCopyContext::CopyOne(const AssetPath& source)
 {
-	const auto sourcePath = std::filesystem::weakly_canonical(source.Resolve());
+	const auto sourcePath = source.Resolve();
+	const auto authoredPath = layoutPath(source);
 	if (!std::filesystem::is_regular_file(sourcePath))
 	{
-		throw std::runtime_error("Referenced asset is unavailable: " + utf8Path(sourcePath));
+		// A missing authored reference remains editable if its base does not
+		// change. Never allow a missing managed file or import to pass through.
+		if (!m_strict && source.Store().Root() == m_destination.Root()
+		    && source.m_store->packageRoot.empty() && !source.m_store->bundle.empty()
+		    && std::filesystem::u8path(source.Path()).is_relative())
+		{
+			const auto relative = sourcePath.lexically_relative(source.Store().Root() / source.m_store->bundle);
+			const auto local = sourcePath.lexically_relative(m_destination.Root());
+			if (!local.empty() && *local.begin() != ".." && !relative.empty()
+			    && *relative.begin() == ".." && !std::filesystem::exists(sourcePath))
+				return m_destination.Bind(source.Path());
+		}
+		throw std::runtime_error("Referenced asset is unavailable: " + source.Description() + " at " + utf8Path(sourcePath));
 	}
-	const auto* mixedPaths = source.IsBound() ? &MixedDependencies(source.Store()) : nullptr;
-	const bool mixed = mixedPaths && mixedPaths->contains(sourcePath);
-	if (!m_strict && source.IsBound() && !mixed)
+	const auto& layout = DependencyLayout(source.Store());
+	const bool external = source.m_store == m_external.m_state || layout.external.contains(authoredPath);
+	if (!m_strict && !external && !layout.mixed.contains(authoredPath))
 	{
-		const auto inside = sourcePath.lexically_relative(m_destination.Root());
+		const auto inside = authoredPath.lexically_relative(m_destination.Root());
 		const auto prefixRelative = m_prefix.empty() ? inside
 			: inside.lexically_relative(std::filesystem::u8path(m_prefix));
 		// Keep an authored tree rooted beside the document. A different
@@ -189,7 +265,7 @@ AssetPath AssetCopyContext::CopyOne(const AssetPath& source)
 		if (!inside.empty() && *inside.begin() != ".."
 		    && (authored || (!prefixRelative.empty() && *prefixRelative.begin() != "..")))
 		{
-			const auto key = "adopt:" + utf8GenericPath(sourcePath);
+			const auto key = "adopt:" + utf8GenericPath(authoredPath);
 			if (const auto found = m_copied.find(key); found != m_copied.end())
 				return found->second;
 			auto target = m_destination.Bind(utf8GenericPath(inside));
@@ -198,12 +274,14 @@ AssetPath AssetCopyContext::CopyOne(const AssetPath& source)
 				auto original = m_destination.Bind(source.Path());
 				if (original.Resolve() == sourcePath) target = std::move(original);
 			}
+			if (target.Resolve() != sourcePath)
+				throw std::runtime_error("Cannot preserve authored asset location: " + source.Description());
 			m_copied.emplace(key, target);
 			const auto found = source.m_store->dependencies.find(source.m_path);
 			if (found != source.m_store->dependencies.end())
 				for (const auto& child : std::vector<std::string>(found->second.begin(), found->second.end()))
 				{
-					const auto copied = Copy(AssetPath(source.m_store, child));
+					const auto copied = CopyOne(AssetPath(source.m_store, child));
 					if (copied.IsBound())
 						if (target.m_store->dependencies[target.m_path].insert(copied.m_path).second)
 							m_addedDependencies.emplace_back(target.m_path, copied.m_path);
@@ -236,15 +314,14 @@ AssetPath AssetCopyContext::CopyOne(const AssetPath& source)
 	}
 	const std::string& group = groupIt->second;
 	std::filesystem::path subtree;
-	if (source.IsBound())
+	if (!external)
 	{
-		const auto relative = sourcePath.lexically_relative(source.m_store->root);
+		const auto& root = source.m_store->packageRoot.empty() ? source.m_store->root : source.m_store->packageRoot;
+		const auto relative = authoredPath.lexically_relative(root);
 		if (!relative.empty() && *relative.begin() != "..") subtree = relative;
 		// Use one base per copy group: stripping the bundle on just some files
 		// could alias a different file copied relative to the document root.
-		if (mixed && subtree.empty())
-			throw std::runtime_error("Cannot preserve dependency layout outside the store: " + utf8Path(sourcePath));
-		if (mixedPaths->empty() && !source.m_store->bundle.empty() && !subtree.empty())
+		if (layout.mixed.empty() && !source.m_store->bundle.empty() && !subtree.empty())
 		{
 			const auto managed = subtree.lexically_relative(source.m_store->bundle);
 			if (!managed.empty() && *managed.begin() != "..") subtree = managed;
@@ -252,13 +329,13 @@ AssetPath AssetCopyContext::CopyOne(const AssetPath& source)
 	}
 	if (subtree.empty())
 	{
-		std::string volume = utf8Path(sourcePath.root_name());
+		std::string volume = utf8Path(authoredPath.root_name());
 		for (char& character : volume)
 			if (!std::isalnum(static_cast<unsigned char>(character))) character = '_';
 		if (volume.empty()) volume = "root";
-		subtree = std::filesystem::path("external") / volume / sourcePath.relative_path();
+		subtree = std::filesystem::path("external") / volume / authoredPath.relative_path();
 	}
-	const auto key = group + ":" + utf8GenericPath(sourcePath);
+	const auto key = group + ":" + utf8GenericPath(authoredPath);
 	if (const auto found = m_copied.find(key); found != m_copied.end()) return found->second;
 	auto relative = std::filesystem::u8path(m_prefix) / group / subtree;
 	auto target = m_destination.Bind(utf8GenericPath(relative));

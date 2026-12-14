@@ -1,11 +1,11 @@
 #include "asset/data/render_graph/GraphTemplate.hpp"
+#include "asset/AssetStore.hpp"
+#include "asset/data/ShaderData.hpp"
 
 #include <nlohmann/json.hpp>
 
 #include <fstream>
 #include <iterator>
-#include <set>
-#include <sstream>
 #include <stdexcept>
 #include <utility>
 
@@ -16,6 +16,12 @@ namespace
 
 using Json = nlohmann::json;
 
+std::string utf8Path(const std::filesystem::path& path)
+{
+	const auto value = path.generic_u8string();
+	return {value.begin(), value.end()};
+}
+
 std::filesystem::path packageFile(const std::filesystem::path& root, const std::filesystem::path& relative)
 {
 	if (relative.empty() || relative.is_absolute() || relative.has_root_name())
@@ -24,7 +30,7 @@ std::filesystem::path packageFile(const std::filesystem::path& root, const std::
 	const auto path = std::filesystem::weakly_canonical(canonicalRoot / relative);
 	const auto within = path.lexically_relative(canonicalRoot);
 	if (within.empty() || *within.begin() == ".." || !std::filesystem::is_regular_file(path))
-		throw std::invalid_argument("Template asset escapes or is missing from the plugin package: " + relative.string());
+		throw std::invalid_argument("Template asset escapes or is missing from the plugin package: " + utf8Path(relative));
 	return path;
 }
 
@@ -36,38 +42,10 @@ std::filesystem::path packageSource(const TemplateAssetSource& source)
 std::string readText(const std::filesystem::path& path)
 {
 	if (std::filesystem::file_size(path) > 1024 * 1024)
-		throw std::invalid_argument("Template asset exceeds the 1 MiB source limit: " + path.string());
+		throw std::invalid_argument("Template asset exceeds the 1 MiB source limit: " + utf8Path(path));
 	std::ifstream input(path, std::ios::binary);
-	if (!input) throw std::runtime_error("Cannot open template asset: " + path.string());
+	if (!input) throw std::runtime_error("Cannot open template asset: " + utf8Path(path));
 	return {std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
-}
-
-std::string expandIncludes(const std::filesystem::path& root, const std::filesystem::path& path,
-	                       std::set<std::filesystem::path>& active, int depth = 0)
-{
-	if (depth > 16 || !active.insert(path).second)
-		throw std::invalid_argument("Shader include cycle or excessive depth at " + path.string());
-	std::istringstream stream(readText(path));
-	std::string line, result;
-	while (std::getline(stream, line))
-	{
-		const auto marker = line.find("#include");
-		if (marker == line.find_first_not_of(" \t") && marker != std::string::npos)
-		{
-			const auto quote = line.find('"', marker + 8);
-			const auto end = quote == std::string::npos ? quote : line.find('"', quote + 1);
-			if (quote == std::string::npos || end == std::string::npos)
-				throw std::invalid_argument("Only quoted local shader includes are supported");
-			const auto include = packageFile(root, path.parent_path().lexically_relative(root) /
-			                                       line.substr(quote + 1, end - quote - 1));
-			result += expandIncludes(root, include, active, depth + 1);
-		}
-		else result += line + '\n';
-		if (result.size() > 1024 * 1024)
-			throw std::invalid_argument("Expanded template shader exceeds the 1 MiB source limit");
-	}
-	active.erase(path);
-	return result;
 }
 
 Json readTemplate(const TemplateAssetSource& source)
@@ -90,9 +68,12 @@ std::string computeSource(const TemplateAssetSource& source, const Json& shader)
 	const auto relative = computePath(shader);
 	if (!relative.ends_with(".comp.glsl"))
 		throw std::invalid_argument("V1 pass template requires a compute GLSL shader");
-	const auto path = packageFile(source.packageRoot, relative);
-	std::set<std::filesystem::path> includes;
-	return expandIncludes(std::filesystem::weakly_canonical(source.packageRoot), path, includes);
+	const auto document = packageSource(source).lexically_relative(std::filesystem::canonical(source.packageRoot));
+	const auto store = AssetStore::Open(source.packageRoot).DeclaringDocument(document);
+	std::string error;
+	auto code = ShaderData::ReadSource(store.Bind(relative), &error);
+	if (!code) throw std::invalid_argument(error);
+	return std::move(*code);
 }
 
 template<class Enum>

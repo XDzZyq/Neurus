@@ -46,8 +46,13 @@ private:
 	// Files connected to managed assets across the bundle boundary must move
 	// together, even when an authored include is serialized first.
 	using Paths = std::unordered_set<std::filesystem::path>;
-	const Paths& MixedDependencies(const AssetStore& store);
-	std::unordered_map<const AssetStoreState*, Paths> m_mixedDependencies;
+	struct Layout { std::size_t revision; Paths mixed; Paths external; };
+	const Layout& DependencyLayout(const AssetStore& store);
+	std::unordered_map<const AssetStoreState*, Layout> m_mixedDependencies;
+	// Discovery belongs to the save transaction, never the source pool.
+	std::unordered_map<std::shared_ptr<AssetStoreState>, AssetStore> m_exportStores;
+	AssetStore m_external;
+	AssetPath ExportSource(const AssetPath& path);
 	AssetPath CopyOne(const AssetPath& source);
 	AssetStore m_destination;
 	std::string m_prefix;

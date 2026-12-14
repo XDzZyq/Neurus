@@ -44,7 +44,8 @@ struct StagedDocument
 			path = directory / "document.json";
 			return;
 		}
-		throw std::runtime_error("Failed to reserve project staging directory: " + destination.string());
+		const auto utf8 = destination.u8string();
+		throw std::runtime_error("Failed to reserve project staging directory: " + std::string(utf8.begin(), utf8.end()));
 	}
 
 	~StagedDocument()
@@ -120,7 +121,7 @@ void Project::Load(const std::string& path)
 {
 	const auto document = std::filesystem::absolute(std::filesystem::u8path(path));
 	const auto filename = document.filename().generic_u8string();
-	Load(AssetStore::Open(document.parent_path(), true).Bind(
+	Load(AssetStore::Open(document.parent_path(), AssetAccess::Project).Bind(
 		std::string(filename.begin(), filename.end())));
 }
 
@@ -128,11 +129,11 @@ void Project::Load(const AssetPath& document)
 {
 	if (!document.IsBound()) return Load(document.Path());
 	const auto resolved = document.Resolve();
-	const auto store = document.Store().ForDocument(std::filesystem::u8path(document.Path() + ".assets"));
+	const auto store = document.Store().DeclaringDocument(std::filesystem::u8path(document.Path()));
 	std::ifstream is(resolved);
 	if (!is.is_open())
 	{
-		throw std::runtime_error("Failed to open project file: " + resolved.string());
+		throw std::runtime_error("Failed to open project file: " + document.Path());
 	}
 
 	const nlohmann::ordered_json parsed = nlohmann::ordered_json::parse(is);
@@ -165,7 +166,7 @@ void Project::Load(const AssetPath& document)
 		component->LoadJson(isolated.dump(), store);
 	}
 
-	NEURUS_LOG("[Project] Loaded from " << resolved.string());
+	NEURUS_LOG("[Project] Loaded from " << document.Path());
 }
 
 } // namespace neurus::project

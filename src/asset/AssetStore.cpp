@@ -20,28 +20,35 @@ AssetStoreState::~AssetStoreState()
 	std::filesystem::remove_all(root, error);
 }
 
-AssetStore AssetStore::Open(std::filesystem::path root, bool allowExternalPaths)
+AssetStore AssetStore::Open(std::filesystem::path root, AssetAccess access)
 {
 	if (root.empty()) throw std::invalid_argument("Asset store root is empty");
 	std::error_code error;
 	root = std::filesystem::weakly_canonical(root, error);
 	if (error || !std::filesystem::is_directory(root))
 		throw std::runtime_error("Asset store root is unavailable");
-	auto state = std::make_shared<AssetStoreState>();
-	state->root = std::move(root);
-	state->allowExternalPaths = allowExternalPaths;
-	return AssetStore(std::move(state));
+	return AssetStore(std::make_shared<AssetStoreState>(root,
+		access == AssetAccess::Package ? root : std::filesystem::path{}));
+}
+
+AssetStore AssetStore::DeclaringDocument(std::filesystem::path document) const
+{
+	document += ".assets";
+	return ForDocument(std::move(document));
 }
 
 AssetStore AssetStore::ForDocument(std::filesystem::path bundle) const
 {
 	if (!m_state) throw std::invalid_argument("A document requires a bound asset store");
-	auto state = std::make_shared<AssetStoreState>();
-	state->root = m_state->root;
-	state->allowExternalPaths = m_state->allowExternalPaths;
-	state->dependencies = m_state->dependencies;
-	state->bundle = std::move(bundle);
-	if (m_state->transient || m_state->owner) state->owner = m_state;
+	auto directory = Root();
+	if (bundle.has_parent_path())
+	{
+		const auto parent = bundle.parent_path().generic_u8string();
+		directory = Bind(std::string(parent.begin(), parent.end())).Resolve();
+	}
+	auto state = std::make_shared<AssetStoreState>(directory, m_state->packageRoot,
+		bundle.filename(), false, m_state->transient ? m_state : m_state->owner);
+	if (directory == Root()) state->dependencies = m_state->dependencies;
 	return AssetStore(std::move(state));
 }
 
@@ -61,10 +68,7 @@ AssetStore AssetStore::CreateTransient()
 		const auto root = parent / ("neurus-assets-" + std::to_string(nonce) + "-" +
 		                            std::to_string(sequence.fetch_add(1)));
 		if (!std::filesystem::create_directory(root)) continue;
-		auto state = std::make_shared<AssetStoreState>();
-		state->root = root;
-		state->transient = true;
-		return AssetStore(std::move(state));
+		return AssetStore(std::make_shared<AssetStoreState>(root, root, std::filesystem::path{}, true));
 	}
 	throw std::runtime_error("Could not create transient asset store");
 }
@@ -78,6 +82,14 @@ const std::filesystem::path& AssetStore::Root() const
 {
 	static const std::filesystem::path empty;
 	return m_state ? m_state->root : empty;
+}
+
+void AssetStore::RecordLoadedDependency(const AssetPath& parent, const AssetPath& child) const
+{
+	if (!m_state || parent.m_store != m_state || child.m_store != m_state)
+		throw std::invalid_argument("Dependency endpoints must belong to the same store");
+	if (m_state->dependencies[parent.Path()].insert(child.Path()).second)
+		++m_state->dependencyRevision;
 }
 
 AssetDependencies AssetStore::Dependencies() const
@@ -114,6 +126,7 @@ void AssetStore::RestoreDependencies(const AssetDependencies& dependencies) cons
 		}
 	}
 	m_state->dependencies = std::move(checked);
+	++m_state->dependencyRevision;
 }
 
 } // namespace neurus

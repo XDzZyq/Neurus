@@ -40,7 +40,7 @@ int ResourceManager::RegisterAt(int id, const std::shared_ptr<UID>& object)
 
 void ResourceManager::RegisterDeferred(int id, std::type_index type, std::function<std::shared_ptr<UID>()> loader,
                                        std::shared_ptr<const std::string> archivedRecord, std::function<bool(UID&)> populate,
-                                       std::function<bool(UID&, const IResourceLookup&)> exportSnapshot,
+                                       std::function<bool(UID&, const IResourceResolver&)> exportSnapshot,
                                        std::shared_ptr<DeferredAssetRecord> backing)
 {
 	if (!loader)
@@ -163,7 +163,7 @@ std::shared_ptr<const std::string> ResourceManager::ArchivedRecord(int id) const
 	return record.backing ? record.backing->payload : record.archivedRecord;
 }
 
-bool ResourceManager::ExportSnapshot(int id, UID& resource, const IResourceLookup& lookup) const
+bool ResourceManager::ExportSnapshot(int id, UID& resource, const IResourceResolver& lookup) const
 {
 	const auto found = res_deferred.find(id);
 	if (found == res_deferred.end()) return false;

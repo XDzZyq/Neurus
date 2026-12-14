@@ -13,22 +13,22 @@
 namespace neurus
 {
 
-class IResourceLookup;
+class IResourceResolver;
 
 /// JSON input archive carrying the lookup for one pooled resource load.
 class ResourceInputArchive final : public cereal::JSONInputArchive
 {
 public:
-	ResourceInputArchive(std::istream& stream, const IResourceLookup& pool,
+	ResourceInputArchive(std::istream& stream, const IResourceResolver& pool,
 	                     AssetStore assets = {}, bool metadataOnly = false);
 
-	const IResourceLookup& Pool() const { return m_pool; }
+	const IResourceResolver& Pool() const { return m_pool; }
 	const AssetStore& Assets() const { return m_assets; }
 	bool MetadataOnly() const { return m_metadataOnly; }
-	AssetPath BindAsset(std::string path) const { return m_assets.Bind(std::move(path)); }
+	AssetPath BindAsset(std::string path) const;
 
 private:
-	const IResourceLookup& m_pool;
+	const IResourceResolver& m_pool;
 	AssetStore m_assets;
 	bool m_metadataOnly = false;
 };

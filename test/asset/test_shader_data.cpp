@@ -234,7 +234,8 @@ TEST(ShaderDataPersistence, PackageComputeSourceEmbedsIncludesAndSurvivesPackage
 	auto projectResource = type->Create();
 	std::istringstream projectInput(SerializedComputeSource(relative));
 	{
-		neurus::ResourceInputArchive archive(projectInput, pool, neurus::AssetStore::Open(project.root, true));
+		neurus::ResourceInputArchive archive(projectInput, pool,
+			neurus::AssetStore::Open(project.root, neurus::AssetAccess::Project));
 		ASSERT_NO_THROW(type->ReadBody(archive, *projectResource));
 	}
 	auto* projectShader = dynamic_cast<neurus::ComputeShader*>(projectResource.get());

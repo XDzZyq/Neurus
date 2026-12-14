@@ -102,11 +102,14 @@ public:
 		   cereal::make_nvp("stages", sh_stages));
 		if constexpr (Archive::is_loading::value)
 		{
+			auto& vertex = sh_stages[ShaderType::VERTEX];
+			if (vertex.path.empty()) vertex.path = sh_vertPath;
+			auto& fragment = sh_stages[ShaderType::FRAGMENT];
+			if (fragment.path.empty()) fragment.path = sh_fragPath;
 			if (!ShouldLoadResourceContent(ar)) return;
 			for (const auto type : {ShaderType::VERTEX, ShaderType::FRAGMENT})
 			{
 				auto& unit = sh_stages[type];
-				if (unit.path.empty()) unit.path = type == ShaderType::VERTEX ? sh_vertPath : sh_fragPath;
 				if (!unit.graphAuthored && !unit.code.empty() && unit.code.find("#include") != std::string::npos)
 					unit.code = ExpandSourceIncludes(unit.path, unit.code);
 			}

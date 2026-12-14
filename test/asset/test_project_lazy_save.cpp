@@ -637,9 +637,8 @@ TEST(ProjectSaveTest, RepeatedSaveAsReusesManagedAssets)
 		ResourceManager resources;
 		project::Project writer;
 		writer.Register<project::ResourceComponent>(resources);
-		// Shadow's mesh paths are relative to the root containing res/.
-		const auto source = AssetStore::Open(fs::u8path(TEST_SOURCE_DIR));
-		writer.Load(source.Bind("res/shadow.neurus.json"));
+		const auto source = AssetStore::Open(fs::u8path(TEST_SOURCE_DIR) / "res");
+		writer.Load(source.Bind("shadow.neurus.json"));
 		writer.Save(document);
 		ASSERT_TRUE(fs::is_directory(bundle));
 		first = snapshot();
@@ -739,6 +738,369 @@ TEST(ProjectSaveTest, OrdinarySaveKeepsAuthoredTree)
 	EXPECT_NE(ReadSaveFailureBytes(document).find("models/triangle.obj"), std::string::npos);
 }
 
+Json UnindexedShaderDocument(ResourceManager& seed)
+{
+	std::ostringstream output;
+	{
+		cereal::JSONOutputArchive archive(output);
+		project::ResourceComponent(seed).Save(archive);
+	}
+	Json document;
+	document["project"] = Json::parse(output.str());
+	return document;
+}
+
+void CheckRelocatedInclude(const fs::path& root, int id, const char* field,
+	const std::string& literal, const std::string& bytes)
+{
+	const auto saved = Json::parse(ReadSaveFailureBytes(root / "B.json"));
+	for (const auto& record : saved.at("project").at("m_resources").at("resources_"))
+	{
+		if (record.at("key") != id) continue;
+		const auto path = record.at("data").at(field).get<std::string>();
+		const auto main = AssetStore::Open(root).Bind(path);
+		const auto text = ReadSaveFailureBytes(main.Resolve());
+		ASSERT_NE(text.find("#include \"" + literal + "\""), std::string::npos) << path;
+		// Follow the directive on disk independently of dependency metadata and
+		// AssetPath::Relative. A copied canonical target alone is insufficient.
+		const auto included = main.Resolve().parent_path() / fs::u8path(literal);
+		EXPECT_EQ(ReadSaveFailureBytes(included), bytes) << included;
+		const auto expanded = ShaderData::ReadSource(main);
+		ASSERT_TRUE(expanded);
+		EXPECT_NE(expanded->find(bytes), std::string::npos);
+		return;
+	}
+	FAIL() << "Missing saved shader UID " << id;
+}
+
+void CheckSharedDeferredInclude(bool managedFirst)
+{
+	SaveFailureDirectory directory;
+	const auto source = directory.path / "source";
+	const auto destination = directory.path / "destination";
+	const auto relocated = directory.path / "relocated";
+	ASSERT_TRUE(fs::create_directories(source / "A.json.assets/source-1"));
+	ASSERT_TRUE(fs::create_directory(source / "shared"));
+	ASSERT_TRUE(fs::create_directory(destination));
+	const std::string managed = "A.json.assets/source-1/common.glsl";
+	const std::string shared = "shared/main.glsl";
+	const std::string literal = "../" + managed;
+	const std::string bytes = "layout(local_size_x=1) in; void main() {}\n";
+	// Including the complete managed source also supplies the sibling's #version.
+	WriteSaveFailureBytes(source / managed, "#version 450\n" + bytes);
+	WriteSaveFailureBytes(source / shared, "#include \"" + literal + "\"\n");
+	ResourceManager seed;
+	const auto a = seed.Load<ComputeShader>("Managed", managed);
+	seed.Load<ComputeShader>("Shared", shared);
+	auto document = UnindexedShaderDocument(seed);
+	ASSERT_FALSE(document.at("project").contains("asset_dependencies"));
+	const auto original = source / "A.json";
+	WriteSaveFailureBytes(original, document.dump());
+	// Loading indexes by UID; reversing JSON array order need not affect the
+	// actual export walk. Probe it and assign the two roles to the observed IDs.
+	ResourceManager probe;
+	project::Project inspect;
+	inspect.Register<project::ResourceComponent>(probe);
+	inspect.Load(original.string());
+	const auto order = probe.RegisteredIds();
+	ASSERT_EQ(order.size(), 2u);
+	const int managedId = order[managedFirst ? 0 : 1];
+	const int sharedId = order[managedFirst ? 1 : 0];
+	for (auto& record : document.at("project").at("m_resources").at("resources_"))
+	{
+		const bool isManaged = record.at("key") == a->GetObjectID();
+		record.at("key") = isManaged ? managedId : sharedId;
+	}
+	WriteSaveFailureBytes(original, document.dump());
+	{
+		ResourceManager resources;
+		project::Project writer;
+		writer.Register<project::ResourceComponent>(resources);
+		writer.Load(original.string());
+		ASSERT_EQ(resources.RegisteredIds(), order);
+		ASSERT_EQ(resources.RegisteredName(order.front()), managedFirst ? "Managed" : "Shared");
+		ASSERT_EQ(resources.RegisteredName(order.back()), managedFirst ? "Shared" : "Managed");
+		ASSERT_TRUE(resources.ArchivedRecord(managedId));
+		ASSERT_TRUE(resources.ArchivedRecord(sharedId));
+		writer.Save((destination / "B.json").string());
+		EXPECT_FALSE(resources.GetLive(managedId));
+		EXPECT_FALSE(resources.GetLive(sharedId));
+	}
+	fs::remove_all(source);
+	fs::rename(destination, relocated);
+	CheckRelocatedInclude(relocated, sharedId, "m_compPath", literal, "#version 450\n" + bytes);
+	ResourceManager reopened;
+	project::Project reader;
+	reader.Register<project::ResourceComponent>(reopened);
+	reader.Load((relocated / "B.json").string());
+	for (int id : {managedId, sharedId})
+	{
+		const auto shader = reopened.Get<ComputeShader>(id);
+		ASSERT_TRUE(shader) << id;
+		EXPECT_EQ(shader->GetStage(ShaderType::COMPUTE).code, "#version 450\n" + bytes);
+	}
+}
+
+TEST(ProjectSaveTest, SharedDeferredIncludeManagedVisitedFirst)
+{
+	CheckSharedDeferredInclude(true);
+}
+
+TEST(ProjectSaveTest, SharedDeferredIncludeSiblingVisitedFirst)
+{
+	CheckSharedDeferredInclude(false);
+}
+
+TEST(ProjectSaveTest, PackageDirectoryAliasSurvivesDeferredRelocation)
+{
+	SaveFailureDirectory directory;
+	const auto package = directory.path / "package";
+	const auto destination = directory.path / "destination";
+	const auto relocated = directory.path / "relocated";
+	ASSERT_TRUE(fs::create_directories(package / "shaders"));
+	ASSERT_TRUE(fs::create_directory(package / "shared"));
+	ASSERT_TRUE(fs::create_directory(destination));
+	const std::string bytes = "const uint packageValue = 283u;\n";
+	WriteSaveFailureBytes(package / "shared/common.glsl", bytes);
+	WriteSaveFailureBytes(package / "shaders/main.glsl", "#version 450\n#include \"alias/common.glsl\"\n"
+		"layout(local_size_x=1) in; void main() {}\n");
+	std::error_code error;
+	fs::create_directory_symlink("../shared", package / "shaders/alias", error);
+	if (error == std::errc::operation_not_permitted || error == std::errc::permission_denied
+	    || error == std::errc::operation_not_supported)
+		GTEST_SKIP() << error.message();
+	ASSERT_FALSE(error) << error.message();
+	ASSERT_EQ(ReadSaveFailureBytes(package / "shaders/alias/common.glsl"), bytes);
+	ResourceManager seed;
+	const int id = seed.Load<ComputeShader>("Alias", "shaders/main.glsl")->GetObjectID();
+	WriteSaveFailureBytes(package / "A.json", UnindexedShaderDocument(seed).dump());
+	{
+		ResourceManager resources;
+		project::Project writer;
+		writer.Register<project::ResourceComponent>(resources);
+		writer.Load(AssetStore::Open(package).Bind("A.json"));
+		ASSERT_TRUE(resources.ArchivedRecord(id));
+		writer.Save((destination / "B.json").string());
+		ASSERT_FALSE(resources.GetLive(id));
+	}
+	fs::remove_all(package);
+	fs::rename(destination, relocated);
+	CheckRelocatedInclude(relocated, id, "m_compPath", "alias/common.glsl", bytes);
+	ResourceManager reopened;
+	project::Project reader;
+	reader.Register<project::ResourceComponent>(reopened);
+	reader.Load((relocated / "B.json").string());
+	ASSERT_TRUE(reopened.Get<ComputeShader>(id));
+}
+
+TEST(ProjectSaveTest, DeferredPackageAliasParentCollisionRejectsRelocation)
+{
+	SaveFailureDirectory directory;
+	const auto package = directory.path / "package";
+	const auto destination = directory.path / "destination";
+	const auto target = destination / "B.json";
+	ASSERT_TRUE(fs::create_directories(package / "shaders"));
+	ASSERT_TRUE(fs::create_directories(package / "shared/sub"));
+	ASSERT_TRUE(fs::create_directory(destination));
+	std::error_code error;
+	fs::create_directory_symlink("../shared/sub", package / "shaders/alias", error);
+	if (error == std::errc::operation_not_permitted || error == std::errc::permission_denied
+	    || error == std::errc::operation_not_supported)
+		GTEST_SKIP() << error.message();
+	ASSERT_FALSE(error) << error.message();
+
+	const std::string local = "const uint localValue = 3u;\n";
+	const std::string shared = "const uint sharedValue = 7u;\n";
+	const std::string body = "layout(local_size_x=1) in; void main() { uint sum = localValue + sharedValue; }\n";
+	WriteSaveFailureBytes(package / "shaders/common.glsl", local);
+	WriteSaveFailureBytes(package / "shared/common.glsl", shared);
+	WriteSaveFailureBytes(package / "shaders/main.glsl",
+		"#version 450\n#include \"common.glsl\"\n#include \"alias/../common.glsl\"\n" + body);
+	// The filesystem follows the link before '..', unlike lexical normalization.
+	const auto direct = package / "shaders/common.glsl";
+	const auto viaAlias = package / "shaders/alias/../common.glsl";
+	ASSERT_EQ(viaAlias.lexically_normal(), direct);
+	ASSERT_FALSE(fs::equivalent(direct, viaAlias));
+	ASSERT_TRUE(fs::equivalent(viaAlias, package / "shared/common.glsl"));
+	ASSERT_EQ(ReadSaveFailureBytes(direct), local);
+	ASSERT_EQ(ReadSaveFailureBytes(viaAlias), shared);
+
+	ResourceManager seed;
+	const int id = seed.Load<ComputeShader>("AliasParent", "shaders/main.glsl")->GetObjectID();
+	const auto document = UnindexedShaderDocument(seed);
+	ASSERT_FALSE(document.at("project").contains("asset_dependencies"));
+	WriteSaveFailureBytes(package / "A.json", document.dump());
+	WriteSaveFailureBytes(target, "previous destination bytes\n");
+	const auto before = SnapshotSaveFailureAssets(destination);
+	ResourceManager resources;
+	project::Project writer;
+	writer.Register<project::ResourceComponent>(resources);
+	writer.Load(AssetStore::Open(package).Bind("A.json"));
+	const auto backing = resources.ArchivedRecord(id);
+	ASSERT_TRUE(backing);
+	ASSERT_FALSE(resources.GetLive(id));
+	try
+	{
+		writer.Save(target.string());
+		ADD_FAILURE() << "Save As published two distinct includes at one normalized location";
+	}
+	catch (const std::exception& failure)
+	{
+		const std::string message = failure.what();
+		EXPECT_NE(message.find("alias"), std::string::npos) << message;
+		EXPECT_NE(message.find("common.glsl"), std::string::npos) << message;
+	}
+	EXPECT_EQ(ReadSaveFailureBytes(target), "previous destination bytes\n");
+	EXPECT_EQ(SnapshotSaveFailureAssets(destination), before);
+	EXPECT_FALSE(fs::exists(destination / "B.json.assets"));
+	EXPECT_EQ(resources.ArchivedRecord(id), backing);
+	EXPECT_FALSE(resources.GetLive(id));
+	const auto shader = resources.Get<ComputeShader>(id);
+	ASSERT_TRUE(shader);
+	const auto& stage = shader->GetStage(ShaderType::COMPUTE);
+	EXPECT_EQ(stage.path.Resolve(), fs::canonical(package / "shaders/main.glsl"));
+	EXPECT_EQ(stage.code, "#version 450\n" + local + shared + body);
+	EXPECT_FALSE(stage.spv.empty());
+}
+
+void CheckDeferredPrimaryShaderPaths(bool compute)
+{
+	SaveFailureDirectory directory;
+	const auto source = directory.path / "source";
+	const auto destination = directory.path / "destination";
+	const auto relocated = directory.path / "relocated";
+	ASSERT_TRUE(fs::create_directories(source / "shaders"));
+	ASSERT_TRUE(fs::create_directory(destination));
+	ResourceManager seed;
+	const std::string comp = "shaders/main.comp.glsl";
+	const std::string vert = "shaders/main.vert.glsl";
+	const std::string frag = "shaders/main.frag.glsl";
+	const std::string compBytes = "layout(local_size_x=1) in; void main() {}\n";
+	const std::string vertBytes = "void main() { gl_Position = vec4(0.0); }\n";
+	const std::string fragBytes = "layout(location=0) out vec4 o;\nvoid main() { o = vec4(1.0); }\n";
+	const auto writeStage = [&](const std::string& path, const std::string& literal, const std::string& bytes) {
+		WriteSaveFailureBytes(source / path, "#version 450\n#include \"" + literal + "\"\n");
+		WriteSaveFailureBytes(source / "shaders" / literal, bytes);
+	};
+	int id;
+	if (compute)
+	{
+		writeStage(comp, "compute.glsl", compBytes);
+		id = seed.Load<ComputeShader>("Compute", comp)->GetObjectID();
+	}
+	else
+	{
+		writeStage(vert, "vertex.glsl", vertBytes);
+		writeStage(frag, "fragment.glsl", fragBytes);
+		id = seed.Load<RenderShader>("Render", vert, frag)->GetObjectID();
+	}
+	auto document = UnindexedShaderDocument(seed);
+	ASSERT_FALSE(document.at("project").contains("asset_dependencies"));
+	auto& data = document.at("project").at("m_resources").at("resources_").at(0).at("data");
+	ASSERT_EQ(data.at("stages").size(), compute ? 1u : 2u);
+	for (auto& stage : data.at("stages"))
+	{
+		auto& unit = stage.at("value");
+		ASSERT_EQ(unit.at("code"), "");
+		unit.at("path") = "";
+	}
+	WriteSaveFailureBytes(source / "A.json", document.dump());
+	{
+		ResourceManager resources;
+		project::Project writer;
+		writer.Register<project::ResourceComponent>(resources);
+		writer.Load((source / "A.json").string());
+		ASSERT_TRUE(resources.ArchivedRecord(id));
+		writer.Save((destination / "B.json").string());
+		ASSERT_FALSE(resources.GetLive(id));
+	}
+	fs::remove_all(source);
+	fs::rename(destination, relocated);
+	ResourceManager reopened;
+	project::Project reader;
+	reader.Register<project::ResourceComponent>(reopened);
+	reader.Load((relocated / "B.json").string());
+	ASSERT_FALSE(reopened.GetLive(id));
+	if (compute)
+	{
+		CheckRelocatedInclude(relocated, id, "m_compPath", "compute.glsl", compBytes);
+		const auto shader = reopened.Get<ComputeShader>(id);
+		ASSERT_TRUE(shader);
+		EXPECT_TRUE(shader->IsValid());
+	}
+	else
+	{
+		CheckRelocatedInclude(relocated, id, "m_vertPath", "vertex.glsl", vertBytes);
+		CheckRelocatedInclude(relocated, id, "m_fragPath", "fragment.glsl", fragBytes);
+		const auto shader = reopened.Get<RenderShader>(id);
+		ASSERT_TRUE(shader);
+		EXPECT_TRUE(shader->IsValid());
+	}
+}
+
+TEST(ProjectSaveTest, DeferredComputeIncludesUsePrimaryPathWhenStagePathIsEmpty)
+{
+	CheckDeferredPrimaryShaderPaths(true);
+}
+
+TEST(ProjectSaveTest, DeferredRenderIncludesUsePrimaryPathsWhenStagePathsAreEmpty)
+{
+	CheckDeferredPrimaryShaderPaths(false);
+}
+
+TEST(ProjectSaveTest, MissingUnboundMeshCannotRebaseOntoDestinationFile)
+{
+	SaveFailureDirectory directory;
+	const auto source = directory.path / "source";
+	const auto destination = directory.path / "destination";
+	const auto original = source / "A.json";
+	const auto target = destination / "B.json";
+	const auto relative = directory.path / "model.obj";
+	ASSERT_TRUE(relative.is_relative());
+	ASSERT_TRUE(fs::create_directory(source));
+	ASSERT_TRUE(fs::create_directories((destination / relative).parent_path()));
+	const std::string triangle = "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
+	const std::string quad = triangle + "v 1 1 0\nf 2 4 3\n";
+	WriteSaveFailureBytes(relative, triangle);
+	WriteSaveFailureBytes(destination / relative, quad);
+	WriteSaveFailureBytes(target, "previous destination bytes\n");
+	WriteSaveFailureBytes(source / "prior.obj", triangle);
+	int priorId;
+	{
+		ResourceManager seed;
+		priorId = seed.Load<MeshData>(AssetStore::Open(source).Bind("prior.obj"))->GetObjectID();
+		project::Project initial;
+		initial.Register<project::ResourceComponent>(seed);
+		initial.Save(original.string());
+	}
+	ResourceManager resources;
+	project::Project writer;
+	writer.Register<project::ResourceComponent>(resources);
+	writer.Load(original.string());
+	const auto prior = resources.ArchivedRecord(priorId);
+	ASSERT_TRUE(prior);
+	const auto live = resources.Load<MeshData>(AssetPath(relative.generic_string()));
+	ASSERT_EQ(live->GetVertexCount(), 3u);
+	ASSERT_TRUE(fs::remove(relative));
+	const auto before = SnapshotSaveFailureAssets(directory.path);
+	EXPECT_THROW(writer.Save(target.string()), std::runtime_error);
+	EXPECT_EQ(SnapshotSaveFailureAssets(directory.path), before);
+	EXPECT_FALSE(fs::exists(destination / "B.json.assets"));
+	EXPECT_EQ(resources.ArchivedRecord(priorId), prior);
+	EXPECT_FALSE(resources.GetLive(priorId));
+	EXPECT_EQ(live->GetPath(), relative.generic_string());
+	EXPECT_EQ(live->GetVertexCount(), 3u);
+	// Recreate the original, then remove the entire destination. Both live and
+	// deferred reloads must still read their pre-save sources.
+	WriteSaveFailureBytes(relative, triangle);
+	fs::remove_all(destination);
+	live->ReloadContent();
+	EXPECT_EQ(live->GetVertexCount(), 3u);
+	const auto restored = resources.Get<MeshData>(priorId);
+	ASSERT_TRUE(restored);
+	EXPECT_EQ(restored->GetVertexCount(), 3u);
+}
+
 Json ManagedComputeDocument(const fs::path& root)
 {
 	const std::string path = "A.json.assets/source-1/main.glsl";
@@ -749,16 +1111,90 @@ Json ManagedComputeDocument(const fs::path& root)
 	WriteSaveFailureBytes(root / "shared/common.glsl", "const uint sharedValue = 37u;\n");
 	ResourceManager seed;
 	seed.Load<ComputeShader>("Managed", path);
-	std::ostringstream output;
-	{
-		cereal::JSONOutputArchive archive(output);
-		project::ResourceComponent(seed).Save(archive);
-	}
-	Json document;
-	document["project"] = Json::parse(output.str());
+	auto document = UnindexedShaderDocument(seed);
 	document["project"]["asset_dependencies"] = Json::array({
 		{{"path", path}, {"dependencies", Json::array({"shared/common.glsl"})}}});
 	return document;
+}
+
+TEST(ProjectSaveTest, DeferredIncludesAfterRelocation)
+{
+	SaveFailureDirectory directory;
+	const auto source = directory.path / "source";
+	const auto destination = directory.path / "destination";
+	const auto relocated = directory.path / "relocated";
+	ASSERT_TRUE(fs::create_directory(destination));
+	auto document = ManagedComputeDocument(source);
+	// A hand-authored document has not yet discovered any dependency edges.
+	document.at("project").erase("asset_dependencies");
+	const int id = document.at("project").at("m_resources").at("resources_").at(0).at("key").get<int>();
+	const std::string bytes = "const uint relocatedValue = 137u;\n";
+	WriteSaveFailureBytes(source / "shared/common.glsl", "#include \"色彩.glsl\"\n");
+	WriteSaveFailureBytes(source / "shared" / fs::u8path(u8"色彩.glsl"), bytes);
+	WriteSaveFailureBytes(source / "A.json", document.dump());
+	{
+		ResourceManager resources;
+		project::Project project;
+		project.Register<project::ResourceComponent>(resources);
+		project.Load((source / "A.json").string());
+		ASSERT_TRUE(resources.ArchivedRecord(id));
+		ASSERT_FALSE(resources.GetLive(id));
+		project.Save((destination / "B.json").string());
+		EXPECT_FALSE(resources.GetLive(id));
+	}
+	fs::remove_all(source);
+	fs::rename(destination, relocated);
+	ResourceManager reopened;
+	{
+		project::Project reader;
+		reader.Register<project::ResourceComponent>(reopened);
+		reader.Load((relocated / "B.json").string());
+	}
+	ASSERT_FALSE(reopened.GetLive(id));
+	const auto shader = reopened.Get<ComputeShader>(id);
+	ASSERT_TRUE(shader);
+	const auto& stage = shader->GetStage(ShaderType::COMPUTE);
+	EXPECT_FALSE(stage.spv.empty());
+	EXPECT_EQ(stage.code, "#version 450\n" + bytes + "layout(local_size_x=1) in; void main() {}\n");
+	const auto leaf = stage.path.Relative("../../shared/common.glsl").Relative("色彩.glsl");
+	EXPECT_EQ(ReadSaveFailureBytes(leaf.Resolve()), bytes);
+}
+
+TEST(ProjectSaveTest, MissingDeferredNestedIncludeDoesNotPublishOrChangeSource)
+{
+	SaveFailureDirectory directory;
+	const auto root = directory.path / "source";
+	auto document = ManagedComputeDocument(root);
+	document.at("project").erase("asset_dependencies");
+	const int id = document.at("project").at("m_resources").at("resources_").at(0).at("key").get<int>();
+	WriteSaveFailureBytes(root / "shared/common.glsl", "#include \"missing.glsl\"\n");
+	WriteSaveFailureBytes(root / "A.json", document.dump());
+	const auto target = directory.path / "B.json";
+	WriteSaveFailureBytes(target, "previous document");
+	ResourceManager resources;
+	project::Project project;
+	project.Register<project::ResourceComponent>(resources);
+	project.Load((root / "A.json").string());
+	const auto before = resources.ArchivedRecord(id);
+	ASSERT_TRUE(before);
+	try
+	{
+		project.Save(target.string());
+		FAIL() << "Save As must not silently omit a nested include";
+	}
+	catch (const std::runtime_error& failure)
+	{
+		const std::string message = failure.what();
+		EXPECT_NE(message.find("missing.glsl"), std::string::npos) << message;
+		EXPECT_NE(message.find("A.json"), std::string::npos) << message;
+	}
+	EXPECT_EQ(ReadSaveFailureBytes(target), "previous document");
+	EXPECT_FALSE(fs::exists(directory.path / "B.json.assets"));
+	EXPECT_EQ(resources.ArchivedRecord(id), before);
+	EXPECT_FALSE(resources.GetLive(id));
+	WriteSaveFailureBytes(root / "shared/missing.glsl", "const uint repaired = 1u;\n");
+	EXPECT_NO_THROW(project.Save(target.string()));
+	EXPECT_FALSE(resources.GetLive(id));
 }
 
 TEST(ProjectSaveTest, SameDirectorySaveAsRejectsUnreadableManagedShader)

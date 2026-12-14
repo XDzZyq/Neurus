@@ -7,6 +7,7 @@
 #include "asset/ResourceInputArchive.hpp"
 #include "asset/ResourceOutputArchive.hpp"
 #include "asset/ResourceType.hpp"
+#include "asset/data/ShaderData.hpp"
 
 #include <cereal/archives/json.hpp>
 
@@ -23,31 +24,13 @@ namespace
 {
 
 /// Resolve archived source identities only through the current import map.
-class ImportLookup final : public IResourceLookup
+class ImportLookup final : public IResourceResolver
 {
 public:
 	explicit ImportLookup(std::function<std::shared_ptr<UID>(int)> resolve)
 		: m_resolve(std::move(resolve)) {}
 
 	std::shared_ptr<UID> Get(int id) const override { return m_resolve(id); }
-	bool Contains(int id) const override { return static_cast<bool>(m_resolve(id)); }
-	std::shared_ptr<UID> GetByName(std::type_index, const std::string&) const override
-	{
-		throw std::logic_error("Name lookup is unavailable during resource import");
-	}
-	std::string SetName(int, const std::string&) override
-	{
-		throw std::logic_error("Resource import lookup cannot rename resources");
-	}
-	void ForEachUID(const std::function<void(const std::shared_ptr<UID>&)>&) const override
-	{
-		throw std::logic_error("Resource enumeration is unavailable during import");
-	}
-	void ForEachOfType(std::type_index,
-		const std::function<void(const std::shared_ptr<UID>&)>&) const override
-	{
-		throw std::logic_error("Resource enumeration is unavailable during import");
-	}
 
 private:
 	std::function<std::shared_ptr<UID>(int)> m_resolve;
@@ -84,6 +67,8 @@ ResourceImportResult ImportResources(ResourceManager& targetPool, const Resource
 			std::ostringstream output;
 			{
 				ResourceOutputArchive archive(output, &assets);
+				if (const auto* shader = dynamic_cast<const ShaderData*>(source.get()))
+					shader->PrepareSourceExport(archive);
 				type->WriteBody(archive, *source);
 			}
 			auto destination = type->Create();

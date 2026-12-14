@@ -23,7 +23,7 @@
 namespace neurus
 {
 using PassShaderRef = ResourceRef<const ShaderData>;
-class IResourceLookup;
+class IResourceResolver;
 class RenderGraphData;
 template<class, class> class Node;
 struct CPUNode;
@@ -200,14 +200,14 @@ struct RenderGraphRecord
 
 /// Rebuilds the saved nodes and edges and reports shader mismatches.
 bool RestoreGraph(RenderGraphData& graph, const RenderGraphRecord& record,
-	              const IResourceLookup& pool, bool metadataOnly = false);
+	              const IResourceResolver& pool, bool metadataOnly = false);
 
 /// Captures one node, including its shader UID, position and sockets.
 RenderGraphNodeRecord ToRecord(const Node<CPUPort, CPUNode>& node);
 
 /// Rebuilds one node from its saved sockets and resolves its shader through the pool.
 std::unique_ptr<Node<CPUPort, CPUNode>> FromRecord(
-	const RenderGraphNodeRecord& saved, const IResourceLookup& pool);
+	const RenderGraphNodeRecord& saved, const IResourceResolver& pool);
 
 /// Flattens the saved topology, including both input and output sockets.
 RenderGraphRecord ToRecord(const RenderGraphData& graph);
@@ -215,6 +215,6 @@ RenderGraphRecord ToRecord(const RenderGraphData& graph);
 /// Rebuilds saved sockets and edges. Broken connections are reported in problems.
 std::unique_ptr<RenderGraphData> FromRecord(
 	const RenderGraphRecord& record, std::vector<std::string>& problems,
-	const IResourceLookup* pool = nullptr);
+	const IResourceResolver* pool = nullptr);
 
 } // namespace neurus::project

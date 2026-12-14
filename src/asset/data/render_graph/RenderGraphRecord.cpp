@@ -78,7 +78,7 @@ RenderGraphRecord ToRecord(const RenderGraphData& graph)
 namespace
 {
 std::unique_ptr<NodeType> RestoreNode(const RenderGraphNodeRecord& saved,
-	const IResourceLookup* pool, bool metadataOnly = false)
+	const IResourceResolver* pool, bool metadataOnly = false)
 {
 	if (saved.pass.empty() == saved.data.empty())
 		throw std::invalid_argument("A graph node requires exactly one pass or data payload");
@@ -125,7 +125,7 @@ std::unique_ptr<NodeType> RestoreNode(const RenderGraphNodeRecord& saved,
 }
 
 void RestoreTopology(RenderGraphData& graph, const RenderGraphRecord& record,
-                     std::vector<std::string>& problems, const IResourceLookup* pool,
+                     std::vector<std::string>& problems, const IResourceResolver* pool,
 	                 bool metadataOnly = false)
 {
 	if (record.version != 3)
@@ -232,13 +232,13 @@ void DiagnoseShader(const RenderGraphNodeRecord& saved, const NodeType& node, in
 
 } // namespace
 
-std::unique_ptr<NodeType> FromRecord(const RenderGraphNodeRecord& saved, const IResourceLookup& pool)
+std::unique_ptr<NodeType> FromRecord(const RenderGraphNodeRecord& saved, const IResourceResolver& pool)
 {
 	return RestoreNode(saved, &pool);
 }
 
 std::unique_ptr<RenderGraphData> FromRecord(
-	const RenderGraphRecord& record, std::vector<std::string>& problems, const IResourceLookup* pool)
+	const RenderGraphRecord& record, std::vector<std::string>& problems, const IResourceResolver* pool)
 {
 	auto graph = std::make_unique<RenderGraphData>();
 	RestoreTopology(*graph, record, problems, pool);
@@ -246,7 +246,7 @@ std::unique_ptr<RenderGraphData> FromRecord(
 }
 
 bool RestoreGraph(RenderGraphData& graph, const RenderGraphRecord& record,
-	const IResourceLookup& pool, bool metadataOnly)
+	const IResourceResolver& pool, bool metadataOnly)
 {
 	std::vector<std::string> problems;
 	RestoreTopology(graph, record, problems, &pool, metadataOnly);

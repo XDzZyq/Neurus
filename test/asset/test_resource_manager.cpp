@@ -969,7 +969,12 @@ TEST(ResourceManagerTest, AssetCopyFailureRollsBackFilesAndKeepsSharedReferences
 	ResourceManager source, destination;
 	auto root = source.Load<FileResource>();
 	root->first = assets.Bind(name);
-	ASSERT_TRUE(std::filesystem::exists(root->first.Relative(child).Resolve()));
+	const auto dependency = root->first.Relative(child);
+	std::ifstream input(dependency.Resolve());
+	std::string content;
+	ASSERT_TRUE(input >> content);
+	ASSERT_EQ(content, "dependency");
+	assets.RecordLoadedDependency(root->first, dependency);
 	root->second = root->first;
 	const auto copied = ImportResources(destination, source, root->GetObjectID());
 	const auto value = destination.Get<FileResource>(copied.rootUid);

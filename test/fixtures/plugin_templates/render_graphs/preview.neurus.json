@@ -11,13 +11,13 @@
               "value0": {},
               "m_name": "Neurus:tint"
             },
-            "m_compPath": "res/shaders/tint.comp.glsl",
+            "m_compPath": "../res/shaders/tint.comp.glsl",
             "m_defaults": [],
             "stages": [
               {
                 "key": 2,
                 "value": {
-                  "path": "res/shaders/tint.comp.glsl",
+                  "path": "../res/shaders/tint.comp.glsl",
                   "code": "",
                   "parsed": {
                     "AB_list": [],

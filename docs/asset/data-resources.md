@@ -100,11 +100,20 @@ Helpers: `PixelByteSize(fmt)`, `ChannelCount(fmt)`, `IsSRGB(fmt)` (`RGBA8S`, `BG
 
 ## AssetPath (`asset/data/AssetPath.hpp`)
 
-Asset path resolution keeps project files portable:
+`AssetPath` retains the authored UTF-8 string and resolves it to a native
+`std::filesystem::path` for Unicode file I/O. Bound relative paths start at the
+declaring document's directory: `res/default.neurus.json` names `obj/sphere.obj`.
+There is no CWD or ancestor search. Only unbound paths use `ResolveAssetPath()`
+to map built-in `res/...` names to `NEURUS_RES_DIR`; other names pass through.
 
-- `ResolveAssetPath(path)` returns the first existing candidate: an absolute path passes through unchanged; a `res/...` path resolves against the compile-time `NEURUS_RES_DIR` (mirroring the renderer's `NEURUS_SHADER_DIR` convention); the fallback is working-directory-relative with a few up-walks (for tests). If none is found it returns the path unchanged, and the caller logs the failure and stays an identity shell.
-- `MakePortableAssetPath(path)` is the inverse for files inside the res directory: it returns `res/...` when the path lies under the res directory, otherwise the path unchanged.
-- Paths stored in project files stay relative (`res/obj/sphere.obj`), so `.neurus.json` files never contain absolute paths.
+For packages, the package root is a containment boundary, not the lookup base.
+`passes/tint.json` can name `../res/shaders/tint.comp.glsl` within the package.
+Rooted paths and canonical escapes, including through symlinks, are rejected.
+
+Each shader include resolves relative to the including file under the same
+policy. After successful expansion, the loader explicitly records each bound
+parent-to-include edge with `AssetStore::RecordLoadedDependency()`.
+`Relative()` and `Resolve()` alone never register dependencies.
 
 ## Project saves and managed assets
 
