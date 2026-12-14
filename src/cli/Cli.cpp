@@ -1,5 +1,6 @@
 #include "cli/CliMain.hpp"
 
+#include "cli/Output.hpp"
 #include "cli/SubCommand.hpp"
 #include "cli/subcommands/CloseCommand.hpp"
 #include "cli/subcommands/HistoryCommand.hpp"
@@ -30,6 +31,26 @@ namespace neurus::cli
 {
 namespace
 {
+
+OutputFormat parseErrorFormat(const std::vector<std::string>& arguments)
+{
+	// Parsing may fail before CLI11 assigns any option values. Read the original
+	// arguments so a format option after the failure still controls diagnostics.
+	// The first valid format preserves global-over-local precedence.
+	for (std::size_t i = 1; i < arguments.size(); ++i)
+	{
+		const auto& argument = arguments[i];
+		if (argument == "--") break;
+		std::string value;
+		if (argument == "--format" && i + 1 < arguments.size())
+			value = arguments[++i];
+		else if (argument.starts_with("--format="))
+			value = argument.substr(9);
+		if (value == "json") return OutputFormat::Json;
+		if (value == "human") return OutputFormat::Human;
+	}
+	return OutputFormat::Human;
+}
 
 std::string welcomeText(const CLI::App& app)
 {
@@ -110,6 +131,11 @@ int RunCli(const std::vector<std::string>& arguments)
 	}
 	catch (const CLI::ParseError& error)
 	{
+		if (error.get_exit_code() != 0 && parseErrorFormat(arguments) == OutputFormat::Json)
+		{
+			PrintError(OutputFormat::Json, command::CommandErrorCode::InvalidArgument, error.what());
+			return static_cast<int>(CliExit::Usage);
+		}
 		// app.exit() prints the message (or help) and returns CLI11's own code;
 		// map every failure onto the documented usage exit code.
 		const int code = app.exit(error);

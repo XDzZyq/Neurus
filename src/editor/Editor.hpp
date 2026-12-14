@@ -434,6 +434,7 @@ private:
 	                         [this]() { return &ed_viewport; },
 	                         [this]() -> std::shared_ptr<RenderConfig>& { return GetRenderConfigData(); } };
 
+	std::unique_ptr<class GraphEditController> ed_graphEdits;
 	std::vector<std::unique_ptr<Controllers>> ed_controllers;
 
 	// --- Non-owning references ---

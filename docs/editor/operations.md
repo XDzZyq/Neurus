@@ -17,6 +17,25 @@ operation emits a typed event through that context. Its handler resolves the
 target and updates the document. During undo and redo the manager suppresses
 recording so that replay leaves exactly one entry on the destination stack.
 
+`OperationManager` is independent of document domains: it neither includes graph
+or shader types nor inspects concrete operation fields. Synchronous lifecycle
+events announce scope start, preparation, completion and compensation. Domain
+owners may reject preparation before a history entry is recorded. Operations
+declare only a generic failure policy: retain a completed edit, roll it back,
+or reapply a retained absolute value after compensation. Composite operations
+combine those policies; all compensation still runs under the manager's replay
+guard.
+
+Editor owns `GraphEditController`, which collects graph and shader mutation
+facts, validates the completed graph and coordinates publication at those lifecycle
+boundaries. It never traverses operations. A pending `ShaderDraft` holds the compile
+mode and transient script origin, keyed by shader UID and stage. Only the
+`ShaderStageTransition` containing the before/after snapshots and socket-change
+flag is shared with `SetPassShaderStageOp`. Compilation completes the final snapshot
+in place. Intervening topology edits keep earlier transitions in order so redo can
+create a socket before connecting it and undo can disconnect it before removal.
+Resource-creation facts identify allocations to release on rejection.
+
 The controller-side wiring that produces operations (gesture begin/end,
 per-controller specifics) lives in [Controllers](controllers.md); this page
 covers the operation model, coalescing rules, and persistence.
@@ -46,13 +65,14 @@ exit path; `ScriptController` forwards both to `BeginScriptScope()` and
   and enters `Phase::Script`. A refused call is not harmless: every later `Submit`
   keeps buffering into the still-open scope, so the next successful
   `EndScriptScope` commits two runs as a single undo step.
-- For render-graph and pass structure edits, the operation manager uses its buffer to request compilation of affected stages before a graph read or at scope completion. Code and computation-graph drafts wait for explicit Compile. The operation manager validates the final render graph before publication. If a request or final validation fails, it replays inverse graph edits in reverse order. The caller receives the failure even if the script caught an earlier request error.
+- Pass structure edits expose CPU sockets immediately. Reads and wiring do not trigger compilation. `GraphEditController` compiles each pending stage once at scope completion unless explicitly compiled earlier. Code and computation-graph drafts wait for explicit Compile. `graph.publish()` checks pending stages and returns diagnostics, but publication waits for successful scope completion.
+- If a request or final validation fails, the operation manager compensates atomic edits in reverse order and reapplies retained source values under its replay guard. The caller receives the failure even if the script caught an earlier request error. Rollback completion clears pending work and transient diagnostics before another scope starts.
 - After validation, `EndScriptScope` wraps the remaining operations in a
   `ScriptRunOp` and records it as one undo entry. The history name, redo handling,
   and undo-depth cap follow the same rules as a standalone edit.
 - An empty run records nothing, so a run that only reads cannot leave an entry
   that makes `Ctrl+Z` appear to do nothing.
-- A run that raises still closes its scope. Graph and pass-shader changes roll back. Ordinary scene edits completed before the exception stay together as one undo entry.
+- A run that raises still closes its scope. Graph topology and pass-stage snapshots roll back. Retained source edits and completed ordinary scene edits stay together as one undo entry.
 - `Clear()` drops any buffered script operations along with both stacks.
 
 The buffered operations are not replayed from the buffer: the committed
@@ -231,7 +251,7 @@ editable structure; history stores no parallel interface snapshot.
 Recompiling the precompile source would be incorrect because it may be invalid or may differ
 from the bytecode that was rendering. Replay restores the recorded artifact and advances the
 display revision; it does not substitute an independent draft buffer.
-For a graph shader, Editor republishes the graph's shader-version identity together with
+For a graph shader, `GraphEditController` republishes the graph's shader-version identity together with
 the upload even when the shader's sockets are unchanged, including during undo/redo.
 
 Undoing a first successful compile restores the absence of an artifact exactly. Graph passes

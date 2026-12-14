@@ -7,8 +7,9 @@
 
 #include "asset/data/render_graph/PassShaderCatalog.hpp"
 #include "asset/data/render_graph/PassKinds.hpp"
-#include "asset/data/shader/ShaderInterface.hpp"
+#include "asset/data/render_graph/DataKinds.hpp"
 #include "asset/data/ShaderData.hpp"
+#include "asset/data/shader/ShaderInterface.hpp"
 
 #include <algorithm>
 #include <array>
@@ -28,6 +29,89 @@ bool Matches(const CPUPort& socket, const CPUPort& port)
 }
 
 } // anonymous namespace
+
+std::string BuiltInStageBindingProblem(const ShaderStruct& expected, const ShaderStruct& selected)
+{
+	using Binding = std::pair<int, int>;
+	const auto bindings = [](const ShaderStruct& stage) {
+		std::multiset<Binding> result;
+		for (const auto& uniform : stage.uniform_list)
+			if (uniform.binding >= 0) result.emplace(uniform.binding, 0);
+		for (const auto& block : stage.ubuffer_list)
+			if (block.binding >= 0) result.emplace(block.binding, 1);
+		for (const auto& block : stage.SB_list)
+			if (block.binding >= 0) result.emplace(block.binding, 2);
+		return result;
+	};
+	const auto actual = bindings(selected);
+	for (auto it = actual.begin(); it != actual.end(); ++it)
+		if (std::next(it) != actual.end() && std::next(it)->first == it->first)
+			return "duplicate descriptor binding " + std::to_string(it->first);
+	if (bindings(expected) != actual)
+		return "descriptor bindings differ from the pass";
+	return {};
+}
+
+std::vector<std::string> CPUSceneOutputProblems(const CPUPort& producer, std::string_view target)
+{
+	if (!producer.tag)
+		return {"scene output references missing producer '" + producer.name + "'"};
+	const auto& tag = *producer.tag;
+	bool compatible = false;
+	if (target == "color")
+		compatible = tag.format != GraphFormat::R32Uint && tag.format != GraphFormat::None
+		          && (tag.usage == GraphUsage::ColorSampled || tag.usage == GraphUsage::StorageSampled);
+	else if (target == "depth")
+		compatible = tag.format == GraphFormat::D32Sfloat && tag.usage == GraphUsage::DepthSampled;
+	else if (target == "object_id")
+		compatible = tag.format == GraphFormat::R32Uint && tag.usage == GraphUsage::ColorSampled;
+	if (!compatible || tag.extent != GraphExtent::Render || tag.layers != GraphLayers::Single)
+		return {"incompatible scene output '" + producer.name + "'"};
+	return {};
+}
+
+std::vector<std::string> CPUEdgeProblems(const RenderGraphData::SocketOutT& output,
+                                        const RenderGraphData::SocketInT& input, const IPortSource& ports)
+{
+	std::vector<std::string> problems;
+	const auto& node = *input.owner;
+	const auto* builtin = node.data.Data() ? nullptr : ports.FindPassPorts(node.data.Kind());
+	const auto* role = builtin ? builtin->FindRole(input.data) : nullptr;
+	const auto external = ports.ExternalInputs(node.data.Kind());
+	if (role && std::ranges::find(external, role->name) != external.end())
+		problems.push_back("external input cannot be connected");
+	if (!output.data.tag)
+		return problems;
+	const auto& source = *output.data.tag;
+	const bool camera = input.data.type == "CameraUBO";
+	if (camera && (!output.owner->data.Data() || output.owner->data.Kind() != "Camera" || output.data.type != "CameraUBO"
+	    || source.format != GraphFormat::None || source.usage != GraphUsage::Logical))
+		problems.push_back("CameraUBO input requires a Camera node output");
+	if (!camera && output.data.type == "CameraUBO")
+		problems.push_back("CameraUBO output cannot supply an image or shadow input");
+	if (node.data.Kind() == "CustomComputePass" && !camera
+	    && (source.extent != GraphExtent::Render || source.layers != GraphLayers::Single
+	        || source.format == GraphFormat::D32Sfloat || source.format == GraphFormat::R32Uint
+	        || (source.usage != GraphUsage::ColorSampled && source.usage != GraphUsage::StorageSampled)))
+		problems.push_back("custom compute input requires a render-sized 2D color image");
+	const bool shadow = node.data.Kind() == "ShadowIntensityPass" && role
+	                 && (role->name == "u_ShadowCube" || role->name == "u_SunShadowMap" || role->name == "spot_shadow");
+	const bool array = input.data.type.find("Array") != std::string::npos;
+	const bool uintInput = input.data.type.starts_with("usampler");
+	if (!camera && (shadow ? source.usage != GraphUsage::Logical
+	           : (source.usage == GraphUsage::Logical || array != (source.layers == GraphLayers::Lights)
+	              || uintInput != (source.format == GraphFormat::R32Uint))))
+		problems.push_back("incompatible producer image type");
+	if (shadow)
+	{
+		const auto* producerPorts = ports.FindPassPorts(output.owner->data.Kind());
+		const auto* producerRole = producerPorts ? producerPorts->FindRole(output.data) : nullptr;
+		const uint32_t location = role->name == "u_ShadowCube" ? 0 : role->name == "u_SunShadowMap" ? 1 : 2;
+		if (output.owner->data.Kind() != "ShadowDepthPass" || !producerRole || producerRole->location != location)
+			problems.push_back("incompatible shadow light type");
+	}
+	return problems;
+}
 
 std::vector<CPUGraphDiagnostic> ValidateCPUGraph(const RenderGraphData& graph,
                                                  const IPortSource& ports,
@@ -51,17 +135,8 @@ std::vector<CPUGraphDiagnostic> ValidateCPUGraph(const RenderGraphData& graph,
 			diagnostics.push_back({endpoint.node, name, "scene output references missing producer '" + endpoint.port + "'"});
 			continue;
 		}
-		const auto& tag = *producer->tag;
-		bool compatible = false;
-		if (name == "color")
-			compatible = tag.format != GraphFormat::R32Uint && tag.format != GraphFormat::None
-			          && (tag.usage == GraphUsage::ColorSampled || tag.usage == GraphUsage::StorageSampled);
-		else if (name == "depth")
-			compatible = tag.format == GraphFormat::D32Sfloat && tag.usage == GraphUsage::DepthSampled;
-		else if (name == "object_id")
-			compatible = tag.format == GraphFormat::R32Uint && tag.usage == GraphUsage::ColorSampled;
-		if (!compatible || tag.extent != GraphExtent::Render || tag.layers != GraphLayers::Single)
-			diagnostics.push_back({endpoint.node, name, "incompatible scene output '" + endpoint.port + "'"});
+		for (const auto& problem : CPUSceneOutputProblems(*producer, name))
+			diagnostics.push_back({endpoint.node, name, problem});
 	}
 
 	std::set<std::string> names;
@@ -73,12 +148,13 @@ std::vector<CPUGraphDiagnostic> ValidateCPUGraph(const RenderGraphData& graph,
 
 	for (const auto& node : graph.nodes)
 	{
-		const bool custom = node->data.pass == "CustomComputePass";
-		const CPUPorts* builtin = ports.FindPassPorts(node->data.pass);
+		const bool custom = node->data.Kind() == "CustomComputePass";
+		const auto* dataKind = node->data.Data() ? FindDataKind(node->data.Kind()) : nullptr;
+		const CPUPorts* builtin = dataKind ? &dataKind->ports : node->data.Pass() ? ports.FindPassPorts(node->data.Kind()) : nullptr;
 		if (!builtin)
 		{
 			diagnostics.push_back(
-				{node->name, {}, "unknown pass kind '" + node->data.pass + "'"});
+				{node->name, {}, "unknown pass kind '" + node->data.Kind() + "'"});
 			continue;
 		}
 
@@ -103,7 +179,7 @@ std::vector<CPUGraphDiagnostic> ValidateCPUGraph(const RenderGraphData& graph,
 			}
 			const auto& tag = *output->data.tag;
 			const auto expected = custom ? (port ? port->tag : std::nullopt)
-			                            : role ? BuiltInOutputTag(node->data.pass, role->name) : std::nullopt;
+			                            : role ? BuiltInOutputTag(node->data.Kind(), role->name) : std::nullopt;
 			if (expected && (expected->format != tag.format || expected->usage != tag.usage ||
 			    (tag.usage != GraphUsage::Logical && (expected->extent != tag.extent || expected->layers != tag.layers))))
 				diagnostics.push_back({node->name, output->name, "image tag is incompatible with the pass attachment"});
@@ -112,7 +188,7 @@ std::vector<CPUGraphDiagnostic> ValidateCPUGraph(const RenderGraphData& graph,
 			if (!outputs.contains(port.name))
 				diagnostics.push_back({node->name, port.name, "declared output port has no socket"});
 
-		const std::vector<std::string> external = ports.ExternalInputs(node->data.pass);
+		const std::vector<std::string> external = ports.ExternalInputs(node->data.Kind());
 		const std::set<std::string> externalSet(external.begin(), external.end());
 
 		std::set<std::string> inputs;
@@ -127,35 +203,9 @@ std::vector<CPUGraphDiagnostic> ValidateCPUGraph(const RenderGraphData& graph,
 				diagnostics.push_back({node->name, input->name, "socket differs from declared input role"});
 			const auto* role = declared ? builtin->FindRole(*declared) : nullptr;
 			const bool externalInput = role && externalSet.contains(role->name);
-			if (input->IsConnected() && externalInput)
-				diagnostics.push_back({node->name, input->name, "external input cannot be connected"});
-			if (input->IsConnected() && input->incoming.from->data.tag)
-			{
-				const auto& source = *input->incoming.from->data.tag;
-				if (custom && (source.extent != GraphExtent::Render || source.layers != GraphLayers::Single
-				    || source.format == GraphFormat::D32Sfloat || source.format == GraphFormat::R32Uint
-				    || (source.usage != GraphUsage::ColorSampled && source.usage != GraphUsage::StorageSampled)))
-					diagnostics.push_back({node->name, input->name, "custom compute input requires a render-sized 2D color image"});
-				const bool shadow = node->data.pass == "ShadowIntensityPass" && role
-				                 && (role->name == "u_ShadowCube" || role->name == "u_SunShadowMap"
-				                     || role->name == "spot_shadow");
-				const bool array = input->data.type.find("Array") != std::string::npos;
-				const bool uintInput = input->data.type.starts_with("usampler");
-				if (shadow ? source.usage != GraphUsage::Logical
-				           : (source.usage == GraphUsage::Logical || array != (source.layers == GraphLayers::Lights)
-				              || uintInput != (source.format == GraphFormat::R32Uint)))
-					diagnostics.push_back({node->name, input->name, "incompatible producer image type"});
-				if (shadow)
-				{
-					const auto& output = *input->incoming.from;
-					const auto* producerPorts = ports.FindPassPorts(output.owner->data.pass);
-					const auto* producerRole = producerPorts ? producerPorts->FindRole(output.data) : nullptr;
-					const uint32_t location = role->name == "u_ShadowCube" ? 0 : role->name == "u_SunShadowMap" ? 1 : 2;
-					if (output.owner->data.pass != "ShadowDepthPass" || !producerRole
-					    || producerRole->location != location)
-						diagnostics.push_back({node->name, input->name, "incompatible shadow light type"});
-				}
-			}
+			if (input->IsConnected())
+				for (const auto& problem : CPUEdgeProblems(*input->incoming.from, *input, ports))
+					diagnostics.push_back({node->name, input->name, problem});
 			if (active.contains(node->name) && !input->IsConnected() && !externalInput)
 			{
 				diagnostics.push_back({node->name, input->name,
@@ -218,6 +268,8 @@ void ValidatePassShader(std::string_view passKind, const ShaderData& shader, con
 		if (!ref)
 			continue;
 		const auto& selected = shader.GetStage(stage);
+		if (const auto bindingProblem = BuiltInStageBindingProblem(ref->parsed, selected.parsed); !bindingProblem.empty())
+			throw std::invalid_argument(std::string(passKind) + " " + ShaderData::TypeToString(stage) + ": " + bindingProblem);
 		const auto problem = PassShaderInterfaceProblem(*ref, selected, stage);
 		if (!problem.empty())
 			throw std::invalid_argument(std::string(passKind) + " " + ShaderData::TypeToString(stage) + ": " + problem);
@@ -236,11 +288,11 @@ std::vector<CPUGraphDiagnostic> ValidateCPUGraph(const RenderGraphData& graph, c
 	auto diagnostics = ValidateCPUGraph(graph, catalog.Ports());
 	for (const auto& node : graph.nodes)
 	{
-		if (!node->data.shader)
+		if (!node->data.Pass() || !node->data.Pass()->shader)
 			continue;
 		try
 		{
-			ValidatePassShader(node->data.pass, *node->data.shader, catalog);
+			ValidatePassShader(node->data.Kind(), *node->data.Pass()->shader, catalog);
 		}
 		catch (const std::exception& error)
 		{

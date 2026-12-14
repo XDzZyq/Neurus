@@ -35,6 +35,11 @@ namespace neurus {
 class Operation
 {
 public:
+	/// Failed groups keep ordinary edits, compensate atomic edits, and restore
+	/// retained absolute values after compensation when their storage overlaps.
+	enum class FailurePolicy { Retain, Rollback, Reapply };
+	virtual FailurePolicy OnFailure() const { return FailurePolicy::Retain; }
+	virtual bool IsNoOp() const { return false; }
 	virtual ~Operation() = default;
 
 	/**
@@ -82,6 +87,13 @@ public:
 	 * transparent ops recorded in between. Selection changes use this.
 	 */
 	virtual bool PreservesRedo() const { return false; }
+};
+
+/// Atomic edits are rolled back when their enclosing request is rejected.
+class RollbackOperation : public Operation
+{
+public:
+	FailurePolicy OnFailure() const override { return FailurePolicy::Rollback; }
 };
 
 /**
@@ -198,6 +210,23 @@ public:
 	}
 
 	const auto& Children() const { return m_ops; }
+
+	FailurePolicy OnFailure() const override
+	{
+		auto policy = FailurePolicy::Retain;
+		for (const auto& op : m_ops)
+		{
+			if (op->OnFailure() == FailurePolicy::Rollback) return FailurePolicy::Rollback;
+			if (op->OnFailure() == FailurePolicy::Reapply) policy = FailurePolicy::Reapply;
+		}
+		return policy;
+	}
+
+	bool IsNoOp() const override
+	{
+		for (const auto& op : m_ops) if (!op->IsNoOp()) return false;
+		return true;
+	}
 
 	std::string Label() const override
 	{

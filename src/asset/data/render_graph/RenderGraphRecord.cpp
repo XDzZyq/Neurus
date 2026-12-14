@@ -3,6 +3,7 @@
 #include "asset/data/RenderGraphData.hpp"
 #include "asset/data/ShaderData.hpp"
 #include "asset/data/render_graph/PassKinds.hpp"
+#include "asset/data/render_graph/DataKinds.hpp"
 #include "core/Log.hpp"
 #include "core/IResourceLookup.hpp"
 
@@ -25,8 +26,12 @@ RenderGraphNodeRecord ToRecord(const NodeType& node)
 {
 	RenderGraphNodeRecord saved;
 	saved.name      = node.name;
-	saved.pass      = node.data.pass;
-	saved.shaderUid = node.data.shader.identity();
+	if (const auto* pass = node.data.Pass())
+	{
+		saved.pass = pass->kind;
+		saved.shaderUid = pass->shader.identity();
+	}
+	else saved.data = node.data.Data()->kind;
 	saved.x         = node.data.x;
 	saved.y         = node.data.y;
 	saved.width     = node.data.width;
@@ -74,10 +79,19 @@ namespace
 {
 std::unique_ptr<NodeType> RestoreNode(const RenderGraphNodeRecord& saved, const IResourceLookup* pool)
 {
+	if (saved.pass.empty() == saved.data.empty())
+		throw std::invalid_argument("A graph node requires exactly one pass or data payload");
+	if (FindDataKind(saved.pass))
+		throw std::invalid_argument("Graph data kind '" + saved.pass + "' requires a data payload");
+	if (!saved.data.empty() && !FindDataKind(saved.data))
+		throw std::invalid_argument("Unknown graph data kind: " + saved.data);
+	if (!saved.data.empty() && saved.shaderUid)
+		throw std::invalid_argument("Data node '" + saved.name + "' cannot have a shader");
 	auto node = std::make_unique<NodeType>();
 	node->name = saved.name;
 	node->id = saved.name;
-	node->data.pass = saved.pass;
+	node->data.payload = saved.data.empty() ? std::variant<PassNode, DataNode>{PassNode{saved.pass, {}}}
+	                                       : std::variant<PassNode, DataNode>{DataNode{saved.data}};
 	node->data.x = saved.x;
 	node->data.y = saved.y;
 	node->data.width = saved.width;
@@ -88,9 +102,9 @@ std::unique_ptr<NodeType> RestoreNode(const RenderGraphNodeRecord& saved, const 
 	{
 		auto shader = pool->Get<const ShaderData>(*saved.shaderUid);
 		if (shader && (shader->IsValid() || saved.pass == "CustomComputePass"))
-			node->data.shader = std::move(shader);
+			node->data.Pass()->shader = std::move(shader);
 	}
-	if (saved.pass == "CustomComputePass" && saved.shaderUid && !node->data.shader)
+	if (saved.pass == "CustomComputePass" && saved.shaderUid && !node->data.Pass()->shader)
 		throw std::invalid_argument("Custom compute node '" + saved.name + "' references missing shader UID "
 		                            + std::to_string(*saved.shaderUid));
 
@@ -112,6 +126,8 @@ std::unique_ptr<NodeType> RestoreNode(const RenderGraphNodeRecord& saved, const 
 void RestoreTopology(RenderGraphData& graph, const RenderGraphRecord& record,
                      std::vector<std::string>& problems, const IResourceLookup* pool)
 {
+	if (record.version != 3)
+		throw std::invalid_argument("Unsupported render graph record version " + std::to_string(record.version));
 	graph.nodes.reserve(record.nodes.size());
 	for (const auto& saved : record.nodes)
 	{
@@ -184,13 +200,13 @@ void DiagnoseShader(const RenderGraphNodeRecord& saved, const NodeType& node, in
 		NEURUS_ERR("[RenderGraphData] Graph UID " << graphUid << ", node '" << node.name
 		           << "', shader UID " << *saved.shaderUid << ": " << message);
 	};
-	if (!node.data.shader)
+	if (!node.data.Pass()->shader)
 	{
 		report("missing or invalid shader");
 		return;
 	}
 
-	const ShaderData* shaders[] = {node.data.shader.get()};
+	const ShaderData* shaders[] = {node.data.Pass()->shader.get()};
 	auto declared = ExtractPassPorts(saved.pass, shaders);
 	if (const auto* kind = FindPassKind(saved.pass))
 		AddDeclaredPassPorts(declared, *kind);

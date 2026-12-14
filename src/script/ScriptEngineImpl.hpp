@@ -260,7 +260,7 @@ struct ScriptEngine::Impl
 		WatchdogJoin joinGuard(sc_sandbox.get());
 		{
 			pybind11::gil_scoped_acquire gil;
-			ContextScope scope(sc_current, ctx);
+			ContextScope scope(sc_current, ctx, sc_view);
 			RunScope runScope(sc_dispatch.EventQueue());
 
 			try
@@ -397,7 +397,7 @@ struct ScriptEngine::Impl
 
 		return RunSource(source, "ScriptEngine::RunFile",
 		                 "Run " + std::filesystem::path(path).filename().string(), ctx, policy,
-		                 extraRoots);
+		                 extraRoots, path.c_str());
 	}
 
 	/// @brief Execute a file; compatibility wrapper that ignores the result.
@@ -529,7 +529,7 @@ private:
 	/// @param extraReloadRoots Additional roots for this run (the script directory).
 	bool RunSource(const std::string& source, const char* entryName, const std::string& runName,
 	               const ScriptContext* ctx, const ScriptPolicy* policy,
-	               const std::vector<std::string>& extraReloadRoots = {})
+	               const std::vector<std::string>& extraReloadRoots = {}, const char* filename = "<string>")
 	{
 		bool ok = false;
 		// Declared before the GIL scope so its destructor runs after the GIL is
@@ -541,7 +541,7 @@ private:
 			// Publish this run's document view. The scope republishes
 			// `sc_current` for the run and clears it on every exit path, so no
 			// Python object can read a finished run's state.
-			ContextScope scope(sc_current, ctx);
+			ContextScope scope(sc_current, ctx, sc_view);
 
 			// Bracket the run so the operation sink compacts every write it
 			// makes into one undo step. Declared before the exec try-block and
@@ -573,7 +573,15 @@ private:
 				}
 				else
 				{
-					pybind11::exec(source, pybind11::globals(), pybind11::globals());
+					// Preserve the real filename and line offsets in frames (including functions
+					// invoked in later runs), without pybind11::exec's encoding preamble.
+					auto code = pybind11::reinterpret_steal<pybind11::object>(
+						Py_CompileString(source.c_str(), filename, Py_file_input));
+					if (!code) throw pybind11::error_already_set();
+					auto globals = pybind11::globals();
+					auto result = pybind11::reinterpret_steal<pybind11::object>(
+						PyEval_EvalCode(code.ptr(), globals.ptr(), globals.ptr()));
+					if (!result) throw pybind11::error_already_set();
 					ok = true;
 					sc_lastStatus = ScriptRunStatus::Ok;
 					sc_lastMessage.clear();
@@ -784,16 +792,20 @@ private:
 	class ContextScope
 	{
 	public:
-		ContextScope(ScriptContext& slot, const ScriptContext* ctx)
+		ContextScope(ScriptContext& slot, const ScriptContext* ctx, script::ScriptView& view)
 			: m_slot(slot)
 			, m_saved(slot)
+			, m_view(view)
+			, m_outerOrigins(view.origins)
 		{
 			m_slot = ctx != nullptr ? *ctx : ScriptContext{};
+			m_view.origins = &m_origins;
 		}
 
 		~ContextScope()
 		{
-			m_slot = m_saved;
+			m_view.origins = m_outerOrigins;
+			m_slot = std::move(m_saved);
 		}
 
 		ContextScope(const ContextScope&) = delete;
@@ -802,6 +814,9 @@ private:
 	private:
 		ScriptContext& m_slot;
 		ScriptContext  m_saved;  ///< Outer run's document, restored on exit (nested runs).
+		script::ScriptView& m_view;
+		script::ShaderOrigins* m_outerOrigins;
+		script::ShaderOrigins m_origins;
 	};
 
 	/**
@@ -865,6 +880,8 @@ private:
 		}
 		if (error.empty())
 			return success;
+		if (const auto* origins = sc_view.origins; origins && error == origins->rejectedError)
+			error = origins->rejectedOrigin + ": " + error;
 		RecordHostError(std::move(error));
 		return false;
 	}

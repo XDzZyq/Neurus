@@ -61,6 +61,80 @@ TEST(CliParse, VersionPrintsOnlyTheVersionNumber)
 	EXPECT_EQ(output, "0.1.0\n");
 }
 
+TEST(CliParse, JsonParseErrorsRespectFormatPlacement)
+{
+	const std::vector<std::vector<std::string>> failures{
+		{"render", "set", "--aa=invalid"},
+		{"object", "set", "--uid=not-an-integer", "--visible=true"},
+		{"object", "load"},
+		{"render", "set", "--unknown-option"},
+	};
+	for (const auto& failure : failures)
+	{
+		for (const auto& format : {std::vector<std::string>{"--format=json"},
+		                          std::vector<std::string>{"--format", "json"}})
+		{
+			for (const bool global : {true, false})
+			{
+				std::vector<std::string> arguments{"neurus"};
+				if (global) arguments.insert(arguments.end(), format.begin(), format.end());
+				arguments.insert(arguments.end(), failure.begin(), failure.end());
+				if (!global) arguments.insert(arguments.end(), format.begin(), format.end());
+				SCOPED_TRACE(testing::PrintToString(arguments));
+				testing::internal::CaptureStdout();
+				testing::internal::CaptureStderr();
+				const int code = RunCli(arguments);
+				const auto output = testing::internal::GetCapturedStdout();
+				const auto error = testing::internal::GetCapturedStderr();
+				EXPECT_EQ(code, static_cast<int>(CliExit::Usage));
+				EXPECT_TRUE(error.empty()) << error;
+				const auto response = neurus::command::Json::parse(output, nullptr, false);
+				ASSERT_FALSE(response.is_discarded()) << output;
+				EXPECT_EQ(response.at("ok"), false);
+				EXPECT_EQ(response.at("error").at("code"), "INVALID_ARGUMENT");
+				EXPECT_FALSE(response.at("error").at("message").get<std::string>().empty());
+				EXPECT_EQ(response.at("error").at("details"), neurus::command::Json::object());
+			}
+		}
+	}
+}
+
+TEST(CliParse, HumanParseErrorsKeepCliDiagnostics)
+{
+	for (const auto& arguments : {
+		std::vector<std::string>{"neurus", "render", "set", "--aa=invalid"},
+		std::vector<std::string>{"neurus", "--format=human", "render", "set", "--aa=invalid", "--format=json"},
+		std::vector<std::string>{"neurus", "render", "set", "--aa=invalid", "--", "--format=json"}})
+	{
+		SCOPED_TRACE(testing::PrintToString(arguments));
+		testing::internal::CaptureStdout();
+		testing::internal::CaptureStderr();
+		const int code = RunCli(arguments);
+		const auto output = testing::internal::GetCapturedStdout();
+		const auto error = testing::internal::GetCapturedStderr();
+		EXPECT_EQ(code, static_cast<int>(CliExit::Usage));
+		EXPECT_TRUE(output.empty());
+		EXPECT_NE(error.find("--aa"), std::string::npos);
+		EXPECT_NE(error.find("--help"), std::string::npos);
+	}
+}
+
+TEST(CliParse, JsonFormatDoesNotChangeHelpOrVersion)
+{
+	for (const std::string flag : {"--help", "--version"})
+	{
+		testing::internal::CaptureStdout();
+		testing::internal::CaptureStderr();
+		const int code = RunCli({"neurus", "--format=json", flag});
+		const auto output = testing::internal::GetCapturedStdout();
+		const auto error = testing::internal::GetCapturedStderr();
+		EXPECT_EQ(code, static_cast<int>(CliExit::Ok));
+		EXPECT_TRUE(error.empty());
+		if (flag == "--version") EXPECT_EQ(output, "0.1.0\n");
+		else EXPECT_NE(output.find("Usage:"), std::string::npos);
+	}
+}
+
 TEST(CliParse, NoArgumentsPrintsWelcomeWithoutAnError)
 {
 	for (const auto& arguments : {std::vector<std::string>{"neurus"}, std::vector<std::string>{}})

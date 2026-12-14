@@ -296,9 +296,9 @@ TEST_F(MultiLightShadowTest, TwoLights_NoVUID)
 /**
  * @brief Five shadow-casting lights against MAX_SHADOW_LAYERS = 4.
  *
- * UpdateLighting() fills the shared layer pool point -> spot -> sun, so the 3
- * point lights and the spot own layers 0..3 and the sun is left at
- * shadowMapIndex = -1. ShadowIntensityPass must skip that light instead of
+ * On first upload, UpdateLighting() fills the shared layer pool by UID. The 3
+ * points were created before the spot and sun, so the sun is left at
+ * shadowMapIndex = -1. Both shadow passes must skip that light instead of
  * asserting on the layer lookup, and the four lights that do have a layer must
  * still own distinct slots in [0, MAX_SHADOW_LAYERS).
  */
@@ -344,7 +344,7 @@ TEST_F(MultiLightShadowTest, MoreShadowLightsThanLayers_OverflowCastsNoShadow)
 	const auto& camera = shadowRes.scene->cam_list.begin()->second;
 	camera->ChangeCamRatio(static_cast<float>(kRenderWidth), static_cast<float>(kRenderHeight));
 
-	// Every shadow-casting light needs a LightGPU, including the two that end up
+	// Every shadow-casting light needs a LightGPU, including the one that ends up
 	// without a layer - the pass only skips lights it can otherwise render.
 	VulkanTestShared::EnsureMeshesUploaded(*m_renderCache, *shadowRes.scene, *m_device,
 	                                       PhysicalDevice(), *m_queue, m_graphicsQueueFamily);
@@ -368,12 +368,16 @@ TEST_F(MultiLightShadowTest, MoreShadowLightsThanLayers_OverflowCastsNoShadow)
 		m_renderCache->UpdateLighting(lightDict);
 	}
 
-	// The sun is the overflow light: point -> spot -> sun is the layer order.
+	// The sun was created last and has the largest UID, so it overflows.
 	const int sunUID = lightUIDs.back();
 	EXPECT_FALSE(m_renderCache->GetShadowIntensityLayerIndex(sunUID).has_value())
 		<< "Sun light " << sunUID << " must not own a shadow intensity layer";
 	EXPECT_FALSE(m_renderCache->GetShadowIntensityLayer(sunUID, renderExtent).has_value())
 		<< "A layer lookup for an overflow light must return nullopt, not allocate or assert";
+	const auto* overflow = m_renderCache->GetLightGPU(sunUID);
+	ASSERT_NE(overflow, nullptr);
+	ASSERT_NE(overflow->shadowDepthMap, nullptr);
+	const auto overflowDepthState = overflow->shadowDepthMap->State();
 
 	// -------------------------------------------------------------------
 	// Record geometry + shadow depth + shadow intensity and submit
@@ -388,6 +392,9 @@ TEST_F(MultiLightShadowTest, MoreShadowLightsThanLayers_OverflowCastsNoShadow)
 	}
 
 	// -------------------------------------------------------------------
+	// No depth pass transitioned or rendered the overflow light's map.
+	EXPECT_EQ(overflow->shadowDepthMap->State(), overflowDepthState);
+
 	// The four lights inside the pool keep distinct layers
 	// -------------------------------------------------------------------
 	std::vector<uint32_t> layers;

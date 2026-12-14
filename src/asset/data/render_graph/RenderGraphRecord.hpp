@@ -70,6 +70,7 @@ struct RenderGraphNodeRecord
 {
 	std::string                        name;
 	std::string                        pass;
+	std::string                        data;
 	std::optional<int>                 shaderUid;
 	float                              x = 0.0f;
 	float                              y = 0.0f;
@@ -89,8 +90,15 @@ struct RenderGraphNodeRecord
 	template<class Archive>
 	void serialize(Archive& ar)
 	{
-		ar(cereal::make_nvp("name", name),
-		   cereal::make_nvp("pass", pass));
+		ar(cereal::make_nvp("name", name));
+		if constexpr (Archive::is_loading::value)
+		{
+			archive::Optional(ar, cereal::make_nvp("pass", pass), cereal::make_nvp("data", data));
+			if (pass.empty() == data.empty())
+				throw cereal::Exception("A graph node requires exactly one pass or data payload");
+		}
+		else if (!data.empty()) ar(cereal::make_nvp("data", data));
+		else ar(cereal::make_nvp("pass", pass));
 		if constexpr (Archive::is_loading::value)
 		{
 			shaderUid.reset();
@@ -168,6 +176,8 @@ struct RenderGraphRecord
 	std::vector<SceneOutputRecord> outputs;
 	std::vector<std::string> selectedNodes;
 	std::string activeNode;
+	/// Version 3 distinguishes executable passes from resource data nodes.
+	std::uint32_t version = 3;
 
 	bool operator==(const RenderGraphRecord&) const = default;
 
@@ -179,6 +189,7 @@ struct RenderGraphRecord
 	template<class Archive>
 	void serialize(Archive& ar)
 	{
+		ar(cereal::make_nvp("version", version));
 		ar(cereal::make_nvp("nodes", nodes),
 		   cereal::make_nvp("edges", edges),
 		   cereal::make_nvp("outputs", outputs));

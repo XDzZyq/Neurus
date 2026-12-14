@@ -85,6 +85,20 @@ ShaderAST ShaderAstBackend::Parse(const std::string& source)
 	return document;
 }
 
+bool ShaderAstBackend::IsDefiniteSyntaxError(const std::string& diagnostic)
+{
+	// glsl-lang exposes only a formatted error through the C ABI. Restrict
+	// rejection to grammar boundaries, never an unknown keyword or extension.
+	if (diagnostic.find("unexpected end of input, expected ") != std::string::npos) return true;
+	const auto unexpected = diagnostic.find("unexpected ");
+	if (unexpected == std::string::npos) return false;
+	const auto expected = diagnostic.find(", expected ", unexpected);
+	if (expected == std::string::npos) return false;
+	const auto token = diagnostic.substr(unexpected, expected - unexpected);
+	return token.ends_with("`{`") || token.ends_with("`}`") || token.ends_with("`)`")
+	    || token.ends_with("`]`") || token.ends_with("`;`");
+}
+
 std::string ShaderAstBackend::Generate(const ShaderAST& document)
 {
 	return Request(EditRequest(document, "generate")).at("source");

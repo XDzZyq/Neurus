@@ -37,3 +37,10 @@ style), and every subsystem - scene, camera, shaders and tests - follows it.
 
 OBJ files exported from Blender use Blender's native convention (Z-up, +Y
 forward) - do NOT edit .obj files.
+
+The OBJ loader preserves the file's vertex coordinates without axis conversion,
+recentering or normalization. Shipped assets are interpreted in the same Z-up
+world, but their origins, sizes and modeled facing directions differ. An OBJ
+does not encode an up-axis declaration. Use an object's transform for placement
+and orientation; script `mesh.bounds` reports its current world-space extents
+and `mesh.mesh_path` identifies the source geometry.

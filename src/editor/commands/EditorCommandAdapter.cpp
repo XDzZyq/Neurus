@@ -1072,20 +1072,21 @@ command::CommandResult EditorCommandAdapter::ExecuteObjectAdd(const command::Jso
 		                              "'type' is required.");
 	}
 
-	if (type == "light" || type == "point-light" || type == "point_light"
-	    || type == "sun-light" || type == "sun_light" || type == "spot-light"
-	    || type == "spot_light")
-	{
-		return CommandResult::Failure(
-			CommandErrorCode::InvalidArgument,
-			"Adding lights is disabled while issue #60 is open.");
-	}
-	const bool isArea = type == "area" || type == "area-light" || type == "area_light";
-	if (type != "camera" && !isArea)
+	LightType lightType = NONELIGHT;
+	if (type == "light" || type == "point" || type == "point-light" || type == "point_light")
+		lightType = POINTLIGHT;
+	else if (type == "sun" || type == "sun-light" || type == "sun_light")
+		lightType = SUNLIGHT;
+	else if (type == "spot" || type == "spot-light" || type == "spot_light")
+		lightType = SPOTLIGHT;
+	else if (type == "area" || type == "area-light" || type == "area_light")
+		lightType = AREALIGHT;
+	const bool isLight = lightType != NONELIGHT;
+	if (type != "camera" && !isLight)
 	{
 		return CommandResult::Failure(CommandErrorCode::InvalidArgument,
 		                              "Unsupported object type: " + type
-		                                  + ". Supported types: camera, area-light.");
+		                                  + ". Supported types: camera, point-light, sun-light, spot-light, area-light.");
 	}
 
 	std::string name;
@@ -1100,18 +1101,23 @@ command::CommandResult EditorCommandAdapter::ExecuteObjectAdd(const command::Jso
 	// Validate before creating anything, so a rejected property cannot leave a
 	// half-configured object behind.
 	Camera probe;
-	Light areaProbe(AREALIGHT);
-	if (!ValidateEdit(isArea ? static_cast<ObjectID&>(areaProbe) : static_cast<ObjectID&>(probe), edit, error))
+	Light lightProbe(lightType);
+	if (!ValidateEdit(isLight ? static_cast<ObjectID&>(lightProbe) : static_cast<ObjectID&>(probe), edit, error))
 		return CommandResult::Failure(CommandErrorCode::InvalidArgument, error);
 
 	CommandEditScope scope(m_editor.GetOperations(), "Add Object");
 	std::string addError;
 	int uid = 0;
-	if (isArea)
+	if (isLight)
 	{
-		auto light = m_editor.GetResourceManager().Load<Light>(AREALIGHT, 10.0f, glm::vec3(1.0f));
-		light->SetPosition(glm::vec3(0.0f, 0.0f, 4.0f));
-		light->SetRotation(glm::vec3(-90.0f, 0.0f, 0.0f));
+		auto light = m_editor.GetResourceManager().Load<Light>(lightType, 10.0f, glm::vec3(1.0f));
+		if (lightType == POINTLIGHT)
+			light->SetPosition(glm::vec3(3.0f));
+		else
+		{
+			light->SetPosition(glm::vec3(0.0f, 0.0f, 4.0f));
+			light->SetRotation(glm::vec3(-90.0f, 0.0f, 0.0f));
+		}
 		uid = light->GetObjectID();
 		m_editor.GetEventQueue().Emit(editor::event::SceneObjectAddRequested{uid});
 		if (!name.empty()) m_editor.GetEventQueue().Emit(editor::intent::RenameObject{uid, name});

@@ -52,6 +52,15 @@ namespace script
 namespace
 {
 
+std::string EditLocation()
+{
+	auto* frame = PyEval_GetFrame();
+	if (!frame) return {};
+	auto code = py::reinterpret_steal<py::object>(reinterpret_cast<PyObject*>(PyFrame_GetCode(frame)));
+	if (!code) throw py::error_already_set();
+	return code.attr("co_filename").cast<std::string>() + ":" + std::to_string(PyFrame_GetLineNumber(frame));
+}
+
 /// @brief Converts a ParaType to its GLSL type string.
 std::string TypeString(ParaType type)
 {
@@ -130,13 +139,26 @@ void CompileUnit(const ShaderUnitProxy& unit, const std::string& by)
 		throw py::value_error("compile by must be 'code' or 'struct'");
 	}
 
+	auto* origins = unit.view ? unit.view->origins : nullptr;
+	const auto key = std::pair{unit.uid, unit.stage};
 	ShaderCompileResult result;
-	EmitEvent(unit, editor::intent::CompileShaderUnit{
-		unit.uid, unit.stage, unitType, &result });
+	EmitEvent(unit, editor::intent::CompileShaderUnit{unit.uid, unit.stage, unitType, &result});
 	if (!result.ok)
 	{
-		throw std::runtime_error(result.error.empty() ? "shader compile failed" : result.error);
+		if (result.error.empty()) result.error = "shader compile failed";
+		if (origins && origins->edits.contains(key))
+		{
+			const auto& origin = origins->edits.at(key);
+			if (origins->rejectedError.empty())
+			{
+				origins->rejectedError = result.error;
+				origins->rejectedOrigin = origin;
+			}
+			result.error = origin + ": " + result.error;
+		}
+		throw std::runtime_error(result.error);
 	}
+	if (origins) origins->edits.erase(key);
 }
 
 /**
@@ -539,13 +561,25 @@ void RegisterShaderBindings(py::module_& shader)
 			[](const ShaderUnitProxy& s) { return s.ResolveUnit()->code; },
 			[](const ShaderUnitProxy& s, const std::string& code)
 			{
+				// Only skip an actual no-op. Let the editor diagnose stale writes.
+				const auto* pool = ShaderPool(s.view);
+				const auto shader = pool ? pool->Get<ShaderData>(s.uid) : nullptr;
+				const auto* unit = shader ? shader->FindStage(static_cast<ShaderType>(s.stage)) : nullptr;
+				if (unit && unit->code == code) return;
+				auto location = EditLocation();
 				EmitCheckedEvent(s, editor::intent::SetShaderUnitCode{s.uid, s.stage, code});
+				if (s.view && s.view->origins) s.view->origins->edits[{s.uid, s.stage}] = std::move(location);
 			})
 		.def_property("parsed",
 			[](const ShaderUnitProxy& s) { return s.ResolveUnit()->parsed; },
 			[](const ShaderUnitProxy& s, const ShaderStruct& parsed)
 			{
-				EmitCheckedEvent(s, editor::intent::SetShaderUnitStruct{s.uid, s.stage, parsed});
+				auto* origins = s.view ? s.view->origins : nullptr;
+				const auto key = std::pair{s.uid, s.stage};
+				auto location = EditLocation();
+				if (origins && origins->edits.contains(key)) location = origins->edits.at(key) + ", " + location;
+				EmitCheckedEvent(s, editor::intent::SetShaderUnitStruct{s.uid, s.stage, parsed, nullptr, location});
+				if (origins) origins->edits[key] = std::move(location);
 			})
 		.def("compile", &CompileUnit, py::arg("by") = "code",
 		     "Compile the stage by 'code' or 'struct'; raises RuntimeError with the shaderc message on failure.");
@@ -573,7 +607,7 @@ void RegisterShaderBindings(py::module_& shader)
 			{
 				const int shaderUid = s.ShaderUid();
 				if (shaderUid == 0) return py::none();
-				const ShaderData* shader = ResolveShader(s.view, shaderUid, "shader");
+				const auto shader = ResolveShader(s.view, shaderUid, "shader");
 				if (!shader->HasStage(ShaderType::VERTEX)) return py::none();
 				return py::cast(ShaderUnitProxy{shaderUid, s.view, static_cast<int>(ShaderType::VERTEX)});
 			})
@@ -582,7 +616,7 @@ void RegisterShaderBindings(py::module_& shader)
 			{
 				const int shaderUid = s.ShaderUid();
 				if (shaderUid == 0) return py::none();
-				const ShaderData* shader = ResolveShader(s.view, shaderUid, "shader");
+				const auto shader = ResolveShader(s.view, shaderUid, "shader");
 				if (!shader->HasStage(ShaderType::FRAGMENT)) return py::none();
 				return py::cast(ShaderUnitProxy{shaderUid, s.view, static_cast<int>(ShaderType::FRAGMENT)});
 			});

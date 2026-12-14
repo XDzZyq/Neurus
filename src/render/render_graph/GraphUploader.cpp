@@ -74,8 +74,10 @@ RenderGraphMorphism::Policy MakePolicy(PassFactory& factory, const IPortSource& 
 	RenderGraphMorphism::Policy policy;
 
 	policy.createNode = [&factory, &portCatalog, &shaders](const RenderGraphData::NodeType& node)
-		-> std::optional<RenderGraph::PassBody>
+		-> std::optional<RenderGraph::NodeBody>
 	{
+		if (node.data.Data())
+			return RenderGraph::MakeDataBody(node.data.Kind(), node.name);
 		const auto published = shaders.find(node.name);
 		const std::optional<int> shaderId = published == shaders.end()
 		                                        ? std::nullopt
@@ -83,7 +85,7 @@ RenderGraphMorphism::Policy MakePolicy(PassFactory& factory, const IPortSource& 
 		std::shared_ptr<Pass> owned;
 		try
 		{
-			owned = factory.Acquire(node.data.pass, node.name, shaderId);
+			owned = factory.Acquire(node.data.Kind(), node.name, shaderId);
 		}
 		catch (const std::exception& error)
 		{
@@ -92,8 +94,8 @@ RenderGraphMorphism::Policy MakePolicy(PassFactory& factory, const IPortSource& 
 		if (!owned)
 			return std::nullopt;
 
-		auto body = RenderGraph::MakePassBody(*owned, portCatalog.ExternalInputs(node.data.pass), node.name);
-		body.ownedPass = std::move(owned);
+		auto body = RenderGraph::MakePassBody(*owned, portCatalog.ExternalInputs(node.data.Kind()), node.name);
+		body.Pass()->ownedPass = std::move(owned);
 		return body;
 	};
 
@@ -102,9 +104,9 @@ RenderGraphMorphism::Policy MakePolicy(PassFactory& factory, const IPortSource& 
 		const auto& node = *source.owner;
 		// Custom passes execute the published shader's authored bindings directly;
 		// they have no specialized C++ port roles to reconcile with a built-in.
-		if (node.data.pass == "CustomComputePass")
+		if (node.data.Data() || node.data.Kind() == "CustomComputePass")
 			return RenderGraph::PassPort::FromCPUPort(source.data);
-		const auto* ports = portCatalog.FindPassPorts(node.data.pass);
+		const auto* ports = portCatalog.FindPassPorts(node.data.Kind());
 		if (!ports)
 			return std::nullopt;
 		// A selected shader may rename its ports, so resolve it by descriptor role.
@@ -167,7 +169,7 @@ GraphUploadResult GraphUploader::Compile(RenderCache& cache)
 	// reference here would make the render thread read the main-thread pool.
 	for (const auto& node : document.nodes)
 	{
-		if (!node->data.shader)
+		if (!node->data.Pass() || !node->data.Pass()->shader)
 			continue;
 		result.errors.push_back({node->name, {}, "render graph node carries a CPU shader reference"});
 	}
@@ -182,12 +184,17 @@ GraphUploadResult GraphUploader::Compile(RenderCache& cache)
 	for (const auto& node : document.nodes)
 	{
 		const auto published = m_shaders.find(node->name);
+		if (node->data.Data() && published != m_shaders.end())
+		{
+			result.errors.push_back({node->name, {}, "data node carries a published shader"});
+			continue;
+		}
 		if (published == m_shaders.end())
 			continue;
 		try
 		{
-			const auto selected = m_factory.ShaderFor(node->data.pass, published->second.uid);
-			const auto expected = m_factory.ShaderFor(node->data.pass);
+			const auto selected = m_factory.ShaderFor(node->data.Kind(), published->second.uid);
+			const auto expected = m_factory.ShaderFor(node->data.Kind());
 			if (!selected || !expected)
 			{
 				continue;

@@ -34,7 +34,6 @@
 namespace neurus {
 
 class EventQueue;
-struct CPUGraphDiagnostic;
 
 /**
  * @brief Owns the undo/redo history and drives synchronous replay.
@@ -68,8 +67,6 @@ public:
 	 */
 	void BeginScriptScope(std::string name = {}) override;
 	std::string EndScriptScope(bool success = true) override;
-	/// Compile drafts already recorded in the open group before a graph query.
-	void FlushGraphDrafts(std::vector<CPUGraphDiagnostic>* diagnostics = nullptr);
 	void RejectScope(const std::string& error);
 
 	/**
@@ -141,9 +138,9 @@ private:
 	 *         op must be dropped.
 	 */
 	bool Replay(Operation& op);
-	void Apply(Operation& op, bool historyReplay);
+	void Apply(Operation& op);
 	void Record(std::unique_ptr<Operation> op);
-	void RollbackGraphRequests();
+	void RollbackRequests();
 
 	/**
 	 * @brief Evicts the oldest undo entries so the stack stays within the depth.

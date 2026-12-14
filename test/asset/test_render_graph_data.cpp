@@ -62,8 +62,8 @@ TEST(RenderGraphData, SocketsCarryPassPorts)
 	neurus::ResourceManager resources;
 	neurus::RenderGraphData graph;
 	neurus::CPUNode pass;
-	pass.pass = "GeometryPass";
-	pass.shader = resources.Load<TestShader>();
+	pass.Pass()->kind = "GeometryPass";
+	pass.Pass()->shader = resources.Load<TestShader>();
 	pass.x = 40.0f;
 	pass.y = 60.0f;
 
@@ -75,8 +75,8 @@ TEST(RenderGraphData, SocketsCarryPassPorts)
 
 	const neurus::RenderGraphData::NodeType& stored = *graph.nodes[0];
 	EXPECT_EQ(stored.name, "geometry");
-	EXPECT_EQ(stored.data.pass, "GeometryPass");
-	EXPECT_EQ(stored.data.shader, pass.shader);
+	EXPECT_EQ(stored.data.Kind(), "GeometryPass");
+	EXPECT_EQ(stored.data.Pass()->shader, pass.Pass()->shader);
 	EXPECT_FLOAT_EQ(stored.data.x, 40.0f);
 	EXPECT_FLOAT_EQ(stored.data.y, 60.0f);
 
@@ -97,15 +97,15 @@ TEST(RenderGraphData, ClonePreservesPortsAndTags)
 	neurus::RenderGraphData graph;
 
 	neurus::CPUNode geometry;
-	geometry.pass = "GeometryPass";
+	geometry.Pass()->kind = "GeometryPass";
 	neurus::RenderGraphData::NodeType* source = graph.AddNode("geometry", geometry);
 	SetOutput(source->AddOutput("gPosition"),
 	          OutputPort("gPosition", "vec4",
 	                     neurus::GraphFormat::Rgba16f, neurus::GraphUsage::ColorSampled));
 
 	neurus::CPUNode ssao;
-	ssao.pass = "SSAOPass";
-	ssao.shader = resources.Load<TestShader>();
+	ssao.Pass()->kind = "SSAOPass";
+	ssao.Pass()->shader = resources.Load<TestShader>();
 	neurus::RenderGraphData::NodeType* consumer = graph.AddNode("ssao", ssao);
 	SetInput(consumer->AddInput("gPosition"), InputPort("gPosition", 0));
 	SetOutput(consumer->AddOutput("outputSSAO"),
@@ -119,7 +119,7 @@ TEST(RenderGraphData, ClonePreservesPortsAndTags)
 	ASSERT_EQ(copy->nodes.size(), 2u);
 	EXPECT_EQ(copy->nodes[0]->name, "geometry");
 	EXPECT_EQ(copy->nodes[1]->name, "ssao");
-	EXPECT_EQ(copy->nodes[1]->data.shader, ssao.shader);
+	EXPECT_EQ(copy->nodes[1]->data.Pass()->shader, ssao.Pass()->shader);
 
 	ASSERT_EQ(copy->nodes[0]->outputs.size(), 1u);
 	ASSERT_TRUE(copy->nodes[0]->outputs[0]->data.tag.has_value());
@@ -143,11 +143,11 @@ TEST(RenderGraphData, GraphAndCloneRetainShaderAfterPoolRemoval)
 	const std::weak_ptr<const neurus::ShaderData> lifetime = shader;
 	neurus::RenderGraphData graph;
 	neurus::CPUNode data;
-	data.shader = shader;
+	data.Pass()->shader = shader;
 	graph.AddNode("custom", data);
 	auto copy = graph.Clone();
 	const auto record = neurus::project::ToRecord(graph);
-	data.shader = nullptr;
+	data.Pass()->shader = nullptr;
 	shader.reset();
 	resources.Clear();
 	graph.nodes.clear();
@@ -164,7 +164,7 @@ TEST(RenderGraphData, HashIncludesShaderIdentityButExcludesShaderContentAndLayou
 	auto* node = graph.AddNode("custom");
 	const auto defaultHash = graph.Hash();
 	auto shader = resources.Load<TestShader>();
-	node->data.shader = shader;
+	node->data.Pass()->shader = shader;
 	const auto selectedHash = graph.Hash();
 	EXPECT_NE(selectedHash, defaultHash);
 	node->data.x = 42.0f;
@@ -179,13 +179,13 @@ TEST(RenderGraphData, HashIncludesShaderIdentityButExcludesShaderContentAndLayou
 	// Graph publication preserves ownership and identity. GPU upload values,
 	// rather than graph copies, isolate queued bytes from later CPU edits.
 	auto published = graph.Clone();
-	EXPECT_EQ(published->nodes[0]->data.shader.get(), shader.get());
+	EXPECT_EQ(published->nodes[0]->data.Pass()->shader.get(), shader.get());
 	stage.spv.back() = 4;
 	EXPECT_EQ(graph.Hash(), selectedHash);
 	EXPECT_EQ(published->Hash(), selectedHash);
 
-	node->data.shader = resources.Load<TestShader>();
+	node->data.Pass()->shader = resources.Load<TestShader>();
 	EXPECT_NE(graph.Hash(), selectedHash);
-	node->data.shader = nullptr;
+	node->data.Pass()->shader = nullptr;
 	EXPECT_EQ(graph.Hash(), defaultHash);
 }
