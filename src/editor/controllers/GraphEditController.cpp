@@ -4,11 +4,12 @@
 #include "asset/data/render_graph/CPUGraphValidation.hpp"
 #include "core/Log.hpp"
 #include "editor/RenderManager.hpp"
-#include "editor/ShaderDraft.hpp"
 #include "editor/controllers/ControllerContext.hpp"
 #include "editor/controllers/MutationNotify.hpp"
 #include "editor/events/GraphEvents.hpp"
 #include "editor/events/OperationEvents.hpp"
+#include "editor/events/ShaderEvents.hpp"
+#include "editor/operations/PassShaderStageOperation.hpp"
 #include "shader/BuiltInRenderData.hpp"
 
 #include <algorithm>

@@ -1,10 +1,21 @@
 #pragma once
 
+#include "asset/data/shader/ShaderUnit.hpp"
 #include "core/Serialize.hpp"
-#include "editor/ShaderDraft.hpp"
+#include "editor/events/ShaderEvents.hpp"
 #include "editor/operations/GraphOperation.hpp"
 
 namespace neurus {
+
+/// History owns only the stage transition, never a pending compiler request.
+struct ShaderStageTransition
+{
+	int uid = 0;
+	ShaderType stage{};
+	ShaderUnit before, after;
+	bool portsChanged = false;
+	bool noOp = false;
+};
 
 /// A replayable snapshot at the original position of the stage edit.
 class SetPassShaderStageOp : public GraphOperation

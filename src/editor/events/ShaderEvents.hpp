@@ -358,7 +358,17 @@ struct ShaderUnitCodeSetRequested
 } // namespace editor::event
 
 enum class PassShaderEditSource { Code, Structure, CompileCode };
-struct ShaderDraft;
+struct ShaderStageTransition;
+
+/// The transaction completes the final transition in place. Earlier transitions
+/// keep the CPU sockets that subsequent topology operations addressed.
+struct ShaderDraft
+{
+	PassShaderEditSource source;
+	std::shared_ptr<ShaderStageTransition> transition;
+	std::string origin;
+	bool mergeable = true;
+};
 
 namespace editor::event {
 
