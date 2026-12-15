@@ -5,6 +5,7 @@
 #include "asset/ResourceManager.hpp"
 #include "asset/ResourceOutputArchive.hpp"
 #include "asset/ResourceType.hpp"
+#include "asset/PublishedAssetFields.hpp"
 #include "asset/data/ShaderData.hpp"
 #include "core/IResourceLookup.hpp"
 
@@ -87,15 +88,6 @@ void validate(const ReferenceArchive& archive)
 			throw std::invalid_argument("Reference archive contains duplicate or invalid UIDs");
 	if (!ids.contains(archive.rootUid) || archive.records.size() != ids.size())
 		throw std::invalid_argument("Reference archive records do not match its closure");
-	std::set<int> records;
-	for (const auto& record : archive.records)
-	{
-		if (!ids.contains(record.uid) || !records.insert(record.uid).second ||
-			!ResourceTypeRegistration::Find(record.type) || record.body.empty())
-			throw std::invalid_argument("Invalid reference archive resource record");
-	}
-	for (const int uid : archive.uids)
-		if (!records.contains(uid)) throw std::invalid_argument("Missing reference archive resource record");
 	std::set<std::string> paths;
 	for (const auto& file : archive.files)
 	{
@@ -118,6 +110,19 @@ void validate(const ReferenceArchive& archive)
 		if (!paths.contains(parent)) throw std::invalid_argument("Missing reference dependency parent");
 		for (const auto& child : children)
 			if (!paths.contains(child)) throw std::invalid_argument("Missing reference dependency file");
+	}
+	std::set<int> records;
+	for (const auto& record : archive.records)
+	{
+		const auto* type = ResourceTypeRegistration::Find(record.type);
+		if (!ids.contains(record.uid) || !records.insert(record.uid).second ||
+			!type || record.body.empty())
+			throw std::invalid_argument("Invalid reference archive resource record");
+		if (!type->StoredAssets) continue;
+		const auto body = nlohmann::ordered_json::parse(record.body);
+		for (const auto& [slot, path] : type->StoredAssets(body.at("data")))
+			if (!path.empty() && !paths.contains(utf8(checkedPath(path))))
+				throw std::invalid_argument("Reference archive asset slot is not an owned file: " + slot);
 	}
 }
 
@@ -288,8 +293,8 @@ std::map<int, int> referenceMapping(ArchivedPool& current, ArchivedPool& saved,
 }
 
 // Compare a freshly demanded closure against history before changing any UID
-// or external identity. The two captures have separate owned stores, so file
-// paths are aliases; bytes and include edges, not directory names, are authority.
+// or external identity. Map roots by owned UID and registered field, then map
+// include children by their relative position to their respective parents.
 std::vector<int> matchedClosure(const ReferenceArchive& current, const ReferenceArchive& saved)
 {
 	using Json = nlohmann::ordered_json;
@@ -301,24 +306,76 @@ std::vector<int> matchedClosure(const ReferenceArchive& current, const Reference
 	const auto uidMap = referenceMapping(currentPool, savedPool, current, saved);
 	std::map<std::string, std::string> fileMap;
 	std::set<std::string> matchedFiles;
-	for (const auto& file : current.files)
+	const auto mapFile = [&](const std::string& source, const std::string& target,
+		const auto& self) -> void
 	{
-		std::vector<std::string> matches;
-		for (const auto& old : saved.files)
-			if (old.contents == file.contents && !matchedFiles.contains(old.path))
-				matches.push_back(old.path);
-		if (matches.size() > 1)
+		if (const auto found = fileMap.find(source); found != fileMap.end())
 		{
-			const auto name = std::filesystem::u8path(file.path).filename();
-			std::erase_if(matches, [&](const std::string& old) {
-				return std::filesystem::u8path(old).filename() != name;
-			});
+			if (found->second != target)
+				throw std::invalid_argument("Reference asset layout differs from history");
+			return;
 		}
-		if (matches.size() != 1)
-			throw std::invalid_argument("Ambiguous or changed reference asset bytes");
-		fileMap.emplace(file.path, matches.front());
-		matchedFiles.insert(matches.front());
+		const auto currentFile = std::find_if(current.files.begin(), current.files.end(),
+			[&](const auto& file) { return file.path == source; });
+		const auto savedFile = std::find_if(saved.files.begin(), saved.files.end(),
+			[&](const auto& file) { return file.path == target; });
+		if (currentFile == current.files.end() || savedFile == saved.files.end() ||
+			currentFile->contents != savedFile->contents || !matchedFiles.insert(target).second)
+			throw std::invalid_argument("Reference asset bytes or ownership differ from history");
+		fileMap.emplace(source, target);
+		const auto sourceEdges = current.dependencies.find(source);
+		const auto targetEdges = saved.dependencies.find(target);
+		const auto empty = std::vector<std::string>{};
+		const auto& children = sourceEdges == current.dependencies.end() ? empty : sourceEdges->second;
+		const auto& oldChildren = targetEdges == saved.dependencies.end() ? empty : targetEdges->second;
+		if (children.size() != oldChildren.size())
+			throw std::invalid_argument("Reference asset dependencies differ from history");
+		std::map<std::filesystem::path, std::string> relativeChildren;
+		for (const auto& child : oldChildren)
+		{
+			const auto relative = std::filesystem::u8path(child).lexically_relative(
+				std::filesystem::u8path(target).parent_path());
+			if (relative.empty() || relative.is_absolute() || !relativeChildren.emplace(relative, child).second)
+				throw std::invalid_argument("Reference asset include layout differs from history");
+		}
+		for (const auto& child : children)
+		{
+			const auto relative = std::filesystem::u8path(child).lexically_relative(
+				std::filesystem::u8path(source).parent_path());
+			const auto found = relativeChildren.find(relative);
+			if (found == relativeChildren.end())
+				throw std::invalid_argument("Reference asset include layout differs from history");
+			self(child, found->second, self);
+		}
+	};
+	const auto relativeAsset = [](const AssetPath& path, const AssetStore& store) {
+		const auto resolved = path.Resolve().lexically_relative(store.Root());
+		if (resolved.empty() || resolved.is_absolute() || *resolved.begin() == "..")
+			throw std::invalid_argument("Reference body uses an unowned asset");
+		return utf8(resolved);
+	};
+	for (const auto& [uid, historical] : uidMap)
+	{
+		const auto* type = ResourceTypeRegistration::Find(currentPool.resources.RegisteredTypeName(uid));
+		const auto source = currentPool.resources.Get(uid);
+		const auto target = savedPool.resources.Get(historical);
+		if (!type || !source || !target)
+			throw std::invalid_argument("Reference asset owner is unavailable");
+		const auto currentSlots = detail::SourceAssetFields(*type, *source);
+		const auto savedSlots = detail::SourceAssetFields(*type, *target);
+		if (currentSlots.size() != savedSlots.size())
+			throw std::invalid_argument("Reference asset slots differ from history");
+		for (const auto& [slot, path] : currentSlots)
+		{
+			const auto found = savedSlots.find(slot);
+			if (found == savedSlots.end() || path.empty() != found->second.empty())
+				throw std::invalid_argument("Reference asset slots differ from history");
+			if (!path.empty()) mapFile(relativeAsset(path, currentPool.store),
+				relativeAsset(found->second, savedPool.store), mapFile);
+		}
 	}
+	if (fileMap.size() != current.files.size() || matchedFiles.size() != saved.files.size())
+		throw std::invalid_argument("Reference closure contains unmapped owned files");
 	AssetDependencies remappedDependencies;
 	for (const auto& [parent, children] : current.dependencies)
 	{
@@ -604,11 +661,11 @@ void RestoreLocalAsset(ResourceManager& resources, const ReferenceArchive& archi
 
 void RemoveLocalAsset(ResourceManager& resources, const ReferenceArchive& archive)
 {
-	validate(archive);
 	for (const auto& record : archive.records)
 		if (resources.RegisteredTypeName(record.uid) != record.type)
 			throw std::invalid_argument("Local asset UID " + std::to_string(record.uid) +
 				" differs from archived resource type");
+	validate(archive);
 	resources.PreflightLocalRemoval(archive.uids);
 	for (auto it = archive.uids.rbegin(); it != archive.uids.rend(); ++it)
 		if (!resources.Remove(*it))
@@ -617,6 +674,7 @@ void RemoveLocalAsset(ResourceManager& resources, const ReferenceArchive& archiv
 
 void RemoveReference(ResourceManager& resources, int rootUid)
 {
+	if (resources.Contains(rootUid)) resources.PreflightReferenceRemoval(rootUid);
 	if (!resources.Contains(rootUid) || !resources.Remove(rootUid))
 		throw std::invalid_argument("Cannot remove reference root UID " + std::to_string(rootUid));
 }

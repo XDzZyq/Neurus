@@ -45,37 +45,6 @@ private:
 	std::optional<project::ExportEntry> m_before, m_after;
 };
 
-class AppendShaderExportOp final : public RollbackOperation
-{
-public:
-	AppendShaderExportOp() = default;
-	AppendShaderExportOp(int uid, std::string type, std::string name, ShaderExportArchive archive,
-	                    bool present = true)
-		: m_uid(uid), m_present(present), m_type(std::move(type)), m_name(std::move(name)),
-		  m_archive(std::move(archive)) {}
-	void Apply(OperationContext& ctx) override
-	{
-		ctx.events.Emit(editor::event::ShaderExportMembershipSetRequested{
-			m_uid, m_present, m_type, m_name, m_archive});
-	}
-	std::unique_ptr<Operation> Inverse() const override
-	{
-		return std::make_unique<AppendShaderExportOp>(m_uid, m_type, m_name, m_archive, !m_present);
-	}
-	std::string Label() const override { return "Append Shader Export"; }
-	std::vector<int> RollbackDependentUids() const override { return m_present ? std::vector<int>{m_uid} : std::vector<int>{}; }
-	template<class Archive> void serialize(Archive& ar)
-	{
-		ar(CEREAL_NVP(m_uid), CEREAL_NVP(m_present), CEREAL_NVP(m_type),
-		   CEREAL_NVP(m_name), CEREAL_NVP(m_archive));
-	}
-private:
-	int m_uid = 0;
-	bool m_present = true;
-	std::string m_type, m_name;
-	ShaderExportArchive m_archive;
-};
-
 class ReferenceAssetOp final : public RollbackOperation
 {
 public:
@@ -84,7 +53,14 @@ public:
 		: m_present(present), m_id(std::move(id)), m_archive(std::move(archive)) {}
 	void Apply(OperationContext& ctx) override
 	{
-		ctx.events.Emit(editor::event::ReferenceMembershipSetRequested{m_present, m_id, m_archive});
+		try
+		{
+			ctx.events.Emit(editor::event::ReferenceMembershipSetRequested{m_present, m_id, m_archive});
+		}
+		catch (const LocalAssetRemovalBlocked& blocked)
+		{
+			throw ReplayRefused(blocked.what());
+		}
 	}
 	std::unique_ptr<Operation> Inverse() const override
 	{
@@ -109,8 +85,9 @@ class AppendAssetOp final : public RollbackOperation
 {
 public:
 	AppendAssetOp() = default;
-	explicit AppendAssetOp(ReferenceArchive archive, bool present = true)
-		: m_archive(std::move(archive)), m_present(present) {}
+	explicit AppendAssetOp(ReferenceArchive archive, bool present = true,
+	                       std::string label = "Append Asset")
+		: m_archive(std::move(archive)), m_present(present), m_label(std::move(label)) {}
 	void Apply(OperationContext& ctx) override
 	{
 		try
@@ -126,20 +103,21 @@ public:
 	}
 	std::unique_ptr<Operation> Inverse() const override
 	{
-		return std::make_unique<AppendAssetOp>(m_archive, !m_present);
+		return std::make_unique<AppendAssetOp>(m_archive, !m_present, m_label);
 	}
-	std::string Label() const override { return "Append Asset"; }
+	std::string Label() const override { return m_label; }
 	std::vector<int> RollbackDependentUids() const override
 	{
 		return m_present ? m_archive.uids : std::vector<int>{};
 	}
 	template<class Archive> void serialize(Archive& ar)
 	{
-		ar(CEREAL_NVP(m_archive), CEREAL_NVP(m_present));
+		ar(CEREAL_NVP(m_archive), CEREAL_NVP(m_present), CEREAL_NVP(m_label));
 	}
 private:
 	ReferenceArchive m_archive;
 	bool m_present = true;
+	std::string m_label = "Append Asset";
 };
 
 class SetExternalIdentityOp final : public RollbackOperation

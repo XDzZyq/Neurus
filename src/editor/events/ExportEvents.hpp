@@ -1,7 +1,6 @@
 #pragma once
 
 #include "asset/components/ExportComponent.hpp"
-#include "asset/ShaderExportArchive.hpp"
 #include "asset/ReferenceArchive.hpp"
 
 #include <string>
@@ -27,6 +26,8 @@ struct AppendAsset
 	int* createdUid = nullptr;
 	std::string* error = nullptr;
 	std::string* createdType = nullptr;
+	/// A typed caller can require a shader before any resource is imported.
+	std::string expectedType;
 };
 
 struct ReferenceAsset
@@ -52,16 +53,6 @@ struct ExportEntrySetRequested
 {
 	std::size_t index = 0;
 	std::optional<project::ExportEntry> before, after;
-};
-
-/// Replays membership of an Editor-owned imported shader without consulting its provider.
-struct ShaderExportMembershipSetRequested
-{
-	int uid;
-	bool present;
-	std::string type;
-	std::string name;
-	ShaderExportArchive archive;
 };
 
 struct ReferenceMembershipSetRequested

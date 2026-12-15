@@ -334,6 +334,9 @@ public:
 	bool CanRemove(int id) const;
 	/// Check the entire deletion set before mutating the pool, including archived deferred owners.
 	void PreflightLocalRemoval(const std::vector<int>& uids) const;
+	/// Check a deferred or materialized external root and all of its owned UIDs
+	/// before removing any member of the reference closure.
+	void PreflightReferenceRemoval(int rootUid) const;
 
 	/**
 	 * @brief Drops every pooled object and its name/type indexes (project new/open).
@@ -420,6 +423,9 @@ private:
 	std::shared_ptr<const int> res_guardIdentity = std::make_shared<const int>(0);
 	mutable std::vector<std::weak_ptr<ExportGuard>> res_exportGuards;
 	bool IsExported(int id) const;
+	void PreflightIncomingReferences(const std::unordered_set<int>& removing, int replacedOwner = 0) const;
+	void PrepareForeignNodeLocalization(int id, RenderGraphNodeData& node);
+	void RestoreForeignNodeLocalization(int id, LocalizedClosure& closure);
 
 	/**
 	 * @brief Returns @p base or the first free "base.NNN" for @p type.

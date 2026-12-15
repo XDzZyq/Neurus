@@ -12,6 +12,7 @@
 #include "editor/contexts/RenderGraphView.hpp"
 #include "editor/RenderManager.hpp"
 #include "editor/components/HistoryComponent.hpp"
+#include "editor/commands/EditorCommandAdapter.hpp"
 #include "editor/events/ConfigEvents.hpp"
 #include "editor/events/ExportEvents.hpp"
 #include "editor/events/GraphEvents.hpp"
@@ -41,6 +42,7 @@
 #include "shader/RenderShader.hpp"
 #include "shader/ShaderLibrary.hpp"
 #include "shader/registrations/ShaderRegistration.hpp"
+#include "command/Commands.hpp"
 
 #include <algorithm>
 #include <array>
@@ -1731,6 +1733,40 @@ TEST(EditorRenderGraph, GenericAppendUndoKeepsShaderInUnmountedShallowCopy)
 			editor.GetResourceManager(), editor.GetRenderManager().Problems());
 		saved.Register<neurus::project::HistoryComponent>(editor.GetOperations());
 		saved.Save(document.string());
+		// An explicit external root must obey the same incoming-reference guard
+		// as the local append above, even after its shallow copy is unmounted.
+		error.clear();
+		int externalUid = 0;
+		bus.Emit(neurus::editor::intent::ReferenceAsset{
+			"Neurus:tint_shader", &externalUid, &error, "neurus::ComputeShader"});
+		ASSERT_TRUE(error.empty()) << error;
+		ASSERT_GT(externalUid, 0);
+		ASSERT_EQ(editor.GetResourceManager().ExternalId(externalUid), "Neurus:tint_shader");
+		bus.Emit(neurus::editor::intent::SetRenderGraphShader{node, externalUid, &error});
+		ASSERT_TRUE(error.empty()) << error;
+		bus.Emit(neurus::editor::intent::DuplicateRenderGraphNode{
+			node, "external_copy", false, &copy, &error});
+		ASSERT_TRUE(error.empty()) << error;
+		const auto* copied = editor.GetRenderGraph().FindNode(copy);
+		ASSERT_NE(copied, nullptr);
+		const int externalCopyUid = editor.GetRenderGraph().NodeUid(*copied);
+		const auto retained = editor.GetResourceManager().Get<neurus::RenderGraphNodeData>(externalCopyUid);
+		ASSERT_TRUE(retained && retained->Pass() && retained->Pass()->shader);
+		editor.GetOperations().Undo(); // Unmount copy; keep its pooled definition.
+		editor.GetOperations().Undo(); // Clear original node's reference.
+		ASSERT_EQ(editor.GetRenderGraph().FindNode(copy), nullptr);
+		ASSERT_EQ(editor.GetRenderGraph().FindNode(node)->data.Pass()->shader, nullptr);
+		neurus::EditorCommandAdapter adapter(editor);
+		const auto before = adapter.Execute({neurus::command::kHistoryGet, {}});
+		ASSERT_TRUE(before.ok);
+		const auto refused = adapter.Execute({neurus::command::kHistoryUndo, {}});
+		EXPECT_FALSE(refused.ok) << "Refused reference removal must not report a successful undo";
+		const auto after = adapter.Execute({neurus::command::kHistoryGet, {}});
+		ASSERT_TRUE(after.ok);
+		EXPECT_EQ(after.details, before.details) << "Refusal must not advance history/revision";
+		EXPECT_EQ(editor.GetResourceManager().ExternalId(externalUid), "Neurus:tint_shader");
+		EXPECT_EQ(retained->Pass()->shader.id(), externalUid);
+		EXPECT_TRUE(editor.GetResourceManager().Contains(externalCopyUid));
 	}
 	fs::remove_all(package);
 	neurus::Editor reopened(nullptr);

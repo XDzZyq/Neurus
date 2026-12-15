@@ -371,7 +371,7 @@ private:
 	void BindPinnedResources();
 	std::shared_ptr<ResourceManager> OpenPinnedExport(const std::string& qualifiedId,
 		const std::string& expectedType, std::uint64_t catalogGeneration, int& sourceUid);
-	void InitializeShaderExportMembership();
+	void InitializeAssetMembership();
 	void OnSceneObjectGpuUpload(int objectUid);
 
 	/**

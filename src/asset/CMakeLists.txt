@@ -9,8 +9,6 @@ add_library(neurus_asset_data STATIC
 	ResourcePoolArchive.cpp
 	ResourceImport.hpp
 	ResourceImport.cpp
-	ShaderExportArchive.hpp
-	ShaderExportArchive.cpp
 	ReferenceArchive.hpp
 	ReferenceArchive.cpp
 	ResourceRef.hpp

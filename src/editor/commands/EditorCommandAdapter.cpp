@@ -1369,7 +1369,13 @@ command::CommandResult EditorCommandAdapter::ExecuteHistoryUndo()
 {
 	if (!m_editor.GetOperations().CanUndo())
 		return CommandResult::Failure(CommandErrorCode::InvalidArgument, "Nothing to undo.");
-	m_editor.GetOperations().Undo();
+	const auto result = m_editor.GetOperations().Undo();
+	if (result == OperationManager::ReplayResult::Refused)
+		return CommandResult::Failure(CommandErrorCode::InvalidArgument,
+		                              "Undo refused before mutation; history retained.");
+	if (result == OperationManager::ReplayResult::Failed)
+		return CommandResult::Failure(CommandErrorCode::Internal,
+		                              "Undo failed; broken history entry dropped.");
 	return ExecuteHistoryGet();
 }
 
@@ -1377,7 +1383,13 @@ command::CommandResult EditorCommandAdapter::ExecuteHistoryRedo()
 {
 	if (!m_editor.GetOperations().CanRedo())
 		return CommandResult::Failure(CommandErrorCode::InvalidArgument, "Nothing to redo.");
-	m_editor.GetOperations().Redo();
+	const auto result = m_editor.GetOperations().Redo();
+	if (result == OperationManager::ReplayResult::Refused)
+		return CommandResult::Failure(CommandErrorCode::InvalidArgument,
+		                              "Redo refused before mutation; history retained.");
+	if (result == OperationManager::ReplayResult::Failed)
+		return CommandResult::Failure(CommandErrorCode::Internal,
+		                              "Redo failed; broken history entry dropped.");
 	return ExecuteHistoryGet();
 }
 

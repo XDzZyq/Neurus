@@ -1035,8 +1035,12 @@ TEST(ResourceImportTest, LocalizationReplayRejectsOrRestoresDifferentOwnedShader
 	ImportDocuments files;
 	const auto provider = files.root / "provider";
 	ASSERT_TRUE(fs::create_directory(provider));
-	const std::string v1 = "#version 450\nlayout(local_size_x=1) in; void main() { uint version = 1u; }\n";
-	const std::string v2 = "#version 450\nlayout(local_size_x=1) in; void main() { uint version = 2u; }\n";
+	const std::string includes = "#include \"left/common.glsl\"\n#include \"right/common.glsl\"\n";
+	const std::string includeBytes = "// identical include in a distinct directory\n";
+	const std::string v1 = "#version 450\n" + includes +
+		"layout(local_size_x=1) in; void main() { uint version = 1u; }\n";
+	const std::string v2 = "#version 450\n" + includes +
+		"layout(local_size_x=1) in; void main() { uint version = 2u; }\n";
 	const auto readBytes = [](const fs::path& path) {
 		std::ifstream input(path, std::ios::binary);
 		if (!input) throw std::runtime_error("Missing owned shader source: " + path.string());
@@ -1045,6 +1049,13 @@ TEST(ResourceImportTest, LocalizationReplayRejectsOrRestoresDifferentOwnedShader
 	const auto writeProvider = [&](const std::string& revision, const std::string& bytes) {
 		const auto revisionDir = provider / revision;
 		fs::create_directory(revisionDir);
+		for (const auto* directory : {"left", "right"})
+		{
+			fs::create_directory(revisionDir / directory);
+			std::ofstream include(revisionDir / directory / "common.glsl", std::ios::binary);
+			include << includeBytes;
+			if (!include) throw std::runtime_error("Cannot write provider include");
+		}
 		const auto sourcePath = revisionDir / "shared.comp.glsl";
 		{
 			std::ofstream output(sourcePath, std::ios::binary);
@@ -1065,10 +1076,35 @@ TEST(ResourceImportTest, LocalizationReplayRejectsOrRestoresDifferentOwnedShader
 		return std::pair{path, CaptureReference(resources, node->GetObjectID(),
 			std::vector<int>{node->GetObjectID(), shader->GetObjectID()})};
 	};
-	const auto historical = writeProvider("v1", v1).second;
+	const auto [v1Path, historical] = writeProvider("v1", v1);
 	const auto v2Path = writeProvider("v2", v2).first;
 	ASSERT_EQ(historical.uids.size(), 2u);
 	ASSERT_FALSE(historical.files.empty());
+	for (const auto* directory : {"left", "right"})
+	{
+		const auto include = std::find_if(historical.files.begin(), historical.files.end(),
+			[&](const auto& file) {
+				const auto path = fs::path(file.path);
+				return path.filename() == "common.glsl" && path.parent_path().filename() == directory;
+			});
+		ASSERT_NE(include, historical.files.end()) << directory;
+		EXPECT_EQ(include->contents, includeBytes);
+	}
+	{
+		auto malformed = historical;
+		const auto shaderRecord = std::find_if(malformed.records.begin(), malformed.records.end(),
+			[](const auto& record) { return record.type == "neurus::ComputeShader"; });
+		ASSERT_NE(shaderRecord, malformed.records.end());
+		auto body = Json::parse(shaderRecord->body);
+		body["data"]["m_compPath"] = "missing.comp.glsl";
+		shaderRecord->body = body.dump(); // Keep the stage path, embedded code and owned files intact.
+		ResourceManager destination;
+		const auto beforeIds = destination.RegisteredIds();
+		const auto beforeNextId = destination.NextId();
+		EXPECT_THROW(RestoreLocalAsset(destination, malformed), std::exception);
+		EXPECT_EQ(destination.RegisteredIds(), beforeIds);
+		EXPECT_EQ(destination.NextId(), beforeNextId);
+	}
 	int rootUid = 0;
 	const auto consumer = files.root / "consumer.neurus.json";
 	{
@@ -1084,6 +1120,23 @@ TEST(ResourceImportTest, LocalizationReplayRejectsOrRestoresDifferentOwnedShader
 		Write(consumer, saved);
 	}
 	ASSERT_EQ(rootUid, historical.rootUid);
+	{
+		ResourceManager destination;
+		project::Project document;
+		document.Register<project::ResourceComponent>(destination);
+		ASSERT_NO_THROW(document.Load(consumer.string()));
+		auto session = std::make_shared<PinnedResourceSession>(
+			std::vector<PinnedResourceDocument>{{"v1-rev", AssetStore::Open(v1Path.parent_path()).Bind(v1Path.filename().string()),
+				std::make_shared<const Json>(Read(v1Path))}},
+			std::vector<PinnedResourceExport>{{"nodes:node", "neurus::RenderGraphNodeData", rootUid, "v1-rev"}});
+		session->Bind(destination);
+		const auto node = destination.Get<RenderGraphNodeData>(rootUid);
+		ASSERT_TRUE(node && node->Pass() && node->Pass()->shader);
+		ASSERT_NO_THROW(ApplyLocalization(destination, historical, "nodes:node", true, false));
+		EXPECT_TRUE(destination.ExternalId(rootUid).empty());
+		EXPECT_EQ(destination.ReferenceClosureUids(rootUid), historical.uids);
+		EXPECT_EQ(readBytes(node->Pass()->shader->GetStage(ShaderType::COMPUTE).path.Resolve()), v1);
+	}
 	for (const bool changedUid : {false, true})
 	{
 		SCOPED_TRACE(changedUid ? "new transient UID" : "same transient UID");

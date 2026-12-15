@@ -86,10 +86,13 @@ public:
 	std::string EndCommandScope(bool success = true);
 
 	// --- History control ---
+	/// Whether replay applied, was safely refused, or failed after an unknown
+	/// amount of mutation (the latter drops the broken history entry).
+	enum class ReplayResult { Applied, Refused, Failed };
 	/** @brief Undoes the most recent operation (no-op if none). */
-	void Undo();
+	ReplayResult Undo();
 	/** @brief Redoes the most recently undone operation (no-op if none). */
-	void Redo();
+	ReplayResult Redo();
 
 	bool CanUndo() const { return !op_undo.empty(); }
 	bool CanRedo() const { return !op_redo.empty(); }
@@ -134,14 +137,7 @@ private:
 	 */
 	static const char* PhaseName(Phase phase);
 
-	/**
-	 * @brief Emits an operation synchronously under the replay guard.
-	 * @return true if the operation applied, false only if Apply() threw and the
-	 *         op must be dropped.
-	 */
-	/// Returns whether replay applied, was safely refused, or failed after an
-	/// unknown amount of mutation (the latter drops the broken history entry).
-	enum class ReplayResult { Applied, Refused, Failed };
+	/** @brief Emits an operation synchronously under the replay guard. */
 	ReplayResult Replay(Operation& op);
 	void Apply(Operation& op);
 	void Record(std::unique_ptr<Operation> op);

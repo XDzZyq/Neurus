@@ -134,12 +134,12 @@ std::string OperationManager::EndCommandScope(bool success)
 	return EndScriptScope(success);
 }
 
-void OperationManager::Undo()
+OperationManager::ReplayResult OperationManager::Undo()
 {
 	if (op_undo.empty())
 	{
 		NEURUS_ERR("[OperationManager] Undo requested but the undo stack is empty");
-		return;
+		return ReplayResult::Refused;
 	}
 
 	NEURUS_LOG("[OperationManager] Undo: popping '" << op_undo.back()->Label()
@@ -165,14 +165,15 @@ void OperationManager::Undo()
 
 	NEURUS_LOG("[OperationManager] Undo done: (undo size " << op_undo.size()
 	           << ", redo size " << op_redo.size() << ")");
+	return result;
 }
 
-void OperationManager::Redo()
+OperationManager::ReplayResult OperationManager::Redo()
 {
 	if (op_redo.empty())
 	{
 		NEURUS_ERR("[OperationManager] Redo requested but the redo stack is empty");
-		return;
+		return ReplayResult::Refused;
 	}
 
 	NEURUS_LOG("[OperationManager] Redo: popping '" << op_redo.back()->Label()
@@ -199,6 +200,7 @@ void OperationManager::Redo()
 
 	NEURUS_LOG("[OperationManager] Redo done: (undo size " << op_undo.size()
 	           << ", redo size " << op_redo.size() << ")");
+	return result;
 }
 
 void OperationManager::Clear()

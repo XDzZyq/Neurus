@@ -425,6 +425,64 @@ void ResourceManager::MarkReferenceClosure(int rootUid, const std::string& exter
 		if (uid != rootUid) res_referenceDependents.emplace(uid, rootUid);
 }
 
+void ResourceManager::RestoreForeignNodeLocalization(int id, LocalizedClosure& closure)
+{
+	const auto* saved = dynamic_cast<const RenderGraphNodeData*>(closure.previous.get());
+	auto* node = dynamic_cast<RenderGraphNodeData*>(GetLive(id).get());
+	if (!saved || !node) throw std::logic_error("Localized node snapshot type changed");
+	if (const auto* pass = node->Pass(); !pass || !pass->shader ||
+		GetLive(pass->shader->GetObjectID()) != pass->shader.shared() ||
+		std::find(closure.dependencies.begin(), closure.dependencies.end(),
+			pass->shader->GetObjectID()) == closure.dependencies.end())
+		throw std::invalid_argument("Cannot restore reference after editing its local shader dependency");
+	for (const int dependency : closure.dependencies)
+		if (!Contains(dependency) || IsExported(dependency))
+			throw std::logic_error("Localized resource dependency is still exported");
+	// Incoming links must be rejected before either the payload or the owned
+	// dependencies change. These UIDs are local during localization.
+	// The node survives; only its outgoing link is replaced by the saved payload.
+	const std::unordered_set<int> removing(closure.dependencies.begin(), closure.dependencies.end());
+	PreflightIncomingReferences(removing, id);
+	node->payload = saved->payload;
+	for (auto it = closure.dependencies.rbegin(); it != closure.dependencies.rend(); ++it)
+		if (!Remove(*it))
+			throw std::logic_error("Localized resource dependency is still exported");
+}
+
+void ResourceManager::PrepareForeignNodeLocalization(int id, RenderGraphNodeData& node)
+{
+	if (!res_importSourceLookup)
+		throw std::invalid_argument("Cannot localize node without a pinned dependency source at UID " +
+			std::to_string(id));
+	const auto identity = ImportSource(id);
+	if (!identity.pool || identity.pool.get() == this)
+		throw std::invalid_argument("Cannot localize node without a separate defining pool at UID " +
+			std::to_string(id));
+	const auto imported = ImportResources(*this, *identity.pool, identity.uid);
+	try
+	{
+		const auto copy = Get<RenderGraphNodeData>(imported.rootUid);
+		if (!copy || !copy->Pass() || !copy->Pass()->shader ||
+			GetLive(copy->Pass()->shader->GetObjectID()) != copy->Pass()->shader.shared())
+			throw std::runtime_error("Localized node has an incomplete resource closure");
+		auto previous = std::make_shared<RenderGraphNodeData>();
+		previous->payload = node.payload;
+		auto dependencies = imported.createdUids;
+		dependencies.erase(std::remove(dependencies.begin(), dependencies.end(), imported.rootUid),
+			dependencies.end());
+		res_localizedClosures.emplace(id, LocalizedClosure{ExternalId(id), previous,
+			std::move(dependencies)});
+		node.payload = copy->payload;
+		Remove(imported.rootUid);
+	}
+	catch (...)
+	{
+		for (auto it = imported.createdUids.rbegin(); it != imported.createdUids.rend(); ++it)
+			Remove(*it);
+		throw;
+	}
+}
+
 void ResourceManager::SetExternalIdentity(int id, const std::string& qualifiedId)
 {
 	const auto entry = res_entries.find(id);
@@ -444,8 +502,13 @@ void ResourceManager::SetExternalIdentity(int id, const std::string& qualifiedId
 		if (!qualifiedId.empty() && qualifiedId != found->second.external)
 			throw std::invalid_argument("Cannot restore a reference under a different external ID");
 		if (IsExported(id)) throw std::invalid_argument("Exported reference cannot change identity");
-		for (const int uid : found->second.dependencies)
-			if (!Contains(uid) || !GetLive(uid) || IsExported(uid) || !ExternalId(uid).empty())
+		const auto closure = ReferenceClosureUids(id);
+		if (closure.size() != found->second.dependencies.size() + 1)
+			throw std::invalid_argument("Reference closure root is missing");
+		for (auto it = closure.begin() + 1; it != closure.end(); ++it)
+			if (!Contains(*it) || !GetLive(*it) || IsExported(*it) || !ExternalId(*it).empty() ||
+				res_referenceDependents.find(*it) == res_referenceDependents.end() ||
+				res_referenceDependents.at(*it) != id)
 				throw std::invalid_argument("Reference closure dependency is missing or no longer owned");
 		if (qualifiedId.empty()) res_external.erase(id);
 		else res_external.insert_or_assign(id, qualifiedId);
@@ -461,28 +524,7 @@ void ResourceManager::SetExternalIdentity(int id, const std::string& qualifiedId
 		{
 			if (qualifiedId != found->second.external)
 				throw std::invalid_argument("Cannot restore localization under a different external ID");
-			for (const int dependency : found->second.dependencies)
-				if (!Contains(dependency) || IsExported(dependency))
-					throw std::logic_error("Localized resource dependency is still exported");
-			if (auto* node = dynamic_cast<RenderGraphNodeData*>(GetLive(id).get()))
-			{
-				const auto* saved = dynamic_cast<const RenderGraphNodeData*>(found->second.previous.get());
-				if (!saved) throw std::logic_error("Localized node snapshot type changed");
-				if (const auto* pass = node->Pass(); !pass || !pass->shader ||
-					GetLive(pass->shader->GetObjectID()) != pass->shader.shared() ||
-					std::find(found->second.dependencies.begin(), found->second.dependencies.end(),
-						pass->shader->GetObjectID()) == found->second.dependencies.end())
-					throw std::invalid_argument("Cannot restore reference after editing its local shader dependency");
-			}
-			if (auto* node = dynamic_cast<RenderGraphNodeData*>(GetLive(id).get()))
-			{
-				const auto* saved = static_cast<const RenderGraphNodeData*>(found->second.previous.get());
-				node->payload = saved->payload;
-			}
-			res_external.insert_or_assign(id, qualifiedId);
-			for (auto it = found->second.dependencies.rbegin(); it != found->second.dependencies.rend(); ++it)
-				if (Contains(*it) && !Remove(*it))
-					throw std::logic_error("Localized resource dependency is still exported");
+			RestoreForeignNodeLocalization(id, found->second);
 			res_localizedClosures.erase(found);
 		}
 		res_external.insert_or_assign(id, qualifiedId);
@@ -505,45 +547,11 @@ void ResourceManager::SetExternalIdentity(int id, const std::string& qualifiedId
 								std::to_string(id));
 					}
 			}
-			if (const auto* node = dynamic_cast<const RenderGraphNodeData*>(GetLive(id).get()))
+			if (auto* node = dynamic_cast<RenderGraphNodeData*>(GetLive(id).get()))
 			{
 				if (const auto* pass = node->Pass(); pass && pass->shader &&
 					GetLive(pass->shader->GetObjectID()) != pass->shader.shared())
-				{
-					if (!res_importSourceLookup)
-						throw std::invalid_argument("Cannot localize node without a pinned dependency source at UID " +
-							std::to_string(id));
-					const auto identity = ImportSource(id);
-					if (!identity.pool || identity.pool.get() == this)
-						throw std::invalid_argument("Cannot localize node without a separate defining pool at UID " +
-							std::to_string(id));
-					// Import the complete canonical closure first. A failed traversal
-					// rolls back registrations and files without changing this node.
-					const auto imported = ImportResources(*this, *identity.pool, identity.uid);
-					try
-					{
-						const auto copy = Get<RenderGraphNodeData>(imported.rootUid);
-						if (!copy || !copy->Pass() || !copy->Pass()->shader ||
-							GetLive(copy->Pass()->shader->GetObjectID()) != copy->Pass()->shader.shared())
-							throw std::runtime_error("Localized node has an incomplete resource closure");
-						auto* live = static_cast<RenderGraphNodeData*>(GetLive(id).get());
-						auto previous = std::make_shared<RenderGraphNodeData>();
-						previous->payload = live->payload;
-						auto dependencies = imported.createdUids;
-						dependencies.erase(std::remove(dependencies.begin(), dependencies.end(), imported.rootUid),
-							dependencies.end());
-						res_localizedClosures.emplace(id, LocalizedClosure{ExternalId(id), previous,
-							std::move(dependencies)});
-						live->payload = copy->payload;
-						Remove(imported.rootUid);
-					}
-					catch (...)
-					{
-						for (auto it = imported.createdUids.rbegin(); it != imported.createdUids.rend(); ++it)
-							Remove(*it);
-						throw;
-					}
-				}
+					PrepareForeignNodeLocalization(id, *node);
 			}
 			if (const auto* graph = dynamic_cast<const RenderGraphData*>(GetLive(id).get()))
 			{
@@ -832,10 +840,54 @@ void ResourceManager::PreflightLocalRemoval(const std::vector<int>& uids) const
 		if (res_deferred.contains(uid) && res_deferred.at(uid).loading)
 			throw std::logic_error("Cannot remove loading local asset UID " + std::to_string(uid));
 	}
+	PreflightIncomingReferences(removing);
+}
+
+void ResourceManager::PreflightReferenceRemoval(int rootUid) const
+{
+	if (!Contains(rootUid) || ExternalId(rootUid).empty() ||
+	    res_referenceDependents.contains(rootUid))
+		throw std::invalid_argument("Reference removal requires an external root UID " +
+			std::to_string(rootUid));
+	const auto owned = ReferenceClosureUids(rootUid);
+	std::unordered_set<int> removing(owned.begin(), owned.end());
+	if (removing.empty()) removing.insert(rootUid); // Unresolved deferred root.
+	if (const auto closure = res_referenceClosures.find(rootUid);
+	    closure != res_referenceClosures.end())
+	{
+		if (closure->second.external != ExternalId(rootUid) ||
+		    owned.size() != closure->second.dependencies.size() + 1 ||
+		    removing.size() != owned.size())
+			throw std::invalid_argument("Reference closure identity does not match its root");
+		for (const int uid : closure->second.dependencies)
+		{
+			if (!Contains(uid) ||
+			    !ExternalId(uid).empty() ||
+			    res_referenceDependents.find(uid) == res_referenceDependents.end() ||
+			    res_referenceDependents.at(uid) != rootUid)
+				throw std::invalid_argument("Invalid reference-owned UID " + std::to_string(uid));
+		}
+	}
+	for (const auto& [uid, owner] : res_referenceDependents)
+		if (owner == rootUid && !removing.contains(uid))
+			throw std::invalid_argument("Reference root has an unlisted owned UID " + std::to_string(uid));
+	for (const int uid : removing)
+	{
+		if (IsExported(uid))
+			throw LocalAssetRemovalBlocked("Cannot remove protected reference UID " + std::to_string(uid));
+		if (const auto deferred = res_deferred.find(uid);
+		    deferred != res_deferred.end() && deferred->second.loading)
+			throw LocalAssetRemovalBlocked("Cannot remove loading reference UID " + std::to_string(uid));
+	}
+	PreflightIncomingReferences(removing);
+}
+
+void ResourceManager::PreflightIncomingReferences(const std::unordered_set<int>& removing, int replacedOwner) const
+{
 	using Json = nlohmann::ordered_json;
 	for (const int owner : RegisteredIds())
 	{
-		if (removing.contains(owner)) continue; // Closure-internal edges are owned by the removal.
+		if (owner == replacedOwner || removing.contains(owner)) continue;
 		const auto* registered = ResourceTypeRegistration::Find(res_entries.at(owner).type);
 		if (!registered) throw std::runtime_error("Unregistered pooled resource UID " + std::to_string(owner));
 		if (!registered->References) continue;
@@ -861,7 +913,7 @@ void ResourceManager::PreflightLocalRemoval(const std::vector<int>& uids) const
 			throw std::runtime_error("Cannot inspect pooled resource UID " + std::to_string(owner));
 		for (const int referenced : registered->References(data))
 			if (removing.contains(referenced))
-				throw LocalAssetRemovalBlocked("Local asset UID " + std::to_string(referenced) +
+				throw LocalAssetRemovalBlocked("Resource UID " + std::to_string(referenced) +
 					" is referenced by pooled UID " + std::to_string(owner));
 	}
 }

@@ -15,7 +15,12 @@ The operation system owns the history stacks and the open scope's buffer. Only
 and rollback call `Operation::Apply` inside the operation system. Each
 operation emits a typed event through that context. Its handler resolves the
 target and updates the document. During undo and redo the manager suppresses
-recording so that replay leaves exactly one entry on the destination stack.
+recording so that successful replay moves one entry to the destination stack.
+
+`Undo()` and `Redo()` return a `ReplayResult`. Only `Applied` is a successful
+history command. `Refused` leaves the entry and revision unchanged so the user
+can resolve an ownership conflict and retry. `Failed` drops the broken entry
+and advances the revision. Both outcomes are reported as command errors.
 
 `OperationManager` is independent of document domains: it neither includes graph
 or shader types nor inspects concrete operation fields. Synchronous lifecycle

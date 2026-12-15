@@ -230,7 +230,7 @@ Editor::~Editor()
 
 void Editor::Initialize()
 {
-	InitializeShaderExportMembership();
+	InitializeAssetMembership();
 	// Mesh/light GPU upload happens after the window is shown and the surface is
 	// ready: see UploadSceneResources(), called from the scene load lifecycle.
 

@@ -4,8 +4,6 @@
 #include "asset/data/RenderGraphNodeData.hpp"
 #include "asset/data/ShaderData.hpp"
 #include "asset/ResourceType.hpp"
-#include "asset/ResourceInputArchive.hpp"
-#include "asset/ShaderExportArchive.hpp"
 #include "asset/Project.hpp"
 #include "asset/AssetStore.hpp"
 #include "asset/ResourceImport.hpp"
@@ -117,49 +115,20 @@ void requireTemplateTarget(const RenderGraphView& view, const GraphDocumentTarge
 
 } // namespace
 
-void Editor::InitializeShaderExportMembership()
+void Editor::InitializeAssetMembership()
 {
-	ed_eventBus.Subscribe<editor::event::ShaderExportMembershipSetRequested>([this](const auto& e) {
-		if (e.present)
-		{
-			if (ed_resources->Contains(e.uid))
-				throw std::runtime_error("Shader export history UID is already present");
-			const auto* type = ResourceTypeRegistration::Find(e.type);
-			if (!type || (e.type != "neurus::ComputeShader" && e.type != "neurus::RenderShader"))
-				throw std::runtime_error("Shader export history has an unknown type");
-			const auto store = MaterializeShaderExport(e.archive);
-			const auto record = std::make_shared<const std::string>(e.archive.record);
-			ed_resources->RegisterDeferred(e.uid, type->type, type->Create, {},
-				[this, record, type, store, name = e.name](UID& resource) {
-					std::istringstream stream(*record);
-					ResourceInputArchive archive(stream, *ed_resources, store);
-					type->ReadBody(archive, resource);
-					WriteResourceName(resource, name);
-					return IsUsableResource(resource);
-				});
-			try
-			{
-				ed_resources->SetName(e.uid, e.name);
-				if (!ed_resources->Get<ShaderData>(e.uid))
-					throw std::runtime_error("Could not restore shader export history UID");
-			}
-			catch (...)
-			{
-				ed_resources->Remove(e.uid);
-				throw;
-			}
-		}
-		else if (ed_resources->Contains(e.uid))
-		{
-			const auto before = ed_resources->Size();
-			ed_renderManager->DiscardCreation(e.uid);
-			if (ed_resources->Size() == before)
-				throw std::runtime_error("Cannot remove referenced shader export history UID");
-		}
-	});
 	ed_eventBus.Subscribe<editor::event::ReferenceMembershipSetRequested>([this](const auto& e) {
 		if (e.present) RestoreReference(*ed_resources, e.archive, e.qualifiedId);
-		else RemoveReference(*ed_resources, e.archive.rootUid);
+		else
+		{
+			if (ed_resources->ExternalId(e.archive.rootUid) != e.qualifiedId)
+				throw LocalAssetRemovalBlocked("Reference root identity changed before removal");
+			for (const int uid : e.archive.uids)
+				if (ed_renderManager->GraphData().id() == uid ||
+				    (ed_scene && ed_scene->obj_list.contains(uid)))
+					throw LocalAssetRemovalBlocked("Cannot remove an active reference UID " + std::to_string(uid));
+			RemoveReference(*ed_resources, e.archive.rootUid);
+		}
 	});
 	ed_eventBus.Subscribe<editor::event::LocalAssetMembershipSetRequested>([this](const auto& e) {
 		if (e.present) RestoreLocalAsset(*ed_resources, e.archive);
@@ -232,53 +201,7 @@ std::shared_ptr<ResourceManager> Editor::OpenPinnedExport(const std::string& qua
 
 void Editor::OnAppendShaderExport(const editor::intent::AppendShaderExport& e)
 {
-	if (e.createdUid) *e.createdUid = 0;
-	std::string error;
-	int importedUid = 0;
-	std::vector<int> importedUids;
-	const bool ownScope = !ed_operations.HasOpenScope();
-	bool scopeStarted = false;
-	try
-	{
-		if (!ed_plugins) throw std::runtime_error("Plugin catalog is not initialized");
-		int sourceUid = 0;
-		auto sourcePool = OpenPinnedExport(e.qualifiedId, "shader", e.catalogGeneration, sourceUid);
-		SourceExport source{sourcePool, ed_pinnedResources, sourceUid};
-		ed_eventBus.Emit(editor::event::ShaderEditingFinishRequested{});
-		if (ownScope)
-		{
-			ed_operations.BeginCommandScope("Append Shader Export");
-			scopeStarted = ed_operations.HasOpenScope();
-			if (!scopeStarted) throw std::logic_error("Could not open shader append operation scope");
-		}
-		const auto imported = importExport(*ed_resources, source, e.qualifiedId);
-		importedUid = imported.rootUid;
-		importedUids = imported.createdUids;
-		const auto shader = ed_resources->Get<ShaderData>(importedUid);
-		if (!shader || imported.createdUids.size() != 1)
-			throw std::runtime_error("Imported shader export has an unexpected resource closure");
-		const auto* type = ResourceTypeRegistration::Find(typeid(*shader));
-		if (!type) throw std::runtime_error("Imported shader export has no registered type");
-		ed_operations.Submit(std::make_unique<AppendShaderExportOp>(
-			importedUid, type->name, ed_resources->RegisteredName(importedUid),
-			CaptureShaderExport(*shader, *type)));
-	}
-	catch (const std::exception& failure) { error = failure.what(); }
-	if (scopeStarted)
-	{
-		const auto commitError = ed_operations.EndCommandScope(error.empty());
-		if (error.empty()) error = commitError;
-	}
-	else if (!ownScope && !error.empty())
-		ed_eventBus.Emit(editor::event::OperationRejected{error});
-	if (!error.empty())
-	{
-		for (auto it = importedUids.rbegin(); it != importedUids.rend(); ++it)
-			if (ed_resources->Contains(*it)) ed_renderManager->DiscardCreation(*it);
-		NEURUS_ERR("[Editor] Shader export: " << error);
-	}
-	else if (e.createdUid) *e.createdUid = importedUid;
-	if (e.error) *e.error = error;
+	OnAppendAsset({e.qualifiedId, e.catalogGeneration, e.createdUid, e.error, nullptr, "shader"});
 }
 
 void Editor::OnReferenceAsset(const editor::intent::ReferenceAsset& e)
@@ -371,15 +294,23 @@ void Editor::OnAppendAsset(const editor::intent::AppendAsset& e)
 		if (e.catalogGeneration && e.catalogGeneration != DocumentPluginCatalog().generation)
 			throw std::invalid_argument("Plugin template selection is stale for this project");
 		if (!ed_pinnedResources) throw std::invalid_argument("Plugin export is unavailable: " + e.qualifiedId);
+		const auto separator = e.qualifiedId.find(':');
+		if (separator == 0 || separator == std::string::npos || separator + 1 == e.qualifiedId.size())
+			throw std::invalid_argument("Export ID must be provider:id");
 		const auto found = ed_pinnedExportTypes.find(e.qualifiedId);
 		if (found == ed_pinnedExportTypes.end())
 			throw std::invalid_argument("Plugin export is unavailable: " + e.qualifiedId);
+		const bool shader = found->second == "neurus::ComputeShader" ||
+			found->second == "neurus::RenderShader";
+		if ((!e.expectedType.empty() && e.expectedType != "shader" &&
+		     e.expectedType != found->second) || (e.expectedType == "shader" && !shader))
+			throw std::invalid_argument("Plugin export has incompatible type: " + e.qualifiedId);
 		const auto opened = ed_pinnedResources->Open(e.qualifiedId, found->second);
 		SourceExport source{opened.resources, ed_pinnedResources, opened.uid};
 		ed_eventBus.Emit(editor::event::ShaderEditingFinishRequested{});
 		if (ownScope)
 		{
-			ed_operations.BeginCommandScope("Append Asset");
+			ed_operations.BeginCommandScope(e.expectedType == "shader" ? "Append Shader Export" : "Append Asset");
 			scopeStarted = ed_operations.HasOpenScope();
 			if (!scopeStarted) throw std::logic_error("Could not open asset append operation scope");
 		}
@@ -389,7 +320,8 @@ void Editor::OnAppendAsset(const editor::intent::AppendAsset& e)
 		if (ed_resources->RegisteredTypeName(uid) != found->second || !ed_resources->Get(uid))
 			throw std::runtime_error("Imported plugin asset has incompatible type");
 		const auto archive = CaptureReference(*ed_resources, uid, createdUids);
-		ed_ctx.ops.Submit(std::make_unique<AppendAssetOp>(archive));
+		ed_ctx.ops.Submit(std::make_unique<AppendAssetOp>(archive, true,
+			e.expectedType == "shader" ? "Append Shader Export" : "Append Asset"));
 		importTracked = true;
 	}
 	catch (const std::exception& failure) { error = failure.what(); }

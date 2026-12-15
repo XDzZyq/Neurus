@@ -258,8 +258,7 @@ void ResourceManager::save(cereal::JSONOutputArchive& ar) const
 			throw cereal::Exception("Unregistered pooled resource type for UID " + std::to_string(id));
 		ar.startNode();
 		ar(cereal::make_nvp("key", id), cereal::make_nvp("type", type->name));
-		if (copies && copies->m_files &&
-			(type->StoredAssets || dynamic_cast<const ShaderData*>(&object)))
+		if (copies && copies->m_files && type->StoredAssets)
 		{
 			std::ostringstream buffer;
 			{
