@@ -2,6 +2,7 @@
 
 #include "asset/ResourceManager.hpp"
 #include "asset/ResourceType.hpp"
+#include "core/ProjectMetadata.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -17,18 +18,9 @@ namespace
 {
 std::string Canonical(const std::string& id)
 {
-	if (id.empty() || !((id[0] >= 'A' && id[0] <= 'Z') || (id[0] >= 'a' && id[0] <= 'z')))
+	if (!metadata::ValidExportId(id))
 		throw std::invalid_argument("Invalid export ID: " + id);
-	std::string key;
-	key.reserve(id.size());
-	for (const unsigned char ch : id)
-	{
-		if (!((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') ||
-		      (ch >= '0' && ch <= '9') || ch == '_'))
-			throw std::invalid_argument("Invalid export ID: " + id);
-		key.push_back(ch >= 'A' && ch <= 'Z' ? static_cast<char>(ch + ('a' - 'A')) : static_cast<char>(ch));
-	}
-	return key;
+	return metadata::FoldAscii(id);
 }
 } // namespace
 

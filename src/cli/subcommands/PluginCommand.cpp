@@ -149,37 +149,14 @@ int invoke(const std::vector<std::string>& args)
 	return static_cast<int>(CliExit::Ok);
 }
 
-int manage(const std::vector<std::string>& args)
+int manage(const std::string& action, const std::string& nameSpace,
+	const std::string& path, OutputFormat format, bool staticOnly)
 {
-	if (args.size() < 3)
-		return usage("usage: neurus plugins <list|info|install|update|enable|disable|uninstall|sync|validate> ...");
-	if (args[2] == "--help" || args[2] == "-h")
-	{
-		std::cout << "usage: neurus plugins <install|list|info|enable|disable|update|uninstall|sync|validate> "
-		             "[arguments] [--format human|json] [--static-only]\n";
-		return 0;
-	}
-	std::vector<std::string> positional(args.begin(), args.begin() + 2);
-	OutputFormat format = OutputFormat::Human;
-	bool staticOnly = false;
-	for (std::size_t i = 2; i < args.size(); ++i)
-	{
-		if (args[i] == "--format" && i + 1 < args.size())
-		{
-			const auto& value = args[++i];
-			if (value != "human" && value != "json") return usage("--format must be human or json.");
-			format = value == "json" ? OutputFormat::Json : OutputFormat::Human;
-		}
-		else if (args[i] == "--static-only") staticOnly = true;
-		else positional.push_back(args[i]);
-	}
-	if (positional.size() < 3) return usage("A plugins action is required.");
 	try
 	{
 		plugin::PluginManager manager(plugin::DefaultPluginPaths());
-		const std::string& action = positional[2];
 		if (staticOnly && action != "validate") return usage("--static-only applies only to validate.");
-		if (action == "list" && positional.size() == 3)
+		if (action == "list")
 		{
 			const auto snapshot = manager.Snapshot();
 			if (format == OutputFormat::Json)
@@ -201,14 +178,14 @@ int manage(const std::vector<std::string>& args)
 				std::cout << snapshot.diagnostic << '\n';
 			return 0;
 		}
-		if (action == "info" && positional.size() == 4)
+		if (action == "info")
 		{
-			const auto item = manager.Info(positional[3]);
+			const auto item = manager.Info(nameSpace);
 			if (!item)
 			{
 				if (format == OutputFormat::Json)
 					std::cout << command::Json{{"ok", false}, {"message", "Plugin is not installed."}}.dump(2) << '\n';
-				else std::cerr << "Plugin is not installed: " << positional[3] << '\n';
+				else std::cerr << "Plugin is not installed: " << nameSpace << '\n';
 				return 5;
 			}
 			if (format == OutputFormat::Json)
@@ -226,15 +203,13 @@ int manage(const std::vector<std::string>& args)
 			return 0;
 		}
 		plugin::LifecycleResult result;
-		if (action == "install" && positional.size() == 4) result = manager.Install(utf8Path(positional[3]));
-		else if (action == "update" && positional.size() == 5)
-			result = manager.Update(positional[3], utf8Path(positional[4]));
-		else if (action == "enable" && positional.size() == 4) result = manager.Enable(positional[3]);
-		else if (action == "disable" && positional.size() == 4) result = manager.Disable(positional[3]);
-		else if (action == "uninstall" && positional.size() == 4) result = manager.Uninstall(positional[3]);
-		else if (action == "sync" && positional.size() == 3) result = manager.Sync();
-		else if (action == "validate" && positional.size() == 4)
-			result = manager.Validate(utf8Path(positional[3]), staticOnly);
+		if (action == "install") result = manager.Install(utf8Path(path));
+		else if (action == "update") result = manager.Update(nameSpace, utf8Path(path));
+		else if (action == "enable") result = manager.Enable(nameSpace);
+		else if (action == "disable") result = manager.Disable(nameSpace);
+		else if (action == "uninstall") result = manager.Uninstall(nameSpace);
+		else if (action == "sync") result = manager.Sync();
+		else if (action == "validate") result = manager.Validate(utf8Path(path), staticOnly);
 		else return usage("Invalid plugins action or arguments.");
 		if (format == OutputFormat::Json)
 		{
@@ -349,12 +324,7 @@ CliExit PluginsCommand::Execute()
 		else std::cout << response->details.dump(2) << '\n';
 		return CliExit::Ok;
 	}
-	std::vector<std::string> args{"neurus", "plugins", m_action};
-	if (!m_nameSpace.empty()) args.push_back(m_nameSpace);
-	if (!m_path.empty()) args.push_back(m_path);
-	if (m_staticOnly) args.push_back("--static-only");
-	if (format == OutputFormat::Json) { args.push_back("--format"); args.push_back("json"); }
-	return static_cast<CliExit>(manage(args));
+	return static_cast<CliExit>(manage(m_action, m_nameSpace, m_path, format, m_staticOnly));
 }
 
 } // namespace neurus::cli

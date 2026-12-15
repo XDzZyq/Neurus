@@ -5,6 +5,7 @@
 #include "platform/PlatformFile.hpp"
 #include "plugin/neurus_plugin_config.hpp"
 #include "plugin/resource_types.hpp"
+#include "core/ProjectMetadata.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -189,12 +190,7 @@ bool SafeNamespace(const std::string& value)
 
 std::string FoldProvider(std::string value)
 {
-	for (char& character : value)
-	{
-		if (character >= 'A' && character <= 'Z')
-			character = static_cast<char>(character - 'A' + 'a');
-	}
-	return value;
+	return metadata::FoldAscii(std::move(value));
 }
 
 bool SafeVersion(const std::string& value)
@@ -212,18 +208,6 @@ bool SafeDigest(const std::string& value)
 	});
 }
 
-bool SafeExportId(const std::string& id)
-{
-	if (id.empty() || !((id.front() >= 'a' && id.front() <= 'z') ||
-	                    (id.front() >= 'A' && id.front() <= 'Z')))
-		return false;
-	return std::all_of(id.begin(), id.end(), [](char ch)
-	{
-		return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
-		       (ch >= '0' && ch <= '9') || ch == '_';
-	});
-}
-
 bool RegisteredType(const std::string& type)
 {
 	return std::binary_search(pluginResourceTypes.begin(), pluginResourceTypes.end(), type);
@@ -233,7 +217,7 @@ bool SafeExternalId(const std::string& id)
 {
 	const auto separator = id.find(':');
 	return separator != std::string::npos && id.find(':', separator + 1) == std::string::npos &&
-	       SafeNamespace(id.substr(0, separator)) && SafeExportId(id.substr(separator + 1));
+	       SafeNamespace(id.substr(0, separator)) && metadata::ValidExportId(id.substr(separator + 1));
 }
 
 std::string SafeLibrarySource(const Json& item)
@@ -340,7 +324,7 @@ PluginDescriptor ReadDescriptor(const Json& value)
 			throw std::runtime_error("Export source is not a declared library: " + source);
 		const auto id = item.at("id").get<std::string>();
 		const auto prefix = descriptor.nameSpace + ":";
-		if (!id.starts_with(prefix) || !SafeExportId(id.substr(prefix.size())))
+		if (!id.starts_with(prefix) || !metadata::ValidExportId(id.substr(prefix.size())))
 			throw std::runtime_error("Invalid qualified export ID: " + id + " in " + source);
 		const auto& uidField = item.at("uid");
 		if (uidField.is_number_unsigned() && uidField.get<std::uint64_t>() >
@@ -391,7 +375,7 @@ void VerifyLibraryIndex(PluginDescriptor& descriptor)
 				throw std::runtime_error("Invalid resource metadata in " + source);
 			const bool hasData = record.contains("data");
 			const bool hasExternal = record.contains("external");
-			if (hasData == hasExternal || record.size() != 3 ||
+			if (!metadata::ValidResourceBodyShape(record.size(), hasData, hasExternal) ||
 			    (hasData && !record.at("data").is_object()) ||
 			    (hasExternal && (!record.at("external").is_string() ||
 			                     !SafeExternalId(record.at("external").get<std::string>()))))
@@ -442,7 +426,7 @@ void VerifyLibraryIndex(PluginDescriptor& descriptor)
 			    !item.contains("type") || !item.at("type").is_string())
 				throw std::runtime_error("Invalid export metadata in " + source);
 			const auto id = item.at("id").get<std::string>();
-			if (!SafeExportId(id) || !seenDocumentIds.insert(FoldProvider(id)).second)
+			if (!metadata::ValidExportId(id) || !seenDocumentIds.insert(FoldProvider(id)).second)
 				throw std::runtime_error("Duplicate or invalid export ID " + id + " in " + source);
 			const auto found = indexed.find(FoldProvider(id));
 			const auto& uidField = item.at("uid");

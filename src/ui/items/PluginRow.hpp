@@ -43,7 +43,6 @@ private:
 	QLabel* m_name = nullptr;
 	QLabel* m_namespace = nullptr;
 	QLabel* m_versionLabel = nullptr;
-	QToolButton* m_update = nullptr;
 	QToolButton* m_settings = nullptr;
 	QAbstractButton* m_switch = nullptr;
 	QToolButton* m_uninstall = nullptr;

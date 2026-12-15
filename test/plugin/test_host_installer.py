@@ -366,19 +366,29 @@ class PackageTests(unittest.TestCase):
             self.assertEqual(error.exception.code, "invalid_library")
             self.assertIn("exports", str(error.exception))
 
-    def test_staged_library_discovery_reports_ordinary_metadata_failure(self) -> None:
+    def test_staged_library_validation_reports_ordinary_metadata_failure(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            env = {"NEURUS_PLUGIN_ROOT": str(root / "plugins"),
-                   "NEURUS_PLUGIN_VALIDATION_ENV": str(root / "python-env")}
+            package = self.make_package(root, LIBRARY_MANIFEST)
+            self.make_library_documents(package)
+            cli = root / "neurus"
+            cli.touch()
             detail = "tint_provider/assets/tint.neurus.json: UID 1 type neurus::ComputeShader: invalid ordinary resource metadata"
             response = json.dumps({"ok": False, "error": {"code": "invalid_argument",
                                                        "message": detail, "details": {}}})
-            with patch.object(helper, "run_cli", return_value=(1, response, "")):
-                with self.assertRaises(helper.PluginError) as error:
-                    helper.host_catalog(root / "neurus", env, "staged")
-            self.assertEqual(error.exception.code, "host_discovery_failed")
-            self.assertIn(detail, str(error.exception))
+            run, _ = self.validation_cli_calls(root / "store", [])
+
+            def dispatch(cli, env, args, *rest, **kwargs):
+                if args[:2] == ["plugins", "validate-libraries-internal"]:
+                    return 1, response, ""
+                return run(cli, env, args, *rest, **kwargs)
+
+            with patch.object(helper, "run_cli", side_effect=dispatch), \
+                 patch.object(helper, "resolve_dependencies", return_value={
+                     "requirements": [], "resolved": [], "changed": False}):
+                report = helper.validate(root / "store", self.make_environment(root), cli, package, False)
+            self.assertEqual(report["code"], "invalid_library")
+            self.assertIn(detail, report["message"])
 
     def test_installed_library_snapshot_uses_persisted_index(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

@@ -223,8 +223,8 @@ neurus plugins validate ./my-tools.zip --static-only --format json
 These plural `plugins` commands manage packages without a document session.
 `list` and `info` read the local registry; `--session NAME` queries the running
 host's catalog. The **Plugins** Preferences page offers installation,
-configuration, enable/disable, validation and sync; its Update control remains
-reserved for future downloads. Static validation checks package structure,
+configuration, enable/disable, validation and sync. To update a provider, use
+`neurus plugins update` with a local package. Static validation checks package structure,
 provider constraints and the installed provider graph, libraries, typed export
 metadata, paths and configuration without installing Python dependencies or
 starting a host. Full validation resolves enabled Python requirements, uses a

@@ -1120,26 +1120,17 @@ TEST(ResourceImportTest, LocalizationReplayRejectsOrRestoresDifferentOwnedShader
 		Write(consumer, saved);
 	}
 	ASSERT_EQ(rootUid, historical.rootUid);
+	const auto makeSession = [&](const fs::path& path, const std::string& revision) {
+		return std::make_shared<PinnedResourceSession>(
+			std::vector<PinnedResourceDocument>{{revision, AssetStore::Open(path.parent_path()).Bind(path.filename().string()),
+				std::make_shared<const Json>(Read(path))}},
+			std::vector<PinnedResourceExport>{{"nodes:node", "neurus::RenderGraphNodeData", rootUid, revision}});
+	};
+	for (int scenario = 0; scenario < 3; ++scenario)
 	{
-		ResourceManager destination;
-		project::Project document;
-		document.Register<project::ResourceComponent>(destination);
-		ASSERT_NO_THROW(document.Load(consumer.string()));
-		auto session = std::make_shared<PinnedResourceSession>(
-			std::vector<PinnedResourceDocument>{{"v1-rev", AssetStore::Open(v1Path.parent_path()).Bind(v1Path.filename().string()),
-				std::make_shared<const Json>(Read(v1Path))}},
-			std::vector<PinnedResourceExport>{{"nodes:node", "neurus::RenderGraphNodeData", rootUid, "v1-rev"}});
-		session->Bind(destination);
-		const auto node = destination.Get<RenderGraphNodeData>(rootUid);
-		ASSERT_TRUE(node && node->Pass() && node->Pass()->shader);
-		ASSERT_NO_THROW(ApplyLocalization(destination, historical, "nodes:node", true, false));
-		EXPECT_TRUE(destination.ExternalId(rootUid).empty());
-		EXPECT_EQ(destination.ReferenceClosureUids(rootUid), historical.uids);
-		EXPECT_EQ(readBytes(node->Pass()->shader->GetStage(ShaderType::COMPUTE).path.Resolve()), v1);
-	}
-	for (const bool changedUid : {false, true})
-	{
-		SCOPED_TRACE(changedUid ? "new transient UID" : "same transient UID");
+		const bool unchanged = scenario == 0;
+		const bool changedUid = scenario == 2;
+		SCOPED_TRACE(unchanged ? "unchanged v1" : changedUid ? "new transient UID" : "same transient UID");
 		ResourceManager destination;
 		project::Project document;
 		document.Register<project::ResourceComponent>(destination);
@@ -1150,13 +1141,18 @@ TEST(ResourceImportTest, LocalizationReplayRejectsOrRestoresDifferentOwnedShader
 			ASSERT_EQ(unused->GetObjectID(), historical.uids[1]);
 			ASSERT_TRUE(destination.Remove(unused->GetObjectID()));
 		}
-		auto session = std::make_shared<PinnedResourceSession>(
-			std::vector<PinnedResourceDocument>{{"v2-rev", AssetStore::Open(v2Path.parent_path()).Bind(v2Path.filename().string()),
-				std::make_shared<const Json>(Read(v2Path))}},
-			std::vector<PinnedResourceExport>{{"nodes:node", "neurus::RenderGraphNodeData", rootUid, "v2-rev"}});
+		auto session = unchanged ? makeSession(v1Path, "v1-rev") : makeSession(v2Path, "v2-rev");
 		session->Bind(destination);
 		const auto node = destination.Get<RenderGraphNodeData>(rootUid);
 		ASSERT_TRUE(node && node->Pass() && node->Pass()->shader);
+		if (unchanged)
+		{
+			ASSERT_NO_THROW(ApplyLocalization(destination, historical, "nodes:node", true, false));
+			EXPECT_TRUE(destination.ExternalId(rootUid).empty());
+			EXPECT_EQ(destination.ReferenceClosureUids(rootUid), historical.uids);
+			EXPECT_EQ(readBytes(node->Pass()->shader->GetStage(ShaderType::COMPUTE).path.Resolve()), v1);
+			continue;
+		}
 		const auto shader = node->Pass()->shader.shared();
 		const auto beforeUids = destination.ReferenceClosureUids(rootUid);
 		ASSERT_EQ(beforeUids.size(), 2u);

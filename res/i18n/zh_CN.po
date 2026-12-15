@@ -544,9 +544,6 @@ msgstr "预加载包"
 msgid "Provider"
 msgstr "提供方"
 
-msgid "Provider updates are not available yet"
-msgstr "暂不支持通过提供方更新插件"
-
 msgid "Push Constants"
 msgstr "推送常量"
 
@@ -1087,3 +1084,6 @@ msgstr "视口可见性"
 
 #~ msgid "Update..."
 #~ msgstr "更新..."
+
+#~ msgid "Provider updates are not available yet"
+#~ msgstr "暂不支持通过提供方更新插件"

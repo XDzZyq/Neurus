@@ -49,6 +49,10 @@ public:
 	/// Identify the managed subtree without claiming other authored directories.
 	AssetStore ForDocument(std::filesystem::path bundle) const;
 	bool SameDocument(const AssetStore& other) const;
+	bool IsDocumentBundle(const std::filesystem::path& directory) const
+	{
+		return m_state && !m_state->bundle.empty() && directory == m_state->bundle;
+	}
 	AssetDependencies Dependencies() const;
 	void RecordLoadedDependency(const AssetPath& parent, const AssetPath& child) const;
 	void RestoreDependencies(const AssetDependencies& dependencies) const;

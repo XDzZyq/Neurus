@@ -18,7 +18,6 @@
 #include <QScrollBar>
 #include <QSpinBox>
 #include <QTabWidget>
-#include <QToolButton>
 #include <QMenu>
 #include "ui/UIManager.hpp"
 #include "ui/UIContext.hpp"
@@ -172,14 +171,9 @@ TEST(PreferencesDialogTest, PluginActionsFollowSelectionAndBusyState)
 	ASSERT_NE(row, nullptr);
 	EXPECT_EQ(row->NameSpace(), "studio");
 	auto* toggle = row->findChild<QAbstractButton*>("pluginEnable");
-	auto* update = row->findChild<QToolButton*>("pluginUpdate");
 	auto* validate = page.findChild<QPushButton*>("pluginValidateAll");
 	ASSERT_NE(toggle, nullptr);
-	ASSERT_NE(update, nullptr);
 	ASSERT_NE(validate, nullptr);
-	EXPECT_FALSE(update->isEnabled());
-	EXPECT_EQ(update->menu(), nullptr);
-	EXPECT_EQ(update->size(), QSize(34, 32));
 	std::vector<std::tuple<std::string, std::string, std::string, std::uint64_t>> requests;
 	QObject::connect(&page, &PluginPreferences::actionRequested, &page,
 		[&requests](const std::string& action, const std::string& nameSpace,
@@ -200,7 +194,6 @@ TEST(PreferencesDialogTest, PluginActionsFollowSelectionAndBusyState)
 	context.pluginBusy = false;
 	page.Refresh(context);
 	EXPECT_TRUE(toggle->isChecked());
-	EXPECT_FALSE(update->isEnabled());
 	EXPECT_EQ(requests.size(), 1u);
 	EXPECT_TRUE(validate->isEnabled());
 	validate->click();

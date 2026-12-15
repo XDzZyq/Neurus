@@ -258,24 +258,25 @@ void ResourceManager::save(cereal::JSONOutputArchive& ar) const
 			throw cereal::Exception("Unregistered pooled resource type for UID " + std::to_string(id));
 		ar.startNode();
 		ar(cereal::make_nvp("key", id), cereal::make_nvp("type", type->name));
-		if (copies && copies->m_files && type->StoredAssets)
+		const auto firstBinding = copies && copies->m_files ? copies->m_live.size() : 0;
+		if (output) output->m_liveResource = true;
+		type->WriteBody(ar, object);
+		if (output) output->m_liveResource = false;
+		if (copies && copies->m_files && type->SourceAssets)
 		{
-			std::ostringstream buffer;
-			{
-				ResourceOutputArchive metadata(buffer, copies);
-				metadata.m_liveResource = true;
-				type->WriteBody(metadata, object);
-			}
-			const auto body = Json::parse(buffer.str()).at("data");
-			remember(id, *type, body);
-			ar.setNextName("data");
-			writeJson(ar, body);
-		}
-		else
-		{
-			if (output) output->m_liveResource = true;
-			type->WriteBody(ar, object);
-			if (output) output->m_liveResource = false;
+			PublishedAssets hint{type->name, copies->Destination(), {}};
+			for (const auto& [slot, source] : detail::SourceAssetFields(*type, object))
+				for (std::size_t index = firstBinding; index < copies->m_live.size(); ++index)
+				{
+					const auto& binding = copies->m_live[index];
+					// AssetPath equality checks both store identity and spelling.
+					if (source == *binding.field)
+					{
+						hint.slots.emplace(slot, binding.target);
+						break;
+					}
+				}
+			if (!hint.slots.empty()) published.insert_or_assign(id, std::move(hint));
 		}
 		ar.finishNode();
 	}

@@ -741,22 +741,16 @@ def check_queued_providers(data: dict, store: Path, candidate: dict,
     proposed_providers({"plugins": queued}, allow_missing=True)
 
 
-def preflight_install(store: Path, source: Path, replacing: str = "") -> dict:
-    files, digest = package_files(source)
-    manifest = normalized_manifest(files, digest)
+def install_provider(manifest: dict, replacing: str) -> str:
     provider = manifest["namespace"]
     if replacing and provider != replacing:
         fail("breaking_update", "Update must retain its provider")
-    data = registry(store)
-    reject_provider_collision(data, provider)
-    for request_path in (store / ".pending").glob("job-*/request.json"):
-        queued = read_json(request_path, {})
-        queued_provider = queued.get("provider", "")
-        if not isinstance(queued_provider, str):
-            fail("invalid_pending", f"Queued provider is invalid: {request_path}")
-        if queued_provider.casefold() == provider.casefold() and queued_provider != provider:
-            fail("provider_collision",
-                 f"Provider {provider} conflicts with queued provider {queued_provider}")
+    return provider
+
+
+def check_install_policy(data: dict, manifest: dict, replacing: str = "",
+                         *, check_exports: bool = False) -> None:
+    provider = manifest["namespace"]
     existing = data["plugins"].get(provider)
     if existing and not replacing:
         fail("already_installed", f"Provider is already installed: {provider}")
@@ -767,6 +761,28 @@ def preflight_install(store: Path, source: Path, replacing: str = "") -> dict:
         new_ids = {(item["kind"], item["id"]) for item in manifest["contributions"]}
         if not old_ids.issubset(new_ids):
             fail("breaking_update", "Update removed a contribution ID")
+        if check_exports:
+            old_exports = {(item["id"], item["type"]) for item in existing["manifest"].get("exports", [])}
+            new_exports = {(item["id"], item["type"]) for item in manifest["exports"]}
+            if not old_exports.issubset(new_exports):
+                fail("breaking_update", "Update removed or changed an exported resource")
+
+
+def preflight_install(store: Path, source: Path, replacing: str = "") -> dict:
+    files, digest = package_files(source)
+    manifest = normalized_manifest(files, digest)
+    provider = install_provider(manifest, replacing)
+    data = registry(store)
+    reject_provider_collision(data, provider)
+    for request_path in (store / ".pending").glob("job-*/request.json"):
+        queued = read_json(request_path, {})
+        queued_provider = queued.get("provider", "")
+        if not isinstance(queued_provider, str):
+            fail("invalid_pending", f"Queued provider is invalid: {request_path}")
+        if queued_provider.casefold() == provider.casefold() and queued_provider != provider:
+            fail("provider_collision",
+                 f"Provider {provider} conflicts with queued provider {queued_provider}")
+    check_install_policy(data, manifest, replacing)
     check_provider_action(data, manifest, "update" if replacing else "install", replacing)
     config = store / provider / "config.jsonc"
     if config.exists():
@@ -1004,28 +1020,14 @@ def install(store: Path, environment: Path, source: Path, replacing: str = "",
     if expected_digest and digest != expected_digest:
         fail("package_changed", "Package content changed after validation")
     manifest = normalized_manifest(files, digest)
-    namespace = manifest["namespace"]
-    if replacing and namespace != replacing:
-        fail("breaking_update", "Update must retain its provider")
+    namespace = install_provider(manifest, replacing)
     with directory_lock(store / ".registry-lock"):
         data = registry(store)
         if expected_generation is not None and data["generation"] != expected_generation:
             fail("stale_plugin", f"Plugin catalog changed during validation: {namespace}")
         reject_provider_collision(data, namespace)
+        check_install_policy(data, manifest, replacing, check_exports=True)
         existing = data["plugins"].get(namespace)
-        if existing and not replacing:
-            fail("already_installed", f"Provider is already installed: {namespace}")
-        if replacing and not existing:
-            fail("not_installed", f"Provider is not installed: {namespace}")
-        if existing:
-            old_ids = {(item["kind"], item["id"]) for item in existing["manifest"]["contributions"]}
-            new_ids = {(item["kind"], item["id"]) for item in manifest["contributions"]}
-            if not old_ids.issubset(new_ids):
-                fail("breaking_update", "Update removed a contribution ID")
-            old_exports = {(item["id"], item["type"]) for item in existing["manifest"].get("exports", [])}
-            new_exports = {(item["id"], item["type"]) for item in manifest["exports"]}
-            if not old_exports.issubset(new_exports):
-                fail("breaking_update", "Update removed or changed an exported resource")
         check_provider_action(data, manifest, "update" if replacing else "install", replacing)
         config = store / namespace / "config.jsonc"
         if config.exists():
@@ -1107,23 +1109,11 @@ def schedule(store: Path, action: str, namespace: str, source: str) -> dict:
     if action in ("install", "update"):
         files, digest = package_files(Path(source))
         manifest = normalized_manifest(files, digest)
-        if action == "update" and manifest["namespace"] != namespace:
-            fail("breaking_update", "Update must retain its provider")
+        replacing = namespace if action == "update" else ""
+        provider = install_provider(manifest, replacing)
         data = registry(store)
-        reject_provider_collision(data, manifest["namespace"])
-        existing = data["plugins"].get(manifest["namespace"])
-        if action == "install" and existing:
-            fail("already_installed", f"Provider is already installed: {manifest['namespace']}")
-        if action == "update" and not existing:
-            fail("not_installed", f"Provider is not installed: {namespace}")
-        if existing:
-            old_ids = {(item["kind"], item["id"]) for item in existing["manifest"]["contributions"]}
-            new_ids = {(item["kind"], item["id"]) for item in manifest["contributions"]}
-            if not old_ids.issubset(new_ids):
-                fail("breaking_update", "Update removed a contribution ID")
-            old_exports = {(item["id"], item["type"]) for item in existing["manifest"].get("exports", [])}
-            if not old_exports.issubset({(item["id"], item["type"]) for item in manifest["exports"]}):
-                fail("breaking_update", "Update removed or changed an exported resource")
+        reject_provider_collision(data, provider)
+        check_install_policy(data, manifest, replacing, check_exports=True)
         # Queued jobs may declare a provider supplied by a later queued job.
         # Full dependency checks run again before applying any job.
         proposed_providers(data, manifest, action, namespace, allow_missing=True)

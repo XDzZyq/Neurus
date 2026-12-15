@@ -6,6 +6,7 @@
 #include "asset/components/ResourceComponent.hpp"
 
 #include "core/Log.hpp"
+#include "core/ProjectMetadata.hpp"
 #include "asset/ResourceManager.hpp"
 #include "asset/ResourceInputArchive.hpp"
 #include "asset/ResourceType.hpp"
@@ -59,7 +60,7 @@ std::pair<int, ResourceRecord> readRecord(const Json& entry)
 		throw std::runtime_error("unknown resource type: " + type_name);
 	const bool hasData = entry.contains("data");
 	const bool hasExternal = entry.contains("external");
-	if (hasData == hasExternal || entry.size() != 3)
+	if (!metadata::ValidResourceBodyShape(entry.size(), hasData, hasExternal))
 		throw std::runtime_error("resource record requires exactly one data or external field");
 	if (hasData)
 	{

@@ -740,13 +740,11 @@ void ResourceManager::SeedPublishedAssets(int uid, std::string type, const Asset
 		const auto relative = authored.lexically_normal();
 		if (relative.is_absolute() || relative.empty() || relative != authored) continue;
 		auto first = relative.begin();
-		if (first == relative.end() || first->extension() != ".assets") continue;
+		if (first == relative.end() || first->extension() != ".assets" || !document.IsDocumentBundle(*first)) continue;
 		auto next = first;
 		if (++next == relative.end()) continue;
-		if (!document || document.Root().empty()) continue;
 		try
 		{
-			if (!document.SameDocument(document.ForDocument(*first))) continue;
 			auto bound = document.Bind(path);
 			const auto resolved = bound.Resolve();
 			const auto inside = resolved.lexically_relative(document.Root());

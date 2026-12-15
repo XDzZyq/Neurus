@@ -73,13 +73,10 @@ PluginRow::PluginRow(QWidget* parent) : QWidget(parent)
 	layout->addWidget(m_namespace);
 	layout->addWidget(m_versionLabel);
 	layout->addStretch(1);
-	m_update = iconButton(this, "pluginUpdate", "general:update");
-	m_update->setEnabled(false);
 	m_settings = iconButton(this, "pluginSettings", "general:settings");
 	m_switch = new PluginSwitch(this);
 	m_switch->setObjectName(QStringLiteral("pluginEnable"));
 	m_uninstall = iconButton(this, "pluginUninstall", "general:cancel");
-	layout->addWidget(m_update);
 	layout->addWidget(m_settings);
 	layout->addWidget(m_switch);
 	layout->addWidget(m_uninstall);
@@ -144,7 +141,6 @@ void PluginRow::Bind(const plugin::PluginDescriptor& descriptor, bool busy)
 void PluginRow::Retranslate()
 {
 	auto& i18n = I18n::instance();
-	m_update->setToolTip(i18n.translate("Provider updates are not available yet"));
 	m_settings->setToolTip(i18n.translate("Open Configuration"));
 	m_uninstall->setToolTip(i18n.translate("Uninstall"));
 	m_switch->setAccessibleName(i18n.translate("Enable"));

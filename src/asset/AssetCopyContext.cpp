@@ -293,6 +293,7 @@ void AssetCopyContext::PrepareReuse()
 	// A single replay store can contain multiple roots with shared children.
 	// Validate every plan before publishing any mapping from that store.
 	std::unordered_map<const AssetStoreState*, PathMap> candidates;
+	std::unordered_map<const AssetStoreState*, PathMap> claimedTargets;
 	std::unordered_set<const AssetStoreState*> rejected;
 	for (const auto& plan : m_reusePlans)
 	{
@@ -300,7 +301,7 @@ void AssetCopyContext::PrepareReuse()
 		if (rejected.contains(store)) continue;
 		try
 		{
-			const auto reject = [&] { rejected.insert(store); candidates.erase(store); };
+			const auto reject = [&] { rejected.insert(store); candidates.erase(store); claimedTargets.erase(store); };
 			const auto& source = plan.source;
 			const auto& previous = plan.previous;
 			const auto sourceRoot = source.m_store->root;
@@ -357,20 +358,21 @@ void AssetCopyContext::PrepareReuse()
 			if (!valid) { reject(); continue; }
 			// A previous bundle cannot supply a new source's reachable include
 			// layout unless every edge above resolved to an identical target.
-			std::unordered_map<Path, Path> targets;
+			PathMap targets;
+			auto& accumulated = candidates[store];
+			auto& claims = claimedTargets[store];
 			for (const auto& [from, to] : mapping)
 			{
 				if (auto [it, inserted] = targets.emplace(to, from); !inserted && it->second != from)
 					valid = false;
-				auto& accumulated = candidates[store];
 				if (auto it = accumulated.find(from); it != accumulated.end() && it->second != to)
 					valid = false;
-				for (const auto& [oldFrom, oldTo] : accumulated)
-					if (oldTo == to && oldFrom != from) valid = false;
+				if (auto it = claims.find(to); it != claims.end() && it->second != from)
+					valid = false;
 			}
 			if (!valid) { reject(); continue; }
-			auto& accumulated = candidates[store];
 			accumulated.insert(mapping.begin(), mapping.end());
+			claims.insert(targets.begin(), targets.end());
 		}
 		catch (const std::exception&)
 		{
@@ -378,6 +380,7 @@ void AssetCopyContext::PrepareReuse()
 			// ordinary exclusive copying for the whole candidate instead.
 			rejected.insert(store);
 			candidates.erase(store);
+			claimedTargets.erase(store);
 		}
 	}
 	// A root without a plan must not take an adopted child while its own
@@ -395,13 +398,13 @@ void AssetCopyContext::PrepareReuse()
 			}
 		}
 	}
+	std::unordered_map<Path, const AssetStoreState*> destinationClaims;
 	for (const auto& [store, mapping] : candidates)
 		if (!rejected.contains(store))
-			for (const auto& [otherStore, otherMapping] : candidates)
-				if (otherStore != store && !rejected.contains(otherStore))
-					for (const auto& [from, to] : mapping)
-						for (const auto& [otherFrom, otherTo] : otherMapping)
-							if (to == otherTo) rejected.insert(store), rejected.insert(otherStore);
+			for (const auto& [from, to] : mapping)
+				if (const auto [it, inserted] = destinationClaims.emplace(to, store);
+				    !inserted && it->second != store)
+					rejected.insert(store), rejected.insert(it->second);
 	for (const auto& [store, mapping] : candidates)
 		if (!rejected.contains(store))
 			for (const auto& [from, to] : mapping)
