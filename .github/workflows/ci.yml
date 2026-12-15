@@ -30,6 +30,10 @@ on:
   pull_request:
     branches: [main, master]
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   # Decides whether this change touches anything the compiler cares about.
   # Mirrors the `paths-ignore` list above as negations; keep the two in sync.
