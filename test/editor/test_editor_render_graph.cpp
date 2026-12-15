@@ -49,6 +49,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <iterator>
 #include <limits>
 #include <memory>
@@ -106,17 +107,81 @@ neurus::RenderConfig NonDefaultConfig()
 	return config;
 }
 
+struct TemporaryPluginStore
+{
+	explicit TemporaryPluginStore(const std::string& name)
+		: path(std::filesystem::temp_directory_path() /
+			(name + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())))
+	{
+	}
+
+	~TemporaryPluginStore()
+	{
+		std::error_code ignored;
+		std::filesystem::remove_all(path, ignored);
+	}
+
+	std::filesystem::path path;
+};
+
+void CopyPluginFiles(const std::filesystem::path& source, const std::filesystem::path& destination,
+	std::initializer_list<const char*> files)
+{
+	for (const auto* file : files)
+	{
+		std::filesystem::create_directories((destination / file).parent_path());
+		std::filesystem::copy_file(source / file, destination / file);
+	}
+}
+
+nlohmann::json NeurusManifest(const std::string& digest, nlohmann::json libraries,
+	nlohmann::json exports, const std::string& version = "1.0")
+{
+	return {
+		{"name", "Neurus"}, {"namespace", "Neurus"}, {"version", version},
+		{"display_name", "Neurus"}, {"manifest_digest", digest}, {"python_root", "res/python"},
+		{"dependencies", nlohmann::json::array()}, {"contributions", nlohmann::json::array()},
+		{"libraries", std::move(libraries)}, {"exports", std::move(exports)}
+	};
+}
+
+void PublishPluginRegistry(const std::filesystem::path& root, const nlohmann::json& manifest,
+	int generation = 5)
+{
+	std::ofstream(root / "registry.json") << nlohmann::json{
+		{"schema_version", 1}, {"generation", generation},
+		{"plugins", {{"Neurus", {{"manifest", manifest}, {"generation", generation}, {"enabled", true}}}}}
+	}.dump();
+}
+
+std::filesystem::path ExportPreviewShader(const std::filesystem::path& root)
+{
+	const auto package = root / "Neurus" / "versions" / "1.0" / std::string(64, 'a');
+	const auto libraryPath = package / "render_graphs/preview.neurus.json";
+	std::ifstream input(libraryPath);
+	auto library = nlohmann::ordered_json::parse(input);
+	input.close();
+	library["project"]["proj_exports"]["exports"].push_back(
+		{{"id", "tint_shader"}, {"uid", 1}, {"type", "neurus::ComputeShader"}});
+	std::ofstream(libraryPath) << library.dump();
+	std::ifstream registryInput(root / "registry.json");
+	auto registry = nlohmann::ordered_json::parse(registryInput);
+	registryInput.close();
+	registry["plugins"]["Neurus"]["manifest"]["exports"].push_back(
+		{{"id", "Neurus:tint_shader"}, {"uid", 1}, {"type", "neurus::ComputeShader"},
+			{"source", "render_graphs/preview.neurus.json"}});
+	std::ofstream(package / "manifest.json") << registry["plugins"]["Neurus"]["manifest"].dump();
+	std::ofstream(root / "registry.json") << registry.dump();
+	return package;
+}
+
 void InstallReviewTwoProvider(const std::filesystem::path& root)
 {
 	const auto fixture = std::filesystem::path(__FILE__).parent_path().parent_path() / "fixtures/plugin_templates";
 	const std::string digest(64, 'a');
 	const auto package = root / "Neurus" / "versions" / "1.0" / digest;
-	for (const auto* path : {"render_graphs/preview.neurus.json", "passes/tint.neurus.json",
-		"res/shaders/common.glsl", "res/shaders/tint.comp.glsl"})
-	{
-		std::filesystem::create_directories((package / path).parent_path());
-		std::filesystem::copy_file(fixture / path, package / path);
-	}
+	CopyPluginFiles(fixture, package, {"render_graphs/preview.neurus.json", "passes/tint.neurus.json",
+		"res/shaders/common.glsl", "res/shaders/tint.comp.glsl"});
 	nlohmann::ordered_json source;
 	{
 		std::ifstream input(package / "render_graphs/preview.neurus.json");
@@ -125,22 +190,14 @@ void InstallReviewTwoProvider(const std::filesystem::path& root)
 	source["project"]["proj_exports"]["exports"].push_back(
 		{{"id", "tint_node"}, {"uid", 9}, {"type", "neurus::RenderGraphNodeData"}});
 	std::ofstream(package / "render_graphs/preview.neurus.json") << source.dump();
-	const nlohmann::json manifest = {
-		{"name", "Neurus"}, {"namespace", "Neurus"}, {"version", "1.0"},
-		{"display_name", "Neurus"}, {"manifest_digest", digest}, {"python_root", "res/python"},
-		{"dependencies", nlohmann::json::array()}, {"contributions", nlohmann::json::array()},
-		{"libraries", nlohmann::json::array({{{"source", "render_graphs/preview.neurus.json"}}})},
-		{"exports", nlohmann::json::array({
+	const nlohmann::json manifest = NeurusManifest(digest, nlohmann::json::array({{{"source", "render_graphs/preview.neurus.json"}}}),
+		nlohmann::json::array({
 			{{"id", "Neurus:tint_node"}, {"uid", 9}, {"type", "neurus::RenderGraphNodeData"},
 				{"source", "render_graphs/preview.neurus.json"}},
 			{{"id", "Neurus:preview"}, {"uid", 2}, {"type", "neurus::RenderGraphData"},
-				{"source", "render_graphs/preview.neurus.json"}}})}
-	};
+				{"source", "render_graphs/preview.neurus.json"}}}));
 	std::ofstream(package / "manifest.json") << manifest.dump();
-	std::ofstream(root / "registry.json") << nlohmann::json{
-		{"schema_version", 1}, {"generation", 5},
-		{"plugins", {{"Neurus", {{"manifest", manifest}, {"generation", 5}, {"enabled", true}}}}}
-	}.dump();
+	PublishPluginRegistry(root, manifest);
 }
 
 } // anonymous namespace
@@ -328,35 +385,22 @@ TEST(EditorRenderGraph, NewScenePublishesNullWithoutPoolingDefaults)
 
 TEST(EditorRenderGraph, PluginPassTemplateImportsIndependentEditableShadersAndIncludes)
 {
-	const auto root = std::filesystem::temp_directory_path() /
-		("neurus_plugin_pass_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-	struct RemoveRoot { std::filesystem::path path; ~RemoveRoot() { std::error_code ignored; std::filesystem::remove_all(path, ignored); } } cleanup{root};
+	TemporaryPluginStore cleanup{"neurus_plugin_pass_"};
+	const auto root = cleanup.path;
 	const auto fixture = std::filesystem::path(__FILE__).parent_path().parent_path() / "fixtures/plugin_templates";
 	const std::string digest(64, 'a');
 	const auto package = root / "Neurus" / "versions" / "1.0" / digest;
-	for (const auto& path : {"passes/tint.neurus.json", "render_graphs/preview.neurus.json",
-	                         "res/shaders/common.glsl", "res/shaders/tint.comp.glsl"})
-	{
-		std::filesystem::create_directories((package / path).parent_path());
-		std::filesystem::copy_file(fixture / path, package / path);
-	}
-	const nlohmann::json manifest = {
-		{"name", "Neurus"}, {"namespace", "Neurus"}, {"version", "1.0"},
-		{"display_name", "Neurus"}, {"manifest_digest", digest}, {"python_root", "res/python"},
-		{"dependencies", nlohmann::json::array()}, {"contributions", nlohmann::json::array()},
-		{"libraries", nlohmann::json::array({{{"source", "passes/tint.neurus.json"}},
-		                                  {{"source", "render_graphs/preview.neurus.json"}}})},
-		{"exports", nlohmann::json::array({
+	CopyPluginFiles(fixture, package, {"passes/tint.neurus.json", "render_graphs/preview.neurus.json",
+		"res/shaders/common.glsl", "res/shaders/tint.comp.glsl"});
+	const nlohmann::json manifest = NeurusManifest(digest, nlohmann::json::array({{{"source", "passes/tint.neurus.json"}},
+		                                  {{"source", "render_graphs/preview.neurus.json"}}}),
+		nlohmann::json::array({
 			{{"id", "Neurus:tint_shader"}, {"uid", 1}, {"type", "neurus::ComputeShader"}, {"source", "passes/tint.neurus.json"}},
 			{{"id", "Neurus:tint"}, {"uid", 9}, {"type", "neurus::RenderGraphNodeData"}, {"source", "passes/tint.neurus.json"}},
 			{{"id", "Neurus:preview"}, {"uid", 2}, {"type", "neurus::RenderGraphData"}, {"source", "render_graphs/preview.neurus.json"}}
-		})}
-	};
+		}));
 	std::ofstream(package / "manifest.json") << manifest.dump();
-	std::ofstream(root / "registry.json") << nlohmann::json{
-		{"schema_version", 1}, {"generation", 5},
-		{"plugins", {{"Neurus", {{"manifest", manifest}, {"generation", 5}, {"enabled", true}}}}}
-	}.dump();
+	PublishPluginRegistry(root, manifest);
 	neurus::plugin::PluginManager plugins({root, {}, {}, root / "environment", {}});
 	const auto catalog = plugins.Snapshot();
 	ASSERT_EQ(catalog.plugins.size(), 1u);
@@ -409,18 +453,13 @@ TEST(EditorRenderGraph, PluginPassTemplateImportsIndependentEditableShadersAndIn
 
 TEST(EditorRenderGraph, AppendExternalShaderNodeOwnsClosureAndRejectsMissingNestedProvider)
 {
-	const auto root = std::filesystem::temp_directory_path() /
-		("neurus_external_node_append_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-	struct RemoveRoot { std::filesystem::path path; ~RemoveRoot() { std::error_code ignored; std::filesystem::remove_all(path, ignored); } } cleanup{root};
+	TemporaryPluginStore cleanup{"neurus_external_node_append_"};
+	const auto root = cleanup.path;
 	const auto fixture = std::filesystem::path(__FILE__).parent_path().parent_path() / "fixtures/plugin_templates";
 	const std::string digest(64, 'a');
 	const auto shaderPackage = root / "ShaderProvider" / "versions" / "1.0" / digest;
 	const auto nodePackage = root / "NodeProvider" / "versions" / "1.0" / digest;
-	for (const auto& path : {"passes/tint.neurus.json", "res/shaders/tint.comp.glsl", "res/shaders/common.glsl"})
-	{
-		std::filesystem::create_directories((shaderPackage / path).parent_path());
-		std::filesystem::copy_file(fixture / path, shaderPackage / path);
-	}
+	CopyPluginFiles(fixture, shaderPackage, {"passes/tint.neurus.json", "res/shaders/tint.comp.glsl", "res/shaders/common.glsl"});
 	std::filesystem::create_directories(nodePackage / "passes");
 	nlohmann::ordered_json shaderDocument;
 	{
@@ -585,32 +624,19 @@ TEST(EditorRenderGraph, AppendExternalShaderNodeOwnsClosureAndRejectsMissingNest
 
 TEST(EditorRenderGraph, PluginShaderExportAppendsIndependentEditableResources)
 {
-	const auto root = std::filesystem::temp_directory_path() /
-		("neurus_shader_export_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-	struct RemoveRoot { std::filesystem::path path; ~RemoveRoot() { std::error_code ignored; std::filesystem::remove_all(path, ignored); } } cleanup{root};
+	TemporaryPluginStore cleanup{"neurus_shader_export_"};
+	const auto root = cleanup.path;
 	const auto fixture = std::filesystem::path(__FILE__).parent_path().parent_path() / "fixtures/plugin_templates";
 	const std::string digest(64, 'a');
 	const auto package = root / "Neurus" / "versions" / "1.0" / digest;
-	for (const auto& path : {"passes/tint.neurus.json", "res/shaders/common.glsl", "res/shaders/tint.comp.glsl"})
-	{
-		std::filesystem::create_directories((package / path).parent_path());
-		std::filesystem::copy_file(fixture / path, package / path);
-	}
-	const nlohmann::json manifest = {
-		{"name", "Neurus"}, {"namespace", "Neurus"}, {"version", "1.0"},
-		{"display_name", "Neurus"}, {"manifest_digest", digest}, {"python_root", "res/python"},
-		{"dependencies", nlohmann::json::array()}, {"contributions", nlohmann::json::array()},
-		{"libraries", nlohmann::json::array({{{"source", "passes/tint.neurus.json"}}})},
-		{"exports", nlohmann::json::array({
+	CopyPluginFiles(fixture, package, {"passes/tint.neurus.json", "res/shaders/common.glsl", "res/shaders/tint.comp.glsl"});
+	const nlohmann::json manifest = NeurusManifest(digest, nlohmann::json::array({{{"source", "passes/tint.neurus.json"}}}),
+		nlohmann::json::array({
 			{{"id", "Neurus:tint_shader"}, {"uid", 1}, {"type", "neurus::ComputeShader"}, {"source", "passes/tint.neurus.json"}},
 			{{"id", "Neurus:tint"}, {"uid", 9}, {"type", "neurus::RenderGraphNodeData"}, {"source", "passes/tint.neurus.json"}}
-		})}
-	};
+		}));
 	std::ofstream(package / "manifest.json") << manifest.dump();
-	std::ofstream(root / "registry.json") << nlohmann::json{
-		{"schema_version", 1}, {"generation", 5},
-		{"plugins", {{"Neurus", {{"manifest", manifest}, {"generation", 5}, {"enabled", true}}}}}
-	}.dump();
+	PublishPluginRegistry(root, manifest);
 	neurus::plugin::PluginManager plugins({root, {}, {}, root / "environment", {}});
 	const auto catalog = plugins.Snapshot();
 	ASSERT_EQ(catalog.plugins.size(), 1u);
@@ -743,27 +769,10 @@ TEST(EditorRenderGraph, PluginShaderExportAppendsIndependentEditableResources)
 TEST(EditorRenderGraph, GenericAppendReplayDoesNotGrowSameDocumentManagedAssets)
 {
 	namespace fs = std::filesystem;
-	const auto root = fs::temp_directory_path() /
-		("neurus_append_replay_files_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-	struct RemoveRoot { fs::path path; ~RemoveRoot() { std::error_code ignored; fs::remove_all(path, ignored); } } cleanup{root};
+	TemporaryPluginStore cleanup{"neurus_append_replay_files_"};
+	const auto root = cleanup.path;
 	InstallReviewTwoProvider(root);
-	const auto package = root / "Neurus" / "versions" / "1.0" / std::string(64, 'a');
-	const auto libraryPath = package / "render_graphs/preview.neurus.json";
-	{
-		std::ifstream input(libraryPath);
-		auto library = nlohmann::ordered_json::parse(input);
-		library["project"]["proj_exports"]["exports"].push_back(
-			{{"id", "tint_shader"}, {"uid", 1}, {"type", "neurus::ComputeShader"}});
-		std::ofstream(libraryPath) << library.dump();
-	}
-	std::ifstream registryInput(root / "registry.json");
-	auto registry = nlohmann::ordered_json::parse(registryInput);
-	registryInput.close();
-	registry["plugins"]["Neurus"]["manifest"]["exports"].push_back(
-		{{"id", "Neurus:tint_shader"}, {"uid", 1}, {"type", "neurus::ComputeShader"},
-			{"source", "render_graphs/preview.neurus.json"}});
-	std::ofstream(package / "manifest.json") << registry["plugins"]["Neurus"]["manifest"].dump();
-	std::ofstream(root / "registry.json") << registry.dump();
+	const auto package = ExportPreviewShader(root);
 	neurus::plugin::PluginManager plugins({root, {}, {}, root / "environment", {}});
 	ASSERT_TRUE(plugins.Info("Neurus"));
 	ASSERT_TRUE(plugins.Info("Neurus")->activeEnabled) << plugins.Info("Neurus")->diagnostic;
@@ -1022,9 +1031,8 @@ TEST(EditorRenderGraph, GenericAppendReplayDoesNotGrowSameDocumentManagedAssets)
 TEST(EditorRenderGraph, GenericAppendReplayKeepsDistinctConcreteAndStageSourcesWithoutProvider)
 {
 	namespace fs = std::filesystem;
-	const auto root = fs::temp_directory_path() /
-		("neurus_append_distinct_sources_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-	struct RemoveRoot { fs::path path; ~RemoveRoot() { std::error_code ignored; fs::remove_all(path, ignored); } } cleanup{root};
+	TemporaryPluginStore cleanup{"neurus_append_distinct_sources_"};
+	const auto root = cleanup.path;
 	InstallReviewTwoProvider(root);
 	const auto package = root / "Neurus" / "versions" / "1.0" / std::string(64, 'a');
 	const auto libraryPath = package / "render_graphs/preview.neurus.json";
@@ -1042,18 +1050,9 @@ TEST(EditorRenderGraph, GenericAppendReplayKeepsDistinctConcreteAndStageSourcesW
 		shader->at("data")["m_compPath"] = "../res/shaders/alternate.comp.glsl";
 		ASSERT_NE(shader->at("data").at("m_compPath"),
 			shader->at("data").at("stages").at(0).at("value").at("path"));
-		library["project"]["proj_exports"]["exports"].push_back(
-			{{"id", "tint_shader"}, {"uid", 1}, {"type", "neurus::ComputeShader"}});
 		std::ofstream(libraryPath) << library.dump();
 	}
-	std::ifstream registryInput(root / "registry.json");
-	auto registry = nlohmann::ordered_json::parse(registryInput);
-	registryInput.close();
-	registry["plugins"]["Neurus"]["manifest"]["exports"].push_back(
-		{{"id", "Neurus:tint_shader"}, {"uid", 1}, {"type", "neurus::ComputeShader"},
-			{"source", "render_graphs/preview.neurus.json"}});
-	std::ofstream(package / "manifest.json") << registry["plugins"]["Neurus"]["manifest"].dump();
-	std::ofstream(root / "registry.json") << registry.dump();
+	ExportPreviewShader(root);
 	neurus::plugin::PluginManager plugins({root, {}, {}, root / "environment", {}});
 	ASSERT_TRUE(plugins.Info("Neurus"));
 	ASSERT_TRUE(plugins.Info("Neurus")->activeEnabled) << plugins.Info("Neurus")->diagnostic;
@@ -1159,9 +1158,8 @@ TEST(EditorRenderGraph, GenericAppendReplayKeepsDistinctConcreteAndStageSourcesW
 TEST(EditorRenderGraph, GenericAppendUndoIgnoresUnresolvedUnrelatedExternalNode)
 {
 	namespace fs = std::filesystem;
-	const auto root = fs::temp_directory_path() /
-		("neurus_unresolved_append_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-	struct RemoveRoot { fs::path path; ~RemoveRoot() { std::error_code ignored; fs::remove_all(path, ignored); } } cleanup{root};
+	TemporaryPluginStore cleanup{"neurus_unresolved_append_"};
+	const auto root = cleanup.path;
 	InstallReviewTwoProvider(root);
 	const auto package = root / "Neurus" / "versions" / "1.0" / std::string(64, 'a');
 	const auto libraryPath = package / "render_graphs/preview.neurus.json";
@@ -1247,33 +1245,20 @@ TEST(EditorRenderGraph, GenericAppendUndoIgnoresUnresolvedUnrelatedExternalNode)
 
 TEST(EditorRenderGraph, AppendRollbackAndMakeLocalReplay)
 {
-	const auto root = std::filesystem::temp_directory_path() /
-		("neurus_reference_make_local_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-	struct RemoveRoot { std::filesystem::path path; ~RemoveRoot() { std::error_code ignored; std::filesystem::remove_all(path, ignored); } } cleanup{root};
+	TemporaryPluginStore cleanup{"neurus_reference_make_local_"};
+	const auto root = cleanup.path;
 	const auto fixture = std::filesystem::path(__FILE__).parent_path().parent_path() / "fixtures/plugin_templates";
 	const std::string digest(64, 'a');
 	const auto package = root / "Neurus" / "versions" / "1.0" / digest;
-	for (const auto& path : {"passes/tint.neurus.json", "res/shaders/common.glsl", "res/shaders/tint.comp.glsl"})
-	{
-		std::filesystem::create_directories((package / path).parent_path());
-		std::filesystem::copy_file(fixture / path, package / path);
-	}
-	const nlohmann::json manifest = {
-		{"name", "Neurus"}, {"namespace", "Neurus"}, {"version", "1.0"},
-		{"display_name", "Neurus"}, {"manifest_digest", digest}, {"python_root", "res/python"},
-		{"dependencies", nlohmann::json::array()}, {"contributions", nlohmann::json::array()},
-		{"libraries", nlohmann::json::array({{{"source", "passes/tint.neurus.json"}}})},
-		{"exports", nlohmann::json::array({
+	CopyPluginFiles(fixture, package, {"passes/tint.neurus.json", "res/shaders/common.glsl", "res/shaders/tint.comp.glsl"});
+	const nlohmann::json manifest = NeurusManifest(digest, nlohmann::json::array({{{"source", "passes/tint.neurus.json"}}}),
+		nlohmann::json::array({
 			{{"id", "Neurus:tint_shader"}, {"uid", 1}, {"type", "neurus::ComputeShader"},
 				{"source", "passes/tint.neurus.json"}},
 			{{"id", "Neurus:tint"}, {"uid", 9}, {"type", "neurus::RenderGraphNodeData"},
-				{"source", "passes/tint.neurus.json"}}})}
-	};
+				{"source", "passes/tint.neurus.json"}}}));
 	std::ofstream(package / "manifest.json") << manifest.dump();
-	std::ofstream(root / "registry.json") << nlohmann::json{
-		{"schema_version", 1}, {"generation", 5},
-		{"plugins", {{"Neurus", {{"manifest", manifest}, {"generation", 5}, {"enabled", true}}}}}
-	}.dump();
+	PublishPluginRegistry(root, manifest);
 	neurus::plugin::PluginManager plugins({root, {}, {}, root / "environment", {}});
 	const auto catalog = plugins.Snapshot();
 	ASSERT_EQ(catalog.plugins.size(), 1u);
@@ -1427,18 +1412,13 @@ TEST(EditorRenderGraph, AppendRollbackAndMakeLocalReplay)
 
 TEST(EditorRenderGraph, ReferenceSessionDoesNotMixProviderGenerationsAcrossRefresh)
 {
-	const auto root = std::filesystem::temp_directory_path() /
-		("neurus_reference_pinning_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-	struct RemoveRoot { std::filesystem::path path; ~RemoveRoot() { std::error_code ignored; std::filesystem::remove_all(path, ignored); } } cleanup{root};
+	TemporaryPluginStore cleanup{"neurus_reference_pinning_"};
+	const auto root = cleanup.path;
 	const auto fixture = std::filesystem::path(__FILE__).parent_path().parent_path() / "fixtures/plugin_templates";
 	const auto install = [&](const std::string& version, char digestChar, const std::string& shaderName) {
 		const std::string digest(64, digestChar);
 		const auto package = root / "Neurus" / "versions" / version / digest;
-		for (const auto* path : {"passes/tint.neurus.json", "res/shaders/common.glsl", "res/shaders/tint.comp.glsl"})
-		{
-			std::filesystem::create_directories((package / path).parent_path());
-			std::filesystem::copy_file(fixture / path, package / path);
-		}
+		CopyPluginFiles(fixture, package, {"passes/tint.neurus.json", "res/shaders/common.glsl", "res/shaders/tint.comp.glsl"});
 		nlohmann::ordered_json source;
 		{
 			std::ifstream input(package / "passes/tint.neurus.json");
@@ -1446,28 +1426,17 @@ TEST(EditorRenderGraph, ReferenceSessionDoesNotMixProviderGenerationsAcrossRefre
 		}
 		source.at("project").at("m_resources").at("resources_").at(0).at("data").at("value0").at("m_name") = shaderName;
 		std::ofstream(package / "passes/tint.neurus.json") << source.dump();
-		const auto manifest = nlohmann::json{
-			{"name", "Neurus"}, {"namespace", "Neurus"}, {"version", version},
-			{"display_name", "Neurus"}, {"manifest_digest", digest}, {"python_root", "res/python"},
-			{"dependencies", nlohmann::json::array()}, {"contributions", nlohmann::json::array()},
-			{"libraries", nlohmann::json::array({{{"source", "passes/tint.neurus.json"}}})},
-			{"exports", nlohmann::json::array({
+		const auto manifest = NeurusManifest(digest, nlohmann::json::array({{{"source", "passes/tint.neurus.json"}}}),
+			nlohmann::json::array({
 				{{"id", "Neurus:tint_shader"}, {"uid", 1}, {"type", "neurus::ComputeShader"},
 					{"source", "passes/tint.neurus.json"}},
 				{{"id", "Neurus:tint"}, {"uid", 9}, {"type", "neurus::RenderGraphNodeData"},
-					{"source", "passes/tint.neurus.json"}}})}
-		};
+					{"source", "passes/tint.neurus.json"}}}), version);
 		std::ofstream(package / "manifest.json") << manifest.dump();
 		return manifest;
 	};
-	const auto publish = [&](const nlohmann::json& manifest, int generation) {
-		std::ofstream(root / "registry.json") << nlohmann::json{
-			{"schema_version", 1}, {"generation", generation},
-			{"plugins", {{"Neurus", {{"manifest", manifest}, {"generation", generation}, {"enabled", true}}}}}
-		}.dump();
-	};
 	const auto firstManifest = install("1.0", 'a', "PinnedGenerationOne");
-	publish(firstManifest, 5);
+	PublishPluginRegistry(root, firstManifest, 5);
 	neurus::plugin::PluginManager plugins({root, {}, {}, root / "environment", {}});
 	ASSERT_TRUE(plugins.Snapshot().plugins.front().activeEnabled)
 		<< plugins.Snapshot().plugins.front().diagnostic;
@@ -1484,7 +1453,7 @@ TEST(EditorRenderGraph, ReferenceSessionDoesNotMixProviderGenerationsAcrossRefre
 	ASSERT_TRUE(first);
 	EXPECT_EQ(first->GetName(), "PinnedGenerationOne");
 	const auto secondManifest = install("1.1", 'b', "FreshGenerationTwo");
-	publish(secondManifest, 6);
+	PublishPluginRegistry(root, secondManifest, 6);
 	plugins.Refresh();
 	ASSERT_EQ(plugins.Snapshot().generation, 6u);
 	ASSERT_TRUE(plugins.Snapshot().plugins.front().activeEnabled)
@@ -1549,9 +1518,8 @@ TEST(EditorRenderGraph, ReferenceSessionDoesNotMixProviderGenerationsAcrossRefre
 
 TEST(EditorRenderGraph, PinnedExportGenerationSurvivesUnrelatedCatalogRefresh)
 {
-	const auto root = std::filesystem::temp_directory_path() /
-		("neurus_pinned_unrelated_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-	struct RemoveRoot { std::filesystem::path path; ~RemoveRoot() { std::error_code ignored; std::filesystem::remove_all(path, ignored); } } cleanup{root};
+	TemporaryPluginStore cleanup{"neurus_pinned_unrelated_"};
+	const auto root = cleanup.path;
 	InstallReviewTwoProvider(root);
 	// The graph fixture contains shader UID 1, but exports only graph/node.
 	// Publish it as a shader export in both the library and manifest.
@@ -1650,9 +1618,8 @@ TEST(EditorRenderGraph, PinnedExportGenerationSurvivesUnrelatedCatalogRefresh)
 TEST(EditorRenderGraph, GenericAppendUndoKeepsShaderInUnmountedShallowCopy)
 {
 	namespace fs = std::filesystem;
-	const auto root = fs::temp_directory_path() /
-		("neurus_local_shared_shader_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-	struct RemoveRoot { fs::path path; ~RemoveRoot() { std::error_code ignored; fs::remove_all(path, ignored); } } cleanup{root};
+	TemporaryPluginStore cleanup{"neurus_local_shared_shader_"};
+	const auto root = cleanup.path;
 	InstallReviewTwoProvider(root);
 	const auto package = root / "Neurus" / "versions" / "1.0" / std::string(64, 'a');
 	const auto libraryPath = package / "render_graphs/preview.neurus.json";
@@ -1813,33 +1780,20 @@ TEST(EditorRenderGraph, GenericAppendUndoKeepsShaderInUnmountedShallowCopy)
 
 TEST(EditorRenderGraph, ReferenceNodeMakeLocalKeepsDependencyIdentityAndHistory)
 {
-	const auto root = std::filesystem::temp_directory_path() /
-		("neurus_node_reference_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-	struct RemoveRoot { std::filesystem::path path; ~RemoveRoot() { std::error_code ignored; std::filesystem::remove_all(path, ignored); } } cleanup{root};
+	TemporaryPluginStore cleanup{"neurus_node_reference_"};
+	const auto root = cleanup.path;
 	const auto fixture = std::filesystem::path(__FILE__).parent_path().parent_path() / "fixtures/plugin_templates";
 	const std::string digest(64, 'a');
 	const auto package = root / "Neurus" / "versions" / "1.0" / digest;
-	for (const auto* path : {"passes/tint.neurus.json", "res/shaders/common.glsl", "res/shaders/tint.comp.glsl"})
-	{
-		std::filesystem::create_directories((package / path).parent_path());
-		std::filesystem::copy_file(fixture / path, package / path);
-	}
-	const nlohmann::json manifest = {
-		{"name", "Neurus"}, {"namespace", "Neurus"}, {"version", "1.0"},
-		{"display_name", "Neurus"}, {"manifest_digest", digest}, {"python_root", "res/python"},
-		{"dependencies", nlohmann::json::array()}, {"contributions", nlohmann::json::array()},
-		{"libraries", nlohmann::json::array({{{"source", "passes/tint.neurus.json"}}})},
-		{"exports", nlohmann::json::array({
+	CopyPluginFiles(fixture, package, {"passes/tint.neurus.json", "res/shaders/common.glsl", "res/shaders/tint.comp.glsl"});
+	const nlohmann::json manifest = NeurusManifest(digest, nlohmann::json::array({{{"source", "passes/tint.neurus.json"}}}),
+		nlohmann::json::array({
 			{{"id", "Neurus:tint_shader"}, {"uid", 1}, {"type", "neurus::ComputeShader"},
 				{"source", "passes/tint.neurus.json"}},
 			{{"id", "Neurus:tint"}, {"uid", 9}, {"type", "neurus::RenderGraphNodeData"},
-				{"source", "passes/tint.neurus.json"}}})}
-	};
+				{"source", "passes/tint.neurus.json"}}}));
 	std::ofstream(package / "manifest.json") << manifest.dump();
-	std::ofstream(root / "registry.json") << nlohmann::json{
-		{"schema_version", 1}, {"generation", 5},
-		{"plugins", {{"Neurus", {{"manifest", manifest}, {"generation", 5}, {"enabled", true}}}}}
-	}.dump();
+	PublishPluginRegistry(root, manifest);
 	neurus::plugin::PluginManager plugins({root, {}, {}, root / "environment", {}});
 	const auto catalog = plugins.Snapshot();
 	ASSERT_EQ(catalog.plugins.size(), 1u);
@@ -2088,17 +2042,12 @@ TEST(EditorRenderGraph, ReferenceNodeMakeLocalKeepsDependencyIdentityAndHistory)
 
 TEST(EditorRenderGraph, GenericGraphAndDataNodeReferenceReplayWithoutProvider)
 {
-	const auto root = std::filesystem::temp_directory_path() /
-		("neurus_generic_reference_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-	struct RemoveRoot { std::filesystem::path path; ~RemoveRoot() { std::error_code ignored; std::filesystem::remove_all(path, ignored); } } cleanup{root};
+	TemporaryPluginStore cleanup{"neurus_generic_reference_"};
+	const auto root = cleanup.path;
 	const auto fixture = std::filesystem::path(__FILE__).parent_path().parent_path() / "fixtures/plugin_templates";
 	const std::string digest(64, 'a');
 	const auto package = root / "Neurus" / "versions" / "1.0" / digest;
-	for (const auto* path : {"render_graphs/preview.neurus.json", "res/shaders/common.glsl", "res/shaders/tint.comp.glsl"})
-	{
-		std::filesystem::create_directories((package / path).parent_path());
-		std::filesystem::copy_file(fixture / path, package / path);
-	}
+	CopyPluginFiles(fixture, package, {"render_graphs/preview.neurus.json", "res/shaders/common.glsl", "res/shaders/tint.comp.glsl"});
 	const auto library = package / "render_graphs/preview.neurus.json";
 	nlohmann::ordered_json source;
 	{
@@ -2109,22 +2058,14 @@ TEST(EditorRenderGraph, GenericGraphAndDataNodeReferenceReplayWithoutProvider)
 	source["project"]["proj_exports"]["exports"].push_back(
 		{{"id", "camera_node"}, {"uid", 11}, {"type", "neurus::RenderGraphNodeData"}});
 	std::ofstream(library) << source.dump();
-	const nlohmann::json manifest = {
-		{"name", "Neurus"}, {"namespace", "Neurus"}, {"version", "1.0"},
-		{"display_name", "Neurus"}, {"manifest_digest", digest}, {"python_root", "res/python"},
-		{"dependencies", nlohmann::json::array()}, {"contributions", nlohmann::json::array()},
-		{"libraries", nlohmann::json::array({{{"source", "render_graphs/preview.neurus.json"}}})},
-		{"exports", nlohmann::json::array({
+	const nlohmann::json manifest = NeurusManifest(digest, nlohmann::json::array({{{"source", "render_graphs/preview.neurus.json"}}}),
+		nlohmann::json::array({
 			{{"id", "Neurus:preview"}, {"uid", 2}, {"type", "neurus::RenderGraphData"},
 				{"source", "render_graphs/preview.neurus.json"}},
 			{{"id", "Neurus:camera_node"}, {"uid", 11}, {"type", "neurus::RenderGraphNodeData"},
-				{"source", "render_graphs/preview.neurus.json"}}})}
-	};
+				{"source", "render_graphs/preview.neurus.json"}}}));
 	std::ofstream(package / "manifest.json") << manifest.dump();
-	std::ofstream(root / "registry.json") << nlohmann::json{
-		{"schema_version", 1}, {"generation", 5},
-		{"plugins", {{"Neurus", {{"manifest", manifest}, {"generation", 5}, {"enabled", true}}}}}
-	}.dump();
+	PublishPluginRegistry(root, manifest);
 	neurus::plugin::PluginManager plugins({root, {}, {}, root / "environment", {}});
 	const auto catalog = plugins.Snapshot();
 	ASSERT_EQ(catalog.plugins.size(), 1u);
@@ -2247,9 +2188,8 @@ TEST(EditorRenderGraph, GenericGraphAndDataNodeReferenceReplayWithoutProvider)
 
 TEST(EditorRenderGraph, DeferredNodeMakeLocalRollbackAndPersistedRedoWithoutProvider)
 {
-	const auto root = std::filesystem::temp_directory_path() /
-		("neurus_deferred_local_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-	struct RemoveRoot { std::filesystem::path path; ~RemoveRoot() { std::error_code ignored; std::filesystem::remove_all(path, ignored); } } cleanup{root};
+	TemporaryPluginStore cleanup{"neurus_deferred_local_"};
+	const auto root = cleanup.path;
 	InstallReviewTwoProvider(root);
 	neurus::plugin::PluginManager plugins({root, {}, {}, root / "environment", {}});
 	ASSERT_EQ(plugins.Snapshot().plugins.size(), 1u);
@@ -2455,9 +2395,8 @@ TEST(EditorRenderGraph, DeferredNodeMakeLocalRollbackAndPersistedRedoWithoutProv
 
 TEST(EditorRenderGraph, SecondIndependentReferenceRedoAfterExternalReopenAndOutOfOrderDemand)
 {
-	const auto root = std::filesystem::temp_directory_path() /
-		("neurus_independent_reference_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-	struct RemoveRoot { std::filesystem::path path; ~RemoveRoot() { std::error_code ignored; std::filesystem::remove_all(path, ignored); } } cleanup{root};
+	TemporaryPluginStore cleanup{"neurus_independent_reference_"};
+	const auto root = cleanup.path;
 	InstallReviewTwoProvider(root);
 	neurus::plugin::PluginManager plugins({root, {}, {}, root / "environment", {}});
 	ASSERT_EQ(plugins.Snapshot().plugins.size(), 1u);
@@ -2631,9 +2570,8 @@ TEST(EditorRenderGraph, SecondIndependentReferenceRedoAfterExternalReopenAndOutO
 
 TEST(EditorRenderGraph, FailedPassAppendThenShaderEditRemovesOwnedClosure)
 {
-	const auto root = std::filesystem::temp_directory_path() /
-		("neurus_failed_pass_edit_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-	struct RemoveRoot { std::filesystem::path path; ~RemoveRoot() { std::error_code ignored; std::filesystem::remove_all(path, ignored); } } cleanup{root};
+	TemporaryPluginStore cleanup{"neurus_failed_pass_edit_"};
+	const auto root = cleanup.path;
 	InstallReviewTwoProvider(root);
 	neurus::plugin::PluginManager plugins({root, {}, {}, root / "environment", {}});
 	const auto catalog = plugins.Snapshot();
@@ -2691,9 +2629,8 @@ TEST(EditorRenderGraph, FailedPassAppendThenShaderEditRemovesOwnedClosure)
 
 TEST(EditorRenderGraph, ShallowDuplicateCannotEscapeReferencedNodeShader)
 {
-	const auto root = std::filesystem::temp_directory_path() /
-		("neurus_shallow_reference_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-	struct RemoveRoot { std::filesystem::path path; ~RemoveRoot() { std::error_code ignored; std::filesystem::remove_all(path, ignored); } } cleanup{root};
+	TemporaryPluginStore cleanup{"neurus_shallow_reference_"};
+	const auto root = cleanup.path;
 	InstallReviewTwoProvider(root);
 	neurus::plugin::PluginManager plugins({root, {}, {}, root / "environment", {}});
 	ASSERT_TRUE(plugins.Snapshot().plugins.front().activeEnabled)
@@ -2741,9 +2678,8 @@ TEST(EditorRenderGraph, ShallowDuplicateCannotEscapeReferencedNodeShader)
 
 TEST(EditorRenderGraph, ActiveExternalGraphRejectsTopologyEdits)
 {
-	const auto root = std::filesystem::temp_directory_path() /
-		("neurus_active_reference_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-	struct RemoveRoot { std::filesystem::path path; ~RemoveRoot() { std::error_code ignored; std::filesystem::remove_all(path, ignored); } } cleanup{root};
+	TemporaryPluginStore cleanup{"neurus_active_reference_"};
+	const auto root = cleanup.path;
 	InstallReviewTwoProvider(root);
 	neurus::plugin::PluginManager plugins({root, {}, {}, root / "environment", {}});
 	ASSERT_TRUE(plugins.Snapshot().plugins.front().activeEnabled)
@@ -2799,9 +2735,8 @@ TEST(EditorRenderGraph, ActiveExternalGraphRejectsTopologyEdits)
 
 TEST(EditorRenderGraph, PluginRenderShaderExportRedoOwnsBothSourceStagesAfterProviderRemoval)
 {
-	const auto root = std::filesystem::temp_directory_path() /
-		("neurus_render_shader_export_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-	struct RemoveRoot { std::filesystem::path path; ~RemoveRoot() { std::error_code ignored; std::filesystem::remove_all(path, ignored); } } cleanup{root};
+	TemporaryPluginStore cleanup{"neurus_render_shader_export_"};
+	const auto root = cleanup.path;
 	const std::string digest(64, 'b');
 	const auto package = root / "Neurus" / "versions" / "1.0" / digest;
 	std::filesystem::create_directories(package / "passes");
@@ -2843,20 +2778,12 @@ TEST(EditorRenderGraph, PluginRenderShaderExportRedoOwnsBothSourceStagesAfterPro
 			  "void main() { color = vec4(TINT); }\n";
 	}
 	std::ofstream(sourceDocument) << sourceRecord.dump();
-	const nlohmann::json manifest = {
-		{"name", "Neurus"}, {"namespace", "Neurus"}, {"version", "1.0"},
-		{"display_name", "Neurus"}, {"manifest_digest", digest}, {"python_root", "res/python"},
-		{"dependencies", nlohmann::json::array()}, {"contributions", nlohmann::json::array()},
-		{"libraries", nlohmann::json::array({{{"source", "passes/render.neurus.json"}}})},
-		{"exports", nlohmann::json::array({{
+	const nlohmann::json manifest = NeurusManifest(digest, nlohmann::json::array({{{"source", "passes/render.neurus.json"}}}),
+		nlohmann::json::array({{
 			{"id", "Neurus:render_tint"}, {"uid", 1}, {"type", "neurus::RenderShader"},
-			{"source", "passes/render.neurus.json"}}})}
-	};
+			{"source", "passes/render.neurus.json"}}}));
 	std::ofstream(package / "manifest.json") << manifest.dump();
-	std::ofstream(root / "registry.json") << nlohmann::json{
-		{"schema_version", 1}, {"generation", 5},
-		{"plugins", {{"Neurus", {{"manifest", manifest}, {"generation", 5}, {"enabled", true}}}}}
-	}.dump();
+	PublishPluginRegistry(root, manifest);
 	neurus::plugin::PluginManager plugins({root, {}, {}, root / "environment", {}});
 	const auto catalog = plugins.Snapshot();
 	ASSERT_EQ(catalog.plugins.size(), 1u);
@@ -2971,17 +2898,12 @@ TEST(EditorRenderGraph, PluginGraphTemplateReplacesAndRestoresAuthoredGraph)
 	const auto root = std::filesystem::path(__FILE__).parent_path().parent_path() /
 	                  "fixtures/plugin_templates";
 	ASSERT_TRUE(std::filesystem::is_regular_file(root / "render_graphs/preview.neurus.json"));
-	const auto store = std::filesystem::temp_directory_path() /
-		("neurus_template_catalog_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-	struct RemoveStore { std::filesystem::path path; ~RemoveStore() { std::error_code ignored; std::filesystem::remove_all(path, ignored); } } cleanup{store};
+	TemporaryPluginStore cleanup{"neurus_template_catalog_"};
+	const auto store = cleanup.path;
 	const std::string digest(64, 'a');
 	const auto package = store / "Neurus" / "versions" / "1.0" / digest;
-	for (const auto& path : {"passes/tint.neurus.json", "render_graphs/preview.neurus.json",
-	                         "res/shaders/common.glsl", "res/shaders/tint.comp.glsl"})
-	{
-		std::filesystem::create_directories((package / path).parent_path());
-		std::filesystem::copy_file(root / path, package / path);
-	}
+	CopyPluginFiles(root, package, {"passes/tint.neurus.json", "render_graphs/preview.neurus.json",
+		"res/shaders/common.glsl", "res/shaders/tint.comp.glsl"});
 	// A second, inactive node references the same source shader. Importing the
 	// graph must copy that shader once for both definitions, not once per node.
 	const auto graphPath = package / "render_graphs/preview.neurus.json";
@@ -3019,27 +2941,18 @@ TEST(EditorRenderGraph, PluginGraphTemplateReplacesAndRestoresAuthoredGraph)
 		if (entry["key"] == 2) entry["data"]["topology"]["activeNode"] = 0;
 	noActiveFixture["project"]["proj_exports"]["exports"][0]["id"] = "preview_no_active";
 	std::ofstream(noActivePath) << noActiveFixture.dump();
-	const nlohmann::json manifest = {
-		{"name", "Neurus"}, {"namespace", "Neurus"}, {"version", "1.0"},
-		{"display_name", "Neurus"}, {"manifest_digest", digest}, {"python_root", "res/python"},
-		{"dependencies", nlohmann::json::array()},
-		{"contributions", nlohmann::json::array()},
-		{"libraries", nlohmann::json::array({{{"source", "passes/tint.neurus.json"}},
+	const nlohmann::json manifest = NeurusManifest(digest, nlohmann::json::array({{{"source", "passes/tint.neurus.json"}},
 		                                  {{"source", "render_graphs/preview.neurus.json"}},
-		                                  {{"source", "render_graphs/preview_no_active.neurus.json"}}})},
-		{"exports", nlohmann::json::array({
+		                                  {{"source", "render_graphs/preview_no_active.neurus.json"}}}),
+		nlohmann::json::array({
 			{{"id", "Neurus:tint_shader"}, {"uid", 1}, {"type", "neurus::ComputeShader"}, {"source", "passes/tint.neurus.json"}},
 			{{"id", "Neurus:tint"}, {"uid", 9}, {"type", "neurus::RenderGraphNodeData"}, {"source", "passes/tint.neurus.json"}},
 			{{"id", "Neurus:preview"}, {"uid", 2}, {"type", "neurus::RenderGraphData"}, {"source", "render_graphs/preview.neurus.json"}},
 			{{"id", "Neurus:preview_no_active"}, {"uid", 2}, {"type", "neurus::RenderGraphData"}, {"source", "render_graphs/preview_no_active.neurus.json"}}
-		})}
-	};
+		}));
 	std::ofstream(package / "manifest.json") << manifest.dump();
 	std::filesystem::create_directories(store);
-	std::ofstream(store / "registry.json") << nlohmann::json{
-		{"schema_version", 1}, {"generation", 5},
-		{"plugins", {{"Neurus", {{"manifest", manifest}, {"generation", 5}, {"enabled", true}}}}}
-	}.dump();
+	PublishPluginRegistry(store, manifest);
 	neurus::plugin::PluginManager plugins({store, {}, {}, store / "environment", {}});
 	const auto catalog = plugins.Snapshot();
 	ASSERT_EQ(catalog.plugins.size(), 1u);
@@ -3181,13 +3094,9 @@ TEST(EditorRenderGraph, PluginGraphTemplateReplacesAndRestoresAuthoredGraph)
 	auto revisedManifest = manifest;
 	const auto revisedDigest = std::string(64, 'b');
 	const auto revisedPackage = store / "Neurus" / "versions" / "1.1" / revisedDigest;
-	for (const auto& path : {"passes/tint.neurus.json", "render_graphs/preview.neurus.json",
-	                         "render_graphs/preview_no_active.neurus.json",
-	                         "res/shaders/common.glsl", "res/shaders/tint.comp.glsl"})
-	{
-		std::filesystem::create_directories((revisedPackage / path).parent_path());
-		std::filesystem::copy_file(package / path, revisedPackage / path);
-	}
+	CopyPluginFiles(package, revisedPackage, {"passes/tint.neurus.json", "render_graphs/preview.neurus.json",
+		"render_graphs/preview_no_active.neurus.json",
+		"res/shaders/common.glsl", "res/shaders/tint.comp.glsl"});
 	const auto revisedGraphPath = revisedPackage / "render_graphs/preview.neurus.json";
 	auto revisedGraphFixture = graphFixture;
 	for (auto& entry : revisedGraphFixture["project"]["m_resources"]["resources_"])
@@ -3196,10 +3105,7 @@ TEST(EditorRenderGraph, PluginGraphTemplateReplacesAndRestoresAuthoredGraph)
 	revisedManifest["version"] = "1.1";
 	revisedManifest["manifest_digest"] = revisedDigest;
 	std::ofstream(revisedPackage / "manifest.json") << revisedManifest.dump();
-	std::ofstream(store / "registry.json") << nlohmann::json{
-		{"schema_version", 1}, {"generation", 6},
-		{"plugins", {{"Neurus", {{"manifest", revisedManifest}, {"generation", 6}, {"enabled", true}}}}}
-	}.dump();
+	PublishPluginRegistry(store, revisedManifest, 6);
 	plugins.Refresh();
 	const auto revisedCatalog = plugins.Snapshot();
 	ASSERT_NE(revisedCatalog.generation, catalog.generation);

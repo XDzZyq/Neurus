@@ -11,6 +11,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <utility>
 
 namespace
@@ -95,6 +96,18 @@ struct LifecycleFiles
 		return store / manifest.at("namespace").get<std::string>() / "versions" /
 			manifest.at("version").get<std::string>() / manifest.at("manifest_digest").get<std::string>();
 	}
+	void PublishCatalog(std::initializer_list<Json> manifests) const
+	{
+		Json plugins = Json::object();
+		for (const auto& manifest : manifests)
+		{
+			Write(Package(manifest) / "manifest.json", manifest.dump());
+			plugins[manifest.at("namespace").get<std::string>()] =
+				{{"manifest", manifest}, {"generation", 1}, {"enabled", true}};
+		}
+		Write(store / "registry.json", Json{{"schema_version", 1}, {"generation", 1},
+			{"plugins", std::move(plugins)}}.dump());
+	}
 	void Publish(const Json& providerManifest, const Json* consumer, int generation, bool pending = false) const
 	{
 		Json plugins = {{"lifecycle_provider", {{"manifest", providerManifest},
@@ -132,6 +145,18 @@ bool IsWithin(const std::filesystem::path& path, const std::filesystem::path& ro
 	const auto relative = path.lexically_normal().lexically_relative(root.lexically_normal());
 	return !relative.empty() && !relative.is_absolute() && *relative.begin() != "..";
 }
+
+struct RestorePluginEnvironment
+{
+	std::string root = neurus::EnvironmentValue("NEURUS_PLUGIN_ROOT");
+	std::string validation = neurus::EnvironmentValue("NEURUS_PLUGIN_VALIDATION_ENV");
+	~RestorePluginEnvironment()
+	{
+		neurus::SetEnvironmentValue("NEURUS_PLUGIN_ROOT", root.empty() ? nullptr : root.c_str());
+		neurus::SetEnvironmentValue("NEURUS_PLUGIN_VALIDATION_ENV",
+			validation.empty() ? nullptr : validation.c_str());
+	}
+};
 
 } // namespace
 
@@ -320,22 +345,15 @@ TEST(PluginEntry, NonAsciiPythonRootLoadsOwnInitializerAndEntry)
 TEST(PluginEntry, UnitModeIsNotDispatchedThroughEmbeddedHostTestCommand)
 {
 	namespace fs = std::filesystem;
-	const auto root = fs::temp_directory_path() /
-		("neurus_unit_dispatch_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-	struct Cleanup { fs::path path; ~Cleanup() { std::error_code ignored; fs::remove_all(path, ignored); } } cleanup{root};
-	const auto store = root / "store";
-	const auto package = store / "unit_case" / "versions" / "1.0.0" / std::string(64, 'a');
+	LifecycleFiles files;
+	const auto& root = files.root;
+	const auto& store = files.store;
+	auto manifest = LifecycleFiles::Manifest("unit_case", 'a', nlohmann::json::object(), nlohmann::json::array());
+	manifest["name"] = "unit-case";
+	manifest["display_name"] = "Unit Case";
+	const auto package = files.Package(manifest);
 	fs::create_directories(package / "tests");
-	struct RestoreEnvironment
-	{
-		std::string pluginRoot = neurus::EnvironmentValue("NEURUS_PLUGIN_ROOT");
-		std::string validation = neurus::EnvironmentValue("NEURUS_PLUGIN_VALIDATION_ENV");
-		~RestoreEnvironment()
-		{
-			neurus::SetEnvironmentValue("NEURUS_PLUGIN_ROOT", pluginRoot.empty() ? nullptr : pluginRoot.c_str());
-			neurus::SetEnvironmentValue("NEURUS_PLUGIN_VALIDATION_ENV", validation.empty() ? nullptr : validation.c_str());
-		}
-	} restoreEnvironment;
+	RestorePluginEnvironment restoreEnvironment;
 	const auto stage = root / "staged-venv";
 	CreateStagedVenv(stage);
 	ASSERT_TRUE(neurus::SetEnvironmentValue("NEURUS_PLUGIN_ROOT", store.string().c_str()));
@@ -348,22 +366,9 @@ TEST(PluginEntry, UnitModeIsNotDispatchedThroughEmbeddedHostTestCommand)
 		").write_text(json.dumps({'pid': os.getpid(), 'prefix': sys.prefix, "
 		"'executable': sys.executable, 'version': neurus_staged_probe.VERSION, "
 		"'module': neurus_staged_probe.__file__}))\n";
-	const nlohmann::json manifest = {
-		{"name", "unit-case"}, {"namespace", "unit_case"}, {"version", "1.0.0"},
-		{"display_name", "Unit Case"}, {"manifest_digest", std::string(64, 'a')},
-		{"python_root", "res/python"}, {"dependencies", nlohmann::json::array()},
-		{"provider_dependencies", nlohmann::json::object()},
-		{"contributions", nlohmann::json::array()}, {"libraries", nlohmann::json::array()},
-		{"exports", nlohmann::json::array()},
-		{"tests", {{"path", "tests"}, {"pattern", "test_*.py"},
-		           {"runner", "unittest"}, {"mode", "unit"}}}
-	};
-	std::ofstream(package / "manifest.json") << manifest.dump();
-	std::ofstream(store / "registry.json") << nlohmann::json{
-		{"schema_version", 1}, {"generation", 1},
-		{"plugins", {{"unit_case", {{"manifest", manifest}, {"generation", 1},
-		                              {"enabled", true}}}}}
-	}.dump();
+	manifest["tests"] = {{"path", "tests"}, {"pattern", "test_*.py"},
+		{"runner", "unittest"}, {"mode", "unit"}};
+	files.PublishCatalog({manifest});
 	neurus::ApplicationCore app;
 	app.InitializePlugins(neurus::plugin::PluginPaths{store,
 		neurus::plugin::DefaultPluginPaths().pythonExecutable, {}, stage, {}});
@@ -407,10 +412,9 @@ TEST(PluginEntry, UnitModeIsNotDispatchedThroughEmbeddedHostTestCommand)
 TEST(PluginEntry, CatalogConsumerColdImportsDeclaredProviderBeforeInvocation)
 {
 	namespace fs = std::filesystem;
-	const auto root = fs::temp_directory_path() /
-		("neurus_cold_provider_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-	struct Cleanup { fs::path path; ~Cleanup() { std::error_code ignored; fs::remove_all(path, ignored); } } cleanup{root};
-	const auto store = root / "store";
+	LifecycleFiles files;
+	const auto& root = files.root;
+	const auto& store = files.store;
 	const auto providerRoot = store / "common" / "versions" / "1.5.0" / std::string(64, 'b');
 	const auto consumerRoot = store / "alpha" / "versions" / "1.0.0" / std::string(64, 'a');
 	fs::create_directories(providerRoot / "res/python");
@@ -437,15 +441,7 @@ TEST(PluginEntry, CatalogConsumerColdImportsDeclaredProviderBeforeInvocation)
 			{{"kind", "command"}, {"id", "invoke"}, {"entry", "tools:invoke"}}})},
 		{"libraries", nlohmann::json::array()}, {"exports", nlohmann::json::array()}
 	};
-	std::ofstream(providerRoot / "manifest.json") << common.dump();
-	std::ofstream(consumerRoot / "manifest.json") << alpha.dump();
-	std::ofstream(store / "registry.json") << nlohmann::json{
-		{"schema_version", 1}, {"generation", 1},
-		{"plugins", {
-			{"alpha", {{"manifest", alpha}, {"generation", 1}, {"enabled", true}}},
-			{"common", {{"manifest", common}, {"generation", 1}, {"enabled", true}}}
-		}}
-	}.dump();
+	files.PublishCatalog({alpha, common});
 	neurus::ApplicationCore app;
 	app.InitializePlugins(neurus::plugin::PluginPaths{store, {}, {}, root / "environment", {}});
 	neurus::Editor editor(nullptr, app.RenderDefaults());
@@ -468,23 +464,20 @@ TEST(PluginEntry, CatalogConsumerColdImportsDeclaredProviderBeforeInvocation)
 
 TEST(PluginEntry, TransitiveProviderImportDoesNotAuthorizeConsumerDirectImport)
 {
-	namespace fs = std::filesystem;
-	const auto root = fs::temp_directory_path() /
-		("neurus_transitive_import_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-	struct Cleanup { fs::path path; ~Cleanup() { std::error_code ignored; fs::remove_all(path, ignored); } } cleanup{root};
-	const auto store = root / "store";
-	const auto package = [&](const std::string& name, char digest) {
-		const auto path = store / name / "versions" / "1.0.0" / std::string(64, digest);
-		fs::create_directories(path / "res/python");
-		return path;
-	};
-	const auto cRoot = package("trans_c", 'c');
-	const auto bRoot = package("trans_b", 'b');
-	const auto aRoot = package("trans_a", 'a');
-	std::ofstream(cRoot / "res/python/__init__.py") << "VALUE = 73\n";
-	std::ofstream(bRoot / "res/python/__init__.py") <<
-		"from neurus_plugins.trans_c import VALUE\n";
-	std::ofstream(aRoot / "res/python/tools.py") <<
+	LifecycleFiles files;
+	using Json = LifecycleFiles::Json;
+	const auto& root = files.root;
+	const auto& store = files.store;
+	const auto c = LifecycleFiles::Manifest("trans_c", 'c', Json::object(), Json::array());
+	const auto b = LifecycleFiles::Manifest("trans_b", 'b', {{"trans_c", ">=1,<2"}}, Json::array());
+	const auto a = LifecycleFiles::Manifest("trans_a", 'a', {{"trans_b", ">=1,<2"}}, Json::array({
+		{{"kind", "command"}, {"id", "via_b"}, {"entry", "tools:via_b"}},
+		{{"kind", "command"}, {"id", "directly_c"}, {"entry", "tools:directly_c"}},
+		{{"kind", "command"}, {"id", "dynamic_c"}, {"entry", "tools:dynamic_c"}}}));
+	LifecycleFiles::Write(files.Package(c) / "res/python/__init__.py", "VALUE = 73\n");
+	LifecycleFiles::Write(files.Package(b) / "res/python/__init__.py",
+		"from neurus_plugins.trans_c import VALUE\n");
+	LifecycleFiles::Write(files.Package(a) / "res/python/tools.py",
 		"import importlib\n"
 		"def via_b(ctx, argv):\n"
 		"    from neurus_plugins.trans_b import VALUE\n"
@@ -493,28 +486,8 @@ TEST(PluginEntry, TransitiveProviderImportDoesNotAuthorizeConsumerDirectImport)
 		"    from neurus_plugins.trans_c import VALUE\n"
 		"    return {'value': VALUE}\n"
 		"def dynamic_c(ctx, argv):\n"
-		"    return {'value': importlib.import_module('neurus_plugins.trans_c').VALUE}\n";
-	const auto manifest = [](const std::string& name, char digest, nlohmann::json dependencies,
-	                         nlohmann::json contributions) {
-		return nlohmann::json{{"name", name}, {"namespace", name}, {"version", "1.0.0"},
-			{"display_name", name}, {"manifest_digest", std::string(64, digest)},
-			{"python_root", "res/python"}, {"dependencies", nlohmann::json::array()},
-			{"provider_dependencies", std::move(dependencies)}, {"contributions", std::move(contributions)},
-			{"libraries", nlohmann::json::array()}, {"exports", nlohmann::json::array()}};
-	};
-	const auto c = manifest("trans_c", 'c', nlohmann::json::object(), nlohmann::json::array());
-	const auto b = manifest("trans_b", 'b', {{"trans_c", ">=1,<2"}}, nlohmann::json::array());
-	const auto a = manifest("trans_a", 'a', {{"trans_b", ">=1,<2"}}, nlohmann::json::array({
-		{{"kind", "command"}, {"id", "via_b"}, {"entry", "tools:via_b"}},
-		{{"kind", "command"}, {"id", "directly_c"}, {"entry", "tools:directly_c"}},
-		{{"kind", "command"}, {"id", "dynamic_c"}, {"entry", "tools:dynamic_c"}}}));
-	std::ofstream(cRoot / "manifest.json") << c.dump();
-	std::ofstream(bRoot / "manifest.json") << b.dump();
-	std::ofstream(aRoot / "manifest.json") << a.dump();
-	std::ofstream(store / "registry.json") << nlohmann::json{{"schema_version", 1}, {"generation", 1},
-		{"plugins", {{"trans_a", {{"manifest", a}, {"generation", 1}, {"enabled", true}}},
-		             {"trans_b", {{"manifest", b}, {"generation", 1}, {"enabled", true}}},
-		             {"trans_c", {{"manifest", c}, {"generation", 1}, {"enabled", true}}}}}}.dump();
+		"    return {'value': importlib.import_module('neurus_plugins.trans_c').VALUE}\n");
+	files.PublishCatalog({a, b, c});
 	neurus::ApplicationCore app;
 	app.InitializePlugins(neurus::plugin::PluginPaths{store, {}, {}, root / "environment", {}});
 	neurus::Editor editor(nullptr, app.RenderDefaults());
@@ -536,57 +509,6 @@ TEST(PluginEntry, TransitiveProviderImportDoesNotAuthorizeConsumerDirectImport)
 	app.Script().Shutdown();
 }
 
-TEST(PluginEntry, UnitChildRejectsDynamicTransitiveImportButAllowsDeclaredProviderChain)
-{
-	LifecycleFiles files;
-	using Json = LifecycleFiles::Json;
-	const auto stage = files.root / "staged-venv";
-	CreateStagedVenv(stage);
-	const auto c = LifecycleFiles::Manifest("unit_c", 'c', Json::object(), Json::array());
-	const auto b = LifecycleFiles::Manifest("unit_b", 'b', {{"unit_c", ">=1,<2"}}, Json::array());
-	Json a = LifecycleFiles::Manifest("unit_a", 'a', {{"unit_b", ">=1,<2"}}, Json::array());
-	a["tests"] = {{"path", "tests"}, {"pattern", "test_*.py"},
-		{"runner", "unittest"}, {"mode", "unit"}};
-	const auto package = [&](const Json& manifest) {
-		return files.store / manifest.at("namespace").get<std::string>() / "versions" /
-			manifest.at("version").get<std::string>() / manifest.at("manifest_digest").get<std::string>();
-	};
-	LifecycleFiles::Write(package(c) / "res/python/__init__.py", "VALUE = 31\n");
-	LifecycleFiles::Write(package(b) / "res/python/__init__.py",
-		"from neurus_plugins.unit_c import VALUE\n");
-	LifecycleFiles::Write(package(a) / "res/python/tools.py",
-		"import importlib\n"
-		"def via_b():\n"
-		"    from neurus_plugins.unit_b import VALUE\n"
-		"    return VALUE\n"
-		"def dynamic_c():\n"
-		"    return importlib.import_module('neurus_plugins.unit_c').VALUE\n");
-	LifecycleFiles::Write(package(a) / "tests/test_edges.py",
-		"import unittest\n"
-		"from neurus_plugins.unit_a import tools\n"
-		"class Edges(unittest.TestCase):\n"
-		"    def test_declared_chain_and_undeclared_dynamic_import(self):\n"
-		"        self.assertEqual(tools.via_b(), 31)\n"
-		"        with self.assertRaisesRegex(ImportError, 'not declared'):\n"
-		"            tools.dynamic_c()\n");
-	for (const auto& manifest : {a, b, c})
-		LifecycleFiles::Write(package(manifest) / "manifest.json", manifest.dump());
-	LifecycleFiles::Write(files.store / "registry.json", Json{{"schema_version", 1}, {"generation", 1},
-		{"plugins", {{"unit_a", {{"manifest", a}, {"generation", 1}, {"enabled", true}}},
-		             {"unit_b", {{"manifest", b}, {"generation", 1}, {"enabled", true}}},
-		             {"unit_c", {{"manifest", c}, {"generation", 1}, {"enabled", true}}}}}}.dump());
-	neurus::ApplicationCore app;
-	app.InitializePlugins(neurus::plugin::PluginPaths{files.store,
-		neurus::plugin::DefaultPluginPaths().pythonExecutable, {}, stage, {}});
-	neurus::Editor editor(nullptr, app.RenderDefaults());
-	editor.Initialize();
-	editor.NewScene();
-	const auto result = app.ExecutePluginCommand({neurus::command::kPluginTest,
-		{{"namespace", "unit_a"}}}, editor);
-	ASSERT_TRUE(result.ok) << result.message << ' ' << result.details.dump();
-	EXPECT_EQ(result.details.at("result").at("tests"), 1);
-}
-
 TEST(PluginEntry, UnitChildDiscoveredChecksCannotImportTransitiveProviderDirectly)
 {
 	LifecycleFiles files;
@@ -602,15 +524,31 @@ TEST(PluginEntry, UnitChildDiscoveredChecksCannotImportTransitiveProviderDirectl
 	LifecycleFiles::Write(files.Package(b) / "res/python/__init__.py",
 		"import importlib\n"
 		"def read_c(): return importlib.import_module('neurus_plugins.check_c').VALUE\n");
+	LifecycleFiles::Write(files.Package(a) / "res/python/tools.py",
+		"import importlib\n"
+		"def via_b():\n"
+		"    from neurus_plugins.check_b import read_c\n"
+		"    return read_c()\n"
+		"def dynamic_c():\n"
+		"    return importlib.import_module('neurus_plugins.check_c').VALUE\n");
 	LifecycleFiles::Write(files.Package(a) / "checks/__init__.py", "");
 	LifecycleFiles::Write(files.Package(a) / "checks/check_edges.py",
 		"import importlib, unittest\n"
+		"from neurus_plugins.check_a import tools\n"
 		"class Edges(unittest.TestCase):\n"
-		"    def test_check_owner_and_declared_b_to_c(self):\n"
+		"    def test_declared_provider_chain(self):\n"
 		"        from neurus_plugins.check_b import read_c\n"
 		"        self.assertEqual(read_c(), 47)\n"
+		"        self.assertEqual(tools.via_b(), 47)\n"
+		"    def test_discovered_check_cannot_import_c_dynamically(self):\n"
 		"        with self.assertRaisesRegex(ImportError, 'not declared'):\n"
-		"            importlib.import_module('neurus_plugins.check_c')\n");
+		"            importlib.import_module('neurus_plugins.check_c')\n"
+		"    def test_discovered_check_cannot_import_c_directly(self):\n"
+		"        with self.assertRaisesRegex(ImportError, 'not declared'):\n"
+		"            from neurus_plugins.check_c import VALUE\n"
+		"    def test_owner_module_cannot_import_c_dynamically(self):\n"
+		"        with self.assertRaisesRegex(ImportError, 'not declared'):\n"
+		"            tools.dynamic_c()\n");
 	LifecycleFiles::Write(files.Package(a) / "checks/nested/__init__.py", "");
 	LifecycleFiles::Write(files.Package(a) / "checks/nested/check_nested.py",
 		"import importlib, unittest\n"
@@ -618,12 +556,7 @@ TEST(PluginEntry, UnitChildDiscoveredChecksCannotImportTransitiveProviderDirectl
 		"    def test_nested_check_owner(self):\n"
 		"        with self.assertRaisesRegex(ImportError, 'not declared'):\n"
 		"            importlib.import_module('neurus_plugins.check_c')\n");
-	for (const auto& manifest : {a, b, c})
-		LifecycleFiles::Write(files.Package(manifest) / "manifest.json", manifest.dump());
-	LifecycleFiles::Write(files.store / "registry.json", Json{{"schema_version", 1}, {"generation", 1},
-		{"plugins", {{"check_a", {{"manifest", a}, {"generation", 1}, {"enabled", true}}},
-		             {"check_b", {{"manifest", b}, {"generation", 1}, {"enabled", true}}},
-		             {"check_c", {{"manifest", c}, {"generation", 1}, {"enabled", true}}}}}}.dump());
+	files.PublishCatalog({a, b, c});
 	neurus::ApplicationCore app;
 	app.InitializePlugins(neurus::plugin::PluginPaths{files.store,
 		neurus::plugin::DefaultPluginPaths().pythonExecutable, {}, stage, {}});
@@ -633,25 +566,15 @@ TEST(PluginEntry, UnitChildDiscoveredChecksCannotImportTransitiveProviderDirectl
 	const auto result = app.ExecutePluginCommand({neurus::command::kPluginTest,
 		{{"namespace", "check_a"}}}, editor);
 	ASSERT_TRUE(result.ok) << result.message << ' ' << result.details.dump();
-	EXPECT_EQ(result.details.at("result").at("tests"), 2) << result.details.dump();
+	EXPECT_EQ(result.details.at("result").at("tests"), 5) << result.details.dump();
 }
 
 TEST(PluginEntry, StagedValidationEnvironmentReplacesSharedSitePackages)
 {
 	namespace fs = std::filesystem;
-	const auto root = fs::temp_directory_path() /
-		("neurus_staged_script_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-	struct Cleanup { fs::path path; ~Cleanup() { std::error_code ignored; fs::remove_all(path, ignored); } } cleanup{root};
-	struct RestoreEnvironment
-	{
-		std::string pluginRoot = neurus::EnvironmentValue("NEURUS_PLUGIN_ROOT");
-		std::string validation = neurus::EnvironmentValue("NEURUS_PLUGIN_VALIDATION_ENV");
-		~RestoreEnvironment()
-		{
-			neurus::SetEnvironmentValue("NEURUS_PLUGIN_ROOT", pluginRoot.empty() ? nullptr : pluginRoot.c_str());
-			neurus::SetEnvironmentValue("NEURUS_PLUGIN_VALIDATION_ENV", validation.empty() ? nullptr : validation.c_str());
-		}
-	} restore;
+	LifecycleFiles files;
+	const auto& root = files.root;
+	RestorePluginEnvironment restore;
 	const auto stage = root / "staged-venv";
 	const auto shared = root / "shared-venv";
 	CreateStagedVenv(stage);
@@ -694,19 +617,9 @@ TEST(PluginEntry, StagedValidationEnvironmentReplacesSharedSitePackages)
 TEST(PluginEntry, InvalidStagedVenvProvenanceFailsClosed)
 {
 	namespace fs = std::filesystem;
-	const auto root = fs::temp_directory_path() /
-		("neurus_invalid_staged_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-	struct Cleanup { fs::path path; ~Cleanup() { std::error_code ignored; fs::remove_all(path, ignored); } } cleanup{root};
-	struct RestoreEnvironment
-	{
-		std::string pluginRoot = neurus::EnvironmentValue("NEURUS_PLUGIN_ROOT");
-		std::string validation = neurus::EnvironmentValue("NEURUS_PLUGIN_VALIDATION_ENV");
-		~RestoreEnvironment()
-		{
-			neurus::SetEnvironmentValue("NEURUS_PLUGIN_ROOT", pluginRoot.empty() ? nullptr : pluginRoot.c_str());
-			neurus::SetEnvironmentValue("NEURUS_PLUGIN_VALIDATION_ENV", validation.empty() ? nullptr : validation.c_str());
-		}
-	} restore;
+	LifecycleFiles files;
+	const auto& root = files.root;
+	RestorePluginEnvironment restore;
 	const auto invalid = root / "not-a-venv";
 	fs::create_directories(invalid);
 	ASSERT_TRUE(neurus::SetEnvironmentValue("NEURUS_PLUGIN_ROOT", root.string().c_str()));
@@ -730,40 +643,21 @@ TEST(PluginEntry, InvalidStagedVenvProvenanceFailsClosed)
 TEST(PluginEntry, HostTestsImportModuleFromSameStagedSiteAsUnitChild)
 {
 	namespace fs = std::filesystem;
-	const auto root = fs::temp_directory_path() /
-		("neurus_staged_host_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-	struct Cleanup { fs::path path; ~Cleanup() { std::error_code ignored; fs::remove_all(path, ignored); } } cleanup{root};
-	struct RestoreEnvironment
-	{
-		std::string pluginRoot = neurus::EnvironmentValue("NEURUS_PLUGIN_ROOT");
-		std::string validation = neurus::EnvironmentValue("NEURUS_PLUGIN_VALIDATION_ENV");
-		~RestoreEnvironment()
-		{
-			neurus::SetEnvironmentValue("NEURUS_PLUGIN_ROOT", pluginRoot.empty() ? nullptr : pluginRoot.c_str());
-			neurus::SetEnvironmentValue("NEURUS_PLUGIN_VALIDATION_ENV", validation.empty() ? nullptr : validation.c_str());
-		}
-	} restore;
+	LifecycleFiles files;
+	const auto& root = files.root;
+	RestorePluginEnvironment restore;
 	const auto stage = root / "staged-venv";
-	const auto store = root / "store";
-	const auto package = store / "host_case" / "versions" / "1.0.0" / std::string(64, 'd');
+	const auto& store = files.store;
+	auto manifest = LifecycleFiles::Manifest("host_case", 'd', nlohmann::json::object(), nlohmann::json::array());
+	manifest["name"] = "host-case";
+	manifest["display_name"] = "Host Case";
+	manifest["tests"] = {{"path", "tests"}, {"pattern", "test_*.py"},
+		{"runner", "unittest"}, {"mode", "host"}};
+	const auto package = files.Package(manifest);
 	CreateStagedVenv(stage);
 	fs::create_directories(package / "tests");
 	std::ofstream(package / "tests/helper.py") << "VALUE = 61\n";
-	const nlohmann::json manifest = {
-		{"name", "host-case"}, {"namespace", "host_case"}, {"version", "1.0.0"},
-		{"display_name", "Host Case"}, {"manifest_digest", std::string(64, 'd')},
-		{"python_root", "res/python"}, {"dependencies", nlohmann::json::array()},
-		{"provider_dependencies", nlohmann::json::object()},
-		{"contributions", nlohmann::json::array()}, {"libraries", nlohmann::json::array()},
-		{"exports", nlohmann::json::array()},
-		{"tests", {{"path", "tests"}, {"pattern", "test_*.py"},
-		           {"runner", "unittest"}, {"mode", "host"}}}
-	};
-	std::ofstream(package / "manifest.json") << manifest.dump();
-	std::ofstream(store / "registry.json") << nlohmann::json{
-		{"schema_version", 1}, {"generation", 1},
-		{"plugins", {{"host_case", {{"manifest", manifest}, {"generation", 1}, {"enabled", true}}}}}
-	}.dump();
+	files.PublishCatalog({manifest});
 	ASSERT_TRUE(neurus::SetEnvironmentValue("NEURUS_PLUGIN_ROOT", store.string().c_str()));
 	ASSERT_TRUE(neurus::SetEnvironmentValue("NEURUS_PLUGIN_VALIDATION_ENV", stage.string().c_str()));
 	neurus::ApplicationCore app;
@@ -882,17 +776,7 @@ TEST(PluginLifecycleTest, StagedValidationChecksOrdinaryLibraryMetadataWhileList
 	LifecycleFiles::Write(source, document.dump());
 	LifecycleFiles::Write(files.Package(manifest) / "manifest.json", manifest.dump());
 	files.Publish(manifest, nullptr, 1);
-	struct RestoreEnvironment
-	{
-		std::string root = neurus::EnvironmentValue("NEURUS_PLUGIN_ROOT");
-		std::string validation = neurus::EnvironmentValue("NEURUS_PLUGIN_VALIDATION_ENV");
-		~RestoreEnvironment()
-		{
-			neurus::SetEnvironmentValue("NEURUS_PLUGIN_ROOT", root.empty() ? nullptr : root.c_str());
-			neurus::SetEnvironmentValue("NEURUS_PLUGIN_VALIDATION_ENV",
-				validation.empty() ? nullptr : validation.c_str());
-		}
-	} restore;
+	RestorePluginEnvironment restore;
 	const auto environment = files.root / "validation-env";
 	ASSERT_TRUE(neurus::SetEnvironmentValue("NEURUS_PLUGIN_ROOT", files.store.string().c_str()));
 	ASSERT_TRUE(neurus::SetEnvironmentValue("NEURUS_PLUGIN_VALIDATION_ENV",

@@ -74,6 +74,24 @@ project::Project Library(ResourceManager& resources, project::ExportComponent& e
 	return document;
 }
 
+project::Project ResourceDocument(ResourceManager& resources)
+{
+	project::Project document;
+	document.Register<project::ResourceComponent>(resources);
+	return document;
+}
+
+Json ResourceRecords(const fs::path& path)
+{
+	return Read(path).at("project").at("m_resources").at("resources_");
+}
+
+PinnedResourceDocument PinnedDocument(const fs::path& path, const std::string& revision)
+{
+	return {revision, AssetStore::Open(path.parent_path()).Bind(path.filename().string()),
+		std::make_shared<const Json>(Read(path))};
+}
+
 // The only public root is locally defined in the provider. A consumer's
 // external record is never itself an export definition.
 struct ExternalFixture
@@ -93,9 +111,7 @@ struct ExternalFixture
 		project::ExportComponent exports(resources);
 		exports.Mark(uid, "camera");
 		Library(resources, exports).Save(provider.string());
-		project::Project project;
-		project.Register<project::ResourceComponent>(resources);
-		project.Save(consumer.string());
+		ResourceDocument(resources).Save(consumer.string());
 		local = Read(consumer);
 	}
 
@@ -175,8 +191,7 @@ TEST(ResourceImportTest, ReferenceArchiveJsonRoundtripPreservesBinaryImageAndPro
 	ASSERT_EQ(decoded.files.front().path, restored->GetPath());
 	// Read the restored backing file via the owned asset path serialized on
 	// Save As below; compare bytes rather than relying on decoded pixels alone.
-	project::Project saved;
-	saved.Register<project::ResourceComponent>(destination);
+	auto saved = ResourceDocument(destination);
 	const auto localized = files.root / "localized.neurus.json";
 	ASSERT_NO_THROW(destination.SetExternalIdentity(image->GetObjectID(), {}));
 	ASSERT_NO_THROW(saved.Save(localized.string()));
@@ -221,8 +236,7 @@ TEST(ResourceImportTest, ExternalRecordRejectsBodyOrBadId)
 	ExternalFixture fixture;
 	{
 		ResourceManager local;
-		project::Project reader;
-		reader.Register<project::ResourceComponent>(local);
+		auto reader = ResourceDocument(local);
 		ASSERT_NO_THROW(reader.Load(fixture.consumer.string()));
 		EXPECT_TRUE(local.Contains(fixture.uid));
 	}
@@ -230,8 +244,7 @@ TEST(ResourceImportTest, ExternalRecordRejectsBodyOrBadId)
 	{
 		Write(fixture.consumer, document);
 		ResourceManager resources;
-		project::Project reader;
-		reader.Register<project::ResourceComponent>(resources);
+		auto reader = ResourceDocument(resources);
 		EXPECT_THROW(reader.Load(fixture.consumer.string()), std::exception);
 	};
 	Json both = fixture.External();
@@ -246,43 +259,30 @@ TEST(ResourceImportTest, ExternalRecordRejectsBodyOrBadId)
 	rejected(fixture.External("provider:_noise"));
 	Write(fixture.consumer, fixture.External("_provider:noise"));
 	ResourceManager valid;
-	project::Project reader;
-	reader.Register<project::ResourceComponent>(valid);
+	auto reader = ResourceDocument(valid);
 	ASSERT_NO_THROW(reader.Load(fixture.consumer.string()));
 	EXPECT_EQ(valid.ExternalId(fixture.uid), "_provider:noise");
 }
 
-TEST(ResourceImportTest, UnusedMissingExternalRemainsDeferred)
+TEST(ResourceImportTest, MissingExternalStaysDeferredAcrossSaveAndReopen)
 {
 	ExternalFixture fixture;
 	Write(fixture.consumer, fixture.External("missing:camera"));
 	ResourceManager resources;
-	project::Project reader;
-	reader.Register<project::ResourceComponent>(resources);
+	auto reader = ResourceDocument(resources);
 	ASSERT_NO_THROW(reader.Load(fixture.consumer.string()));
 	EXPECT_TRUE(resources.Contains(fixture.uid));
 	EXPECT_FALSE(resources.GetLive(fixture.uid));
 	EXPECT_EQ(resources.RegisteredTypeName(fixture.uid), "neurus::RenderGraphNodeData");
-}
-
-TEST(ResourceImportTest, ResolvedExternalSavesAsReference)
-{
-	ExternalFixture fixture;
-	Write(fixture.consumer, fixture.External("missing:camera"));
-	ResourceManager resources;
-	project::Project reader;
-	reader.Register<project::ResourceComponent>(resources);
-	ASSERT_NO_THROW(reader.Load(fixture.consumer.string()));
 	const auto saved = fixture.files.root / "saved.neurus.json";
 	ASSERT_NO_THROW(reader.Save(saved.string()));
-	const auto records = Read(saved).at("project").at("m_resources").at("resources_");
+	const auto records = ResourceRecords(saved);
 	ASSERT_EQ(records.size(), 1u);
 	EXPECT_EQ(records.at(0).at("external"), "missing:camera");
 	EXPECT_FALSE(records.at(0).contains("data"));
 	EXPECT_FALSE(resources.GetLive(fixture.uid));
 	ResourceManager reopened;
-	project::Project reload;
-	reload.Register<project::ResourceComponent>(reopened);
+	auto reload = ResourceDocument(reopened);
 	ASSERT_NO_THROW(reload.Load(saved.string()));
 	EXPECT_TRUE(reopened.Contains(fixture.uid));
 	EXPECT_FALSE(reopened.GetLive(fixture.uid));
@@ -293,8 +293,7 @@ TEST(ResourceImportTest, MaterializedExternalSavesAndReopensOnlyQualifiedReferen
 	ExternalFixture fixture;
 	Write(fixture.consumer, fixture.External("common:camera"));
 	ResourceManager resources;
-	project::Project reader;
-	reader.Register<project::ResourceComponent>(resources);
+	auto reader = ResourceDocument(resources);
 	ASSERT_NO_THROW(reader.Load(fixture.consumer.string()));
 	int calls = 0;
 	resources.SetExternalResolver([&](int uid, std::type_index type, const std::string& id) -> std::shared_ptr<UID>
@@ -316,13 +315,12 @@ TEST(ResourceImportTest, MaterializedExternalSavesAndReopensOnlyQualifiedReferen
 	const auto saved = fixture.files.root / "resolved.neurus.json";
 	ASSERT_NO_THROW(reader.Save(saved.string()));
 	EXPECT_EQ(calls, 1) << "saving an inspected reference must not resolve it again";
-	const auto records = Read(saved).at("project").at("m_resources").at("resources_");
+	const auto records = ResourceRecords(saved);
 	ASSERT_EQ(records.size(), 1u);
 	EXPECT_EQ(records.at(0).at("external"), "common:camera");
 	EXPECT_FALSE(records.at(0).contains("data"));
 	ResourceManager reopened;
-	project::Project reload;
-	reload.Register<project::ResourceComponent>(reopened);
+	auto reload = ResourceDocument(reopened);
 	ASSERT_NO_THROW(reload.Load(saved.string()));
 	EXPECT_EQ(reopened.ExternalId(fixture.uid), "common:camera");
 	EXPECT_FALSE(reopened.GetLive(fixture.uid));
@@ -359,10 +357,9 @@ TEST(ResourceImportTest, ImportedReferenceClosureSkipsTransientDependenciesUntil
 	project::ExportComponent exports(destination);
 	EXPECT_THROW(exports.Mark(shaderUid, "transient"), std::invalid_argument);
 	const auto referenced = files.root / "referenced.neurus.json";
-	project::Project document;
-	document.Register<project::ResourceComponent>(destination);
+	auto document = ResourceDocument(destination);
 	ASSERT_NO_THROW(document.Save(referenced.string()));
-	const auto records = Read(referenced).at("project").at("m_resources").at("resources_");
+	const auto records = ResourceRecords(referenced);
 	ASSERT_EQ(records.size(), 1u);
 	EXPECT_EQ(records.at(0).at("key"), nodeUid);
 	EXPECT_EQ(records.at(0).at("external"), "provider:node");
@@ -373,7 +370,7 @@ TEST(ResourceImportTest, ImportedReferenceClosureSkipsTransientDependenciesUntil
 	EXPECT_FALSE(destination.IsReadOnly(shaderUid));
 	const auto localized = files.root / "localized.neurus.json";
 	ASSERT_NO_THROW(document.Save(localized.string()));
-	const auto localRecords = Read(localized).at("project").at("m_resources").at("resources_");
+	const auto localRecords = ResourceRecords(localized);
 	ASSERT_EQ(localRecords.size(), 2u);
 	for (const auto& record : localRecords) EXPECT_FALSE(record.contains("external"));
 	ASSERT_NO_THROW(destination.SetExternalIdentity(nodeUid, "provider:node"));
@@ -383,7 +380,7 @@ TEST(ResourceImportTest, ImportedReferenceClosureSkipsTransientDependenciesUntil
 	EXPECT_THROW(destination.SetExternalIdentity(nodeUid, "other:node"), std::invalid_argument);
 	EXPECT_EQ(destination.ExternalId(nodeUid), "provider:node");
 	ASSERT_NO_THROW(document.Save(referenced.string()));
-	EXPECT_EQ(Read(referenced).at("project").at("m_resources").at("resources_").size(), 1u);
+	EXPECT_EQ(ResourceRecords(referenced).size(), 1u);
 	EXPECT_TRUE(destination.Remove(nodeUid));
 	EXPECT_FALSE(destination.Contains(shaderUid));
 }
@@ -417,8 +414,7 @@ TEST(ResourceImportTest, LiveExternalIdentitySwitchKeepsPointerAndPersistsLocalB
 	ExternalFixture fixture;
 	Write(fixture.consumer, fixture.External("common:camera"));
 	ResourceManager resources;
-	project::Project reader;
-	reader.Register<project::ResourceComponent>(resources);
+	auto reader = ResourceDocument(resources);
 	ASSERT_NO_THROW(reader.Load(fixture.consumer.string()));
 	resources.SetExternalResolver([](int, std::type_index, const std::string&) -> std::shared_ptr<UID>
 	{
@@ -435,7 +431,7 @@ TEST(ResourceImportTest, LiveExternalIdentitySwitchKeepsPointerAndPersistsLocalB
 	EXPECT_TRUE(resources.ExternalId(fixture.uid).empty());
 	const auto localPath = fixture.files.root / "localized.neurus.json";
 	ASSERT_NO_THROW(reader.Save(localPath.string()));
-	const auto localRecords = Read(localPath).at("project").at("m_resources").at("resources_");
+	const auto localRecords = ResourceRecords(localPath);
 	ASSERT_EQ(localRecords.size(), 1u);
 	EXPECT_TRUE(localRecords.at(0).contains("data"));
 	EXPECT_FALSE(localRecords.at(0).contains("external"));
@@ -444,7 +440,7 @@ TEST(ResourceImportTest, LiveExternalIdentitySwitchKeepsPointerAndPersistsLocalB
 	EXPECT_EQ(resources.ExternalId(fixture.uid), "common:camera");
 	const auto referencePath = fixture.files.root / "restored-reference.neurus.json";
 	ASSERT_NO_THROW(reader.Save(referencePath.string()));
-	const auto referenceRecords = Read(referencePath).at("project").at("m_resources").at("resources_");
+	const auto referenceRecords = ResourceRecords(referencePath);
 	ASSERT_EQ(referenceRecords.size(), 1u);
 	EXPECT_EQ(referenceRecords.at(0).at("external"), "common:camera");
 	EXPECT_FALSE(referenceRecords.at(0).contains("data"));
@@ -455,14 +451,11 @@ TEST(ResourceImportTest, PinnedSessionBindResolvesOrdinaryProjectExternalRecord)
 	ExternalFixture fixture;
 	Write(fixture.consumer, fixture.External("common:camera"));
 	auto session = std::make_shared<PinnedResourceSession>(
-		std::vector<PinnedResourceDocument>{{"provider-rev",
-			AssetStore::Open(fixture.files.root).Bind("provider.neurus.json"),
-			std::make_shared<const Json>(Read(fixture.provider))}},
+		std::vector<PinnedResourceDocument>{PinnedDocument(fixture.provider, "provider-rev")},
 		std::vector<PinnedResourceExport>{{"common:camera", "neurus::RenderGraphNodeData",
 			fixture.uid, "provider-rev"}});
 	ResourceManager resources;
-	project::Project reader;
-	reader.Register<project::ResourceComponent>(resources);
+	auto reader = ResourceDocument(resources);
 	ASSERT_NO_THROW(reader.Load(fixture.consumer.string()));
 	session->Bind(resources);
 	const auto node = resources.Get<RenderGraphNodeData>(fixture.uid);
@@ -475,7 +468,7 @@ TEST(ResourceImportTest, PinnedSessionBindResolvesOrdinaryProjectExternalRecord)
 	EXPECT_NE(canonical.pool.get(), &resources);
 	const auto saved = fixture.files.root / "pinned-reference.neurus.json";
 	ASSERT_NO_THROW(reader.Save(saved.string()));
-	const auto records = Read(saved).at("project").at("m_resources").at("resources_");
+	const auto records = ResourceRecords(saved);
 	ASSERT_EQ(records.size(), 1u);
 	EXPECT_EQ(records.at(0).at("external"), "common:camera");
 	EXPECT_FALSE(records.at(0).contains("data"));
@@ -486,8 +479,7 @@ TEST(ResourceImportTest, RequestedUnavailableReferenceFailsWithoutErasureAndCanR
 	ExternalFixture fixture;
 	Write(fixture.consumer, fixture.External("missing:camera"));
 	ResourceManager resources;
-	project::Project reader;
-	reader.Register<project::ResourceComponent>(resources);
+	auto reader = ResourceDocument(resources);
 	ASSERT_NO_THROW(reader.Load(fixture.consumer.string()));
 	for (int attempt = 0; attempt < 2; ++attempt)
 	{
@@ -499,7 +491,7 @@ TEST(ResourceImportTest, RequestedUnavailableReferenceFailsWithoutErasureAndCanR
 	}
 	const auto saved = fixture.files.root / "failed-request.neurus.json";
 	ASSERT_NO_THROW(reader.Save(saved.string()));
-	EXPECT_EQ(Read(saved).at("project").at("m_resources").at("resources_").at(0).at("external"),
+	EXPECT_EQ(ResourceRecords(saved).at(0).at("external"),
 		"missing:camera");
 }
 
@@ -634,16 +626,10 @@ TEST(ResourceImportTest, MultiDocumentDiamondDeduplicatesSharedExportAcrossOverl
 			}
 		Write(graphPath, document);
 	}
-	const auto document = [&](const fs::path& path, const std::string& revision)
-	{
-		const auto filename = path.filename().generic_string();
-		return PinnedResourceDocument{revision, AssetStore::Open(files.root).Bind(filename),
-			std::make_shared<const Json>(Read(path))};
-	};
 	auto session = std::make_shared<PinnedResourceSession>(
-		std::vector<PinnedResourceDocument>{document(shaderPath, "shader-rev"),
-			document(leftPath, "left-rev"), document(rightPath, "right-rev"),
-			document(graphPath, "graph-rev")},
+		std::vector<PinnedResourceDocument>{PinnedDocument(shaderPath, "shader-rev"),
+			PinnedDocument(leftPath, "left-rev"), PinnedDocument(rightPath, "right-rev"),
+			PinnedDocument(graphPath, "graph-rev")},
 		std::vector<PinnedResourceExport>{{"shared:shader", "neurus::ComputeShader", shaderUid, "shader-rev"},
 			{"nodes:left", "neurus::RenderGraphNodeData", leftUid, "left-rev"},
 			{"nodes:right", "neurus::RenderGraphNodeData", rightUid, "right-rev"},
@@ -803,14 +789,10 @@ TEST(ResourceImportTest, LocalizingOrdinaryExternalDiamondGraphKeepsRootAndOwnsS
 			}
 		Write(graphPath, document);
 	}
-	const auto pinned = [&](const fs::path& path, const std::string& revision)
-	{
-		return PinnedResourceDocument{revision, AssetStore::Open(provider).Bind(path.filename().string()),
-			std::make_shared<const Json>(Read(path))};
-	};
 	auto session = std::make_shared<PinnedResourceSession>(
-		std::vector<PinnedResourceDocument>{pinned(shaderPath, "shader-rev"),
-			pinned(leftPath, "left-rev"), pinned(rightPath, "right-rev"), pinned(graphPath, "graph-rev")},
+		std::vector<PinnedResourceDocument>{PinnedDocument(shaderPath, "shader-rev"),
+			PinnedDocument(leftPath, "left-rev"), PinnedDocument(rightPath, "right-rev"),
+			PinnedDocument(graphPath, "graph-rev")},
 		std::vector<PinnedResourceExport>{{"shared:shader", "neurus::ComputeShader", shaderUid, "shader-rev"},
 			{"nodes:left", "neurus::RenderGraphNodeData", leftUid, "left-rev"},
 			{"nodes:right", "neurus::RenderGraphNodeData", rightUid, "right-rev"},
@@ -821,9 +803,7 @@ TEST(ResourceImportTest, LocalizingOrdinaryExternalDiamondGraphKeepsRootAndOwnsS
 		ResourceManager resources;
 		resources.Load<UID>(); // Force destination UID collisions with the provider shader and nodes.
 		localUid = resources.Load<RenderGraphData>()->GetObjectID();
-		project::Project project;
-		project.Register<project::ResourceComponent>(resources);
-		project.Save(consumerPath.string());
+		ResourceDocument(resources).Save(consumerPath.string());
 		auto saved = Read(consumerPath);
 		for (auto& record : saved["project"]["m_resources"]["resources_"])
 			if (record.at("key") == localUid)
@@ -834,8 +814,7 @@ TEST(ResourceImportTest, LocalizingOrdinaryExternalDiamondGraphKeepsRootAndOwnsS
 		Write(consumerPath, saved);
 	}
 	ResourceManager resources;
-	project::Project document;
-	document.Register<project::ResourceComponent>(resources);
+	auto document = ResourceDocument(resources);
 	ASSERT_NO_THROW(document.Load(consumerPath.string()));
 	session->Bind(resources);
 	const auto graph = resources.Get<RenderGraphData>(localUid);
@@ -845,7 +824,7 @@ TEST(ResourceImportTest, LocalizingOrdinaryExternalDiamondGraphKeepsRootAndOwnsS
 	EXPECT_EQ(resources.ExternalId(localUid), "consumer:graph");
 	const auto referencePath = consumer / "still-referenced.neurus.json";
 	ASSERT_NO_THROW(document.Save(referencePath.string()));
-	const auto referenceRecords = Read(referencePath).at("project").at("m_resources").at("resources_");
+	const auto referenceRecords = ResourceRecords(referencePath);
 	ASSERT_EQ(referenceRecords.size(), 2u) << "transient nodes and shader must not be persisted";
 	for (const auto& record : referenceRecords)
 		if (record.at("key") == localUid)
@@ -879,14 +858,13 @@ TEST(ResourceImportTest, LocalizingOrdinaryExternalDiamondGraphKeepsRootAndOwnsS
 	EXPECT_EQ(graph->selections.GetActiveObject(), "right");
 	const auto savedPath = consumer / "localized.neurus.json";
 	ASSERT_NO_THROW(document.Save(savedPath.string()));
-	const auto records = Read(savedPath).at("project").at("m_resources").at("resources_");
+	const auto records = ResourceRecords(savedPath);
 	ASSERT_EQ(records.size(), 5u) << "consumer sentinel, graph, two nodes and one shared shader";
 	for (const auto& record : records) EXPECT_FALSE(record.contains("external"));
 	session.reset();
 	ASSERT_GT(fs::remove_all(provider), 0u);
 	ResourceManager reopened;
-	project::Project reader;
-	reader.Register<project::ResourceComponent>(reopened);
+	auto reader = ResourceDocument(reopened);
 	ASSERT_NO_THROW(reader.Load(savedPath.string()));
 	const auto restored = reopened.Get<RenderGraphData>(localUid);
 	ASSERT_TRUE(restored);
@@ -959,27 +937,20 @@ TEST(ResourceImportTest, LocalizingExternalNodeOwnsNestedShaderAfterProviderRemo
 		const auto node = resources.Load<RenderGraphNodeData>("consumer placeholder");
 		node->payload = DataNode{"Camera"};
 		localUid = node->GetObjectID();
-		project::Project document;
-		document.Register<project::ResourceComponent>(resources);
-		document.Save(consumerPath.string());
+		ResourceDocument(resources).Save(consumerPath.string());
 		auto saved = Read(consumerPath);
 		auto& record = saved["project"]["m_resources"]["resources_"][0];
 		record.erase("data");
 		record["external"] = "nodes:node";
 		Write(consumerPath, saved);
 	}
-	const auto pinned = [&](const fs::path& path, const std::string& revision)
-	{
-		return PinnedResourceDocument{revision, AssetStore::Open(provider).Bind(path.filename().string()),
-			std::make_shared<const Json>(Read(path))};
-	};
 	auto session = std::make_shared<PinnedResourceSession>(
-		std::vector<PinnedResourceDocument>{pinned(shaderPath, "shader-rev"), pinned(nodePath, "node-rev")},
+		std::vector<PinnedResourceDocument>{PinnedDocument(shaderPath, "shader-rev"),
+			PinnedDocument(nodePath, "node-rev")},
 		std::vector<PinnedResourceExport>{{"shared:shader", "neurus::ComputeShader", shaderUid, "shader-rev"},
 			{"nodes:node", "neurus::RenderGraphNodeData", providerNodeUid, "node-rev"}});
 	ResourceManager resources;
-	project::Project document;
-	document.Register<project::ResourceComponent>(resources);
+	auto document = ResourceDocument(resources);
 	document.Load(consumerPath.string());
 	session->Bind(resources);
 	const auto node = resources.Get<RenderGraphNodeData>(localUid);
@@ -993,7 +964,7 @@ TEST(ResourceImportTest, LocalizingExternalNodeOwnsNestedShaderAfterProviderRemo
 	EXPECT_TRUE(resources.IsReadOnly(localShaderUid));
 	const auto referenced = consumer / "referenced.neurus.json";
 	ASSERT_NO_THROW(document.Save(referenced.string()));
-	const auto referenceRecords = Read(referenced).at("project").at("m_resources").at("resources_");
+	const auto referenceRecords = ResourceRecords(referenced);
 	ASSERT_EQ(referenceRecords.size(), 1u);
 	EXPECT_EQ(referenceRecords.at(0).at("external"), "nodes:node");
 	EXPECT_EQ(resources.ExternalId(localUid), "nodes:node");
@@ -1009,15 +980,14 @@ TEST(ResourceImportTest, LocalizingExternalNodeOwnsNestedShaderAfterProviderRemo
 	EXPECT_TRUE(resources.ExternalId(localShaderUid).empty());
 	const auto localized = consumer / "localized.neurus.json";
 	ASSERT_NO_THROW(document.Save(localized.string()));
-	const auto records = Read(localized).at("project").at("m_resources").at("resources_");
+	const auto records = ResourceRecords(localized);
 	ASSERT_EQ(records.size(), 2u) << "local node and owned shader must be persisted, without provider aliases";
 	for (const auto& record : records)
 		EXPECT_FALSE(record.contains("external"));
 	session.reset();
 	ASSERT_GT(fs::remove_all(provider), 0u);
 	ResourceManager reopened;
-	project::Project reader;
-	reader.Register<project::ResourceComponent>(reopened);
+	auto reader = ResourceDocument(reopened);
 	ASSERT_NO_THROW(reader.Load(localized.string()));
 	const auto restored = reopened.Get<RenderGraphNodeData>(localUid);
 	ASSERT_TRUE(restored && restored->Pass() && restored->Pass()->shader);
@@ -1110,9 +1080,7 @@ TEST(ResourceImportTest, LocalizationReplayRejectsOrRestoresDifferentOwnedShader
 	{
 		ResourceManager resources;
 		rootUid = resources.Load<RenderGraphNodeData>("external node")->GetObjectID();
-		project::Project document;
-		document.Register<project::ResourceComponent>(resources);
-		document.Save(consumer.string());
+		ResourceDocument(resources).Save(consumer.string());
 		auto saved = Read(consumer);
 		auto& record = saved["project"]["m_resources"]["resources_"][0];
 		record.erase("data");
@@ -1122,8 +1090,7 @@ TEST(ResourceImportTest, LocalizationReplayRejectsOrRestoresDifferentOwnedShader
 	ASSERT_EQ(rootUid, historical.rootUid);
 	const auto makeSession = [&](const fs::path& path, const std::string& revision) {
 		return std::make_shared<PinnedResourceSession>(
-			std::vector<PinnedResourceDocument>{{revision, AssetStore::Open(path.parent_path()).Bind(path.filename().string()),
-				std::make_shared<const Json>(Read(path))}},
+			std::vector<PinnedResourceDocument>{PinnedDocument(path, revision)},
 			std::vector<PinnedResourceExport>{{"nodes:node", "neurus::RenderGraphNodeData", rootUid, revision}});
 	};
 	for (int scenario = 0; scenario < 3; ++scenario)
@@ -1132,8 +1099,7 @@ TEST(ResourceImportTest, LocalizationReplayRejectsOrRestoresDifferentOwnedShader
 		const bool changedUid = scenario == 2;
 		SCOPED_TRACE(unchanged ? "unchanged v1" : changedUid ? "new transient UID" : "same transient UID");
 		ResourceManager destination;
-		project::Project document;
-		document.Register<project::ResourceComponent>(destination);
+		auto document = ResourceDocument(destination);
 		ASSERT_NO_THROW(document.Load(consumer.string()));
 		if (changedUid)
 		{
@@ -1240,9 +1206,7 @@ TEST(ResourceImportTest, DebugMeshLocalizationReplayRemapsUnchangedGeometryToHis
 	{
 		ResourceManager resources;
 		rootUid = resources.Load<DebugMesh>()->GetObjectID();
-		project::Project document;
-		document.Register<project::ResourceComponent>(resources);
-		document.Save(consumer.string());
+		ResourceDocument(resources).Save(consumer.string());
 		auto saved = Read(consumer);
 		auto& record = saved["project"]["m_resources"]["resources_"][0];
 		record.erase("data");
@@ -1251,16 +1215,13 @@ TEST(ResourceImportTest, DebugMeshLocalizationReplayRemapsUnchangedGeometryToHis
 	}
 	const auto makeSession = [&] {
 		return std::make_shared<PinnedResourceSession>(
-			std::vector<PinnedResourceDocument>{{"debug-rev",
-				AssetStore::Open(provider).Bind(providerPath.filename().string()),
-				std::make_shared<const Json>(Read(providerPath))}},
+			std::vector<PinnedResourceDocument>{PinnedDocument(providerPath, "debug-rev")},
 			std::vector<PinnedResourceExport>{{"shapes:debug", "neurus::DebugMesh", providerUid, "debug-rev"}});
 	};
 	ReferenceArchive historical;
 	{
 		ResourceManager original;
-		project::Project document;
-		document.Register<project::ResourceComponent>(original);
+		auto document = ResourceDocument(original);
 		ASSERT_NO_THROW(document.Load(consumer.string()));
 		auto session = makeSession();
 		session->Bind(original);
@@ -1270,8 +1231,7 @@ TEST(ResourceImportTest, DebugMeshLocalizationReplayRemapsUnchangedGeometryToHis
 	}
 	ASSERT_EQ(historical.uids.size(), 2u);
 	ResourceManager destination;
-	project::Project document;
-	document.Register<project::ResourceComponent>(destination);
+	auto document = ResourceDocument(destination);
 	ASSERT_NO_THROW(document.Load(consumer.string()));
 	const auto unused = destination.Load<UID>();
 	ASSERT_EQ(unused->GetObjectID(), historical.uids[1]);
@@ -1337,9 +1297,7 @@ TEST(ResourceImportTest, BoundExternalMeshOwnsGeometryOnFirstReadAndLocalizesInP
 		ResourceManager resources;
 		resources.Load<UID>(); // Collides with the provider's geometry UID.
 		localUid = resources.Load<Mesh>()->GetObjectID();
-		project::Project document;
-		document.Register<project::ResourceComponent>(resources);
-		document.Save(consumerPath.string());
+		ResourceDocument(resources).Save(consumerPath.string());
 		auto saved = Read(consumerPath);
 		for (auto& record : saved["project"]["m_resources"]["resources_"])
 			if (record.at("key") == localUid)
@@ -1350,12 +1308,10 @@ TEST(ResourceImportTest, BoundExternalMeshOwnsGeometryOnFirstReadAndLocalizesInP
 		Write(consumerPath, saved);
 	}
 	auto session = std::make_shared<PinnedResourceSession>(
-		std::vector<PinnedResourceDocument>{{"mesh-rev", AssetStore::Open(provider).Bind("mesh.neurus.json"),
-			std::make_shared<const Json>(Read(providerPath))}},
+		std::vector<PinnedResourceDocument>{PinnedDocument(providerPath, "mesh-rev")},
 		std::vector<PinnedResourceExport>{{"shapes:mesh", "neurus::Mesh", meshUid, "mesh-rev"}});
 	ResourceManager resources;
-	project::Project document;
-	document.Register<project::ResourceComponent>(resources);
+	auto document = ResourceDocument(resources);
 	ASSERT_NO_THROW(document.Load(consumerPath.string()));
 	session->Bind(resources);
 	const auto mesh = resources.Get<Mesh>(localUid);
@@ -1368,7 +1324,7 @@ TEST(ResourceImportTest, BoundExternalMeshOwnsGeometryOnFirstReadAndLocalizesInP
 	EXPECT_TRUE(resources.IsReadOnly(ownedUid));
 	const auto referencePath = consumer / "reference.neurus.json";
 	ASSERT_NO_THROW(document.Save(referencePath.string()));
-	const auto referenced = Read(referencePath).at("project").at("m_resources").at("resources_");
+	const auto referenced = ResourceRecords(referencePath);
 	ASSERT_EQ(referenced.size(), 2u) << "only the sentinel and external mesh are persistent";
 	for (const auto& record : referenced)
 		if (record.at("key") == localUid) EXPECT_EQ(record.at("external"), "shapes:mesh");
@@ -1380,14 +1336,13 @@ TEST(ResourceImportTest, BoundExternalMeshOwnsGeometryOnFirstReadAndLocalizesInP
 	EXPECT_FALSE(resources.IsReadOnly(ownedUid));
 	const auto localized = consumer / "localized.neurus.json";
 	ASSERT_NO_THROW(document.Save(localized.string()));
-	const auto records = Read(localized).at("project").at("m_resources").at("resources_");
+	const auto records = ResourceRecords(localized);
 	ASSERT_EQ(records.size(), 3u);
 	for (const auto& record : records) EXPECT_FALSE(record.contains("external"));
 	session.reset();
 	ASSERT_GT(fs::remove_all(provider), 0u);
 	ResourceManager reopened;
-	project::Project reader;
-	reader.Register<project::ResourceComponent>(reopened);
+	auto reader = ResourceDocument(reopened);
 	ASSERT_NO_THROW(reader.Load(localized.string()));
 	const auto restored = reopened.Get<Mesh>(localUid);
 	ASSERT_TRUE(restored && restored->o_mesh);
@@ -1416,9 +1371,7 @@ TEST(ResourceImportTest, SaveAsDoesNotRequestUnusedUnavailableExternalShader)
 		const auto shader = resources.Load<ComputeShader>("unavailable", sourcePath.string());
 		shaderUid = shader->GetObjectID();
 		node->payload = PassNode{"CustomComputePass", shader};
-		project::Project document;
-		document.Register<project::ResourceComponent>(resources);
-		document.Save(original.string());
+		ResourceDocument(resources).Save(original.string());
 		auto saved = Read(original);
 		for (auto& record : saved["project"]["m_resources"]["resources_"])
 			if (record.at("key") == shaderUid)
@@ -1429,8 +1382,7 @@ TEST(ResourceImportTest, SaveAsDoesNotRequestUnusedUnavailableExternalShader)
 		Write(original, saved);
 	}
 	ResourceManager resources;
-	project::Project document;
-	document.Register<project::ResourceComponent>(resources);
+	auto document = ResourceDocument(resources);
 	ASSERT_NO_THROW(document.Load(original.string()));
 	int requests = 0;
 	resources.SetExternalResolver([&](int, std::type_index, const std::string&) -> std::shared_ptr<UID>
@@ -1444,7 +1396,7 @@ TEST(ResourceImportTest, SaveAsDoesNotRequestUnusedUnavailableExternalShader)
 	EXPECT_EQ(requests, 0);
 	EXPECT_FALSE(resources.GetLive(nodeUid));
 	EXPECT_FALSE(resources.GetLive(shaderUid));
-	const auto records = Read(relocated).at("project").at("m_resources").at("resources_");
+	const auto records = ResourceRecords(relocated);
 	ASSERT_EQ(records.size(), 2u);
 	bool sawLocalNode = false, sawExternalShader = false;
 	for (const auto& record : records)
@@ -1467,8 +1419,7 @@ TEST(ResourceImportTest, SaveAsDoesNotRequestUnusedUnavailableExternalShader)
 	EXPECT_TRUE(sawLocalNode);
 	EXPECT_TRUE(sawExternalShader);
 	ResourceManager reopened;
-	project::Project reader;
-	reader.Register<project::ResourceComponent>(reopened);
+	auto reader = ResourceDocument(reopened);
 	ASSERT_NO_THROW(reader.Load(relocated.string()));
 	EXPECT_TRUE(reopened.Contains(nodeUid));
 	EXPECT_FALSE(reopened.GetLive(nodeUid));
@@ -1592,18 +1543,13 @@ TEST(ResourceImportTest, PinnedTransitiveMissingOrWrongTypeReportsChainAndRetrie
 		project::ExportComponent exports(resources);
 		exports.Mark(wrongUid, "wrong");
 		Library(resources, exports).Save(wrongPath.string());
-		ASSERT_EQ(Read(wrongPath).at("project").at("m_resources").at("resources_").at(0).at("type"),
+		ASSERT_EQ(ResourceRecords(wrongPath).at(0).at("type"),
 			"neurus::RenderGraphData") << "the nested node must target an actual wrong registered type";
 	}
-	const auto pinned = [&](const fs::path& path, const std::string& revision)
-	{
-		return PinnedResourceDocument{revision, AssetStore::Open(files.root).Bind(path.filename().string()),
-			std::make_shared<const Json>(Read(path))};
-	};
 	const auto makeSession = [&](bool healthy)
 	{
-		std::vector<PinnedResourceDocument> documents{pinned(graphPath, "graph-rev"),
-			pinned(nodePath, "node-rev"), pinned(wrongPath, "wrong-rev")};
+		std::vector<PinnedResourceDocument> documents{PinnedDocument(graphPath, "graph-rev"),
+			PinnedDocument(nodePath, "node-rev"), PinnedDocument(wrongPath, "wrong-rev")};
 		std::vector<PinnedResourceExport> exports{
 			{"consumer:graph", "neurus::RenderGraphData", graphUid, "graph-rev"},
 			{"nodes:node", "neurus::RenderGraphNodeData", nodeUid, "node-rev"},
@@ -1616,9 +1562,7 @@ TEST(ResourceImportTest, PinnedTransitiveMissingOrWrongTypeReportsChainAndRetrie
 	{
 		ResourceManager resources;
 		consumerUid = resources.Load<RenderGraphData>()->GetObjectID();
-		project::Project document;
-		document.Register<project::ResourceComponent>(resources);
-		document.Save(consumerPath.string());
+		ResourceDocument(resources).Save(consumerPath.string());
 		auto saved = Read(consumerPath);
 		auto& record = saved["project"]["m_resources"]["resources_"][0];
 		record.erase("data");
@@ -1628,8 +1572,7 @@ TEST(ResourceImportTest, PinnedTransitiveMissingOrWrongTypeReportsChainAndRetrie
 	for (const bool wrongType : {false, true})
 	{
 		ResourceManager destination;
-		project::Project document;
-		document.Register<project::ResourceComponent>(destination);
+		auto document = ResourceDocument(destination);
 		ASSERT_NO_THROW(document.Load(consumerPath.string()));
 		if (wrongType)
 		{

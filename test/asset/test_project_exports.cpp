@@ -72,6 +72,13 @@ project::Project MakeLibrary(ResourceManager& resources, project::ExportComponen
 	return document;
 }
 
+project::Project ResourceDocument(ResourceManager& resources)
+{
+	project::Project document;
+	document.Register<project::ResourceComponent>(resources);
+	return document;
+}
+
 void SetCameraDefinition(const std::shared_ptr<RenderGraphNodeData>& node)
 {
 	node->payload = DataNode{"Camera"};
@@ -310,13 +317,9 @@ TEST(ProjectExportsTest, TwoIndependentShaderAppendsSurviveProviderRemovalAndSav
 		EXPECT_EQ(ReadBytes(shader->GetStage(ShaderType::COMPUTE).path.Resolve()), fixture.shaderBytes);
 	}
 	const auto saved = target / "appended.neurus.json";
-	project::Project output;
-	output.Register<project::ResourceComponent>(destination);
-	output.Save(saved.string());
+	ResourceDocument(destination).Save(saved.string());
 	ResourceManager reopened;
-	project::Project input;
-	input.Register<project::ResourceComponent>(reopened);
-	input.Load(saved.string());
+	ResourceDocument(reopened).Load(saved.string());
 	for (int uid : {firstUid, secondUid})
 	{
 		const auto shader = reopened.Get<ComputeShader>(uid);
@@ -400,17 +403,9 @@ TEST(ProjectExportsTest, NestedIncludeAppendPreservesStorageAcrossRepeatedSavesW
 	};
 	verify(collect(destination));
 	const auto firstSave = target / "first.neurus.json";
-	{
-		project::Project project;
-		project.Register<project::ResourceComponent>(destination);
-		project.Save(firstSave.string());
-	}
+	ResourceDocument(destination).Save(firstSave.string());
 	ResourceManager reopened;
-	{
-		project::Project project;
-		project.Register<project::ResourceComponent>(reopened);
-		project.Load(firstSave.string());
-	}
+	ResourceDocument(reopened).Load(firstSave.string());
 	const auto firstPaths = collect(reopened);
 	verify(firstPaths);
 	const auto storageSnapshot = [&] {
@@ -422,46 +417,26 @@ TEST(ProjectExportsTest, NestedIncludeAppendPreservesStorageAcrossRepeatedSavesW
 		return snapshot;
 	};
 	const auto beforeUnchangedSave = storageSnapshot();
-	{
-		project::Project project;
-		project.Register<project::ResourceComponent>(reopened);
-		project.Save(firstSave.string());
-	}
+	ResourceDocument(reopened).Save(firstSave.string());
 	const auto afterUnchangedSave = collect(reopened);
 	EXPECT_EQ(afterUnchangedSave, firstPaths);
 	verify(afterUnchangedSave);
 	EXPECT_EQ(storageSnapshot(), beforeUnchangedSave);
 	ResourceManager unchangedReopened;
-	{
-		project::Project project;
-		project.Register<project::ResourceComponent>(unchangedReopened);
-		project.Load(firstSave.string());
-	}
+	ResourceDocument(unchangedReopened).Load(firstSave.string());
 	const auto afterUnchangedReopen = collect(unchangedReopened);
 	EXPECT_EQ(afterUnchangedReopen, firstPaths);
 	verify(afterUnchangedReopen);
 	EXPECT_EQ(storageSnapshot(), beforeUnchangedSave);
-	{
-		project::Project project;
-		project.Register<project::ResourceComponent>(unchangedReopened);
-		project.Save(firstSave.string());
-	}
+	ResourceDocument(unchangedReopened).Save(firstSave.string());
 	const auto afterRepeatedSave = collect(unchangedReopened);
 	EXPECT_EQ(afterRepeatedSave, firstPaths);
 	verify(afterRepeatedSave);
 	EXPECT_EQ(storageSnapshot(), beforeUnchangedSave);
 	const auto secondSave = target / "second.neurus.json";
-	{
-		project::Project project;
-		project.Register<project::ResourceComponent>(unchangedReopened);
-		project.Save(secondSave.string());
-	}
+	ResourceDocument(unchangedReopened).Save(secondSave.string());
 	ResourceManager finalResources;
-	{
-		project::Project project;
-		project.Register<project::ResourceComponent>(finalResources);
-		project.Load(secondSave.string());
-	}
+	ResourceDocument(finalResources).Load(secondSave.string());
 	const auto finalPaths = collect(finalResources);
 	verify(finalPaths);
 	ASSERT_EQ(firstPaths.size(), finalPaths.size());
@@ -477,9 +452,7 @@ TEST(ProjectExportsTest, OptionalExportsInOrdinaryProject)
 	ResourceManager original;
 	const auto node = original.Load<RenderGraphNodeData>("standalone");
 	SetCameraDefinition(node);
-	project::Project writer;
-	writer.Register<project::ResourceComponent>(original);
-	writer.Save(path.string());
+	ResourceDocument(original).Save(path.string());
 	EXPECT_FALSE(ReadDocument(path).at("project").contains("proj_exports"));
 
 	ResourceManager restored;

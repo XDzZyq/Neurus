@@ -23,6 +23,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <functional>
 #include <iterator>
 #include <map>
@@ -600,6 +601,52 @@ std::set<fs::path> SnapshotSaveFailureEntries(const fs::path& root)
 		entries.insert(entry.path().filename());
 	return entries;
 }
+
+constexpr const char* FirstSaveMesh = "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
+constexpr const char* SecondSaveMesh = "v 0 0 0\nv 2 0 0\nv 0 2 0\nf 1 2 3\n";
+
+void WriteSaveMeshPair(const fs::path& root)
+{
+	WriteSaveFailureBytes(root / "first.obj", FirstSaveMesh);
+	WriteSaveFailureBytes(root / "second.obj", SecondSaveMesh);
+}
+
+void CheckSavedMeshes(const fs::path& document, std::initializer_list<int> present,
+                      std::initializer_list<int> absent = {})
+{
+	ResourceManager reopened;
+	project::Project reader;
+	reader.Register<project::ResourceComponent>(reopened);
+	ASSERT_NO_THROW(reader.Load(document.string()));
+	for (int uid : present)
+	{
+		const auto mesh = reopened.Get<MeshData>(uid);
+		ASSERT_TRUE(mesh) << uid;
+		EXPECT_EQ(mesh->GetVertexCount(), 3u) << uid;
+	}
+	for (int uid : absent)
+		EXPECT_FALSE(reopened.Contains(uid)) << uid;
+}
+
+struct SavePublicationSnapshot
+{
+	fs::path document;
+	std::string bytes;
+	std::set<fs::path> siblings;
+	std::map<fs::path, std::string> assets;
+
+	explicit SavePublicationSnapshot(const fs::path& path) : document(path),
+		bytes(ReadSaveFailureBytes(path)),
+		siblings(SnapshotSaveFailureEntries(path.parent_path())),
+		assets(SnapshotSaveFailureAssets(fs::path(path.string() + ".assets"))) {}
+
+	void ExpectUnchanged() const
+	{
+		EXPECT_EQ(ReadSaveFailureBytes(document), bytes);
+		EXPECT_EQ(SnapshotSaveFailureEntries(document.parent_path()), siblings);
+		EXPECT_EQ(SnapshotSaveFailureAssets(fs::path(document.string() + ".assets")), assets);
+	}
+};
 
 TEST(ProjectSaveTest, RepeatedSaveAsReusesManagedAssets)
 {
@@ -1303,8 +1350,7 @@ TEST(ProjectSaveTest, FailedPublicationPreservesLastGoodDocument)
 	const auto secondObj = sourceRoot / "second.obj";
 	const auto unrelated = directory.path / "unrelated.txt";
 	const auto blocker = fs::path(document.string() + ".assets");
-	WriteSaveFailureBytes(firstObj, "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");
-	WriteSaveFailureBytes(secondObj, "v 0 0 0\nv 2 0 0\nv 0 2 0\nf 1 2 3\n");
+	WriteSaveMeshPair(sourceRoot);
 	WriteSaveFailureBytes(unrelated, "not an asset; do not touch\n");
 
 	ResourceManager resources;
@@ -1338,23 +1384,11 @@ TEST(ProjectSaveTest, FailedPublicationPreservesLastGoodDocument)
 	EXPECT_EQ(ReadSaveFailureBytes(firstObj), firstBefore);
 	EXPECT_EQ(ReadSaveFailureBytes(unrelated), unrelatedBefore);
 	EXPECT_EQ(ReadSaveFailureBytes(blocker), blockerBefore);
-	ResourceManager reopened;
-	project::Project reader;
-	reader.Register<project::ResourceComponent>(reopened);
-	ASSERT_NO_THROW(reader.Load(document.string()));
-	ASSERT_TRUE(reopened.Get<MeshData>(firstId));
-	EXPECT_EQ(reopened.Get<MeshData>(firstId)->GetVertexCount(), 3u);
-	EXPECT_FALSE(reopened.Contains(secondId));
+	CheckSavedMeshes(document, {firstId}, {secondId});
 
 	ASSERT_TRUE(fs::remove(blocker));
 	ASSERT_NO_THROW(writer.Save(document.string()));
-	ResourceManager retried;
-	project::Project retryReader;
-	retryReader.Register<project::ResourceComponent>(retried);
-	ASSERT_NO_THROW(retryReader.Load(document.string()));
-	ASSERT_TRUE(retried.Get<MeshData>(firstId));
-	ASSERT_TRUE(retried.Get<MeshData>(secondId));
-	EXPECT_EQ(retried.Get<MeshData>(secondId)->GetVertexCount(), 3u);
+	CheckSavedMeshes(document, {firstId, secondId});
 }
 
 TEST(ProjectSaveTest, FailedFirstSaveLeavesNoDocument)
@@ -1366,7 +1400,7 @@ TEST(ProjectSaveTest, FailedFirstSaveLeavesNoDocument)
 	const auto blocker = fs::path(document.string() + ".assets");
 	const auto obj = sourceRoot / "triangle.obj";
 	const auto unrelated = directory.path / "unrelated.txt";
-	WriteSaveFailureBytes(obj, "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");
+	WriteSaveFailureBytes(obj, FirstSaveMesh);
 	WriteSaveFailureBytes(unrelated, "keep this file\n");
 	WriteSaveFailureBytes(blocker, "block asset copy\n");
 	const auto objBefore = ReadSaveFailureBytes(obj);
@@ -1386,12 +1420,7 @@ TEST(ProjectSaveTest, FailedFirstSaveLeavesNoDocument)
 
 	ASSERT_TRUE(fs::remove(blocker));
 	ASSERT_NO_THROW(writer.Save(document.string()));
-	ResourceManager reopened;
-	project::Project reader;
-	reader.Register<project::ResourceComponent>(reopened);
-	ASSERT_NO_THROW(reader.Load(document.string()));
-	ASSERT_TRUE(reopened.Get<MeshData>(meshId));
-	EXPECT_EQ(reopened.Get<MeshData>(meshId)->GetVertexCount(), 3u);
+	CheckSavedMeshes(document, {meshId});
 }
 
 TEST(ProjectSaveTest, FailedReplacementRollsBackPublishedAssets)
@@ -1402,7 +1431,7 @@ TEST(ProjectSaveTest, FailedReplacementRollsBackPublishedAssets)
 	const auto original = directory.path / "original.neurus.json";
 	const auto target = directory.path / "replace.neurus.json";
 	const auto obj = sourceRoot / "triangle.obj";
-	WriteSaveFailureBytes(obj, "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");
+	WriteSaveFailureBytes(obj, FirstSaveMesh);
 	ResourceManager resources;
 	const auto sourceAssets = AssetStore::Open(sourceRoot);
 	const int meshId = resources.Load<MeshData>(sourceAssets.Bind("triangle.obj"))->GetObjectID();
@@ -1427,20 +1456,11 @@ TEST(ProjectSaveTest, FailedReplacementRollsBackPublishedAssets)
 	EXPECT_EQ(SnapshotSaveFailureAssets(originalAssets), assetsBefore);
 	EXPECT_EQ(sourceAssets.Dependencies(), sourceDependenciesBefore);
 	EXPECT_EQ(resources.Size(), poolSizeBefore);
-	ResourceManager reopened;
-	project::Project reader;
-	reader.Register<project::ResourceComponent>(reopened);
-	ASSERT_NO_THROW(reader.Load(original.string()));
-	ASSERT_TRUE(reopened.Get<MeshData>(meshId));
-	EXPECT_EQ(reopened.Get<MeshData>(meshId)->GetVertexCount(), 3u);
+	CheckSavedMeshes(original, {meshId});
 
 	ASSERT_TRUE(fs::remove(target));
 	ASSERT_NO_THROW(writer.Save(target.string()));
-	ResourceManager retried;
-	project::Project retryReader;
-	retryReader.Register<project::ResourceComponent>(retried);
-	ASSERT_NO_THROW(retryReader.Load(target.string()));
-	ASSERT_TRUE(retried.Get<MeshData>(meshId));
+	CheckSavedMeshes(target, {meshId});
 }
 
 TEST(ProjectSaveTest, ThrowAfterAssetCopyPreservesExistingDocumentAndRetries)
@@ -1449,8 +1469,7 @@ TEST(ProjectSaveTest, ThrowAfterAssetCopyPreservesExistingDocumentAndRetries)
 	const auto sourceRoot = directory.path / "source";
 	ASSERT_TRUE(fs::create_directory(sourceRoot));
 	const auto document = directory.path / "saved.neurus.json";
-	WriteSaveFailureBytes(sourceRoot / "first.obj", "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");
-	WriteSaveFailureBytes(sourceRoot / "second.obj", "v 0 0 0\nv 2 0 0\nv 0 2 0\nf 1 2 3\n");
+	WriteSaveMeshPair(sourceRoot);
 	const auto source = AssetStore::Open(sourceRoot);
 	ResourceManager resources;
 	const int firstId = resources.Load<MeshData>(source.Bind("first.obj"))->GetObjectID();
@@ -1459,34 +1478,19 @@ TEST(ProjectSaveTest, ThrowAfterAssetCopyPreservesExistingDocumentAndRetries)
 	auto& failure = writer.Register<FailAfterResourceSave>();
 	failure.fail = false;
 	ASSERT_NO_THROW(writer.Save(document.string()));
-	const auto before = ReadSaveFailureBytes(document);
-	const auto assetRoot = fs::path(document.string() + ".assets");
-	const auto assetsBefore = SnapshotSaveFailureAssets(assetRoot);
+	const SavePublicationSnapshot before(document);
 	const auto sourceBefore = source.Dependencies();
 	const int secondId = resources.Load<MeshData>(source.Bind("second.obj"))->GetObjectID();
 	const auto poolSizeBefore = resources.Size();
-	const auto entriesBefore = SnapshotSaveFailureEntries(directory.path);
 	failure.fail = true;
 	EXPECT_THROW(writer.Save(document.string()), std::runtime_error);
-	EXPECT_EQ(ReadSaveFailureBytes(document), before);
-	EXPECT_EQ(SnapshotSaveFailureAssets(assetRoot), assetsBefore);
-	EXPECT_EQ(SnapshotSaveFailureEntries(directory.path), entriesBefore);
+	before.ExpectUnchanged();
 	EXPECT_EQ(source.Dependencies(), sourceBefore);
 	EXPECT_EQ(resources.Size(), poolSizeBefore);
-	ResourceManager reopened;
-	project::Project reader;
-	reader.Register<project::ResourceComponent>(reopened);
-	ASSERT_NO_THROW(reader.Load(document.string()));
-	ASSERT_TRUE(reopened.Get<MeshData>(firstId));
-	EXPECT_FALSE(reopened.Contains(secondId));
+	CheckSavedMeshes(document, {firstId}, {secondId});
 	failure.fail = false;
 	ASSERT_NO_THROW(writer.Save(document.string()));
-	ResourceManager retried;
-	project::Project retryReader;
-	retryReader.Register<project::ResourceComponent>(retried);
-	ASSERT_NO_THROW(retryReader.Load(document.string()));
-	ASSERT_TRUE(retried.Get<MeshData>(firstId));
-	ASSERT_TRUE(retried.Get<MeshData>(secondId));
+	CheckSavedMeshes(document, {firstId, secondId});
 }
 
 TEST(ProjectSaveTest, RollbackLeavesUnrelatedFileInsideCreatedGroup)
@@ -1551,8 +1555,7 @@ TEST(ProjectSaveTest, ReplacesExistingUtf8DocumentWithOwnAssets)
 	const auto sourceRoot = directory.path / "source";
 	ASSERT_TRUE(fs::create_directory(sourceRoot));
 	const auto document = directory.path / fs::u8path(u8"项目-é.neurus.json");
-	WriteSaveFailureBytes(sourceRoot / "first.obj", "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");
-	WriteSaveFailureBytes(sourceRoot / "second.obj", "v 0 0 0\nv 2 0 0\nv 0 2 0\nf 1 2 3\n");
+	WriteSaveMeshPair(sourceRoot);
 	const auto source = AssetStore::Open(sourceRoot);
 	ResourceManager resources;
 	const int firstId = resources.Load<MeshData>(source.Bind("first.obj"))->GetObjectID();
@@ -1577,13 +1580,7 @@ TEST(ProjectSaveTest, ReplacesExistingUtf8DocumentWithOwnAssets)
 		EXPECT_EQ(found->second, bytes) << asset;
 	}
 	EXPECT_EQ(source.Dependencies(), sourceDependencies);
-	ResourceManager reopened;
-	project::Project reader;
-	reader.Register<project::ResourceComponent>(reopened);
-	ASSERT_NO_THROW(reader.Load(path));
-	ASSERT_TRUE(reopened.Get<MeshData>(firstId));
-	ASSERT_TRUE(reopened.Get<MeshData>(secondId));
-	EXPECT_EQ(reopened.Get<MeshData>(secondId)->GetVertexCount(), 3u);
+	CheckSavedMeshes(document, {firstId, secondId});
 }
 
 // Per-save I/O delegates to the filesystem except at the selected boundary.
@@ -1688,8 +1685,7 @@ TEST(ProjectSaveTest, LateFailurePreservesRegularDocumentAndRetries)
 		ASSERT_TRUE(fs::create_directory(sourceRoot));
 		const auto document = directory.path / "saved.neurus.json";
 		const auto bundle = fs::path(document.string() + ".assets");
-		WriteSaveFailureBytes(sourceRoot / "first.obj", "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");
-		WriteSaveFailureBytes(sourceRoot / "second.obj", "v 0 0 0\nv 2 0 0\nv 0 2 0\nf 1 2 3\n");
+		WriteSaveMeshPair(sourceRoot);
 		const auto source = AssetStore::Open(sourceRoot);
 		ResourceManager initial;
 		const int firstId = initial.Load<MeshData>(source.Bind("first.obj"))->GetObjectID();
@@ -1704,11 +1700,9 @@ TEST(ProjectSaveTest, LateFailurePreservesRegularDocumentAndRetries)
 		const auto second = resources.Load<MeshData>(source.Bind("second.obj"));
 		const auto secondId = second->GetObjectID();
 		const auto livePath = second->GetPath();
-		const auto before = ReadSaveFailureBytes(document);
-		const auto siblings = SnapshotSaveFailureEntries(directory.path);
+		SavePublicationSnapshot before(document);
 		auto groups = SnapshotSaveFailureEntries(bundle);
-		auto assets = SnapshotSaveFailureAssets(bundle);
-		ASSERT_FALSE(assets.empty());
+		ASSERT_FALSE(before.assets.empty());
 
 		FailingProjectFiles files(fault);
 		EXPECT_THROW(project::detail::SaveProjectFile(writer, document.string(), files), std::runtime_error);
@@ -1720,30 +1714,21 @@ TEST(ProjectSaveTest, LateFailurePreservesRegularDocumentAndRetries)
 			const auto relative = files.collision.lexically_relative(fs::canonical(bundle));
 			ASSERT_FALSE(relative.empty());
 			groups.insert(*relative.begin());
-			assets.emplace(relative, "another writer's file\n");
+			before.assets.emplace(relative, "another writer's file\n");
 		}
 		else
 		{
 			ASSERT_FALSE(files.copied.empty());
 			EXPECT_FALSE(fs::exists(files.copied));
 		}
-		EXPECT_EQ(ReadSaveFailureBytes(document), before);
-		EXPECT_EQ(SnapshotSaveFailureEntries(directory.path), siblings);
+		before.ExpectUnchanged();
 		EXPECT_EQ(SnapshotSaveFailureEntries(bundle), groups);
-		EXPECT_EQ(SnapshotSaveFailureAssets(bundle), assets);
 		EXPECT_FALSE(resources.GetLive(firstId));
 		EXPECT_EQ(second->GetPath(), livePath);
-		ResourceManager reopened;
-		project::Project reader;
-		reader.Register<project::ResourceComponent>(reopened);
-		reader.Load(document.string());
-		ASSERT_TRUE(reopened.Get<MeshData>(firstId));
-		EXPECT_FALSE(reopened.Contains(secondId));
+		CheckSavedMeshes(document, {firstId}, {secondId});
 
 		ASSERT_NO_THROW(writer.Save(document.string()));
-		reader.Load(document.string());
-		ASSERT_TRUE(reopened.Get<MeshData>(firstId));
-		ASSERT_TRUE(reopened.Get<MeshData>(secondId));
+		CheckSavedMeshes(document, {firstId, secondId});
 		if (competing)
 			EXPECT_EQ(ReadSaveFailureBytes(files.collision), "another writer's file\n");
 	}

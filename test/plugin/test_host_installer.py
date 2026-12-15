@@ -692,30 +692,6 @@ id = "run"
             self.assertFalse((store / "registry.json").exists(),
                              "Staged validation must not publish into the real registry")
 
-    def test_enable_rejects_generation_changed_during_validation(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            package = self.make_package(root)
-            store = root / "store"
-            helper.install(store, root / "env", package)
-            helper.change(store, "test_tools", "disable")
-
-            def concurrent_change(*args, **kwargs):
-                data = helper.registry(store)
-                data["generation"] += 1
-                data["plugins"]["test_tools"]["generation"] = data["generation"]
-                helper.write_json_atomic(store / "registry.json", data)
-                return {"ok": True}
-
-            arguments = ["helper", "--store", str(store), "--environment", str(root / "env"),
-                         "--cli", str(root / "cli"), "enable", "test_tools"]
-            with patch.object(helper, "validate_for_lifecycle", side_effect=concurrent_change), \
-                 patch.object(sys, "argv", arguments):
-                with self.assertRaises(helper.PluginError) as error:
-                    helper.main()
-            self.assertEqual(error.exception.code, "stale_plugin")
-            self.assertFalse(helper.registry(store)["plugins"]["test_tools"]["enabled"])
-
     def test_generation_changed_during_direct_or_queued_validation_rejects_before_provision(self) -> None:
         for action in ("install", "update", "enable"):
             for queued in (False, True):
@@ -787,6 +763,7 @@ id = "run"
                         if action == "enable":
                             self.assertEqual(after["plugins"]["common"]["generation"],
                                              initial["plugins"]["common"]["generation"])
+                            self.assertFalse(after["plugins"]["common"]["enabled"])
                     if queued:
                         self.assertTrue(list((store / ".pending").glob("job-*/request.json")))
 
