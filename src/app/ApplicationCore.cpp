@@ -21,16 +21,20 @@
 #include "script/ScriptEngine.hpp"
 #include "script/ScriptPolicy.hpp"
 #include "plugin/PluginManager.hpp"
+#include "platform/PlatformProcess.hpp"
 
 #include <algorithm>
+#include <tuple>
 #include <chrono>
 #include <cstdint>
 #include <exception>
+#include <functional>
 #include <fstream>
 #include <iterator>
 #include <iomanip>
 #include <optional>
 #include <sstream>
+#include <string_view>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -49,6 +53,11 @@ std::string Utf8Path(const std::filesystem::path& path)
 {
 	const std::u8string utf8 = path.u8string();
 	return std::string(utf8.begin(), utf8.end());
+}
+
+std::filesystem::path FromUtf8(const std::string& value)
+{
+	return std::filesystem::path(std::u8string(value.begin(), value.end()));
 }
 
 /**
@@ -203,7 +212,7 @@ command::Json PluginDescriptorJson(const plugin::PluginDescriptor& descriptor)
 	command::Json exports = command::Json::array();
 	for (const auto& entry : descriptor.exports)
 		exports.push_back({{"id", entry.id}, {"type", entry.type}, {"uid", entry.uid},
-		                   {"source", entry.source.generic_string()}});
+		                   {"source", Utf8Path(entry.source)}});
 	return {{"namespace", descriptor.nameSpace}, {"name", descriptor.name},
 	        {"display_name", descriptor.displayName}, {"version", descriptor.version},
 	        {"generation", descriptor.generation}, {"enabled", descriptor.activeEnabled},
@@ -226,12 +235,25 @@ ApplicationCore::~ApplicationCore()
 {
 	// Python globals may retain package files until interpreter shutdown.
 	m_script->Shutdown();
-	if (m_plugins != nullptr) m_plugins->EndRuntimeLease();
+	if (m_plugins != nullptr)
+	{
+		m_plugins->SetInterpreterActive(false);
+		m_plugins->EndRuntimeLease();
+	}
 }
 
 void ApplicationCore::InitializePlugins(const plugin::PluginPaths& paths)
 {
 	m_plugins = std::make_unique<plugin::PluginManager>(paths);
+	m_script->SetPluginPackageMounted([this](const std::string& nameSpace,
+	                                        const std::string& pythonRoot)
+	{
+		if (!m_plugins) return;
+		const auto descriptor = m_plugins->Info(nameSpace);
+		if (descriptor && descriptor->pythonRoot.lexically_normal() ==
+		    FromUtf8(pythonRoot).lexically_normal())
+			m_plugins->MarkPythonPackageLoaded(nameSpace, descriptor->manifestDigest);
+	});
 }
 
 command::CommandResult ApplicationCore::InvokePluginScript(const std::string& nameSpace,
@@ -242,6 +264,7 @@ command::CommandResult ApplicationCore::InvokePluginScript(const std::string& na
 	if (m_plugins == nullptr)
 		return command::CommandResult::Failure(command::CommandErrorCode::Internal,
 		                                      "Plugin catalog is not initialized.");
+	if (m_script->IsReady()) m_plugins->SetInterpreterActive(true);
 	try { m_plugins->Refresh(); }
 	catch (const std::exception& error)
 	{
@@ -263,6 +286,14 @@ command::CommandResult ApplicationCore::InvokePluginScript(const std::string& na
 	entry.resourceRoot = Utf8Path(resolved->plugin.packageRoot);
 	entry.projectRoot = ScriptProjectRoot();
 	entry.source = "menu";
+	try
+	{
+		std::tie(entry.providerRoots, entry.providerDependencies) = m_plugins->ProviderPlan(nameSpace);
+	}
+	catch (const std::exception& error)
+	{
+		return command::CommandResult::Failure(command::CommandErrorCode::InvalidArgument, error.what());
+	}
 	try { entry.config = EffectivePluginConfig(resolved->plugin); }
 	catch (const std::exception& error)
 	{
@@ -270,7 +301,14 @@ command::CommandResult ApplicationCore::InvokePluginScript(const std::string& na
 	}
 	ScriptContext context;
 	editor.UpdateScriptContext(context);
-	const ScriptEntryResult outcome = m_script->InvokeEntry(entry, &context);
+	ScriptPolicy policy = m_preferences->MakeScriptPolicy(entry.projectRoot);
+	policy.readRoots.push_back(entry.resourceRoot);
+	for (const auto& [name, root] : entry.providerRoots)
+	{
+		(void)name;
+		policy.readRoots.push_back(Utf8Path(FromUtf8(root).parent_path().parent_path()));
+	}
+	const ScriptEntryResult outcome = m_script->InvokeEntry(entry, &context, &policy);
 	if (!outcome.ok)
 		return command::CommandResult::Failure(command::CommandErrorCode::ScriptError,
 		                                      m_script->LastRunMessage());
@@ -283,6 +321,7 @@ command::CommandResult ApplicationCore::ExecutePluginCommand(
 	if (m_plugins == nullptr)
 		return command::CommandResult::Failure(command::CommandErrorCode::Internal,
 		                                      "Plugin catalog is not initialized.");
+	if (m_script->IsReady()) m_plugins->SetInterpreterActive(true);
 	try { m_plugins->Refresh(); }
 	catch (const std::exception& error)
 	{
@@ -295,7 +334,7 @@ command::CommandResult ApplicationCore::ExecutePluginCommand(
 		for (const auto& descriptor : snapshot.plugins)
 			plugins.push_back(PluginDescriptorJson(descriptor));
 		return command::CommandResult::Success({{"generation", snapshot.generation},
-		                                       {"plugins", plugins}});
+		                                       {"plugins", plugins}, {"diagnostic", snapshot.diagnostic}});
 	}
 	if (request.name == command::kPluginInfo)
 	{
@@ -334,8 +373,153 @@ command::CommandResult ApplicationCore::ExecutePluginCommand(
 			return command::CommandResult::Failure(command::CommandErrorCode::IoError, error.what());
 		}
 		tests.pattern = descriptor->testsPattern;
+		try
+		{
+			std::tie(tests.providerRoots, tests.providerDependencies) = m_plugins->ProviderPlan(nameSpace);
+		}
+		catch (const std::exception& error)
+		{
+			return command::CommandResult::Failure(command::CommandErrorCode::InvalidArgument, error.what());
+		}
+		if (descriptor->testsMode == "unit")
+		{
+			// A unit suite runs outside the live interpreter. -I prevents the
+			// caller's working directory or PYTHONPATH from changing discovery.
+			try
+			{
+				const auto environment = m_plugins->EnvironmentRoot();
+				const auto executable = m_plugins->PythonExecutable();
+				const auto stagedPython = environment / "bin/python";
+				const auto windowsPython = environment / "Scripts/python.exe";
+				const auto validationEnvironment = EnvironmentValue("NEURUS_PLUGIN_VALIDATION_ENV");
+				const bool staged = !validationEnvironment.empty() &&
+					FromUtf8(validationEnvironment) == environment;
+				const auto python = std::filesystem::is_regular_file(stagedPython) ? stagedPython :
+					std::filesystem::is_regular_file(windowsPython) ? windowsPython : executable;
+			if (!std::filesystem::is_regular_file(python) ||
+			    (staged && (!std::filesystem::is_regular_file(environment / "pyvenv.cfg") ||
+			                python == executable)))
+					return command::CommandResult::Failure(command::CommandErrorCode::IoError,
+						"Plugin unit-test Python executable is unavailable: venv=" +
+						Utf8Path(environment) + ", bin=" + Utf8Path(stagedPython) +
+						", Scripts=" + Utf8Path(windowsPython) + ", configured=" +
+						Utf8Path(executable));
+				command::Json roots = command::Json::array();
+				for (const auto& [name, root] : tests.providerRoots)
+					roots.push_back({name, root});
+				roots.push_back({tests.nameSpace, tests.pythonRoot});
+				const std::string source = R"PY(import builtins, importlib, importlib.util, json, pathlib, sys, types, unittest
+start, pattern, roots, edges = sys.argv[1:5]
+permissions = {name: set(providers) for name, providers in json.loads(edges)}
+owner = json.loads(roots)[-1][0]
+tests_root = pathlib.Path(start).resolve()
+original_import = builtins.__import__
+resolve_name = importlib.util.resolve_name
+original_import_module = importlib.import_module
+def declared_owner(namespace, filename):
+    if filename:
+        try:
+            if pathlib.Path(filename).resolve().is_relative_to(tests_root):
+                return owner
+        except (OSError, ValueError, TypeError):
+            pass
+    parts = namespace.split('.')
+    if len(parts) > 1 and parts[0] == 'neurus_plugins':
+        return parts[1]
+    return None
+def origin_from_frame(frame):
+    while frame:
+        found = declared_owner(frame.f_globals.get('__name__', ''),
+                               frame.f_globals.get('__file__'))
+        if found:
+            return found
+        frame = frame.f_back
+    return None
+def check_edge(origin, target):
+    if origin and target.startswith('neurus_plugins.'):
+        destination = target.split('.')[1]
+        if destination != origin and destination not in permissions.get(origin, ()):
+            raise ImportError("plugin '%s' has not declared provider '%s'" % (origin, destination))
+def guarded_import_module(name, package=None):
+    target = resolve_name(name, package) if name.startswith('.') else name
+    check_edge(origin_from_frame(sys._getframe(1)), target)
+    return original_import_module(name, package)
+def guarded_import(name, globals=None, locals=None, fromlist=(), level=0):
+    if globals:
+        caller = globals.get('__package__') or globals.get('__name__', '')
+        origin = declared_owner(globals.get('__name__', ''), globals.get('__file__'))
+        if origin:
+            package = globals.get('__package__') or caller.rpartition('.')[0]
+            target = resolve_name('.' * level + name, package) if level else name
+            targets = [target]
+            if target == 'neurus_plugins':
+                targets.extend(target + '.' + child for child in fromlist or () if isinstance(child, str))
+            for target in targets:
+                check_edge(origin, target)
+    return original_import(name, globals, locals, fromlist, level)
+builtins.__import__ = guarded_import
+importlib.import_module = guarded_import_module
+parent = types.ModuleType('neurus_plugins')
+parent.__path__ = []
+sys.modules['neurus_plugins'] = parent
+for name, root in json.loads(roots):
+    key = 'neurus_plugins.' + name
+    initializer = pathlib.Path(root) / '__init__.py'
+    if initializer.is_file():
+        spec = importlib.util.spec_from_file_location(key, initializer, submodule_search_locations=[root])
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[key] = module
+        spec.loader.exec_module(module)
+    else:
+        module = types.ModuleType(key)
+        module.__package__ = key
+        module.__path__ = [root]
+        sys.modules[key] = module
+    setattr(parent, name, module)
+suite = unittest.defaultTestLoader.discover(start, pattern=pattern)
+result = unittest.TextTestRunner(verbosity=2).run(suite)
+print('NEURUS_UNIT_RESULT:' + json.dumps({'tests': result.testsRun,
+    'failures': len(result.failures), 'errors': len(result.errors)}), flush=True)
+sys.exit(not result.wasSuccessful() or result.testsRun == 0)
+)PY";
+				const auto report = RunCapturedProcess(python,
+					{"-I", "-c", source, tests.testsPath,
+					 tests.pattern, roots.dump(), command::Json(tests.providerDependencies).dump()},
+					std::chrono::seconds(300));
+				command::Json counts = nullptr;
+				constexpr std::string_view marker = "NEURUS_UNIT_RESULT:";
+				const auto position = report.output.rfind(marker);
+				if (position != std::string::npos)
+				{
+				const auto end = report.output.find('\n', position);
+				counts = command::Json::parse(report.output.substr(
+					position + marker.size(), end == std::string::npos ? end : end - position - marker.size()));
+				}
+				const command::Json details{{"output", report.output}, {"stderr", report.error},
+					{"result", counts}, {"python_executable", Utf8Path(python)},
+					{"python_environment", Utf8Path(environment)}};
+				if (!report.timedOut && report.exitCode == 0 && counts.is_object() &&
+				    counts.value("tests", 0) > 0 && counts.value("failures", 1) == 0 &&
+				    counts.value("errors", 1) == 0)
+					return command::CommandResult::Success(details);
+				return command::CommandResult::Failure(command::CommandErrorCode::ScriptError,
+					"Plugin unit tests failed or did not run.", details);
+			}
+			catch (const std::exception& error)
+			{
+				return command::CommandResult::Failure(command::CommandErrorCode::IoError, error.what());
+			}
+		}
+		if (descriptor->testsMode != "host")
+			return command::CommandResult::Failure(command::CommandErrorCode::InvalidArgument,
+				"Unsupported plugin test mode.");
 		ScriptPolicy policy = m_preferences->MakeScriptPolicy(ScriptProjectRoot());
 		policy.readRoots.push_back(Utf8Path(descriptor->packageRoot));
+		for (const auto& [name, root] : tests.providerRoots)
+		{
+			(void)name;
+			policy.readRoots.push_back(Utf8Path(FromUtf8(root).parent_path().parent_path()));
+		}
 		ScriptContext context;
 		editor.UpdateScriptContext(context);
 		ScriptConsoleBuffer& stream = m_script->Console();
@@ -405,6 +589,14 @@ command::CommandResult ApplicationCore::ExecutePluginCommand(
 	entry.source = "cli";
 	entry.argv = std::move(argv);
 	entry.command = kind == "command";
+	try
+	{
+		std::tie(entry.providerRoots, entry.providerDependencies) = m_plugins->ProviderPlan(nameSpace);
+	}
+	catch (const std::exception& error)
+	{
+		return command::CommandResult::Failure(command::CommandErrorCode::InvalidArgument, error.what());
+	}
 	try { entry.config = EffectivePluginConfig(resolved->plugin); }
 	catch (const std::exception& error)
 	{
@@ -412,6 +604,11 @@ command::CommandResult ApplicationCore::ExecutePluginCommand(
 	}
 	ScriptPolicy policy = m_preferences->MakeScriptPolicy(entry.projectRoot);
 	policy.readRoots.push_back(entry.resourceRoot);
+	for (const auto& [name, root] : entry.providerRoots)
+	{
+		(void)name;
+		policy.readRoots.push_back(Utf8Path(FromUtf8(root).parent_path().parent_path()));
+	}
 	ScriptConsoleBuffer& stream = m_script->Console();
 	const std::uint64_t lastSeq = stream.Size() > 0 ? stream.At(stream.Size() - 1).seq : 0;
 	ScriptContext context;
@@ -466,13 +663,14 @@ bool ApplicationCore::InitializeScripting(Editor& editor, const std::vector<std:
 			return false;
 		}
 	}
-	if (!m_script->Initialize())
+	if (!m_script->Initialize(m_plugins ? Utf8Path(m_plugins->EnvironmentRoot()) : std::string{}))
 	{
 		if (m_plugins != nullptr) m_plugins->EndRuntimeLease();
 		NEURUS_ERR("[ApplicationCore] Script engine failed to initialize; "
 		          "script.* commands will report it as unavailable");
 		return false;
 	}
+	if (m_plugins != nullptr) m_plugins->SetInterpreterActive(true);
 
 	if (!preload.empty())
 	{

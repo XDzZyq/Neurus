@@ -6,6 +6,7 @@
 #include "plugin/PluginManager.hpp"
 
 #include <algorithm>
+#include <filesystem>
 #include <iostream>
 #include <optional>
 #include <stdexcept>
@@ -20,6 +21,11 @@ int usage(const std::string& message)
 {
 	std::cerr << "neurus: " << message << '\n';
 	return static_cast<int>(CliExit::Usage);
+}
+
+std::filesystem::path utf8Path(const std::string& text)
+{
+	return std::filesystem::path(std::u8string(text.begin(), text.end()));
 }
 
 command::Json contributionsJson(const plugin::PluginDescriptor& descriptor)
@@ -60,6 +66,16 @@ void printEntries(const plugin::PluginDescriptor& descriptor)
 		std::cout << "  " << entry.id << '\t' << entry.type << '\t' << entry.uid << '\t'
 		          << std::string(path.begin(), path.end()) << '\n';
 	}
+}
+
+command::Json descriptorJson(const plugin::PluginDescriptor& descriptor)
+{
+	return {{"namespace", descriptor.nameSpace}, {"name", descriptor.name},
+	        {"display_name", descriptor.displayName}, {"version", descriptor.version},
+	        {"generation", descriptor.generation}, {"enabled", descriptor.activeEnabled},
+	        {"desired_enabled", descriptor.desiredEnabled},
+	        {"pending_restart", descriptor.pendingRestart}, {"diagnostic", descriptor.diagnostic},
+	        {"contributions", contributionsJson(descriptor)}, {"exports", exportsJson(descriptor)}};
 }
 
 int invoke(const std::vector<std::string>& args)
@@ -170,18 +186,19 @@ int manage(const std::vector<std::string>& args)
 			{
 				command::Json items = command::Json::array();
 				for (const auto& item : snapshot.plugins)
-					items.push_back({{"namespace", item.nameSpace}, {"version", item.version},
-					                 {"enabled", item.activeEnabled}, {"pending_restart", item.pendingRestart},
-					                 {"contributions", contributionsJson(item)}, {"exports", exportsJson(item)}});
+					items.push_back(descriptorJson(item));
 				std::cout << command::Json{{"ok", true}, {"generation", snapshot.generation},
-				                           {"plugins", items}}.dump(2) << '\n';
+				                           {"plugins", items}, {"diagnostic", snapshot.diagnostic}}.dump(2) << '\n';
 			}
 			else for (const auto& item : snapshot.plugins)
 			{
 				std::cout << item.nameSpace << '\t' << item.version << '\t'
 				          << (item.activeEnabled ? "enabled" : "disabled") << '\n';
+				if (!item.diagnostic.empty()) std::cout << "  " << item.diagnostic << '\n';
 				printEntries(item);
 			}
+			if (format == OutputFormat::Human && !snapshot.diagnostic.empty())
+				std::cout << snapshot.diagnostic << '\n';
 			return 0;
 		}
 		if (action == "info" && positional.size() == 4)
@@ -196,29 +213,28 @@ int manage(const std::vector<std::string>& args)
 			}
 			if (format == OutputFormat::Json)
 			{
-				std::cout << command::Json{{"ok", true}, {"namespace", item->nameSpace},
-				                           {"name", item->name}, {"version", item->version},
-				                           {"enabled", item->activeEnabled},
-				                           {"contributions", contributionsJson(*item)},
-				                           {"exports", exportsJson(*item)}}.dump(2) << '\n';
+				auto details = descriptorJson(*item);
+				details["ok"] = true;
+				std::cout << details.dump(2) << '\n';
 			}
 			else
 			{
 				std::cout << item->nameSpace << '\t' << item->name << '\t' << item->version << '\n';
+				if (!item->diagnostic.empty()) std::cout << "  " << item->diagnostic << '\n';
 				printEntries(*item);
 			}
 			return 0;
 		}
 		plugin::LifecycleResult result;
-		if (action == "install" && positional.size() == 4) result = manager.Install(positional[3]);
+		if (action == "install" && positional.size() == 4) result = manager.Install(utf8Path(positional[3]));
 		else if (action == "update" && positional.size() == 5)
-			result = manager.Update(positional[3], positional[4]);
+			result = manager.Update(positional[3], utf8Path(positional[4]));
 		else if (action == "enable" && positional.size() == 4) result = manager.Enable(positional[3]);
 		else if (action == "disable" && positional.size() == 4) result = manager.Disable(positional[3]);
 		else if (action == "uninstall" && positional.size() == 4) result = manager.Uninstall(positional[3]);
 		else if (action == "sync" && positional.size() == 3) result = manager.Sync();
 		else if (action == "validate" && positional.size() == 4)
-			result = manager.Validate(positional[3], staticOnly);
+			result = manager.Validate(utf8Path(positional[3]), staticOnly);
 		else return usage("Invalid plugins action or arguments.");
 		if (format == OutputFormat::Json)
 		{

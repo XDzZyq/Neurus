@@ -136,6 +136,15 @@ the qualified ID against its immutable provider-document snapshot; it keeps the
 source asset store alive for deferred reads. New scenes and project loads establish
 new sessions. A catalog refresh cannot silently change the provider generation
 used by an open project; a scene started before installation can bind on first use.
+Library authors must declare the owner of each cross-provider external record in
+`[tool.neurus.plugin.dependencies]` as a provider-to-version-range mapping. This
+is separate from Python `[project].dependencies`. Missing, disabled or
+incompatible providers block library activation before a resource is requested;
+resource-reference cycles are detected separately during demand. An ordinary
+project may author external records without a plugin manifest. A pinned open
+project keeps its original document and asset store across a compatible provider
+update; a new session can bind the new revision. No provider Python code is
+embedded by copying resource data.
 
 Reference imports an owned, UID-remapped dependency closure. While the root has
 its external identity, its resolution-only members are read-only and omitted from

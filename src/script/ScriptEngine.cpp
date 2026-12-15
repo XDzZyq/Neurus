@@ -114,6 +114,11 @@ void ScriptEngine::SetEventQueue(IEventQueue* queue)
 	sc_impl->SetEventQueue(queue);
 }
 
+void ScriptEngine::SetPluginPackageMounted(PluginPackageMounted callback)
+{
+	sc_impl->SetPluginPackageMounted(std::move(callback));
+}
+
 void ScriptEngine::RunString(const std::string& code, const ScriptContext* ctx,
                              const ScriptPolicy* policy)
 {

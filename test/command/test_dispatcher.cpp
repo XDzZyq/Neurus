@@ -109,3 +109,38 @@ TEST(CommandDispatcher, ExecutorExceptionBecomesInternalFailure)
 	EXPECT_FALSE(seen.ok);
 	EXPECT_EQ(seen.code, CommandErrorCode::Internal);
 }
+
+TEST(CommandDispatcher, PluginCommandRetainsUnicodeArgumentsAcrossWorkerDispatch)
+{
+	class PluginExecutor final : public ICommandExecutor
+	{
+	public:
+		CommandResult Execute(const CommandRequest& request) override
+		{
+			last = request;
+			thread = std::this_thread::get_id();
+			return CommandResult::Success({{"source", request.args.at("source")}});
+		}
+		CommandRequest last;
+		std::thread::id thread;
+	} executor;
+	CommandDispatcher dispatcher;
+	const auto owner = std::this_thread::get_id();
+	const std::string source = "插件/色彩.neurus.json";
+	CommandResult received = CommandResult::Success();
+	std::thread worker([&] {
+		EXPECT_TRUE(dispatcher.Post(17, {"plugins.install", {{"source", source}}},
+			[&](std::uint64_t id, const CommandResult& result) {
+				EXPECT_EQ(id, 17u);
+				received = result;
+			}));
+	});
+	worker.join();
+	EXPECT_TRUE(executor.last.name.empty());
+	ASSERT_EQ(dispatcher.Drain(executor), 1u);
+	EXPECT_EQ(executor.thread, owner);
+	EXPECT_EQ(executor.last.name, "plugins.install");
+	EXPECT_EQ(executor.last.args.at("source"), source);
+	ASSERT_TRUE(received.ok);
+	EXPECT_EQ(received.details.at("source"), source);
+}

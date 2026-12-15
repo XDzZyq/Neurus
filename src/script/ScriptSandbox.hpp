@@ -23,6 +23,9 @@
 #include <cstdint>
 #include <mutex>
 #include <thread>
+#include <string>
+#include <vector>
+#include <utility>
 
 #include "script/ScriptEngine.hpp"
 
@@ -74,6 +77,10 @@ public:
 
 	/// @brief Clears the active policy; every hook check becomes a pass.
 	void ClearPolicy();
+	/// Limit imports made by plugin modules to their own declared provider edges.
+	void SetPluginDependencies(const std::vector<std::pair<std::string, std::vector<std::string>>>& edges,
+	                           const std::string& testOwner = {}, const std::string& testRoot = {});
+	void ClearPluginDependencies();
 
 	/**
 	 * @brief Classifies a Python exception against the sandbox exception types.

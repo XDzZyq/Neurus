@@ -118,3 +118,30 @@ TEST(CliPluginDiscovery, OfflineListAndInfoExposeTypedExports)
 	EXPECT_NE(infoText.find("inspect"), std::string::npos);
 	EXPECT_NE(infoText.find("assets/library.neurus.json"), std::string::npos);
 }
+
+TEST(CliPluginDiscovery, OfflineListAndInfoIncludeCatalogAndDescriptorDiagnostics)
+{
+	OfflinePlugin plugin;
+	const auto store = plugin.root / "store";
+	Json registry;
+	std::ifstream(store / "registry.json") >> registry;
+	registry["plugins"]["test_tools"]["pending_restart"] = true;
+	std::ofstream(store / "registry.json") << registry.dump();
+
+	const auto listed = Json::parse(RunOffline({"neurus", "plugins", "list", "--format", "json"}));
+	ASSERT_EQ(listed.at("plugins").size(), 1u);
+	const auto& entry = listed.at("plugins").at(0);
+	EXPECT_TRUE(listed.contains("diagnostic"));
+	EXPECT_TRUE(entry.contains("diagnostic"));
+	EXPECT_TRUE(entry.contains("desired_enabled"));
+	EXPECT_TRUE(entry.contains("generation"));
+	EXPECT_EQ(entry.at("enabled"), false);
+	EXPECT_EQ(entry.at("desired_enabled"), true);
+	EXPECT_EQ(entry.at("pending_restart"), true);
+
+	const auto info = Json::parse(RunOffline({"neurus", "plugins", "info", "test_tools", "--format", "json"}));
+	EXPECT_EQ(info.at("diagnostic"), entry.at("diagnostic"));
+	EXPECT_EQ(info.at("desired_enabled"), entry.at("desired_enabled"));
+	EXPECT_EQ(info.at("generation"), entry.at("generation"));
+	EXPECT_EQ(info.at("pending_restart"), entry.at("pending_restart"));
+}

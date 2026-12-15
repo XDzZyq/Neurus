@@ -47,9 +47,16 @@ public:
 	void BeginRuntimeLease();
 	/** @brief Releases the environment after embedded Python has shut down. */
 	void EndRuntimeLease();
+	/// Mark Python as active after startup updates have been applied.
+	void SetInterpreterActive(bool active);
+	/** @brief Record the revision actually mounted in embedded Python, not a unit-test child. */
+	void MarkPythonPackageLoaded(const std::string& nameSpace, const std::string& digest);
 
 	/** @brief Returns a copy of the current descriptor generation. */
 	CatalogSnapshot Snapshot() const;
+	/** @brief Environment owned by this catalog, including staged validation hosts. */
+	const std::filesystem::path& EnvironmentRoot() const { return m_paths.environmentRoot; }
+	const std::filesystem::path& PythonExecutable() const { return m_paths.pythonExecutable; }
 	/** @brief Finds an enabled contribution in the current descriptor generation. */
 	std::optional<ResolvedContribution> Find(const std::string& nameSpace,
 	                                          ContributionKind kind,
@@ -71,6 +78,10 @@ public:
 	LifecycleResult ApplyPending();
 	/** @brief Reloads the registry without installing packages or dependencies. */
 	void Refresh();
+	/** @brief Dependency-first roots and direct import edges for an enabled consumer. */
+	std::pair<std::vector<std::pair<std::string, std::string>>,
+	          std::vector<std::pair<std::string, std::vector<std::string>>>>
+	ProviderPlan(const std::string& nameSpace) const;
 
 	/** @brief Resolves a declared package asset without allowing escape from its root. */
 	static std::filesystem::path ResolveAssetPath(const std::filesystem::path& packageRoot,
@@ -84,7 +95,8 @@ private:
 	PluginPaths m_paths;
 	CatalogSnapshot m_snapshot;
 	std::unordered_set<std::string> m_restartRequired;
-	std::unordered_set<std::string> m_seenPython;
+	std::unordered_map<std::string, std::string> m_loadedPythonRevisions;
+	bool m_interpreterActive = false;
 	std::unordered_map<std::string, std::pair<std::string, std::vector<Library>>> m_librarySnapshots;
 	std::filesystem::path m_leasePath;
 };

@@ -1,8 +1,10 @@
 #include "plugin/PluginManager.hpp"
+#include "platform/PlatformProcess.hpp"
 
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -113,6 +115,388 @@ TEST(PluginCatalogTest, IndexDoesNotConstructResources)
 	manager.Refresh();
 	ASSERT_EQ(manager.Snapshot().plugins.size(), 1u);
 	EXPECT_EQ(manager.Snapshot().plugins.front().exports.size(), 4u);
+}
+
+TEST(PluginLifecycleTest, StagedValidationUsesItsOwnStoreEnvironmentHealthAndLease)
+{
+	CatalogFiles files;
+	const auto staged = files.root / "staged-env";
+	struct RestoreEnvironment
+	{
+		std::string root = neurus::EnvironmentValue("NEURUS_PLUGIN_ROOT");
+		std::string validation = neurus::EnvironmentValue("NEURUS_PLUGIN_VALIDATION_ENV");
+		~RestoreEnvironment()
+		{
+			neurus::SetEnvironmentValue("NEURUS_PLUGIN_ROOT", root.empty() ? nullptr : root.c_str());
+			neurus::SetEnvironmentValue("NEURUS_PLUGIN_VALIDATION_ENV",
+				validation.empty() ? nullptr : validation.c_str());
+		}
+	} restore;
+	ASSERT_TRUE(neurus::SetEnvironmentValue("NEURUS_PLUGIN_ROOT", files.store.string().c_str()));
+	ASSERT_TRUE(neurus::SetEnvironmentValue("NEURUS_PLUGIN_VALIDATION_ENV", staged.string().c_str()));
+	const auto paths = DefaultPluginPaths();
+	EXPECT_EQ(paths.storeRoot, files.store);
+	EXPECT_EQ(paths.environmentRoot, staged);
+	CatalogFiles::Write(files.root / ".plugin-env-health.json",
+		Json{{"healthy", false}, {"diagnostic", "staged environment needs repair"}}.dump());
+	{
+		auto manager = PluginManager(paths);
+		EXPECT_EQ(manager.Snapshot().generation, 1u);
+		EXPECT_NE(manager.Snapshot().diagnostic.find("staged environment needs repair"), std::string::npos);
+		manager.BeginRuntimeLease();
+		const auto leases = files.root / ".plugin-runtime-leases";
+		EXPECT_TRUE(fs::is_directory(leases));
+		manager.EndRuntimeLease();
+	}
+	ASSERT_TRUE(neurus::SetEnvironmentValue("NEURUS_PLUGIN_VALIDATION_ENV", nullptr));
+	EXPECT_NE(DefaultPluginPaths().environmentRoot, staged);
+}
+
+TEST(PluginLifecycleTest, HealthRefreshWithoutGenerationChangeReportsRepairAndRecovery)
+{
+	CatalogFiles files;
+	files.manifest["dependencies"] = Json::array({"example-runtime>=1"});
+	files.Publish();
+	auto manager = files.Manager();
+	const auto before = manager.Snapshot();
+	ASSERT_EQ(before.plugins.size(), 1u);
+	ASSERT_TRUE(before.plugins.front().activeEnabled) << before.plugins.front().diagnostic;
+	const auto health = files.root / ".plugin-env-health.json";
+	CatalogFiles::Write(health, Json{{"healthy", false}, {"diagnostic", "incomplete environment"}}.dump());
+	manager.Refresh();
+	const auto broken = manager.Snapshot();
+	EXPECT_EQ(broken.generation, before.generation);
+	ASSERT_EQ(broken.plugins.size(), 1u);
+	EXPECT_FALSE(broken.plugins.front().activeEnabled);
+	EXPECT_NE(broken.diagnostic.find("incomplete environment"), std::string::npos);
+	EXPECT_NE(broken.plugins.front().diagnostic.find("incomplete environment"), std::string::npos);
+	CatalogFiles::Write(health, Json{{"healthy", true}}.dump());
+	manager.Refresh();
+	const auto recovered = manager.Snapshot();
+	EXPECT_EQ(recovered.generation, before.generation);
+	ASSERT_EQ(recovered.plugins.size(), 1u);
+	EXPECT_TRUE(recovered.diagnostic.empty()) << recovered.diagnostic;
+	EXPECT_TRUE(recovered.plugins.front().activeEnabled) << recovered.plugins.front().diagnostic;
+}
+
+TEST(PluginLifecycleTest, PythonProviderRevisionRequiresNewManagerAfterRefresh)
+{
+	CatalogFiles files;
+	files.manifest["contributions"] = Json::array({
+		{{"kind", "command"}, {"id", "run"}, {"label", "Run"}, {"entry", "tools:run"}}});
+	files.Publish();
+	auto active = files.Manager();
+	ASSERT_EQ(active.Snapshot().plugins.size(), 1u);
+	ASSERT_TRUE(active.Snapshot().plugins.front().activeEnabled)
+		<< active.Snapshot().plugins.front().diagnostic;
+	active.SetInterpreterActive(true);
+	active.MarkPythonPackageLoaded("test_tools", files.manifest.at("manifest_digest").get<std::string>());
+	files.manifest["manifest_digest"] = std::string(64, 'b');
+	const auto revised = files.store / "test_tools" / "versions" / "1.0.0" / std::string(64, 'b');
+	fs::create_directories(revised / "assets" / "examples");
+	fs::copy_file(files.package / "assets/first.neurus.json", revised / "assets/first.neurus.json");
+	fs::copy_file(files.package / "assets/examples/second.neurus.json",
+	              revised / "assets/examples/second.neurus.json");
+	CatalogFiles::Write(revised / "manifest.json", files.manifest.dump());
+	CatalogFiles::Write(files.store / "registry.json", Json{{"schema_version", 1}, {"generation", 2},
+		{"plugins", {{"test_tools", {{"manifest", files.manifest}, {"generation", 2},
+		                              {"enabled", true}}}}}}.dump());
+	active.Refresh();
+	const auto pending = active.Snapshot();
+	ASSERT_EQ(pending.plugins.size(), 1u);
+	EXPECT_EQ(pending.generation, 2u);
+	EXPECT_FALSE(pending.plugins.front().activeEnabled);
+	EXPECT_TRUE(pending.plugins.front().pendingRestart);
+	EXPECT_FALSE(active.Find("test_tools", ContributionKind::Command, "run").has_value());
+	auto fresh = files.Manager();
+	const auto restarted = fresh.Snapshot();
+	ASSERT_EQ(restarted.plugins.size(), 1u);
+	EXPECT_TRUE(restarted.plugins.front().activeEnabled) << restarted.plugins.front().diagnostic;
+	EXPECT_FALSE(restarted.plugins.front().pendingRestart);
+	EXPECT_TRUE(fresh.Find("test_tools", ContributionKind::Command, "run").has_value());
+}
+
+TEST(PluginLifecycleTest, ResourceOnlyProviderRefreshKeepsPinnedSnapshotWithoutRestart)
+{
+	CatalogFiles files;
+	auto manager = files.Manager();
+	manager.SetInterpreterActive(true);
+	const auto before = manager.Snapshot();
+	ASSERT_EQ(before.plugins.size(), 1u);
+	ASSERT_TRUE(before.plugins.front().activeEnabled);
+	ASSERT_EQ(before.plugins.front().exports.size(), 4u);
+	ASSERT_EQ(before.plugins.front().libraries.size(), 2u);
+	const auto oldDocument = before.plugins.front().libraries.front().document;
+	ASSERT_TRUE(oldDocument);
+	files.manifest["manifest_digest"] = std::string(64, 'b');
+	const auto revised = files.store / "test_tools" / "versions" / "1.0.0" / std::string(64, 'b');
+	fs::create_directories(revised / "assets" / "examples");
+	fs::copy_file(files.package / "assets/first.neurus.json", revised / "assets/first.neurus.json");
+	fs::copy_file(files.package / "assets/examples/second.neurus.json",
+	              revised / "assets/examples/second.neurus.json");
+	Json newDocument = Json::parse(std::ifstream(revised / "assets/first.neurus.json"));
+	newDocument["project"]["m_resources"]["resources_"][0]["data"]["revision"] = 2;
+	CatalogFiles::Write(revised / "assets/first.neurus.json", newDocument.dump());
+	CatalogFiles::Write(revised / "manifest.json", files.manifest.dump());
+	CatalogFiles::Write(files.store / "registry.json", Json{{"schema_version", 1}, {"generation", 2},
+		{"plugins", {{"test_tools", {{"manifest", files.manifest}, {"generation", 2},
+		                              {"enabled", true}}}}}}.dump());
+	manager.Refresh();
+	const auto after = manager.Snapshot();
+	ASSERT_EQ(after.plugins.size(), 1u);
+	EXPECT_EQ(after.generation, 2u);
+	EXPECT_TRUE(after.plugins.front().activeEnabled) << after.plugins.front().diagnostic;
+	EXPECT_FALSE(after.plugins.front().pendingRestart);
+	EXPECT_EQ(after.plugins.front().manifestDigest, std::string(64, 'b'));
+	EXPECT_EQ(before.plugins.front().manifestDigest, std::string(64, 'a'));
+	EXPECT_EQ(before.plugins.front().exports.size(), 4u);
+	ASSERT_EQ(after.plugins.front().libraries.size(), 2u);
+	ASSERT_TRUE(after.plugins.front().libraries.front().document);
+	EXPECT_FALSE((*oldDocument)["project"]["m_resources"]["resources_"][0]["data"].contains("revision"));
+	EXPECT_EQ((*after.plugins.front().libraries.front().document)["project"]["m_resources"]
+		["resources_"][0]["data"]["revision"], 2);
+}
+
+TEST(PluginLifecycleTest, NeverLoadedPythonPackageCanChangeWithActiveInterpreter)
+{
+	CatalogFiles files;
+	files.manifest["contributions"] = Json::array({
+		{{"kind", "command"}, {"id", "run"}, {"entry", "tools:run"}}});
+	files.Publish();
+	auto manager = files.Manager();
+	manager.SetInterpreterActive(true);
+	// Catalog presence and Python-capable contributions are not proof of import.
+	files.manifest["manifest_digest"] = std::string(64, 'b');
+	const auto revised = files.store / "test_tools" / "versions" / "1.0.0" / std::string(64, 'b');
+	fs::create_directories(revised / "assets" / "examples");
+	fs::copy_file(files.package / "assets/first.neurus.json", revised / "assets/first.neurus.json");
+	fs::copy_file(files.package / "assets/examples/second.neurus.json",
+	              revised / "assets/examples/second.neurus.json");
+	CatalogFiles::Write(revised / "manifest.json", files.manifest.dump());
+	CatalogFiles::Write(files.store / "registry.json", Json{{"schema_version", 1}, {"generation", 2},
+		{"plugins", {{"test_tools", {{"manifest", files.manifest}, {"generation", 2},
+		                              {"enabled", true}}}}}}.dump());
+	manager.Refresh();
+	const auto descriptor = manager.Info("test_tools");
+	ASSERT_TRUE(descriptor);
+	EXPECT_TRUE(descriptor->activeEnabled) << descriptor->diagnostic;
+	EXPECT_FALSE(descriptor->pendingRestart);
+	EXPECT_TRUE(manager.Find("test_tools", ContributionKind::Command, "run"));
+}
+
+TEST(PluginLifecycleTest, ProviderRangesRejectOutOfBoundsAndTrailingInvalidClauses)
+{
+	CatalogFiles files;
+	for (const auto* invalid : {">=1,<2,", ">=1,<2,wat", ">=1,<2147483648",
+	                            ">=1,<00000000002147483648", ">=1,<２", ">=1,<2.3x"})
+	{
+		SCOPED_TRACE(invalid);
+		files.manifest["provider_dependencies"] = Json{{"common", invalid}};
+		files.Publish();
+		const auto manager = files.Manager();
+		const auto descriptor = manager.Info("test_tools");
+		ASSERT_TRUE(descriptor);
+		EXPECT_FALSE(descriptor->activeEnabled);
+		EXPECT_FALSE(descriptor->diagnostic.empty());
+	}
+}
+
+TEST(PluginLifecycleTest, RegistryRejectsMalformedStandaloneProviderVersions)
+{
+	CatalogFiles files;
+	for (const auto& invalid : {std::string("1.0.0suffix"), std::string("1.0.0+tag"),
+	                            std::string("2147483648"), std::string("00000000002147483648"),
+	                            std::string("1..2"), std::string("1.２")})
+	{
+		SCOPED_TRACE(invalid);
+		Json manifest = files.manifest;
+		manifest["version"] = invalid;
+		const auto package = files.store / "test_tools" / "versions" / invalid / std::string(64, 'a');
+		fs::create_directories(package / "assets" / "examples");
+		fs::copy_file(files.package / "assets/first.neurus.json", package / "assets/first.neurus.json");
+		fs::copy_file(files.package / "assets/examples/second.neurus.json",
+			package / "assets/examples/second.neurus.json");
+		CatalogFiles::Write(package / "manifest.json", manifest.dump());
+		CatalogFiles::Write(files.store / "registry.json", Json{{"schema_version", 1},
+			{"generation", 1}, {"plugins", {{"test_tools", {
+				{"manifest", manifest}, {"generation", 1}, {"enabled", true}}}}}}.dump());
+		const auto manager = files.Manager();
+		const auto descriptor = manager.Info("test_tools");
+		ASSERT_TRUE(descriptor);
+		EXPECT_TRUE(descriptor->desiredEnabled);
+		EXPECT_FALSE(descriptor->activeEnabled) << invalid;
+		EXPECT_FALSE(descriptor->diagnostic.empty());
+	}
+}
+
+TEST(PluginLifecycleTest, UnicodeLibrarySourceAndLeaseUseIsolatedStore)
+{
+	CatalogFiles files;
+	const fs::path relative = fs::path("assets") / "色彩" / "例.neurus.json";
+	const auto source = files.package / relative;
+	fs::create_directories(source.parent_path());
+	Json document = Json::parse(std::ifstream(files.package / "assets/first.neurus.json"));
+	document["project"]["proj_exports"]["exports"] = Json::array({
+		{{"id", "unicode"}, {"uid", 2}, {"type", "neurus::RenderGraphNodeData"}}});
+	CatalogFiles::Write(source, document.dump());
+	files.manifest["libraries"].push_back({{"source", relative.generic_string()}});
+	files.manifest["exports"].push_back({{"id", "test_tools:unicode"}, {"uid", 2},
+		{"type", "neurus::RenderGraphNodeData"}, {"source", relative.generic_string()}});
+	files.Publish();
+	auto manager = files.Manager();
+	const auto snapshot = manager.Snapshot();
+	ASSERT_EQ(snapshot.plugins.size(), 1u);
+	ASSERT_TRUE(snapshot.plugins.front().activeEnabled) << snapshot.plugins.front().diagnostic;
+	ASSERT_EQ(snapshot.plugins.front().libraries.size(), 3u);
+	EXPECT_EQ(PluginManager::ResolveAssetPath(snapshot.plugins.front().packageRoot, relative), source);
+	manager.BeginRuntimeLease();
+	manager.BeginRuntimeLease();
+	manager.Refresh();
+	EXPECT_TRUE(manager.Snapshot().plugins.front().activeEnabled);
+	manager.EndRuntimeLease();
+	manager.EndRuntimeLease();
+}
+
+TEST(PluginLifecycleTest, CatalogRetainsDeclaredUnitAndHostTestModes)
+{
+	CatalogFiles files;
+	const auto tests = files.package / "tests";
+	fs::create_directories(tests);
+	CatalogFiles::Write(tests / "test_smoke.py", "import unittest\nclass Smoke(unittest.TestCase):\n    def test_ok(self): self.assertTrue(True)\n");
+	for (const auto* mode : {"unit", "host"})
+	{
+		SCOPED_TRACE(mode);
+		files.manifest["tests"] = {{"path", "tests"}, {"pattern", "test_*.py"},
+		                           {"runner", "unittest"}, {"mode", mode}};
+		files.Publish();
+		auto manager = files.Manager();
+		const auto descriptor = manager.Info("test_tools");
+		ASSERT_TRUE(descriptor);
+		ASSERT_TRUE(descriptor->activeEnabled) << descriptor->diagnostic;
+		ASSERT_TRUE(descriptor->testsPath);
+		EXPECT_EQ(*descriptor->testsPath, fs::path("tests"));
+		EXPECT_EQ(descriptor->testsMode, mode);
+		EXPECT_EQ(descriptor->testsRunner, "unittest");
+	}
+	files.manifest["tests"]["mode"] = "unknown";
+	files.Publish();
+	auto manager = files.Manager();
+	const auto invalid = manager.Info("test_tools");
+	ASSERT_TRUE(invalid);
+	EXPECT_FALSE(invalid->activeEnabled) << "Invalid test modes must not silently dispatch in the embedded host";
+	EXPECT_FALSE(invalid->diagnostic.empty());
+}
+
+TEST(PluginLifecycleTest, ProviderDependenciesBlockMissingAndInactiveProviders)
+{
+	CatalogFiles files;
+	// The consumer sorts before its provider; neither lexical ordering nor
+	// Python requirements can stand in for the declared provider range.
+	const auto consumer = files.store / "alpha" / "versions" / "1.0.0" / std::string(64, 'a');
+	const auto provider = files.store / "common" / "versions" / "1.5.0" / std::string(64, 'b');
+	fs::create_directories(consumer / "assets" / "examples");
+	fs::create_directories(provider / "assets" / "examples");
+	for (const auto* source : {"assets/first.neurus.json", "assets/examples/second.neurus.json"})
+	{
+		fs::copy_file(files.package / source, consumer / source);
+		fs::copy_file(files.package / source, provider / source);
+	}
+	Json dependent = files.manifest;
+	dependent["name"] = "alpha";
+	dependent["namespace"] = "alpha";
+	dependent["provider_dependencies"] = Json{{"common", ">=1.2,<2"}};
+	for (auto& item : dependent["exports"])
+		item["id"] = "alpha:" + item["id"].get<std::string>().substr(std::string("test_tools:").size());
+	Json common = files.manifest;
+	common["name"] = "common";
+	common["namespace"] = "common";
+	common["version"] = "1.5.0";
+	common["manifest_digest"] = std::string(64, 'b');
+	for (auto& item : common["exports"])
+		item["id"] = "common:" + item["id"].get<std::string>().substr(std::string("test_tools:").size());
+	CatalogFiles::Write(consumer / "manifest.json", dependent.dump());
+	CatalogFiles::Write(provider / "manifest.json", common.dump());
+	const auto registry = files.store / "registry.json";
+	const auto publish = [&](bool includeProvider, bool enabled) {
+		Json installed = {{"alpha", {{"manifest", dependent}, {"generation", 1}, {"enabled", true}}}};
+		if (includeProvider)
+			installed["common"] = {{"manifest", common}, {"generation", 1}, {"enabled", enabled}};
+		CatalogFiles::Write(registry, Json{{"schema_version", 1}, {"generation", 1},
+		                                   {"plugins", installed}}.dump());
+	};
+	publish(false, false);
+	auto manager = files.Manager();
+	const auto missing = manager.Info("alpha");
+	ASSERT_TRUE(missing);
+	EXPECT_FALSE(missing->activeEnabled) << "A missing declared provider must block its consumer";
+	EXPECT_FALSE(missing->diagnostic.empty());
+	publish(true, false);
+	manager.Refresh();
+	const auto inactive = manager.Info("alpha");
+	ASSERT_TRUE(inactive);
+	EXPECT_FALSE(inactive->activeEnabled) << "A disabled declared provider must block its consumer";
+	EXPECT_FALSE(manager.Find("alpha", ContributionKind::Command, "run"));
+	publish(true, true);
+	manager.Refresh();
+	const auto ready = manager.Snapshot();
+	ASSERT_EQ(ready.plugins.size(), 2u);
+	const auto providerIndex = std::find_if(ready.plugins.begin(), ready.plugins.end(),
+		[](const PluginDescriptor& item) { return item.nameSpace == "common"; });
+	const auto consumerIndex = std::find_if(ready.plugins.begin(), ready.plugins.end(),
+		[](const PluginDescriptor& item) { return item.nameSpace == "alpha"; });
+	ASSERT_NE(providerIndex, ready.plugins.end());
+	ASSERT_NE(consumerIndex, ready.plugins.end());
+	EXPECT_TRUE(providerIndex->activeEnabled) << providerIndex->diagnostic;
+	EXPECT_TRUE(consumerIndex->activeEnabled) << consumerIndex->diagnostic;
+}
+
+TEST(PluginLifecycleTest, ProviderVersionsOrderAndCycles)
+{
+	CatalogFiles files;
+	const auto commonRoot = files.store / "common" / "versions" / "1.5.0" / std::string(64, 'b');
+	fs::create_directories(commonRoot);
+	Json common = files.manifest;
+	common["namespace"] = "common";
+	common["version"] = "1.5.0";
+	common["manifest_digest"] = std::string(64, 'b');
+	common["libraries"] = Json::array();
+	common["exports"] = Json::array();
+	CatalogFiles::Write(commonRoot / "manifest.json", common.dump());
+	files.manifest["provider_dependencies"] = Json{{"common", ">=1.2,<2"}};
+	files.Publish();
+	const auto publish = [&](bool enabled) {
+		CatalogFiles::Write(files.store / "registry.json", Json{{"schema_version", 1}, {"generation", 1},
+			{"plugins", {{"test_tools", {{"manifest", files.manifest}, {"generation", 1}, {"enabled", true}}},
+			             {"common", {{"manifest", common}, {"generation", 1}, {"enabled", enabled}}}}}}.dump());
+	};
+	publish(true);
+	auto manager = files.Manager();
+	const auto ready = manager.Snapshot();
+	ASSERT_EQ(ready.plugins.size(), 2u);
+	EXPECT_EQ(ready.plugins[0].nameSpace, "common");
+	EXPECT_EQ(ready.plugins[1].nameSpace, "test_tools");
+	EXPECT_EQ(ready.plugins[1].providerDependencies.at("common"), ">=1.2,<2");
+	EXPECT_TRUE(ready.plugins[1].activeEnabled) << ready.plugins[1].diagnostic;
+	common["version"] = "2.0.0";
+	const auto incompatibleRoot = files.store / "common" / "versions" / "2.0.0" / std::string(64, 'b');
+	fs::create_directories(incompatibleRoot);
+	CatalogFiles::Write(incompatibleRoot / "manifest.json", common.dump());
+	publish(true);
+	manager.Refresh();
+	EXPECT_FALSE(manager.Info("test_tools")->activeEnabled);
+	EXPECT_NE(manager.Info("test_tools")->diagnostic.find("Incompatible"), std::string::npos);
+	common["version"] = "1.5.0";
+	common["provider_dependencies"] = Json{{"test_tools", ">=1,<2"}};
+	common["manifest_digest"] = std::string(64, 'c');
+	const auto cycleRoot = commonRoot.parent_path() / std::string(64, 'c');
+	fs::create_directories(cycleRoot);
+	CatalogFiles::Write(cycleRoot / "manifest.json", common.dump());
+	publish(true);
+	manager.Refresh();
+	EXPECT_FALSE(manager.Info("test_tools")->activeEnabled);
+	EXPECT_FALSE(manager.Info("common")->activeEnabled);
+	EXPECT_NE(manager.Info("test_tools")->diagnostic.find("cycle"), std::string::npos)
+		<< manager.Snapshot().diagnostic;
 }
 
 TEST(PluginCatalogTest, PinsParsedOrdinaryDocumentAcrossRefreshAndSourceReplacement)

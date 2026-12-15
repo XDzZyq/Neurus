@@ -12,6 +12,7 @@
 #include <chrono>
 #include <fstream>
 #include <limits>
+#include <functional>
 #include <map>
 #include <set>
 #include <stdexcept>
@@ -26,6 +27,82 @@ namespace
 
 using Json = nlohmann::json;
 using Document = nlohmann::ordered_json;
+
+std::string Utf8Path(const std::filesystem::path& path)
+{
+	const auto encoded = path.u8string();
+	return {encoded.begin(), encoded.end()};
+}
+
+std::filesystem::path FromUtf8(const std::string& value)
+{
+	return std::filesystem::path(std::u8string(value.begin(), value.end()));
+}
+
+std::vector<int> VersionParts(const std::string& text)
+{
+	if (text.empty() || text.back() == '.')
+		throw std::runtime_error("Invalid provider version: " + text);
+	std::vector<int> parts;
+	std::size_t start = 0;
+	while (start < text.size())
+	{
+		const auto end = text.find('.', start);
+		const auto part = text.substr(start, end == std::string::npos ? end : end - start);
+		if (part.empty() || !std::all_of(part.begin(), part.end(), [](unsigned char c) { return c >= '0' && c <= '9'; }))
+			throw std::runtime_error("Invalid provider version: " + text);
+		const auto digits = part.find_first_not_of('0');
+		const auto normalized = digits == std::string::npos ? std::string("0") : part.substr(digits);
+		if (normalized.size() > 10 || (normalized.size() == 10 && normalized > "2147483647"))
+			throw std::runtime_error("Invalid provider version: " + text);
+		parts.push_back(std::stoi(normalized));
+		if (end == std::string::npos) break;
+		start = end + 1;
+	}
+	return parts;
+}
+
+bool MatchesVersion(const std::string& version, const std::string& range)
+{
+	const auto actual = VersionParts(version);
+	std::size_t start = 0;
+	bool allMatch = true;
+	if (range.empty()) throw std::runtime_error("Empty provider constraint");
+	while (start < range.size())
+	{
+		const auto end = range.find(',', start);
+		const auto clause = range.substr(start, end == std::string::npos ? end : end - start);
+		const auto first = clause.find_first_not_of(" \t");
+		if (first == std::string::npos) throw std::runtime_error("Invalid provider constraint: " + range);
+		const auto trimmed = clause.substr(first, clause.find_last_not_of(" \t") - first + 1);
+		std::string op;
+		for (const auto* candidate : {">=", "<=", "==", "!=", "~=", ">", "<"})
+			if (trimmed.starts_with(candidate)) { op = candidate; break; }
+		if (op.empty()) throw std::runtime_error("Invalid provider constraint: " + range);
+		auto raw = trimmed.substr(op.size());
+		const auto number = raw.find_first_not_of(" \t");
+		if (number == std::string::npos) throw std::runtime_error("Invalid provider constraint: " + range);
+		raw = raw.substr(number);
+		while (!raw.empty() && (raw.back() == ' ' || raw.back() == '\t')) raw.pop_back();
+		const auto expected = VersionParts(raw);
+		auto left = actual, right = expected;
+		left.resize(std::max(left.size(), right.size()));
+		right.resize(left.size());
+		const bool match = op == ">=" ? left >= right : op == "<=" ? left <= right :
+			op == "==" ? left == right : op == "!=" ? left != right :
+			op == ">" ? left > right : op == "<" ? left < right :
+			left >= right && (expected.size() == 1 ? actual.front() == expected.front() :
+				actual.size() >= expected.size() - 1 &&
+				std::equal(expected.begin(), expected.end() - 1, actual.begin()));
+		// Validate every clause before evaluating the full range, even when an
+		// earlier clause already fails for this version.
+		allMatch = allMatch && match;
+		if (end == std::string::npos) break;
+		start = end + 1;
+		if (start == range.size()) throw std::runtime_error("Invalid provider constraint: " + range);
+	}
+	return allMatch;
+}
 
 class EnvironmentLock
 {
@@ -122,15 +199,8 @@ std::string FoldProvider(std::string value)
 
 bool SafeVersion(const std::string& value)
 {
-	if (value.empty() || value.front() < '0' || value.front() > '9')
-		return false;
-	return std::all_of(value.begin(), value.end(), [](char character)
-	{
-		return (character >= 'a' && character <= 'z') ||
-		       (character >= 'A' && character <= 'Z') ||
-		       (character >= '0' && character <= '9') ||
-		       character == '.' || character == '_' || character == '+' || character == '-';
-	});
+	try { return !VersionParts(value).empty(); }
+	catch (const std::runtime_error&) { return false; }
 }
 
 bool SafeDigest(const std::string& value)
@@ -200,13 +270,13 @@ PluginDescriptor ReadDescriptor(const Json& value)
 	descriptor.nameSpace = value.at("namespace").get<std::string>();
 	descriptor.version = value.at("version").get<std::string>();
 	descriptor.displayName = value.at("display_name").get<std::string>();
-	descriptor.packageRoot = value.at("package_root").get<std::string>();
-	descriptor.pythonRoot = value.at("python_root").get<std::string>();
-	descriptor.configPath = value.at("config_path").get<std::string>();
+	descriptor.packageRoot = FromUtf8(value.at("package_root").get<std::string>());
+	descriptor.pythonRoot = FromUtf8(value.at("python_root").get<std::string>());
+	descriptor.configPath = FromUtf8(value.at("config_path").get<std::string>());
 	if (value.contains("tests") && value["tests"].is_object() && !value["tests"].empty())
 	{
 		const auto& tests = value["tests"];
-		descriptor.testsPath = tests.value("path", "tests");
+		descriptor.testsPath = FromUtf8(tests.value("path", "tests"));
 		descriptor.testsPattern = tests.value("pattern", "test_*.py");
 		descriptor.testsRunner = tests.value("runner", "unittest");
 		descriptor.testsMode = tests.value("mode", "host");
@@ -217,6 +287,23 @@ PluginDescriptor ReadDescriptor(const Json& value)
 	descriptor.activeEnabled = value.at("active_enabled").get<bool>();
 	descriptor.pendingRestart = value.at("pending_restart").get<bool>();
 	descriptor.diagnostic = value.value("diagnostic", "");
+	const auto providers = value.value("provider_dependencies", Json::object());
+	if (!providers.is_object()) throw std::runtime_error("Invalid provider dependencies.");
+	for (auto it = providers.begin(); it != providers.end(); ++it)
+	{
+		if (!SafeNamespace(it.key()) || FoldProvider(it.key()) == FoldProvider(descriptor.nameSpace) ||
+		    !it.value().is_string())
+			throw std::runtime_error("Invalid provider dependency: " + it.key());
+		const auto constraint = it.value().get<std::string>();
+		(void)MatchesVersion("0", constraint); // Validate syntax even if the provider is missing.
+		for (const auto& [existing, ignored] : descriptor.providerDependencies)
+			if (FoldProvider(existing) == FoldProvider(it.key()))
+				throw std::runtime_error("Ambiguous provider dependency: " + it.key());
+		descriptor.providerDependencies.emplace(it.key(), constraint);
+	}
+	if (descriptor.testsPath && (descriptor.testsRunner != "unittest" ||
+	    (descriptor.testsMode != "unit" && descriptor.testsMode != "host")))
+		throw std::runtime_error("Invalid plugin test runner or mode.");
 	for (const auto& item : value.at("contributions"))
 	{
 		Contribution contribution;
@@ -239,7 +326,7 @@ PluginDescriptor ReadDescriptor(const Json& value)
 		if (!sources.insert(FoldProvider(source)).second)
 			throw std::runtime_error("Duplicate library source: " + source);
 		exactSources.insert(source);
-		descriptor.libraries.push_back({source});
+		descriptor.libraries.push_back({FromUtf8(source)});
 	}
 	std::map<std::string, std::string> ids;
 	for (const auto& item : exports)
@@ -268,7 +355,7 @@ PluginDescriptor ReadDescriptor(const Json& value)
 		const auto [it, inserted] = ids.emplace(FoldProvider(id), source);
 		if (!inserted)
 			throw std::runtime_error("Export " + id + " in " + source + " conflicts with " + it->second);
-		descriptor.exports.push_back({id, static_cast<int>(uid), type, source});
+		descriptor.exports.push_back({id, static_cast<int>(uid), type, FromUtf8(source)});
 	}
 	return descriptor;
 }
@@ -277,7 +364,7 @@ void VerifyLibraryIndex(PluginDescriptor& descriptor)
 {
 	for (auto& library : descriptor.libraries)
 	{
-		const auto source = library.source.generic_string();
+		const auto source = Utf8Path(library.source);
 		const auto path = PluginManager::ResolveAssetPath(descriptor.packageRoot, library.source);
 		std::ifstream input(path, std::ios::binary);
 		if (!input) throw std::runtime_error("Cannot open library: " + source);
@@ -380,9 +467,9 @@ void VerifyLibraryIndex(PluginDescriptor& descriptor)
 
 Json Invoke(const PluginPaths& paths, const std::vector<std::string>& arguments)
 {
-	std::vector<std::string> args = {"-I", paths.helperScript.string(),
-		"--store", paths.storeRoot.string(), "--environment", paths.environmentRoot.string(),
-		"--cli", paths.cliExecutable.string()};
+	std::vector<std::string> args = {"-I", Utf8Path(paths.helperScript),
+		"--store", Utf8Path(paths.storeRoot), "--environment", Utf8Path(paths.environmentRoot),
+		"--cli", Utf8Path(paths.cliExecutable)};
 	args.insert(args.end(), arguments.begin(), arguments.end());
 	const bool validation = !arguments.empty() &&
 		(arguments.front() == "validate" || arguments.front() == "install" ||
@@ -413,16 +500,22 @@ Json Invoke(const PluginPaths& paths, const std::vector<std::string>& arguments)
 PluginPaths DefaultPluginPaths()
 {
 	const std::string overrideRoot = EnvironmentValue("NEURUS_PLUGIN_ROOT");
+	const std::string validationEnvironment = EnvironmentValue("NEURUS_PLUGIN_VALIDATION_ENV");
+	if (!validationEnvironment.empty() && (overrideRoot.empty() ||
+	    !FromUtf8(validationEnvironment).is_absolute() ||
+	    !FromUtf8(overrideRoot).is_absolute()))
+		throw std::invalid_argument("Staged plugin validation requires absolute NEURUS_PLUGIN_ROOT and NEURUS_PLUGIN_VALIDATION_ENV.");
 	const auto executableDirectory = CurrentExecutablePath().parent_path();
 	auto helper = executableDirectory / "res" / "plugin" / "host_installer.py";
 	std::error_code error;
 	if (!std::filesystem::is_regular_file(helper, error))
 		helper = executableDirectory.parent_path() / "res" / "plugin" / "host_installer.py";
 	return {overrideRoot.empty() ? NeurusConfigDirectory() / "plugins"
-	                             : std::filesystem::path(overrideRoot),
+	                             : FromUtf8(overrideRoot),
 	        NEURUS_PLUGIN_PYTHON_EXECUTABLE,
 	        helper,
-	        NEURUS_PLUGIN_ENVIRONMENT,
+	        validationEnvironment.empty() ? FromUtf8(NEURUS_PLUGIN_ENVIRONMENT)
+	                                      : FromUtf8(validationEnvironment),
 	        NEURUS_PLUGIN_CLI_EXECUTABLE};
 }
 
@@ -459,6 +552,23 @@ void PluginManager::BeginRuntimeLease()
 	throw std::runtime_error("Cannot create shared Python environment lease.");
 }
 
+void PluginManager::SetInterpreterActive(bool active)
+{
+	m_interpreterActive = active;
+	if (!active)
+	{
+		m_loadedPythonRevisions.clear();
+		m_restartRequired.clear();
+	}
+}
+
+void PluginManager::MarkPythonPackageLoaded(const std::string& nameSpace, const std::string& digest)
+{
+	// Keep the first mounted revision as the interpreter's baseline: refreshes
+	// cannot replace an already imported package in sys.modules.
+	m_loadedPythonRevisions.try_emplace(nameSpace, digest);
+}
+
 void PluginManager::EndRuntimeLease()
 {
 	if (m_leasePath.empty())
@@ -471,6 +581,49 @@ void PluginManager::EndRuntimeLease()
 CatalogSnapshot PluginManager::Snapshot() const
 {
 	return m_snapshot;
+}
+
+std::pair<std::vector<std::pair<std::string, std::string>>,
+          std::vector<std::pair<std::string, std::vector<std::string>>>>
+PluginManager::ProviderPlan(const std::string& nameSpace) const
+{
+	using Roots = std::vector<std::pair<std::string, std::string>>;
+	using Edges = std::vector<std::pair<std::string, std::vector<std::string>>>;
+	Roots roots;
+	Edges edges;
+	std::unordered_set<std::string> visited, visiting;
+	const auto visit = [&](const auto& self, const std::string& providerName) -> void
+	{
+		if (visited.contains(providerName)) return;
+		if (!visiting.insert(providerName).second)
+			throw std::runtime_error("Provider dependency cycle at " + providerName);
+		const auto provider = Info(providerName);
+		if (!provider || !provider->activeEnabled)
+			throw std::runtime_error("Required provider " + providerName + " is not enabled");
+		std::vector<std::string> direct;
+		for (const auto& [dependency, constraint] : provider->providerDependencies)
+		{
+			(void)constraint;
+			self(self, dependency);
+			direct.push_back(dependency);
+		}
+		visiting.erase(providerName);
+		visited.insert(providerName);
+		edges.emplace_back(providerName, std::move(direct));
+		if (providerName != nameSpace && std::filesystem::is_directory(provider->pythonRoot))
+		{
+			const auto hasPython = std::any_of(
+				std::filesystem::recursive_directory_iterator(provider->pythonRoot),
+				std::filesystem::recursive_directory_iterator(),
+				[](const std::filesystem::directory_entry& item)
+				{
+				return item.is_regular_file() && item.path().extension() == ".py";
+				});
+			if (hasPython) roots.emplace_back(providerName, Utf8Path(provider->pythonRoot));
+		}
+	};
+	visit(visit, nameSpace);
+	return {std::move(roots), std::move(edges)};
 }
 
 std::optional<ResolvedContribution> PluginManager::Find(const std::string& nameSpace,
@@ -525,13 +678,13 @@ LifecycleResult PluginManager::Run(const std::vector<std::string>& arguments, bo
 
 LifecycleResult PluginManager::Install(const std::filesystem::path& source)
 {
-	return Run({"install", source.string()}, true);
+	return Run({"install", Utf8Path(source)}, true);
 }
 
 LifecycleResult PluginManager::Update(const std::string& nameSpace,
 	                                  const std::filesystem::path& source)
 {
-	return Run({"update", nameSpace, source.string()}, true);
+	return Run({"update", nameSpace, Utf8Path(source)}, true);
 }
 
 LifecycleResult PluginManager::Enable(const std::string& nameSpace)
@@ -556,14 +709,14 @@ LifecycleResult PluginManager::Sync()
 
 LifecycleResult PluginManager::Validate(const std::filesystem::path& source, bool staticOnly)
 {
-	return Run({"validate", source.string(), staticOnly ? "--static-only" : "--full"}, false);
+	return Run({"validate", Utf8Path(source), staticOnly ? "--static-only" : "--full"}, false);
 }
 
 LifecycleResult PluginManager::Schedule(const std::string& action,
 	                                    const std::string& nameSpace,
 	                                    const std::filesystem::path& source)
 {
-	return Run({"schedule", action, nameSpace, source.string()}, true);
+	return Run({"schedule", action, nameSpace, Utf8Path(source)}, true);
 }
 
 LifecycleResult PluginManager::ApplyPending()
@@ -583,7 +736,7 @@ void PluginManager::Refresh()
 	std::ifstream file(registryPath, std::ios::binary);
 	if (!file)
 	{
-		m_snapshot.diagnostic = "Cannot open plugin registry: " + registryPath.string();
+		m_snapshot.diagnostic = "Cannot open plugin registry: " + Utf8Path(registryPath);
 		for (auto& descriptor : m_snapshot.plugins)
 			descriptor.activeEnabled = false;
 		return;
@@ -638,9 +791,9 @@ void PluginManager::Refresh()
 					throw std::runtime_error("Unsafe provider or package identity.");
 				const auto root = m_paths.storeRoot / nameSpace / "versions" / version / digest;
 				Json descriptor = manifest;
-				descriptor["package_root"] = root.string();
-				descriptor["python_root"] = (root / manifest.at("python_root").get<std::string>()).string();
-				descriptor["config_path"] = (m_paths.storeRoot / nameSpace / "config.jsonc").string();
+				descriptor["package_root"] = Utf8Path(root);
+				descriptor["python_root"] = Utf8Path(root / FromUtf8(manifest.at("python_root").get<std::string>()));
+				descriptor["config_path"] = Utf8Path(m_paths.storeRoot / nameSpace / "config.jsonc");
 				descriptor["generation"] = record.at("generation");
 				descriptor["desired_enabled"] = record.at("enabled");
 				descriptor["active_enabled"] = record.at("enabled");
@@ -671,12 +824,20 @@ void PluginManager::Refresh()
 					parsed.activeEnabled = false;
 					parsed.diagnostic = "Shared Python environment needs repair: " + environmentDiagnostic;
 				}
+				if (parsed.pendingRestart) parsed.activeEnabled = false;
 				next.plugins.push_back(std::move(parsed));
 			}
 			catch (const std::exception& error)
 			{
 				PluginDescriptor unavailable;
 				unavailable.nameSpace = it.key();
+				if (it.value().is_object())
+				{
+					if (it.value().contains("enabled") && it.value().at("enabled").is_boolean())
+						unavailable.desiredEnabled = it.value().at("enabled").get<bool>();
+					if (it.value().contains("generation") && it.value().at("generation").is_number_unsigned())
+						unavailable.generation = it.value().at("generation").get<std::uint64_t>();
+				}
 				unavailable.diagnostic = error.what();
 				next.plugins.push_back(std::move(unavailable));
 			}
@@ -691,53 +852,103 @@ void PluginManager::Refresh()
 	}
 	for (const auto& previous : m_snapshot.plugins)
 	{
-		if (m_seenPython.contains(previous.nameSpace) &&
+		if (m_interpreterActive && m_loadedPythonRevisions.contains(previous.nameSpace) &&
 		    std::none_of(next.plugins.begin(), next.plugins.end(),
 			[&previous](const PluginDescriptor& current)
 			{
 				return current.nameSpace == previous.nameSpace;
 			}))
 		{
-			const bool hasPython = std::any_of(previous.contributions.begin(), previous.contributions.end(),
-				[](const Contribution& contribution)
-				{
-					return contribution.kind == ContributionKind::Script ||
-					       contribution.kind == ContributionKind::Command;
-				});
-			if (hasPython)
-				m_restartRequired.insert(previous.nameSpace);
+			m_restartRequired.insert(previous.nameSpace);
 		}
 	}
 	for (auto& descriptor : next.plugins)
 	{
-		const bool descriptorHasPython = std::any_of(descriptor.contributions.begin(),
-			descriptor.contributions.end(), [](const Contribution& contribution)
-			{
-				return contribution.kind == ContributionKind::Script ||
-				       contribution.kind == ContributionKind::Command;
-			});
-		if (descriptor.activeEnabled && descriptorHasPython)
-			m_seenPython.insert(descriptor.nameSpace);
-		for (const auto& previous : m_snapshot.plugins)
-		{
-			if (previous.nameSpace != descriptor.nameSpace ||
-			    previous.manifestDigest == descriptor.manifestDigest)
-				continue;
-			const bool hasPython = std::any_of(previous.contributions.begin(), previous.contributions.end(),
-				[](const Contribution& contribution)
-				{
-					return contribution.kind == ContributionKind::Script ||
-					       contribution.kind == ContributionKind::Command;
-				});
-			if (hasPython)
-				m_restartRequired.insert(descriptor.nameSpace);
-		}
+		const auto mounted = m_loadedPythonRevisions.find(descriptor.nameSpace);
+		if (m_interpreterActive && mounted != m_loadedPythonRevisions.end() &&
+		    mounted->second != descriptor.manifestDigest)
+			m_restartRequired.insert(descriptor.nameSpace);
 		if (m_restartRequired.contains(descriptor.nameSpace))
 		{
 			descriptor.pendingRestart = true;
 			descriptor.activeEnabled = false;
 		}
 	}
+	// Resolve the declared provider graph against this refresh's complete
+	// snapshot. Do not infer references from parsed project bodies here.
+	std::map<std::string, std::size_t> byProvider;
+	for (std::size_t i = 0; i < next.plugins.size(); ++i)
+		byProvider.emplace(next.plugins[i].nameSpace, i);
+	std::vector<int> state(next.plugins.size());
+	std::vector<std::size_t> order;
+	std::function<void(std::size_t, std::string)> visit = [&](std::size_t index, std::string chain)
+	{
+		if (state[index] == 2) return;
+		auto& descriptor = next.plugins[index];
+		if (state[index] == 1)
+		{
+			descriptor.activeEnabled = false;
+			descriptor.diagnostic = "Provider dependency cycle: " + chain + " -> " + descriptor.nameSpace;
+			return;
+		}
+		state[index] = 1;
+		const auto path = chain.empty() ? descriptor.nameSpace : chain + " -> " + descriptor.nameSpace;
+		for (const auto& [provider, constraint] : descriptor.providerDependencies)
+		{
+			const auto found = byProvider.find(provider);
+			if (found == byProvider.end())
+			{
+				descriptor.activeEnabled = false;
+				descriptor.diagnostic = "Missing provider: " + path + " -> " + provider + " (" + constraint + ")";
+				continue;
+			}
+			if (state[found->second] == 1)
+			{
+				descriptor.activeEnabled = false;
+				descriptor.diagnostic = "Provider dependency cycle: " + path + " -> " + provider;
+				continue;
+			}
+			visit(found->second, path);
+			const auto& dependency = next.plugins[found->second];
+			if (!dependency.activeEnabled)
+			{
+				descriptor.activeEnabled = false;
+				if (dependency.pendingRestart) descriptor.pendingRestart = true;
+				descriptor.diagnostic = "Inactive provider: " + path + " -> " + provider +
+					" (" + dependency.diagnostic + ")";
+			}
+			else
+			{
+				try
+				{
+					if (!MatchesVersion(dependency.version, constraint))
+					{
+						descriptor.activeEnabled = false;
+						descriptor.diagnostic = "Incompatible provider: " + path + " -> " + provider +
+							" requires " + constraint + ", found " + dependency.version;
+					}
+				}
+				catch (const std::exception& error)
+				{
+					descriptor.activeEnabled = false;
+					descriptor.diagnostic = error.what();
+				}
+			}
+		}
+		state[index] = 2;
+		order.push_back(index);
+	};
+	for (std::size_t i = 0; i < next.plugins.size(); ++i) visit(i, "");
+	for (auto& descriptor : next.plugins)
+		if (descriptor.desiredEnabled && !descriptor.activeEnabled && !descriptor.diagnostic.empty())
+		{
+			if (!next.diagnostic.empty()) next.diagnostic += "\n";
+			next.diagnostic += descriptor.nameSpace + ": " + descriptor.diagnostic;
+		}
+	std::vector<PluginDescriptor> sorted;
+	sorted.reserve(order.size());
+	for (const auto index : order) sorted.push_back(std::move(next.plugins[index]));
+	next.plugins = std::move(sorted);
 	m_snapshot = std::move(next);
 }
 

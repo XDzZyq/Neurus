@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -63,6 +64,7 @@ struct PluginDescriptor
 	std::vector<Contribution> contributions;
 	std::vector<Library> libraries;
 	std::vector<Export> exports;
+	std::map<std::string, std::string> providerDependencies;
 };
 
 struct CatalogSnapshot

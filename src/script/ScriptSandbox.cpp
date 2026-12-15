@@ -55,6 +55,81 @@ class _Policy:
 _policy = None
 _saved_limits = None
 _original_import = builtins.__import__
+_resolve_name = __import__('importlib.util', fromlist=['resolve_name']).resolve_name
+_importlib = __import__('importlib')
+_original_import_module = _importlib.import_module
+_plugin_dependencies = None
+_plugin_test_owner = None
+_plugin_test_root = None
+
+def _test_origin(filename):
+    if _plugin_test_owner is None or not filename:
+        return None
+    try:
+        if os.path.commonpath((os.path.realpath(filename),
+                               os.path.realpath(_plugin_test_root))) == os.path.realpath(_plugin_test_root):
+            return _plugin_test_owner
+    except (OSError, ValueError, TypeError):
+        pass
+    return None
+
+def set_plugin_dependencies(edges, test_owner=None, test_root=None):
+    global _plugin_dependencies, _plugin_test_owner, _plugin_test_root
+    _plugin_dependencies = {name: frozenset(deps) for name, deps in edges}
+    _plugin_test_owner = test_owner
+    _plugin_test_root = test_root
+
+def clear_plugin_dependencies():
+    global _plugin_dependencies, _plugin_test_owner, _plugin_test_root
+    _plugin_dependencies = None
+    _plugin_test_owner = None
+    _plugin_test_root = None
+
+def _import_origin(frame):
+    while frame is not None:
+        namespace = frame.f_globals.get('__name__', '')
+        parts = namespace.split('.')
+        owner = _test_origin(frame.f_globals.get('__file__'))
+        if owner is not None:
+            return owner
+        if len(parts) > 1 and parts[0] == 'neurus_plugins':
+            return parts[1]
+        frame = frame.f_back
+    return None
+
+def check_provider_edge(origin, target):
+    if _plugin_dependencies is None or origin is None:
+        return
+    if target.startswith('neurus_plugins.'):
+        destination = target.split('.')[1]
+        if destination != origin and destination not in _plugin_dependencies.get(origin, ()):
+            raise _SandboxImportViolation(
+                "plugin '%s' has not declared provider '%s'" % (origin, destination))
+
+def _guarded_import_module(name, package=None):
+    if _plugin_dependencies is not None:
+        origin = _import_origin(sys._getframe(1))
+        target = _resolve_name(name, package) if name.startswith('.') else name
+        check_provider_edge(origin, target)
+    return _original_import_module(name, package)
+
+def check_plugin_imports(name, globals=None, fromlist=(), level=0):
+    if _plugin_dependencies is None or globals is None:
+        return
+    caller = globals.get('__package__') or globals.get('__name__', '')
+    parts = caller.split('.')
+    origin = _test_origin(globals.get('__file__'))
+    if origin is None and len(parts) > 1 and parts[0] == 'neurus_plugins':
+        origin = parts[1]
+    if origin is None:
+        return
+    package = globals.get('__package__') or caller.rpartition('.')[0]
+    target = _resolve_name('.' * level + name, package) if level else name
+    targets = [target]
+    if target == 'neurus_plugins':
+        targets.extend(target + '.' + child for child in fromlist or () if isinstance(child, str))
+    for target in targets:
+        check_provider_edge(origin, target)
 
 _READ_EVENTS = frozenset(("os.listdir", "os.scandir", "os.chdir"))
 _WRITE_EVENTS = frozenset(("os.mkdir", "os.rmdir", "os.remove", "os.unlink",
@@ -170,6 +245,7 @@ class _BlockedModuleFinder:
         return None
 
 def _guarded_import(name, globals=None, locals=None, fromlist=(), level=0):
+    check_plugin_imports(name, globals, fromlist, level)
     if level == 0:
         _check_blocked_import(name)
     return _original_import(name, globals, locals, fromlist, level)
@@ -313,6 +389,7 @@ if not getattr(sys, "_neurus_sandbox_hook_installed", False):
 
 sys.meta_path.insert(0, _BlockedModuleFinder())
 builtins.__import__ = _guarded_import
+_importlib.import_module = _guarded_import_module
 
 _neurus_module._SandboxViolation = _SandboxViolation
 _neurus_module._SandboxImportViolation = _SandboxImportViolation
@@ -393,6 +470,21 @@ void ScriptSandbox::ClearPolicy()
 	{
 		NEURUS_ERR("ScriptSandbox: clearing the policy failed: " << error.what());
 	}
+}
+
+void ScriptSandbox::SetPluginDependencies(
+	const std::vector<std::pair<std::string, std::vector<std::string>>>& edges,
+	const std::string& testOwner, const std::string& testRoot)
+{
+	if (!m_installed) return;
+	pybind11::object owner = testOwner.empty() ? pybind11::none() : pybind11::cast(testOwner);
+	pybind11::object root = testRoot.empty() ? pybind11::none() : pybind11::cast(testRoot);
+	m_helper["set_plugin_dependencies"](edges, owner, root);
+}
+
+void ScriptSandbox::ClearPluginDependencies()
+{
+	if (m_installed) m_helper["clear_plugin_dependencies"]();
 }
 
 ScriptRunStatus ScriptSandbox::Classify(const pybind11::error_already_set& error) const

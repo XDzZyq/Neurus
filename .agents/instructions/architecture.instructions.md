@@ -45,7 +45,20 @@ the contracts below. Only Editor and its controllers mutate the scene.
   Plugin lifecycle code never mutates documents or uploads GPU resources.
   All plugins share the configured `lib/.venv`; dependency writes and embedded
   runtime leases use the same environment lock. Explicit deferred requests apply
-  before Python starts; discovery never installs dependencies.
+   before Python starts; discovery never installs dependencies.
+  The installer normalizes provider version ranges in
+  `[tool.neurus.plugin.dependencies]`, separate from Python distribution
+  `[project].dependencies`. Validate direct external-record and namespaced Python
+  import declarations, then resolve the proposed enabled-provider graph before
+  publication; disable/uninstall must not strand enabled consumers. Catalog
+  descriptors expose provider dependencies and activate dependency-first. An
+  inactive, unhealthy or restart-pending provider makes its consumers inactive.
+  Full lifecycle validation stages a separate catalog and uses the same plugin
+  test command for child `unit` and embedded `host` modes. Keep immutable pinned
+  provider documents and asset stores alive for open sessions across updates;
+  a new session can bind the new revision. Python environment writes respect
+  runtime leases, and partial changes mark repair-required rather than
+  publishing a healthy catalog.
 - **Scene** (`src/scene/`): Vulkan-free logical objects (Camera, Light, Mesh,
   Transform, overlays).
 

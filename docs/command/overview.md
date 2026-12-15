@@ -296,13 +296,32 @@ Exit codes:
 `update` accept a folder or ZIP; `validate PATH --static-only` checks a package
 without installing dependencies. Management commands accept `--format json`.
 `sync` repairs the shared `lib/.venv` dependency set. Environment changes may
-require the running application to close before they can be applied.
+require the running application to close before they can be applied. Plugin
+manifests declare Neurus providers in `[tool.neurus.plugin.dependencies]`
+(`common = ">=1.2,<2"`) separately from Python distributions in
+`[project].dependencies`. Install, update and enable check transitive provider
+constraints on the proposed enabled catalog; disabling or uninstalling a
+required provider reports its enabled dependents. Python requirements are solved
+together for enabled plugins. Failed resolution leaves the previous catalog;
+partial environment writes mark it repair-required until `plugins sync` succeeds.
 `plugins list` and `plugins info NAMESPACE` inspect the local registry by
 default; pass `--session NAME` to query a running host's current catalog. The
 catalog includes provider-qualified, typed exports indexed from declared
 ordinary `.neurus.json` libraries; listing them does not load shader/image
 resources or import plugin Python. This is metadata discovery, not a separate
 CLI command for appending a resource.
+The catalog orders dependencies before consumers and reports inactive-provider
+diagnostics even if its generation has not changed. A running interpreter may
+need a restart after loaded plugin Python changes; an open project retains its
+pinned provider files. Full `plugins validate` stages a separate package store
+and host session. When Python requirements exist it provisions a disposable
+copy of the configured venv and passes it to the staged host via
+`NEURUS_PLUGIN_VALIDATION_ENV`; the shared environment changes only during
+publication, under normal session and runtime-lease gates. It runs the declared
+`unit` (child interpreter) or `host`
+(embedded interpreter) suite through `plugin NAMESPACE test` just like a direct
+test command. It does not disable/uninstall a provider needed by staged enabled
+consumers during lifecycle probes.
 
 `neurus plugin NAMESPACE COMMAND --session NAME -- [ARGS...]` invokes one
 declared Python command in a running session, not a library export. The `--` separates host options from

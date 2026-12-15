@@ -115,6 +115,12 @@ asset store for deferred reads. Append copies source files and discovered
 dependencies into independently owned project assets; Make Local likewise
 persists the referenced closure as project-owned data. See
 [Project Serialization](project-serialization.md#typed-external-records-and-ownership).
+Cross-provider references in a plugin library require a direct declaration in
+`[tool.neurus.plugin.dependencies]` (for example `common = ">=1.2,<2"`). The
+Plugin layer validates this constraint graph on activation; Asset still resolves
+resource bodies lazily against the pinned provider snapshot and reports resource
+cycles separately. Python distributions belong in `[project].dependencies`, not
+in the asset reference or provider constraint table.
 
 Each shader include resolves relative to the including file under the same
 policy. After successful expansion, the loader explicitly records each bound

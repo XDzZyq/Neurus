@@ -9,6 +9,10 @@ or `[[tool.neurus.plugin.render-graphs]]`; those declarations are rejected.
 
 ## Package and ordinary project libraries
 
+The [Tint example](https://github.com/XDzZyq/Neurus-Plugins/tree/6078f72a1c7a536dedca2b71c36df7e00aab1370/tint)
+exports a shader, a pass node and a preview graph from one project, plus a
+standalone node from a second project.
+
 ```text
 my-tools/
   pyproject.toml
@@ -24,11 +28,15 @@ my-tools/
 [project]
 name = "my-tools"
 version = "1.0.0"
+dependencies = ["numpy>=2"]   # Python distributions shared by enabled plugins
 
 [tool.neurus.plugin]
 schema-version = 1
 api-version = 1
 provider = "my_tools"
+
+[tool.neurus.plugin.dependencies]
+common = ">=1.2,<2"          # Neurus provider, not a Python distribution
 
 [[tool.neurus.plugin.libraries]]
 source = "assets/library.neurus.json"
@@ -60,6 +68,16 @@ paths; missing targets and mismatched archive types are rejected. Renaming a
 resource does not rename its stable public ID. Author exports through Editor
 operations rather than editing UIDs in the archive.
 
+`[tool.neurus.plugin.dependencies]` maps provider identifiers to comma-separated
+numeric version constraints (`>=`, `<=`, `==`, `!=`, `>`, `<`, `~=`). Declare each
+cross-provider resource reference and `neurus_plugins.<provider>` Python import
+directly; a transitive declaration does not suffice. Activation checks the
+proposed enabled-provider graph for missing, disabled, cyclic and incompatible
+providers. A required provider cannot be disabled or uninstalled while its
+consumers are enabled; incompatible updates leave the previous catalog in place.
+The catalog orders dependencies before consumers and makes consumers inactive
+when a required provider is unavailable or pending restart.
+
 Relative assets in a library resolve from the **declaring document's directory**:
 in this layout `shaders/tint.comp.glsl` in `assets/library.neurus.json` resolves
 to `assets/shaders/tint.comp.glsl`. A quoted GLSL `#include` resolves from its
@@ -74,8 +92,8 @@ creating GPU objects or importing Python modules. The host catalog retains a
 pinned immutable parsed source for each library revision, reused on refresh;
 the Asset layer loads selected resources through ordinary `Project` component
 registration. Catalog discovery does not copy the library's scene, history or
-layout into the current editor. This is not an external-reference or live-link
-feature; those workflows are not part of this delivery.
+layout into the current editor. Explicit Reference is a read-only, pinned
+resource reference; Append is an independent copy, not a live link.
 
 ## Scripts, commands and configuration
 
@@ -101,6 +119,13 @@ are returned separately. Python modules import lazily under
 `neurus_plugins.<provider>`, not during catalog indexing. CLI invocations use
 the host's external sandbox policy; synchronous calls run on the application
 main thread, and a client timeout does not cancel one already running.
+Import another provider's module as `neurus_plugins.common.tools` (or
+`from neurus_plugins.common import tools`) and declare `common` in the provider
+dependency table. Provider namespaces are not Python distribution names.
+The installer checks imports in package Python files statically; imports formed
+dynamically at runtime are not proven by that scan and still require an explicit
+provider declaration. Constraint syntax currently accepts numeric versions, not
+arbitrary packaging/PEP 440 expressions.
 
 ```text
 neurus plugin my_tools inspect --session demo -- --help
@@ -165,8 +190,12 @@ commas. First installation creates the user file under
 from package defaults on invocation without rewriting user comments. Config
 cannot add executable contributions or dependencies. `[project].dependencies`
 declares Python distribution requirements; plugins share `lib/.venv`.
-Installation, update, enable and sync resolve combined requirements, with
-restart/lease restrictions when an active interpreter cannot adopt changes.
+Installation, update, enable and sync solve requirements jointly for proposed
+enabled plugins. Active sessions and runtime leases block unsafe environment
+writes. A partial installation marks the environment unhealthy; run
+`neurus plugins sync` to repair it. Python already loaded into an interpreter
+may require a new session after update. Open projects retain their pinned
+provider files and revision across refresh.
 
 ## Install, inspect and validate
 
@@ -188,12 +217,25 @@ These plural `plugins` commands manage packages without a document session.
 host's catalog. The **Plugins** Preferences page offers installation,
 configuration, enable/disable, validation and sync; its Update control remains
 reserved for future downloads. Static validation checks package structure,
-libraries, typed export metadata, paths and configuration without installing
-dependencies or starting a host. Full validation also resolves dependencies,
-uses a dedicated host/session, exercises declared invocations and tests, and
-checks lifecycle transitions. Failed or incomplete validation does not publish
+provider constraints and the installed provider graph, libraries, typed export
+metadata, paths and configuration without installing Python dependencies or
+starting a host. Full validation resolves enabled Python requirements, uses a
+staged store and dedicated host/session, exercises declared invocations and
+routes both test modes through `neurus plugin PROVIDER test`. It probes lifecycle
+transitions unless enabled consumers require the provider; then it checks that
+those consumers remain enabled without temporarily removing their dependency.
+Failed or incomplete validation does not publish
 an enabled update. The full report includes stage and contribution status and,
 on failure, an `artifacts_path`.
+
+Full validation copies the configured Python environment to a disposable
+`python-env` under its temporary root, resolves and provisions proposed
+requirements there, and passes its absolute path to the staged host through
+`NEURUS_PLUGIN_VALIDATION_ENV`. It never installs candidate packages into the
+shared environment. Publication still provisions the shared environment after
+validation, subject to active-session and runtime-lease gates. A failed shared
+provisioning attempt records repair-required health without publishing the
+candidate catalog. Packages without Python requirements need no validation venv.
 
 Optional plugin-owned tests use stdlib `unittest`:
 
@@ -212,7 +254,8 @@ expected-status = "success"
 ```
 
 Host-mode tests run inside the embedded ScriptEngine; unit mode uses a child
-interpreter. A validation case may name a script (without `argv`) or specify
+interpreter through the same plugin-test command for direct and staged runs.
+A validation case may name a script (without `argv`) or specify
 `expected-status = "failure"` and an exact `expected-result`. Template-specific
 `covers`, `expected-graph-nodes` and `expected-graph-edges` fields are no longer
 accepted. An undeclared callable or unmatched test pattern fails validation.

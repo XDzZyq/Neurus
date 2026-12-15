@@ -16,8 +16,10 @@
 #pragma once
 
 #include <memory>
+#include <functional>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 #include <nlohmann/json.hpp>
 
@@ -74,6 +76,9 @@ struct ScriptEntryRequest
 	nlohmann::json config = nlohmann::json::object();
 	std::vector<std::string> argv;
 	bool command = false;
+	/// Declared providers in dependency-first order; never inferred from Python imports.
+	std::vector<std::pair<std::string, std::string>> providerRoots;
+	std::vector<std::pair<std::string, std::vector<std::string>>> providerDependencies;
 };
 
 /** @brief JSON-compatible Python result; output and errors remain in the console. */
@@ -91,6 +96,8 @@ struct ScriptTestRequest
 	std::string pythonRoot;
 	std::string testsPath;
 	std::string pattern;
+	std::vector<std::pair<std::string, std::string>> providerRoots;
+	std::vector<std::pair<std::string, std::vector<std::string>>> providerDependencies;
 };
 
 /**
@@ -114,6 +121,8 @@ enum class ScriptRunStatus
 class ScriptEngine
 {
 public:
+	using PluginPackageMounted = std::function<void(const std::string& nameSpace,
+	                                               const std::string& pythonRoot)>;
 	ScriptEngine();
 	~ScriptEngine();
 
@@ -129,6 +138,8 @@ public:
 	 * @param queue Borrowed editor queue; must outlive the engine.
 	 */
 	void SetEventQueue(IEventQueue* queue);
+	/** @brief Notify the application when embedded Python mounts a provider package. */
+	void SetPluginPackageMounted(PluginPackageMounted callback);
 
 	/**
 	 * @brief Initialize CPython in isolated mode.

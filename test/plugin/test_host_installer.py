@@ -195,7 +195,8 @@ class PackageTests(unittest.TestCase):
 
     def test_library_indexes_local_export_with_unresolved_typed_external_dependency(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
-            package = self.make_package(Path(temporary), LIBRARY_MANIFEST)
+            package = self.make_package(Path(temporary), LIBRARY_MANIFEST +
+                                        '\n[tool.neurus.plugin.dependencies]\nother_provider = ">=1"\n')
             first, _ = self.make_library_documents(package)
             document = json.loads(first.read_text(encoding="utf-8"))
             document["project"]["m_resources"]["resources_"].append(
@@ -628,7 +629,7 @@ id = "run"
             helper.install(store, root / "env", package)
             helper.change(store, "test_tools", "disable")
 
-            def concurrent_change(*args):
+            def concurrent_change(*args, **kwargs):
                 data = helper.registry(store)
                 data["generation"] += 1
                 data["plugins"]["test_tools"]["generation"] = data["generation"]
@@ -761,9 +762,752 @@ id = "run"
         executable.write_bytes(b"")
         return environment
 
+    @staticmethod
+    def dependency_package(root: Path, provider: str, version: str = "1.0.0",
+                           providers: dict[str, str] | None = None,
+                           python: tuple[str, ...] = (),
+                           external: str = "", python_import: str = "") -> Path:
+        package = root / provider
+        package.mkdir(parents=True)
+        requirements = ("dependencies = " + json.dumps(list(python)) + "\n") if python else ""
+        declared = "".join(f'{name} = "{range_}"\n'
+                           for name, range_ in (providers or {}).items())
+        manifest = (f'[project]\nname = "{provider}"\nversion = "{version}"\n'
+                    + requirements + '[tool.neurus.plugin]\nschema-version = 1\n'
+                    f'api-version = 1\nprovider = "{provider}"\n'
+                    + ('[[tool.neurus.plugin.libraries]]\nsource = "assets/main.neurus.json"\n'
+                       if external else '')
+                    + ('[[tool.neurus.plugin.commands]]\nid = "run"\nentry = "tools:run"\n'
+                       if python_import else '')
+                    + ('[tool.neurus.plugin.dependencies]\n' + declared if declared else ''))
+        (package / "pyproject.toml").write_text(manifest, encoding="utf-8")
+        if external:
+            document = {"project": {
+                "m_resources": {"next_uid": 3, "resources_": [
+                    {"key": 1, "type": "neurus::ImageData", "data": {}},
+                    {"key": 2, "type": "neurus::ImageData", "external": external}]},
+                "proj_exports": {"exports": [
+                    {"id": "image", "uid": 1, "type": "neurus::ImageData"}]}}}
+            asset = package / "assets" / "main.neurus.json"
+            asset.parent.mkdir()
+            asset.write_text(json.dumps(document), encoding="utf-8")
+        if python_import:
+            module = package / "res" / "python" / "tools.py"
+            module.parent.mkdir(parents=True)
+            module.write_text(f'import neurus_plugins.{python_import}.tools\n'
+                              'def run(ctx, argv): return argv\n', encoding="utf-8")
+        return package
+
+    def test_provider_constraints_chain_and_update_preserve_catalog(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            store, environment = root / "store", root / "env"
+            common = self.dependency_package(root, "common")
+            middle = self.dependency_package(root, "middle", providers={"common": ">=1,<2"})
+            consumer = self.dependency_package(root, "consumer", providers={"middle": ">=1,<2"})
+            for package in (common, middle, consumer):
+                helper.install(store, environment, package)
+            before = (store / "registry.json").read_bytes()
+            previous = helper.snapshot(store)
+            incompatible = self.dependency_package(root / "updates", "common", "2.0.0")
+            with self.assertRaises(helper.PluginError) as error:
+                helper.install(store, environment, incompatible, replacing="common")
+            self.assertIn("middle", str(error.exception))
+            self.assertEqual((store / "registry.json").read_bytes(), before)
+            self.assertEqual(helper.snapshot(store), previous)
+            self.assertTrue(helper.installed_package_root(store, "common").is_dir())
+
+    def test_conflicting_provider_ranges_report_all_requester_chains(self) -> None:
+        # middle sorts before root; reporting only the first DFS failure would
+        # omit the root's full transitive chain and the competing direct range.
+        for selected in ("1.5.0", "2.5.0"):
+            with self.subTest(selected=selected), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                packages = (
+                    self.dependency_package(root, "common", selected),
+                    self.dependency_package(root, "aaa_direct",
+                                            providers={"common": ">=1,<2"}),
+                    self.dependency_package(root, "bbb_middle",
+                                            providers={"common": ">=2,<3"}),
+                    self.dependency_package(root, "zzz_root",
+                                            providers={"bbb_middle": ">=1,<2"}),
+                )
+                manifests = {}
+                for package in packages:
+                    files, digest = helper.package_files(package)
+                    manifest = helper.normalized_manifest(files, digest)
+                    manifests[manifest["namespace"]] = manifest
+                self.assertLess("bbb_middle", "zzz_root")
+                data = {"plugins": {name: {"manifest": manifest, "enabled": True}
+                                    for name, manifest in manifests.items()}}
+                with self.assertRaises(helper.PluginError) as error:
+                    helper.proposed_providers(data)
+                self.assertEqual(error.exception.code, "incompatible_provider")
+                detail = str(error.exception)
+                self.assertIn("aaa_direct -> common", detail)
+                self.assertIn("bbb_middle -> common", detail)
+                self.assertIn("zzz_root -> bbb_middle -> common", detail)
+                self.assertIn(">=1,<2", detail)
+                self.assertIn(">=2,<3", detail)
+                self.assertIn(selected, detail)
+
+    def test_provider_missing_and_undeclared_resource_and_python_imports(self) -> None:
+        for kind in ("resource", "python"):
+            for declared in (False, True):
+                with self.subTest(kind=kind, declared=declared), tempfile.TemporaryDirectory() as temporary:
+                    root = Path(temporary)
+                    package = self.dependency_package(
+                        root, "consumer", providers={"common": ">=1,<2"} if declared else None,
+                        external="common:noise" if kind == "resource" else "",
+                        python_import="common" if kind == "python" else "")
+                    store = root / "store"
+                    with self.assertRaises(helper.PluginError) as error:
+                        helper.install(store, root / "env", package)
+                    self.assertIn("common", str(error.exception))
+                    self.assertEqual(helper.snapshot(store)["plugins"], [])
+
+    def test_undeclared_provider_use_rejected_even_when_installed(self) -> None:
+        for kind in ("resource", "python"):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                store = root / "store"
+                helper.install(store, root / "env", self.dependency_package(root, "common"))
+                previous = (store / "registry.json").read_bytes()
+                consumer = self.dependency_package(
+                    root, "consumer", external="common:noise" if kind == "resource" else "",
+                    python_import="common" if kind == "python" else "")
+                with self.assertRaises(helper.PluginError) as error:
+                    helper.install(store, root / "env", consumer)
+                self.assertIn("common", str(error.exception))
+                self.assertEqual((store / "registry.json").read_bytes(), previous)
+
+    def test_provider_cycle_rejected_before_activation(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            store = root / "store"
+            first = self.dependency_package(root, "first", providers={"second": ">=1,<2"})
+            second = self.dependency_package(root, "second", providers={"first": ">=1,<2"})
+            # Staging the two manifests allows cycle detection without activating
+            # a provider whose declared dependency is missing.
+            helper.schedule(store, "install", "", str(first))
+            with self.assertRaises(helper.PluginError) as error:
+                helper.schedule(store, "install", "", str(second))
+            self.assertIn("first", str(error.exception))
+            self.assertIn("second", str(error.exception))
+            self.assertEqual(helper.snapshot(store)["plugins"], [])
+
+    def test_enabled_dependents_block_disable_and_uninstall(self) -> None:
+        for action in ("disable", "uninstall"):
+            with self.subTest(action=action), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                store = root / "store"
+                helper.install(store, root / "env", self.dependency_package(root, "common"))
+                helper.install(store, root / "env", self.dependency_package(
+                    root, "consumer", providers={"common": ">=1,<2"}))
+                previous = (store / "registry.json").read_bytes()
+                with self.assertRaises(helper.PluginError) as error:
+                    helper.change(store, "common", action)
+                self.assertIn("consumer", str(error.exception))
+                self.assertEqual((store / "registry.json").read_bytes(), previous)
+
+    def test_enabled_plugins_solve_python_requirements_together(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            store = root / "store"
+            environment = self.make_environment(root)
+            first = self.dependency_package(root, "first", python=("example<2",))
+            second = self.dependency_package(root, "second", python=("example>=2",))
+            def compile_conflict(command, **kwargs):
+                self.assertEqual(command[1:3], ["pip", "compile"])
+                requested = Path(command[3]).read_text(encoding="utf-8")
+                self.assertIn("example<2", requested)
+                self.assertIn("example>=2", requested)
+                return helper.subprocess.CompletedProcess(command, 1, "", "No solution found")
+            with patch.object(helper.shutil, "which", return_value="uv"), \
+                 patch.object(helper.importlib.metadata, "version", return_value="2.13.0"), \
+                 patch.object(helper.subprocess, "run", side_effect=compile_conflict):
+                helper.install(store, environment, first, provision=False)
+                before = (store / "registry.json").read_bytes()
+                with self.assertRaises(helper.PluginError) as error:
+                    helper.install(store, environment, second)
+            self.assertEqual(error.exception.code, "dependency_conflict")
+            self.assertEqual((store / "registry.json").read_bytes(), before)
+            self.assertNotIn("second", helper.registry(store)["plugins"])
+
+    def test_partial_python_install_never_publishes_healthy_catalog(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            store = root / "store"
+            environment = self.make_environment(root)
+            helper.install(store, environment, self.dependency_package(root, "first"))
+            before = (store / "registry.json").read_bytes()
+            candidate = self.dependency_package(root, "second", python=("example==2.0.0",))
+            def partial_install(command, **kwargs):
+                if command[1:3] == ["pip", "compile"]:
+                    Path(command[command.index("-o") + 1]).write_text(
+                        "pybind11==2.13.0\nexample==2.0.0\n", encoding="utf-8")
+                    return helper.subprocess.CompletedProcess(command, 0, "", "")
+                return helper.subprocess.CompletedProcess(command, 1, "", "partial install")
+            def installed_version(name):
+                if name == "pybind11":
+                    return "2.13.0"
+                raise helper.importlib.metadata.PackageNotFoundError(name)
+            with patch.object(helper.shutil, "which", return_value="uv"), \
+                 patch.object(helper.importlib.metadata, "version", side_effect=installed_version), \
+                 patch.object(helper, "runtime_leases", return_value=[]), \
+                 patch.object(helper, "live_sessions", return_value=[]), \
+                 patch.object(helper.subprocess, "run", side_effect=partial_install):
+                with self.assertRaises(helper.PluginError):
+                    helper.install(store, environment, candidate)
+            self.assertEqual((store / "registry.json").read_bytes(), before)
+            health = helper.read_json(environment.parent / ".plugin-env-health.json", {})
+            self.assertFalse(health.get("healthy", True))
+            self.assertTrue(health.get("diagnostic"))
+
+    @staticmethod
+    def make_validation_package(root: Path, provider: str, version: str = "1.0.0",
+                                mode: str = "unit", providers: dict[str, str] | None = None) -> Path:
+        root.mkdir(parents=True, exist_ok=True)
+        package = PackageTests.dependency_package(root, provider, version, providers)
+        manifest = (package / "pyproject.toml").read_text(encoding="utf-8")
+        # The declaration stays in the plugin table when provider requirements
+        # are present; both paths are approved current-format manifest tables.
+        manifest += f'\n[tool.neurus.plugin.tests]\npath = "tests"\nmode = "{mode}"\n'
+        (package / "pyproject.toml").write_text(manifest, encoding="utf-8")
+        tests = package / "tests"
+        tests.mkdir()
+        (tests / "test_smoke.py").write_text(
+            "import unittest\nclass Smoke(unittest.TestCase):\n"
+            "    def test_ok(self): self.assertTrue(True)\n", encoding="utf-8")
+        return package
+
+    @staticmethod
+    def validation_cli_calls(store: Path, calls: list[tuple[dict, list[str]]]):
+        def fake_run(cli, env, args, timeout=60):
+            calls.append((dict(env), list(args)))
+            if args[:3] == ["plugin", "consumer", "test"] or args[:3] == ["plugin", "common", "test"]:
+                staged = Path(env["NEURUS_PLUGIN_ROOT"])
+                assert staged.is_dir()
+                assert (staged / args[1]).is_dir()
+            if args[0] == "open":
+                return 0, json.dumps({"session": {"pid": 0}}), ""
+            return 0, "{}", ""
+
+        def fake_state(cli, env, session_name, namespace, expected):
+            registry = helper.registry(Path(env["NEURUS_PLUGIN_ROOT"]))
+            record = registry["plugins"].get(namespace)
+            active = bool(record and record["enabled"])
+            return (record is None if expected is None else active == expected,
+                    {"plugins": [{"namespace": namespace, "contributions": [],
+                                  "enabled": active}] if record else []})
+
+        return fake_run, fake_state
+
+    def test_full_validation_both_test_modes_use_plugin_command_in_same_session(self) -> None:
+        for mode in ("unit", "host"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                package = self.make_validation_package(root, "consumer", mode=mode)
+                cli = root / "neurus"
+                cli.write_bytes(b"")
+                calls: list[tuple[dict, list[str]]] = []
+                fake_run, fake_state = self.validation_cli_calls(root / "store", calls)
+                with patch.object(helper, "run_cli", side_effect=fake_run), \
+                     patch.object(helper, "wait_host_state", side_effect=fake_state), \
+                     patch.object(helper, "resolve_dependencies", return_value={
+                         "requirements": [], "resolved": [], "changed": False}):
+                    report = helper.validate(root / "store", root / "env", cli, package, False)
+                opened = next(args for _, args in calls if args[0] == "open")
+                session = opened[opened.index("--name") + 1]
+                dispatched = [(env, args) for env, args in calls if args[:3] == [
+                    "plugin", "consumer", "test"]]
+                self.assertEqual(len(dispatched), 1, calls)
+                self.assertEqual(dispatched[0][1][dispatched[0][1].index("--session") + 1], session)
+                self.assertEqual(dispatched[0][0]["NEURUS_PLUGIN_ROOT"],
+                                 next(env["NEURUS_PLUGIN_ROOT"] for env, args in calls
+                                      if args[0] == "open"))
+                names = [stage["name"] for stage in report["stages"]]
+                self.assertIn(f"{mode}_tests", names)
+                self.assertNotIn("host_tests" if mode == "unit" else "unit_tests", names)
+
+    def test_compatible_required_provider_update_validates_without_removing_dependents(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            store, environment = root / "store", root / "env"
+            common = self.make_validation_package(root / "initial", "common", mode="host")
+            consumer = self.dependency_package(root, "consumer", providers={"common": ">=1,<2"})
+            helper.install(store, environment, common)
+            helper.install(store, environment, consumer)
+            before = (store / "registry.json").read_bytes()
+            update = self.make_validation_package(root / "update", "common", "1.1.0", "host")
+            cli = root / "neurus"
+            cli.write_bytes(b"")
+            calls: list[tuple[dict, list[str]]] = []
+            fake_run, fake_state = self.validation_cli_calls(store, calls)
+            with patch.object(helper, "run_cli", side_effect=fake_run), \
+                 patch.object(helper, "wait_host_state", side_effect=fake_state), \
+                 patch.object(helper, "resolve_dependencies", return_value={
+                     "requirements": [], "resolved": [], "changed": False}):
+                report = helper.validate(store, environment, cli, update, False)
+            self.assertTrue(report["ok"], report)
+            self.assertEqual((store / "registry.json").read_bytes(), before)
+            self.assertIn("consumer", helper.registry(store)["plugins"])
+            self.assertTrue(helper.registry(store)["plugins"]["consumer"]["enabled"])
+            self.assertIn("host_tests", [stage["name"] for stage in report["stages"]])
+            self.assertFalse(any(stage["name"] in ("disable", "reenable", "uninstall")
+                                 for stage in report["stages"]))
+
+    def test_failed_validation_provisions_only_isolated_python_environment(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            store, environment = root / "store", self.make_environment(root)
+            helper.install(store, environment, self.dependency_package(root, "existing"))
+            original_registry = (store / "registry.json").read_bytes()
+            package = self.make_validation_package(root, "consumer", mode="host")
+            manifest = package / "pyproject.toml"
+            manifest.write_text(manifest.read_text(encoding="utf-8").replace(
+                'version = "1.0.0"', 'version = "1.0.0"\ndependencies = ["example==2.0.0"]'),
+                encoding="utf-8")
+            cli = root / "neurus"
+            cli.write_bytes(b"")
+            health = environment.parent / ".plugin-env-health.json"
+            health.write_text('{"healthy":true,"diagnostic":"original"}\n', encoding="utf-8")
+            original_health = health.read_bytes()
+            original_environment = (environment / "pyvenv.cfg").read_bytes()
+            calls: list[tuple[Path, tuple[str, ...], bool]] = []
+            cli_calls: list[tuple[dict, list[str]]] = []
+            fake_run, fake_state = self.validation_cli_calls(store, cli_calls)
+
+            def isolated_resolver(target: Path, selected: list[str], apply: bool,
+                                  *, isolated: bool = False) -> dict:
+                if apply:
+                    self.assertTrue(isolated)
+                calls.append((target, tuple(selected), apply))
+                if apply:
+                    # Simulate a resolver that writes installed packages and
+                    # health only to the environment it was given.
+                    target.mkdir(parents=True, exist_ok=True)
+                    (target / "installed-example.txt").write_text("2.0.0", encoding="utf-8")
+                    (target.parent / ".plugin-env-health.json").write_text(
+                        '{"healthy":false,"diagnostic":"changed"}\n', encoding="utf-8")
+                return {"requirements": selected, "resolved": ["example==2.0.0"],
+                        "changed": apply}
+
+            def fail_plugin_tests(target, env, args, timeout=60):
+                if args[:3] == ["plugin", "consumer", "test"]:
+                    cli_calls.append((dict(env), list(args)))
+                    return 1, "", "intentional test failure"
+                return fake_run(target, env, args, timeout)
+
+            with patch.object(helper, "resolve_dependencies", side_effect=isolated_resolver), \
+                 patch.object(helper, "run_cli", side_effect=fail_plugin_tests), \
+                 patch.object(helper, "wait_host_state", side_effect=fake_state):
+                report = helper.validate(store, environment, cli, package, False)
+
+            self.assertFalse(report["ok"], report)
+            self.assertIn("consumer", [args[1] for _, args in cli_calls
+                                       if args[:1] == ["plugin"]])
+            self.assertEqual((store / "registry.json").read_bytes(), original_registry)
+            self.assertEqual(set(helper.registry(store)["plugins"]), {"existing"})
+            self.assertEqual(health.read_bytes(), original_health)
+            self.assertEqual((environment / "pyvenv.cfg").read_bytes(), original_environment)
+            self.assertFalse((environment / "installed-example.txt").exists())
+            self.assertTrue(calls)
+            self.assertTrue(all(target != environment for target, _, apply in calls if apply))
+            staged = [(env, args) for env, args in cli_calls
+                      if args[:3] == ["plugin", "consumer", "test"]]
+            self.assertEqual(len(staged), 1)
+            validation_env = Path(staged[0][0]["NEURUS_PLUGIN_VALIDATION_ENV"])
+            self.assertNotEqual(validation_env, environment)
+            self.assertTrue(any(target == validation_env and apply for target, _, apply in calls))
+            self.assertEqual(next(env["NEURUS_PLUGIN_VALIDATION_ENV"] for env, args in cli_calls
+                                  if args[0] == "open"), str(validation_env))
+            self.assertTrue(any(stage["name"] == "host_tests" and stage["status"] == "failed"
+                                for stage in report["stages"]))
+
+    def test_publish_provisions_shared_python_environment_under_lease_gate(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            store, environment = root / "store", self.make_environment(root)
+            package = self.dependency_package(root, "consumer", python=("example==2.0.0",))
+            calls: list[list[str]] = []
+
+            def installed_version(name):
+                if name == "pybind11":
+                    return "2.13.0"
+                raise helper.importlib.metadata.PackageNotFoundError(name)
+
+            def fake_uv(command, **kwargs):
+                calls.append(command)
+                if command[1:3] == ["pip", "compile"]:
+                    self.assertIn("example==2.0.0", Path(command[3]).read_text(encoding="utf-8"))
+                    Path(command[command.index("-o") + 1]).write_text(
+                        "pybind11==2.13.0\nexample==2.0.0\n", encoding="utf-8")
+                return helper.subprocess.CompletedProcess(command, 0, "", "")
+
+            with patch.object(helper.shutil, "which", return_value="uv"), \
+                 patch.object(helper.importlib.metadata, "version", side_effect=installed_version), \
+                 patch.object(helper.subprocess, "run", side_effect=fake_uv), \
+                 patch.object(helper, "live_sessions", return_value=[]), \
+                 patch.object(helper, "runtime_leases", side_effect=[[123], []]) as leases:
+                with self.assertRaises(helper.PluginError) as error:
+                    helper.install(store, environment, package)
+                self.assertEqual(error.exception.code, "sessions_active")
+                self.assertFalse((store / "registry.json").exists())
+                result = helper.install(store, environment, package)
+            self.assertTrue(result["ok"])
+            self.assertTrue(result["dependencies"]["changed"])
+            self.assertEqual(leases.call_count, 2)
+            installs = [command for command in calls if command[1:3] == ["pip", "install"]]
+            self.assertEqual(len(installs), 1)
+            self.assertEqual(installs[0][installs[0].index("--python") + 1],
+                             str(environment / ("Scripts/python.exe" if helper.os.name == "nt"
+                                                else "bin/python")))
+            self.assertIn("consumer", helper.registry(store)["plugins"])
+
+    def test_successful_python_provision_then_package_failure_keeps_repair_marker(self) -> None:
+        for failure in ("package", "registry"):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                store, environment = root / "store", self.make_environment(root)
+                package = self.dependency_package(root, "consumer", python=("example==2.0.0",))
+                commands = []
+
+                def uv(command, **kwargs):
+                    commands.append(command)
+                    if command[1:3] == ["pip", "compile"]:
+                        Path(command[command.index("-o") + 1]).write_text(
+                            "pybind11==2.13.0\nexample==2.0.0\n", encoding="utf-8")
+                    return helper.subprocess.CompletedProcess(command, 0, "", "")
+
+                def publication_failure(*args):
+                    self.assertTrue((store / ".registry-lock").is_dir())
+                    self.assertTrue((environment.parent / ".plugin-dependency-lock").is_dir())
+                    raise OSError("cannot publish " + failure)
+
+                original_write = helper.write_json_atomic
+
+                def fail_registry(path, value):
+                    if path == store / "registry.json":
+                        publication_failure(path, value)
+                    return original_write(path, value)
+
+                original_package = helper.write_package
+                with patch.object(helper.shutil, "which", return_value="uv"), \
+                     patch.object(helper.importlib.metadata, "version", return_value="2.13.0"), \
+                     patch.object(helper, "installed_versions", return_value={"pybind11": "2.13.0"}), \
+                     patch.object(helper, "live_sessions", return_value=[]), \
+                     patch.object(helper, "runtime_leases", return_value=[]), \
+                     patch.object(helper.subprocess, "run", side_effect=uv), \
+                     patch.object(helper, "write_package", side_effect=publication_failure
+                                  if failure == "package" else original_package), \
+                     patch.object(helper, "write_json_atomic", side_effect=fail_registry):
+                    with self.assertRaisesRegex(OSError, "cannot publish " + failure):
+                        helper.install(store, environment, package)
+                self.assertTrue(any(command[1:3] == ["pip", "install"] for command in commands))
+                self.assertTrue(any(command[1:3] == ["pip", "check"] for command in commands))
+                self.assertFalse((store / "registry.json").exists())
+                health = helper.read_json(environment.parent / ".plugin-env-health.json", {})
+                self.assertFalse(health.get("healthy", True))
+                self.assertTrue(health.get("diagnostic"))
+
+    def test_retried_publication_keeps_unhealthy_marker_until_update_or_enable_commits(self) -> None:
+        for action in ("update", "enable"):
+            with self.subTest(action=action), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                store, environment = root / "store", self.make_environment(root)
+                original = self.dependency_package(root / "original", "common")
+                helper.install(store, environment, original)
+                if action == "update":
+                    candidate = self.dependency_package(root / "revision", "common", "1.1.0",
+                                                        python=("example==2.0.0",))
+                else:
+                    helper.change(store, "common", "disable")
+                    candidate = self.dependency_package(root / "revision", "common", "1.0.0",
+                                                        python=("example==2.0.0",))
+                    helper.install(store, environment, candidate, replacing="common",
+                                   provision=False)
+                before = (store / "registry.json").read_bytes()
+                health_path = environment.parent / ".plugin-env-health.json"
+                versions = {"pybind11": "2.13.0"}
+                commands = []
+                writes = []
+                original_write = helper.write_json_atomic
+
+                def uv(command, **kwargs):
+                    commands.append(command)
+                    if command[1:3] == ["pip", "compile"]:
+                        Path(command[command.index("-o") + 1]).write_text(
+                            "pybind11==2.13.0\nexample==2.0.0\n", encoding="utf-8")
+                    if command[1:3] == ["pip", "install"]:
+                        versions["example"] = "2.0.0"
+                    return helper.subprocess.CompletedProcess(command, 0, "", "")
+
+                def fail_registry(path, value):
+                    if path == store / "registry.json":
+                        self.assertTrue((environment.parent / ".plugin-dependency-lock").is_dir())
+                        writes.append(helper.read_json(health_path, {}))
+                        if len(writes) <= 2:
+                            raise OSError("registry publication failed")
+                    return original_write(path, value)
+
+                def publish():
+                    if action == "update":
+                        return helper.install(store, environment, candidate, replacing="common")
+                    return helper.change(store, "common", "enable", environment)
+
+                with patch.object(helper.shutil, "which", return_value="uv"), \
+                     patch.object(helper.importlib.metadata, "version", return_value="2.13.0"), \
+                     patch.object(helper, "installed_versions", side_effect=lambda _: dict(versions)), \
+                     patch.object(helper, "live_sessions", return_value=[]), \
+                     patch.object(helper, "runtime_leases", return_value=[]), \
+                     patch.object(helper.subprocess, "run", side_effect=uv), \
+                     patch.object(helper, "write_json_atomic", side_effect=fail_registry):
+                    for attempt in range(2):
+                        with self.subTest(attempt=attempt), self.assertRaisesRegex(
+                                OSError, "registry publication failed"):
+                            publish()
+                        self.assertEqual((store / "registry.json").read_bytes(), before)
+                        self.assertFalse(helper.read_json(health_path, {}).get("healthy", True))
+                        self.assertTrue(helper.read_json(health_path, {}).get("diagnostic"))
+                    result = publish()
+                self.assertTrue(result["ok"])
+                self.assertEqual(len(writes), 3)
+                self.assertTrue(all(not marker.get("healthy", True) for marker in writes))
+                self.assertEqual(sum(command[1:3] == ["pip", "install"] for command in commands), 1)
+                self.assertTrue(helper.read_json(health_path, {}).get("healthy"))
+                self.assertNotEqual((store / "registry.json").read_bytes(), before)
+                record = helper.registry(store)["plugins"]["common"]
+                self.assertTrue(record["enabled"])
+                if action == "update":
+                    self.assertEqual(record["manifest"]["version"], "1.1.0")
+
+    def test_failed_queued_update_retains_old_active_provider_and_job(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            package = self.make_validation_package(root, "common", mode="host")
+            store, environment = root / "store", root / "env"
+            helper.install(store, environment, package)
+            old_root = helper.installed_package_root(store, "common")
+            (package / "pyproject.toml").write_text(
+                (package / "pyproject.toml").read_text(encoding="utf-8").replace(
+                    'version = "1.0.0"', 'version = "1.1.0"'), encoding="utf-8")
+            helper.schedule(store, "update", "common", str(package))
+            queued = (store / "registry.json").read_bytes()
+            with patch.object(helper, "validate_for_lifecycle", side_effect=helper.PluginError(
+                "validation_failed", "candidate tests failed")):
+                result = helper.apply_pending(store, environment, root / "neurus")
+            self.assertFalse(result["ok"])
+            self.assertEqual(result["code"], "validation_failed")
+            self.assertEqual((store / "registry.json").read_bytes(), queued)
+            self.assertEqual(helper.registry(store)["plugins"]["common"]["manifest"]["version"], "1.0.0")
+            self.assertTrue(helper.registry(store)["plugins"]["common"]["enabled"])
+            self.assertTrue(helper.snapshot(store)["plugins"][0]["active_enabled"])
+            self.assertTrue(old_root.is_dir())
+            self.assertTrue(list((store / ".pending").glob("job-*/request.json")))
+
+    def test_empty_requirements_sync_repairs_health_or_reports_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            store, environment = root / "store", self.make_environment(root)
+            helper.install(store, environment, self.dependency_package(root, "common"))
+            health = environment.parent / ".plugin-env-health.json"
+            health.write_text('{"healthy":false,"diagnostic":"interrupted"}', encoding="utf-8")
+            args = ["helper", "--store", str(store), "--environment", str(environment),
+                    "--cli", str(root / "neurus"), "sync"]
+            checks = []
+
+            def check_environment(command, **kwargs):
+                checks.append(command)
+                return helper.subprocess.CompletedProcess(command, 0, "", "")
+
+            with patch.object(sys, "argv", args), \
+                 patch.object(helper.shutil, "which", return_value="uv"), \
+                 patch.object(helper.subprocess, "run", side_effect=check_environment):
+                try:
+                    result = helper.main()
+                except helper.PluginError as error:
+                    self.assertFalse(helper.read_json(health, {}).get("healthy", True))
+                else:
+                    if result["ok"]:
+                        self.assertTrue(any(command[1:3] == ["pip", "check"]
+                                            for command in checks),
+                                        "Empty-requirements sync needs a host consistency check")
+                        self.assertTrue(helper.read_json(health, {}).get("healthy"))
+                    else:
+                        self.assertFalse(helper.read_json(health, {}).get("healthy", True))
+
+    def test_disabled_provider_update_validates_enabled_staged_but_publishes_disabled(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            store, environment = root / "store", self.make_environment(root)
+            initial = self.make_validation_package(root / "initial", "common", mode="host")
+            helper.install(store, environment, initial)
+            helper.change(store, "common", "disable")
+            update = self.make_validation_package(root / "revision", "common", "1.1.0", "host")
+            manifest = update / "pyproject.toml"
+            manifest.write_text(manifest.read_text(encoding="utf-8").replace(
+                'version = "1.1.0"', 'version = "1.1.0"\ndependencies = ["example==2"]'),
+                encoding="utf-8")
+            cli = root / "neurus"
+            cli.write_bytes(b"")
+            calls = []
+            fake_run, fake_state = self.validation_cli_calls(store, calls)
+            staged_enabled = []
+
+            def observe_cli(target, env, args, timeout=60):
+                if args[0] == "open":
+                    staged_enabled.append(helper.registry(Path(env["NEURUS_PLUGIN_ROOT"]))
+                                          ["plugins"]["common"]["enabled"])
+                return fake_run(target, env, args, timeout)
+
+            with patch.object(helper, "resolve_dependencies", return_value={
+                "requirements": ["example==2"], "resolved": [], "changed": True}), \
+                 patch.object(helper, "run_cli", side_effect=observe_cli), \
+                 patch.object(helper, "wait_host_state", side_effect=fake_state):
+                report = helper.validate(store, environment, cli, update, False)
+            self.assertTrue(report["ok"], report)
+            self.assertEqual(staged_enabled, [True])
+            with patch.object(helper, "resolve_dependencies", side_effect=AssertionError(
+                    "disabled update must not provision shared requirements")):
+                helper.install(store, environment, update, replacing="common")
+            self.assertFalse(helper.registry(store)["plugins"]["common"]["enabled"])
+
+    def test_provider_update_runs_transitive_dependent_cases_and_tests(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            store, environment = root / "store", root / "env"
+            common = self.make_validation_package(root / "initial", "common", mode="host")
+            middle = self.dependency_package(root, "middle", providers={"common": ">=1,<2"})
+            consumer = self.make_validation_package(root / "consumer_package", "consumer", "1.0.0",
+                                                    "unit", {"middle": ">=1,<2"})
+            manifest = consumer / "pyproject.toml"
+            manifest.write_text(manifest.read_text(encoding="utf-8") +
+                '\n[[tool.neurus.plugin.commands]]\nid = "probe"\nentry = "tools:run"\n' +
+                '\n[[tool.neurus.plugin.validation.cases]]\nkind = "command"\n'
+                'id = "probe"\nexpected-status = "success"\n', encoding="utf-8")
+            module = consumer / "res" / "python" / "tools.py"
+            module.parent.mkdir(parents=True)
+            module.write_text("def run(ctx, argv): return True\n", encoding="utf-8")
+            for package in (common, middle, consumer):
+                helper.install(store, environment, package)
+            update = self.make_validation_package(root / "revision", "common", "1.1.0", "host")
+            cli = root / "neurus"
+            cli.write_bytes(b"")
+            real_registry = (store / "registry.json").read_bytes()
+            calls = []
+            fake_run, fake_state = self.validation_cli_calls(store, calls)
+
+            def reject_broken_consumer(target, env, args, timeout=60):
+                if args[:3] in (["plugin", "consumer", "test"], ["plugin", "consumer", "probe"]):
+                    calls.append((dict(env), list(args)))
+                    return 1, "", "consumer API break"
+                return fake_run(target, env, args, timeout)
+
+            with patch.object(helper, "run_cli", side_effect=reject_broken_consumer), \
+                 patch.object(helper, "wait_host_state", side_effect=fake_state):
+                report = helper.validate(store, environment, cli, update, False)
+            self.assertFalse(report["ok"], report)
+            self.assertIn("consumer", [args[1] for _, args in calls if args[:1] == ["plugin"]])
+            self.assertTrue(any(args[:3] == ["plugin", "consumer", "probe"] for _, args in calls),
+                            "Dependent validation cases must run, not just dependent tests")
+            self.assertTrue(any(args[:3] == ["plugin", "consumer", "test"] for _, args in calls),
+                            "Dependent test suite must run, not just catalog discovery")
+            self.assertTrue(any(stage["status"] == "failed" for stage in report["stages"]),
+                            report)
+            self.assertEqual((store / "registry.json").read_bytes(), real_registry)
+
+    def test_custom_tests_root_and_relative_provider_import_need_declaration(self) -> None:
+        for root_name in ("quality", "tests"):
+            with self.subTest(root=root_name), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                package = self.dependency_package(root, "consumer")
+                manifest = package / "pyproject.toml"
+                manifest.write_text(manifest.read_text(encoding="utf-8") +
+                                    f'\n[tool.neurus.plugin.tests]\npath = "{root_name}"\n'
+                                    'mode = "unit"\n', encoding="utf-8")
+                suite = package / root_name
+                suite.mkdir()
+                (suite / "test_import.py").write_text(
+                    'from ..common import tools\nimport unittest\n'
+                    'class Smoke(unittest.TestCase):\n'
+                    '    def test_ok(self): self.assertTrue(True)\n', encoding="utf-8")
+                files, digest = helper.package_files(package)
+                with self.assertRaises(helper.PluginError) as error:
+                    helper.normalized_manifest(files, digest)
+                self.assertEqual(error.exception.code, "undeclared_provider")
+                self.assertIn("common", str(error.exception))
+                manifest.write_text(manifest.read_text(encoding="utf-8") +
+                                    '\n[tool.neurus.plugin.dependencies]\ncommon = ">=1,<2"\n',
+                                    encoding="utf-8")
+                files, digest = helper.package_files(package)
+                self.assertEqual(helper.normalized_manifest(files, digest)
+                                 ["provider_dependencies"], {"common": ">=1,<2"})
+
+    def test_host_tests_relative_own_module_is_not_sibling_provider(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            package = self.make_validation_package(root, "consumer", mode="host")
+            module = package / "res" / "python" / "tools.py"
+            module.parent.mkdir(parents=True, exist_ok=True)
+            module.write_text("def grade(): return True\n", encoding="utf-8")
+            test_file = package / "tests" / "test_tools.py"
+            test_file.write_text("from ..tools import grade\n"
+                                 "import unittest\n"
+                                 "class Smoke(unittest.TestCase):\n"
+                                 "    def test_grade(self): self.assertTrue(grade())\n",
+                                 encoding="utf-8")
+            files, digest = helper.package_files(package)
+            manifest = helper.normalized_manifest(files, digest)
+            self.assertEqual(manifest["python_provider_imports"], [])
+            self.assertEqual(manifest["provider_dependencies"], {})
+            test_file.write_text("from ..tools import grade\n"
+                                 "from ...common import tools\n"
+                                 "import unittest\n"
+                                 "class Smoke(unittest.TestCase):\n"
+                                 "    def test_grade(self): self.assertTrue(grade())\n",
+                                 encoding="utf-8")
+            files, digest = helper.package_files(package)
+            with self.assertRaises(helper.PluginError) as error:
+                helper.normalized_manifest(files, digest)
+            self.assertEqual(error.exception.code, "undeclared_provider")
+            self.assertIn("common", str(error.exception))
+            manifest_path = package / "pyproject.toml"
+            manifest_path.write_text(manifest_path.read_text(encoding="utf-8") +
+                                     '\n[tool.neurus.plugin.dependencies]\ncommon = ">=1,<2"\n',
+                                     encoding="utf-8")
+            files, digest = helper.package_files(package)
+            self.assertEqual(helper.normalized_manifest(files, digest)
+                             ["provider_dependencies"], {"common": ">=1,<2"})
+
+    def test_provider_versions_and_constraints_reject_suffixes_and_large_components(self) -> None:
+        huge = str(2**31)
+        for version in ("1.0rc1", "1.0+build", "1.0.post1", f"{huge}.0", f"1.{huge}"):
+            with self.subTest(version=version), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                package = self.dependency_package(root, "common", version)
+                files, digest = helper.package_files(package)
+                with self.assertRaises(helper.PluginError) as error:
+                    helper.normalized_manifest(files, digest)
+                self.assertEqual(error.exception.code, "invalid_manifest")
+        for constraint in (">=1.0rc1", "==1.0+build", "<1.0.post1",
+                           f">={huge}", f"<1.{huge}"):
+            with self.subTest(constraint=constraint), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                package = self.dependency_package(root, "consumer",
+                                                  providers={"common": constraint})
+                files, digest = helper.package_files(package)
+                with self.assertRaises(helper.PluginError) as error:
+                    helper.normalized_manifest(files, digest)
+                self.assertEqual(error.exception.code, "invalid_manifest")
+
     def test_satisfied_dependencies_with_lease_never_install(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             environment = self.make_environment(Path(temporary))
+            for name, version in (("pybind11", "2.13.0"), ("example", "1.0.0")):
+                info = environment / "Lib" / "site-packages" / f"{name}-{version}.dist-info"
+                info.mkdir(parents=True)
+                (info / "METADATA").write_text(f"Name: {name}\nVersion: {version}\n", encoding="utf-8")
             calls = []
 
             def fake_run(command, **kwargs):
