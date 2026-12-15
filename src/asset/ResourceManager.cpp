@@ -6,6 +6,7 @@
 #include "asset/ResourceManager.hpp"
 #include "asset/ResourceType.hpp"
 #include "asset/ResourceImport.hpp"
+#include "asset/ReferenceArchive.hpp"
 #include "asset/AssetCopyContext.hpp"
 #include "asset/AssetStore.hpp"
 #include "asset/PinnedResourceSession.hpp"
@@ -17,9 +18,11 @@
 
 #include <algorithm>
 #include <cereal/archives/json.hpp>
+#include <nlohmann/json.hpp>
 #include <filesystem>
 #include <limits>
 #include <sstream>
+#include <stdexcept>
 #include <unordered_set>
 #include <utility>
 
@@ -717,6 +720,36 @@ std::shared_ptr<const std::string> ResourceManager::ArchivedRecord(int id) const
 	return record.backing ? record.backing->payload : record.archivedRecord;
 }
 
+void ResourceManager::SeedPublishedAssets(int uid, std::string type, const AssetStore& document,
+	const std::map<std::string, std::string>& slots)
+{
+	if (!Contains(uid) || RegisteredTypeName(uid) != type || !ExternalId(uid).empty() || slots.empty()) return;
+	PublishedAssets hint{std::move(type), document, {}};
+	for (const auto& [key, path] : slots)
+	{
+		if (path.empty()) continue;
+		const auto authored = std::filesystem::u8path(path);
+		const auto relative = authored.lexically_normal();
+		if (relative.is_absolute() || relative.empty() || relative != authored) continue;
+		auto first = relative.begin();
+		if (first == relative.end() || first->extension() != ".assets") continue;
+		auto next = first;
+		if (++next == relative.end()) continue;
+		if (!document || document.Root().empty()) continue;
+		try
+		{
+			if (!document.SameDocument(document.ForDocument(*first))) continue;
+			auto bound = document.Bind(path);
+			const auto resolved = bound.Resolve();
+			const auto inside = resolved.lexically_relative(document.Root());
+			if (inside.empty() || *inside.begin() == "..") continue;
+			hint.slots.emplace(key, std::move(bound));
+		}
+		catch (const std::exception&) { continue; }
+	}
+	if (!hint.slots.empty()) res_publishedAssets.insert_or_assign(uid, std::move(hint));
+}
+
 bool ResourceManager::ExportSnapshot(int id, UID& resource, const IResourceResolver& lookup) const
 {
 	const auto found = res_deferred.find(id);
@@ -753,13 +786,7 @@ void ResourceManager::ForEachOfType(
 
 bool ResourceManager::Remove(int id)
 {
-	if (IsExported(id)) return false;
-	if (res_referenceDependents.contains(id)) return false;
-	if (auto found = res_referenceClosures.find(id); found != res_referenceClosures.end())
-	{
-		for (const int dependency : found->second.dependencies)
-			if (IsExported(dependency)) return false;
-	}
+	if (!CanRemove(id)) return false;
 	if (!EraseResource(id)) return false;
 	if (auto found = res_referenceClosures.find(id); found != res_referenceClosures.end())
 	{
@@ -780,6 +807,63 @@ bool ResourceManager::Remove(int id)
 			if (Contains(*it)) Remove(*it);
 	}
 	return true;
+}
+
+bool ResourceManager::CanRemove(int id) const
+{
+	if (!Contains(id) || IsExported(id) || res_referenceDependents.contains(id)) return false;
+	if (auto found = res_referenceClosures.find(id); found != res_referenceClosures.end())
+		for (const int dependency : found->second.dependencies)
+			if (IsExported(dependency)) return false;
+	return true;
+}
+
+void ResourceManager::PreflightLocalRemoval(const std::vector<int>& uids) const
+{
+	const std::unordered_set<int> removing(uids.begin(), uids.end());
+	if (removing.size() != uids.size() || removing.empty())
+		throw std::invalid_argument("Invalid local resource closure");
+	for (const int uid : uids)
+	{
+		if (!Contains(uid))
+			throw std::invalid_argument("Missing local asset UID " + std::to_string(uid));
+		if (!CanRemove(uid) || !ExternalId(uid).empty())
+			throw LocalAssetRemovalBlocked("Cannot remove protected local asset UID " + std::to_string(uid));
+		if (res_deferred.contains(uid) && res_deferred.at(uid).loading)
+			throw std::logic_error("Cannot remove loading local asset UID " + std::to_string(uid));
+	}
+	using Json = nlohmann::ordered_json;
+	for (const int owner : RegisteredIds())
+	{
+		if (removing.contains(owner)) continue; // Closure-internal edges are owned by the removal.
+		const auto* registered = ResourceTypeRegistration::Find(res_entries.at(owner).type);
+		if (!registered) throw std::runtime_error("Unregistered pooled resource UID " + std::to_string(owner));
+		if (!registered->References) continue;
+		Json data;
+		if (const auto record = ArchivedRecord(owner))
+		{
+			const auto entry = Json::parse(*record);
+			if (!entry.contains("data")) continue;
+			data = entry.at("data");
+		}
+		else if (const auto live = GetLive(owner))
+		{
+			std::ostringstream stream;
+			{
+				ResourceOutputArchive archive(stream);
+				registered->WriteBody(archive, *live);
+			}
+			data = Json::parse(stream.str()).at("data");
+		}
+		else if (!ExternalId(owner).empty())
+			continue; // An unresolved external record has no local body to inspect.
+		else
+			throw std::runtime_error("Cannot inspect pooled resource UID " + std::to_string(owner));
+		for (const int referenced : registered->References(data))
+			if (removing.contains(referenced))
+				throw LocalAssetRemovalBlocked("Local asset UID " + std::to_string(referenced) +
+					" is referenced by pooled UID " + std::to_string(owner));
+	}
 }
 
 bool ResourceManager::EraseResource(int id) const
@@ -811,6 +895,7 @@ void ResourceManager::Clear()
 			throw std::logic_error("Cannot clear the resource pool during a lookup");
 	res_deferred.clear();
 	res_live.clear();
+	res_publishedAssets.clear();
 	res_namesByType.clear();
 	res_nameById.clear();
 	res_idsByType.clear();

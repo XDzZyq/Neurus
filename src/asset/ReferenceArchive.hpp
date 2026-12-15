@@ -6,12 +6,21 @@
 #include <cereal/types/map.hpp>
 #include <cereal/types/vector.hpp>
 #include <string>
+#include <stdexcept>
 #include <cstdint>
 #include <vector>
 
 namespace neurus {
 
 class ResourceManager;
+
+/// A valid local closure cannot yet be removed because another owner retains it.
+/// The inverse may be retried after the owner releases its reference or export.
+class LocalAssetRemovalBlocked final : public std::invalid_argument
+{
+public:
+	using std::invalid_argument::invalid_argument;
+};
 
 namespace detail {
 std::string EncodeReferenceBytes(const std::string& bytes);
@@ -75,6 +84,10 @@ void ApplyLocalization(ResourceManager& resources, const ReferenceArchive& archi
 /// Reconstruct the exact pooled identities and mark the root external atomically.
 void RestoreReference(ResourceManager& resources, const ReferenceArchive& archive,
 	const std::string& qualifiedId);
+/// Restore captured local resources and files at their original UIDs, without external identity.
+void RestoreLocalAsset(ResourceManager& resources, const ReferenceArchive& archive);
+/// Remove an owned local closure, refusing to discard exported or otherwise retained members.
+void RemoveLocalAsset(ResourceManager& resources, const ReferenceArchive& archive);
 /// Remove the root and all registered transient dependencies.
 void RemoveReference(ResourceManager& resources, int rootUid);
 

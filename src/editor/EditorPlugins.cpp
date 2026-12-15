@@ -77,13 +77,9 @@ ResourceImportResult importExport(ResourceManager& destination, const SourceExpo
 	}
 }
 
-std::shared_ptr<PinnedResourceSession> pinnedCatalog(plugin::PluginManager& plugins,
-	std::uint64_t catalogGeneration = 0, std::map<std::string, std::string>* exportTypes = nullptr,
-	std::uint64_t* pinnedGeneration = nullptr)
+std::shared_ptr<PinnedResourceSession> pinnedCatalog(const plugin::CatalogSnapshot& snapshot,
+	std::map<std::string, std::string>& exportTypes)
 {
-	const auto snapshot = plugins.Snapshot();
-	if (catalogGeneration && catalogGeneration != snapshot.generation)
-		throw std::invalid_argument("Plugin template selection is stale");
 	std::vector<PinnedResourceDocument> documents;
 	std::vector<PinnedResourceExport> exports;
 	for (const auto& descriptor : snapshot.plugins)
@@ -104,13 +100,9 @@ std::shared_ptr<PinnedResourceSession> pinnedCatalog(plugin::PluginManager& plug
 		}
 	}
 	auto session = std::make_shared<PinnedResourceSession>(std::move(documents), exports);
-	if (exportTypes)
-	{
-		exportTypes->clear();
-		for (const auto& entry : exports)
-			exportTypes->emplace(entry.qualifiedId, entry.type);
-	}
-	if (pinnedGeneration) *pinnedGeneration = snapshot.generation;
+	exportTypes.clear();
+	for (const auto& entry : exports)
+		exportTypes.emplace(entry.qualifiedId, entry.type);
 	return session;
 }
 
@@ -169,6 +161,20 @@ void Editor::InitializeShaderExportMembership()
 		if (e.present) RestoreReference(*ed_resources, e.archive, e.qualifiedId);
 		else RemoveReference(*ed_resources, e.archive.rootUid);
 	});
+	ed_eventBus.Subscribe<editor::event::LocalAssetMembershipSetRequested>([this](const auto& e) {
+		if (e.present) RestoreLocalAsset(*ed_resources, e.archive);
+		else
+		{
+			// Scene and active graph membership are editor-owned, not pool records.
+			for (const int uid : e.archive.uids)
+			{
+				if (ed_renderManager->GraphData().id() == uid ||
+					(ed_scene && ed_scene->obj_list.contains(uid)))
+					throw LocalAssetRemovalBlocked("Cannot remove an active local asset UID " + std::to_string(uid));
+			}
+			RemoveLocalAsset(*ed_resources, e.archive);
+		}
+	});
 	ed_eventBus.Subscribe<editor::event::ExternalIdentitySetRequested>([this](const auto& e) {
 		if (e.restoreDeferred)
 		{
@@ -179,18 +185,24 @@ void Editor::InitializeShaderExportMembership()
 	});
 }
 
+plugin::CatalogSnapshot Editor::DocumentPluginCatalog() const
+{
+	if (ed_pinnedCatalog) return *ed_pinnedCatalog;
+	return ed_plugins ? ed_plugins->Snapshot() : plugin::CatalogSnapshot{};
+}
+
 void Editor::BindPinnedResources()
 {
 	if (!ed_plugins) return;
+	const auto snapshot = ed_plugins->Snapshot();
 	std::map<std::string, std::string> exportTypes;
-	std::uint64_t generation = 0;
-	auto pinned = pinnedCatalog(*ed_plugins, 0, &exportTypes, &generation);
+	auto pinned = pinnedCatalog(snapshot, exportTypes);
 	// A new scene can precede installation. Bind on the first explicit reference
 	// instead of permanently pinning an empty catalog at scene creation.
 	if (exportTypes.empty()) return;
 	pinned->Bind(*ed_resources);
 	ed_pinnedExportTypes = std::move(exportTypes);
-	ed_pinnedCatalogGeneration = generation;
+	ed_pinnedCatalog = snapshot;
 	ed_pinnedResources = std::move(pinned);
 }
 
@@ -198,10 +210,10 @@ std::shared_ptr<ResourceManager> Editor::OpenPinnedExport(const std::string& qua
 	const std::string& expectedType, std::uint64_t catalogGeneration, int& sourceUid)
 {
 	if (!ed_plugins) throw std::runtime_error("Plugin catalog is not initialized");
-	if (catalogGeneration && catalogGeneration != ed_plugins->Snapshot().generation)
+	if (catalogGeneration && catalogGeneration != DocumentPluginCatalog().generation)
 		throw std::invalid_argument("Plugin template selection is stale");
 	if (!ed_pinnedResources) BindPinnedResources();
-	if (catalogGeneration && catalogGeneration != ed_pinnedCatalogGeneration)
+	if (catalogGeneration && catalogGeneration != DocumentPluginCatalog().generation)
 		throw std::invalid_argument("Plugin template selection is stale for this project");
 	const auto separator = qualifiedId.find(':');
 	if (separator == 0 || separator == std::string::npos || separator + 1 == qualifiedId.size())
@@ -272,6 +284,7 @@ void Editor::OnAppendShaderExport(const editor::intent::AppendShaderExport& e)
 void Editor::OnReferenceAsset(const editor::intent::ReferenceAsset& e)
 {
 	if (e.createdUid) *e.createdUid = 0;
+	if (e.createdType) e.createdType->clear();
 	std::string error;
 	int uid = 0;
 	std::vector<int> createdUids;
@@ -331,7 +344,74 @@ void Editor::OnReferenceAsset(const editor::intent::ReferenceAsset& e)
 			if (ed_resources->Contains(created)) ed_renderManager->DiscardCreation(created);
 		NEURUS_ERR("[Editor] Reference asset: " << error);
 	}
-	else if (e.createdUid) *e.createdUid = uid;
+	else
+	{
+		if (e.createdUid) *e.createdUid = uid;
+		if (e.createdType) *e.createdType = ed_resources->RegisteredTypeName(uid);
+	}
+	if (e.error) *e.error = error;
+}
+
+void Editor::OnAppendAsset(const editor::intent::AppendAsset& e)
+{
+	if (e.createdUid) *e.createdUid = 0;
+	if (e.createdType) e.createdType->clear();
+	std::string error;
+	int uid = 0;
+	std::vector<int> createdUids;
+	const bool ownScope = !ed_operations.HasOpenScope();
+	bool scopeStarted = false;
+	bool importTracked = false;
+	try
+	{
+		if (!ed_plugins) throw std::runtime_error("Plugin catalog is not initialized");
+		if (e.catalogGeneration && e.catalogGeneration != DocumentPluginCatalog().generation)
+			throw std::invalid_argument("Plugin template selection is stale");
+		if (!ed_pinnedResources) BindPinnedResources();
+		if (e.catalogGeneration && e.catalogGeneration != DocumentPluginCatalog().generation)
+			throw std::invalid_argument("Plugin template selection is stale for this project");
+		if (!ed_pinnedResources) throw std::invalid_argument("Plugin export is unavailable: " + e.qualifiedId);
+		const auto found = ed_pinnedExportTypes.find(e.qualifiedId);
+		if (found == ed_pinnedExportTypes.end())
+			throw std::invalid_argument("Plugin export is unavailable: " + e.qualifiedId);
+		const auto opened = ed_pinnedResources->Open(e.qualifiedId, found->second);
+		SourceExport source{opened.resources, ed_pinnedResources, opened.uid};
+		ed_eventBus.Emit(editor::event::ShaderEditingFinishRequested{});
+		if (ownScope)
+		{
+			ed_operations.BeginCommandScope("Append Asset");
+			scopeStarted = ed_operations.HasOpenScope();
+			if (!scopeStarted) throw std::logic_error("Could not open asset append operation scope");
+		}
+		const auto imported = importExport(*ed_resources, source, e.qualifiedId);
+		uid = imported.rootUid;
+		createdUids = imported.createdUids;
+		if (ed_resources->RegisteredTypeName(uid) != found->second || !ed_resources->Get(uid))
+			throw std::runtime_error("Imported plugin asset has incompatible type");
+		const auto archive = CaptureReference(*ed_resources, uid, createdUids);
+		ed_ctx.ops.Submit(std::make_unique<AppendAssetOp>(archive));
+		importTracked = true;
+	}
+	catch (const std::exception& failure) { error = failure.what(); }
+	if (scopeStarted)
+	{
+		const auto commitError = ed_operations.EndCommandScope(error.empty());
+		if (error.empty()) error = commitError;
+	}
+	else if (!ownScope && !error.empty())
+		ed_eventBus.Emit(editor::event::OperationRejected{error});
+	if (!error.empty())
+	{
+		if (!importTracked)
+			for (auto it = createdUids.rbegin(); it != createdUids.rend(); ++it)
+				if (ed_resources->Contains(*it)) ed_renderManager->DiscardCreation(*it);
+		NEURUS_ERR("[Editor] Append asset: " << error);
+	}
+	else
+	{
+		if (e.createdUid) *e.createdUid = uid;
+		if (e.createdType) *e.createdType = ed_resources->RegisteredTypeName(uid);
+	}
 	if (e.error) *e.error = error;
 }
 

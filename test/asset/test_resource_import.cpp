@@ -188,6 +188,34 @@ TEST(ResourceImportTest, ReferenceArchiveJsonRoundtripPreservesBinaryImageAndPro
 	EXPECT_EQ(bytes, captured.files.front().contents);
 }
 
+TEST(ResourceImportTest, LocalArchiveRemovalRejectsMismatchedRegisteredTypeBeforeMutation)
+{
+	ResourceManager resources;
+	const auto node = resources.Load<RenderGraphNodeData>("local node");
+	node->payload = DataNode{"Camera"};
+	const int uid = node->GetObjectID();
+	const auto original = CaptureReference(resources, uid, {uid});
+	ASSERT_EQ(original.records.size(), 1u);
+	ASSERT_EQ(resources.RegisteredTypeName(uid), original.records.front().type);
+	ReferenceArchive wrongType = original;
+	wrongType.records.front().type = "neurus::MeshData";
+	try
+	{
+		RemoveLocalAsset(resources, wrongType);
+		FAIL() << "Mismatched archive type must reject removal";
+	}
+	catch (const LocalAssetRemovalBlocked&)
+	{
+		FAIL() << "A mismatched archive type is not a retryable ownership conflict";
+	}
+	catch (const std::invalid_argument&) {}
+	EXPECT_TRUE(resources.Contains(uid));
+	EXPECT_EQ(resources.Get<RenderGraphNodeData>(uid).get(), node.get());
+	EXPECT_EQ(resources.RegisteredTypeName(uid), original.records.front().type);
+	EXPECT_NO_THROW(RemoveLocalAsset(resources, original));
+	EXPECT_FALSE(resources.Contains(uid));
+}
+
 TEST(ResourceImportTest, ExternalRecordRejectsBodyOrBadId)
 {
 	ExternalFixture fixture;

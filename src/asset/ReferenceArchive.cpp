@@ -535,11 +535,12 @@ void ApplyLocalization(ResourceManager& resources, const ReferenceArchive& archi
 	}
 }
 
-void RestoreReference(ResourceManager& resources, const ReferenceArchive& archive,
+namespace {
+void restoreOwned(ResourceManager& resources, const ReferenceArchive& archive,
 	const std::string& qualifiedId)
 {
 	validate(archive);
-	if (!ResourceManager::IsQualifiedExternalId(qualifiedId))
+	if (!qualifiedId.empty() && !ResourceManager::IsQualifiedExternalId(qualifiedId))
 		throw std::invalid_argument("Invalid reference qualified ID");
 	for (const int uid : archive.uids)
 		if (resources.Contains(uid))
@@ -567,20 +568,14 @@ void RestoreReference(ResourceManager& resources, const ReferenceArchive& archiv
 		for (const int uid : archive.uids)
 			if (!resources.Get(uid))
 				throw std::runtime_error("Cannot restore reference closure UID " + std::to_string(uid));
-		resources.SetExternalIdentity(archive.rootUid, qualifiedId);
-		try
+		if (!qualifiedId.empty())
 		{
+			resources.SetExternalIdentity(archive.rootUid, qualifiedId);
 			resources.MarkReferenceClosure(archive.rootUid, qualifiedId, archive.uids);
 			std::vector<std::pair<int, std::string>> labels;
 			for (const auto& record : archive.records)
 				if (!record.name.empty()) labels.emplace_back(record.uid, record.name);
 			resources.RestoreReferenceNames(archive.rootUid, labels);
-		}
-		catch (...)
-		{
-			if (resources.ReferenceClosureUids(archive.rootUid).empty())
-				resources.SetExternalIdentity(archive.rootUid, {});
-			throw;
 		}
 	}
 	catch (...)
@@ -591,6 +586,33 @@ void RestoreReference(ResourceManager& resources, const ReferenceArchive& archiv
 			if (resources.Contains(*it)) resources.Remove(*it);
 		throw;
 	}
+}
+} // namespace
+
+void RestoreReference(ResourceManager& resources, const ReferenceArchive& archive,
+	const std::string& qualifiedId)
+{
+	if (!ResourceManager::IsQualifiedExternalId(qualifiedId))
+		throw std::invalid_argument("Invalid reference qualified ID");
+	restoreOwned(resources, archive, qualifiedId);
+}
+
+void RestoreLocalAsset(ResourceManager& resources, const ReferenceArchive& archive)
+{
+	restoreOwned(resources, archive, {});
+}
+
+void RemoveLocalAsset(ResourceManager& resources, const ReferenceArchive& archive)
+{
+	validate(archive);
+	for (const auto& record : archive.records)
+		if (resources.RegisteredTypeName(record.uid) != record.type)
+			throw std::invalid_argument("Local asset UID " + std::to_string(record.uid) +
+				" differs from archived resource type");
+	resources.PreflightLocalRemoval(archive.uids);
+	for (auto it = archive.uids.rbegin(); it != archive.uids.rend(); ++it)
+		if (!resources.Remove(*it))
+			throw std::runtime_error("Cannot remove local asset UID " + std::to_string(*it));
 }
 
 void RemoveReference(ResourceManager& resources, int rootUid)

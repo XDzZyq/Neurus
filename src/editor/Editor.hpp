@@ -18,6 +18,7 @@
 #include "asset/ResourceManager.hpp"
 #include "asset/components/ExportComponent.hpp"
 #include "core/RenderConfig.hpp"
+#include "plugin/PluginCatalog.hpp"
 
 // The one render header Editor.hpp needs: BuildSnapshot() returns a
 // RenderFrameSnapshot by value, so the complete type is required here. It is
@@ -124,6 +125,8 @@ public:	/**
 	/// Borrows the project graph and its pass catalog for this main-thread refresh.
 	RenderGraphView GetRenderGraphView() const;
 	ShaderEditorView GetActiveShaderView();
+	/// The catalog revision available to this document, or the live catalog before binding.
+	plugin::CatalogSnapshot DocumentPluginCatalog() const;
 
 	/// @brief The Editor's render state service (document, shaders, config).
 	RenderManager& GetRenderManager();
@@ -362,6 +365,7 @@ private:
 	void OnAddGraphDocumentTemplate(const editor::intent::AddGraphDocumentTemplate& e);
 	void OnApplyGraphDocumentTemplate(const editor::intent::ApplyGraphDocumentTemplate& e);
 	void OnAppendShaderExport(const editor::intent::AppendShaderExport& e);
+	void OnAppendAsset(const editor::intent::AppendAsset& e);
 	void OnReferenceAsset(const editor::intent::ReferenceAsset& e);
 	void OnMakeLocal(const editor::intent::MakeLocal& e);
 	void BindPinnedResources();
@@ -427,7 +431,7 @@ private:
 	plugin::PluginManager* ed_plugins = nullptr; ///< Borrowed during event dispatch; unused by destruction.
 	std::shared_ptr<PinnedResourceSession> ed_pinnedResources;
 	std::map<std::string, std::string> ed_pinnedExportTypes;
-	std::uint64_t ed_pinnedCatalogGeneration = 0;
+	std::optional<plugin::CatalogSnapshot> ed_pinnedCatalog;
 	std::optional<std::pair<ShaderEditorTarget, std::string>> ed_shaderCreateError;
 
 	bool                  ed_dirty = false;

@@ -139,7 +139,10 @@ private:
 	 * @return true if the operation applied, false only if Apply() threw and the
 	 *         op must be dropped.
 	 */
-	bool Replay(Operation& op);
+	/// Returns whether replay applied, was safely refused, or failed after an
+	/// unknown amount of mutation (the latter drops the broken history entry).
+	enum class ReplayResult { Applied, Refused, Failed };
+	ReplayResult Replay(Operation& op);
 	void Apply(Operation& op);
 	void Record(std::unique_ptr<Operation> op);
 	std::string RollbackRequests();

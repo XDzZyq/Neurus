@@ -78,6 +78,8 @@ struct UIContext
 	const ScriptConsoleBuffer* scriptConsole = nullptr;
 	/// Immutable application-owned plugin catalog, valid for this refresh.
 	const plugin::CatalogSnapshot* plugins = nullptr;
+	/// Editor-pinned catalog for document graph resource menus, valid for this refresh.
+	const plugin::CatalogSnapshot* documentPlugins = nullptr;
 	/// True while the application is applying a plugin lifecycle action.
 	bool pluginBusy = false;
 

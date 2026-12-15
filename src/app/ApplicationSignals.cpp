@@ -290,6 +290,8 @@ void Application::NewFrameSignals(neurus::UIEvents& uiEvents)
 	                     RefreshPlugins();
 	                     const auto plugins = app_core->Plugins() ? app_core->Plugins()->Snapshot() : plugin::CatalogSnapshot{};
 	                     ctx.plugins = &plugins;
+	                     const auto documentPlugins = app_editor->DocumentPluginCatalog();
+	                     ctx.documentPlugins = &documentPlugins;
 	                     ctx.pluginBusy = app_pluginOperation.valid();
 	                     ctx.scene = &app_editor->GetScene();
 	                     ctx.config = &app_editor->GetRenderConfig();

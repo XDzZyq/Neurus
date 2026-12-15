@@ -14,9 +14,12 @@
 #include <nlohmann/json.hpp>
 
 #include <chrono>
+#include <array>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iterator>
+#include <map>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -90,10 +93,17 @@ struct TypedLibrary
 	int consumerUid = 0;
 	int graphUid = 0;
 	std::string shaderBytes = "#version 450\nlayout(local_size_x=1) in; void main() {}\n";
+	bool nestedIncludes = false;
 
 	void Write(const fs::path& directory)
 	{
 		fs::create_directories(directory / "shaders");
+		if (nestedIncludes)
+		{
+			fs::create_directories(directory / "shaders/nested");
+			std::ofstream(directory / "shaders/outer.glsl") << "#include \"nested/inner.glsl\"\n";
+			std::ofstream(directory / "shaders/nested/inner.glsl") << "const uint nestedValue = 1u;\n";
+		}
 		const auto source = directory / "shaders/custom.comp.glsl";
 		std::ofstream(source) << shaderBytes;
 		ResourceManager resources;
@@ -314,6 +324,150 @@ TEST(ProjectExportsTest, TwoIndependentShaderAppendsSurviveProviderRemovalAndSav
 		EXPECT_EQ(shader->GetObjectID(), uid);
 		EXPECT_EQ(ReadBytes(shader->GetStage(ShaderType::COMPUTE).path.Resolve()), fixture.shaderBytes);
 	}
+}
+
+TEST(ProjectExportsTest, NestedIncludeAppendPreservesStorageAcrossRepeatedSavesWithoutProvider)
+{
+	ExportDocuments files;
+	const auto library = files.root / "source";
+	const auto target = files.root / "destination";
+	ASSERT_TRUE(fs::create_directory(target));
+	TypedLibrary fixture;
+	fixture.nestedIncludes = true;
+	fixture.shaderBytes = "#version 450\n#include \"outer.glsl\"\n"
+		"layout(local_size_x=1) in; void main() { uint value = nestedValue; }\n";
+	fixture.Write(library);
+	const auto sourceOuter = ReadBytes(library / "shaders/outer.glsl");
+	const auto sourceInner = ReadBytes(library / "shaders/nested/inner.glsl");
+	const std::array<std::string, 3> expectedBytes{fixture.shaderBytes, sourceOuter, sourceInner};
+	const std::array<std::string, 3> expectedPaths{
+		"custom.comp.glsl", "outer.glsl", "nested/inner.glsl"};
+	ResourceManager destination;
+	int firstUid = 0, secondUid = 0;
+	{
+		ResourceManager source;
+		project::ExportComponent exports(source);
+		auto provider = MakeLibrary(source, exports);
+		provider.Load((library / "library.neurus.json").string());
+		const auto first = ImportResources(destination, source, fixture.shaderUid);
+		const auto second = ImportResources(destination, source, fixture.shaderUid);
+		ASSERT_EQ(first.createdUids.size(), 1u);
+		ASSERT_EQ(second.createdUids.size(), 1u);
+		firstUid = first.rootUid;
+		secondUid = second.rootUid;
+		ASSERT_NE(firstUid, secondUid);
+	}
+	fs::remove_all(library);
+	const auto collect = [&](ResourceManager& resources) {
+		std::vector<fs::path> paths;
+		for (int uid : {firstUid, secondUid})
+		{
+			const auto shader = resources.Get<ComputeShader>(uid);
+			EXPECT_TRUE(shader);
+			if (shader) paths.push_back(shader->GetStage(ShaderType::COMPUTE).path.Resolve());
+		}
+		return paths;
+	};
+	const auto verify = [&](const std::vector<fs::path>& paths) {
+		ASSERT_EQ(paths.size(), 2u);
+		EXPECT_NE(paths[0], paths[1]);
+		std::set<fs::path> filesOnDisk;
+		for (const auto& path : paths)
+		{
+			const auto group = path.parent_path();
+			EXPECT_EQ(path.filename(), fs::path(expectedPaths[0]));
+			EXPECT_NE(group.generic_string().find("source-"), std::string::npos);
+			for (std::size_t index = 0; index < expectedPaths.size(); ++index)
+			{
+				const auto asset = group / expectedPaths[index];
+				ASSERT_TRUE(fs::is_regular_file(asset)) << asset;
+				const auto actual = ReadBytes(asset);
+				EXPECT_EQ(actual.size(), expectedBytes[index].size());
+				EXPECT_EQ(std::hash<std::string>{}(actual), std::hash<std::string>{}(expectedBytes[index]));
+				EXPECT_EQ(actual, expectedBytes[index]);
+				EXPECT_EQ(asset.lexically_relative(group), fs::path(expectedPaths[index]));
+				filesOnDisk.insert(asset);
+			}
+		}
+		EXPECT_EQ(filesOnDisk.size(), 6u) << "Each append owns exactly one three-file include group";
+		for (const auto& group : {paths[0].parent_path(), paths[1].parent_path()})
+		{
+			std::size_t count = 0;
+			for (const auto& entry : fs::recursive_directory_iterator(group))
+				if (entry.is_regular_file()) ++count;
+			EXPECT_EQ(count, 3u);
+		}
+	};
+	verify(collect(destination));
+	const auto firstSave = target / "first.neurus.json";
+	{
+		project::Project project;
+		project.Register<project::ResourceComponent>(destination);
+		project.Save(firstSave.string());
+	}
+	ResourceManager reopened;
+	{
+		project::Project project;
+		project.Register<project::ResourceComponent>(reopened);
+		project.Load(firstSave.string());
+	}
+	const auto firstPaths = collect(reopened);
+	verify(firstPaths);
+	const auto storageSnapshot = [&] {
+		std::map<fs::path, std::string> snapshot;
+		const auto storage = fs::path(firstSave.string() + ".assets");
+		for (const auto& entry : fs::recursive_directory_iterator(storage))
+			if (entry.is_regular_file())
+				snapshot.emplace(entry.path().lexically_relative(storage), ReadBytes(entry.path()));
+		return snapshot;
+	};
+	const auto beforeUnchangedSave = storageSnapshot();
+	{
+		project::Project project;
+		project.Register<project::ResourceComponent>(reopened);
+		project.Save(firstSave.string());
+	}
+	const auto afterUnchangedSave = collect(reopened);
+	EXPECT_EQ(afterUnchangedSave, firstPaths);
+	verify(afterUnchangedSave);
+	EXPECT_EQ(storageSnapshot(), beforeUnchangedSave);
+	ResourceManager unchangedReopened;
+	{
+		project::Project project;
+		project.Register<project::ResourceComponent>(unchangedReopened);
+		project.Load(firstSave.string());
+	}
+	const auto afterUnchangedReopen = collect(unchangedReopened);
+	EXPECT_EQ(afterUnchangedReopen, firstPaths);
+	verify(afterUnchangedReopen);
+	EXPECT_EQ(storageSnapshot(), beforeUnchangedSave);
+	{
+		project::Project project;
+		project.Register<project::ResourceComponent>(unchangedReopened);
+		project.Save(firstSave.string());
+	}
+	const auto afterRepeatedSave = collect(unchangedReopened);
+	EXPECT_EQ(afterRepeatedSave, firstPaths);
+	verify(afterRepeatedSave);
+	EXPECT_EQ(storageSnapshot(), beforeUnchangedSave);
+	const auto secondSave = target / "second.neurus.json";
+	{
+		project::Project project;
+		project.Register<project::ResourceComponent>(unchangedReopened);
+		project.Save(secondSave.string());
+	}
+	ResourceManager finalResources;
+	{
+		project::Project project;
+		project.Register<project::ResourceComponent>(finalResources);
+		project.Load(secondSave.string());
+	}
+	const auto finalPaths = collect(finalResources);
+	verify(finalPaths);
+	ASSERT_EQ(firstPaths.size(), finalPaths.size());
+	for (std::size_t index = 0; index < firstPaths.size(); ++index)
+		EXPECT_NE(firstPaths[index], finalPaths[index])
+			<< "Save As must publish to its own document storage";
 }
 
 TEST(ProjectExportsTest, OptionalExportsInOrdinaryProject)

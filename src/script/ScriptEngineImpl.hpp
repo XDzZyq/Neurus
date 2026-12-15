@@ -15,6 +15,8 @@
 
 #include <Python.h>
 
+#include <algorithm>
+#include <cctype>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -91,21 +93,20 @@ struct ScriptEngine::Impl
 			(envPath.empty() ? std::string(NEURUS_PYTHON_ENV) : envPath);
 		PyConfig config;
 		PyConfig_InitIsolatedConfig(&config);
-		// Isolated mode (`-I`) still processes `site`/`.pth` when requested, so
-		// the managed environment can be layered on top of the base.
+		// In Python 3.12 site.venv() establishes sys.prefix from pyvenv.cfg.
+		// Disabling site leaves the base prefix even with a staged executable.
 		config.site_import = 1;
 
-		PyStatus status = PyStatus_Ok();
-		if (!staged)
+		// The venv does not contain the standard library. CPython must resolve
+		// codecs and extension modules against the real base interpreter even
+		// when its executable belongs to the staged venv.
+		PyStatus status = PyConfig_SetBytesString(&config, &config.home, NEURUS_PYTHON_HOME);
+		if (PyStatus_Exception(status))
 		{
-			status = PyConfig_SetBytesString(&config, &config.home, NEURUS_PYTHON_HOME);
-			if (PyStatus_Exception(status))
-			{
-				PyConfig_Clear(&config);
-				NEURUS_ERR("ScriptEngine: failed to set Python home '" << NEURUS_PYTHON_HOME
-				          << "': " << statusText(status));
-				return false;
-			}
+			PyConfig_Clear(&config);
+			NEURUS_ERR("ScriptEngine: failed to set Python home '" << NEURUS_PYTHON_HOME
+			          << "': " << statusText(status));
+			return false;
 		}
 		if (staged)
 		{
@@ -121,6 +122,35 @@ struct ScriptEngine::Impl
 			{
 				PyConfig_Clear(&config);
 				NEURUS_ERR("ScriptEngine: staged Python environment is invalid: " << sc_envPath);
+				return false;
+			}
+			// site.venv() defaults to exposing the base site when this key is
+			// absent. Refuse that configuration before Python can import anything
+			// from the shared environment or execute its .pth files.
+			std::ifstream venvConfig(venvRoot / "pyvenv.cfg");
+			bool privateSite = false;
+			std::string line;
+			while (std::getline(venvConfig, line))
+			{
+				const auto separator = line.find('=');
+				if (separator == std::string::npos) continue;
+				auto normalize = [](std::string value)
+				{
+					const auto first = value.find_first_not_of(" \t\r\n");
+					if (first == std::string::npos) return std::string{};
+					const auto last = value.find_last_not_of(" \t\r\n");
+					value = value.substr(first, last - first + 1);
+					std::transform(value.begin(), value.end(), value.begin(),
+						[](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+					return value;
+				};
+				if (normalize(line.substr(0, separator)) == "include-system-site-packages")
+					privateSite = normalize(line.substr(separator + 1)) == "false";
+			}
+			if (!venvConfig.eof() || !privateSite)
+			{
+				PyConfig_Clear(&config);
+				NEURUS_ERR("ScriptEngine: staged Python must exclude shared site-packages: " << sc_envPath);
 				return false;
 			}
 			const auto encoded = selected.u8string();
@@ -139,17 +169,8 @@ struct ScriptEngine::Impl
 				NEURUS_ERR("ScriptEngine: failed to configure staged Python executable: " << statusText(status));
 				return false;
 			}
-			const auto stageBytes = venvRoot.u8string();
-			const std::string stageUtf8(stageBytes.begin(), stageBytes.end());
-			status = PyConfig_SetBytesString(&config, &config.prefix, stageUtf8.c_str());
-			if (!PyStatus_Exception(status))
-				status = PyConfig_SetBytesString(&config, &config.exec_prefix, stageUtf8.c_str());
-			if (PyStatus_Exception(status))
-			{
-				PyConfig_Clear(&config);
-				NEURUS_ERR("ScriptEngine: failed to configure staged Python prefix: " << statusText(status));
-				return false;
-			}
+			// site.venv() discovers the staged prefix through the real launcher
+			// and pyvenv.cfg; home still supplies the base stdlib to path discovery.
 		}
 
 		// The embedded `neurus` module registers itself from a static

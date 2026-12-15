@@ -156,6 +156,9 @@ public:
 
 	/** @brief Returns the fragment shader file path. */
 	const std::string& GetFragPath() const;
+	/// Independently serialized source paths (may differ from their stage paths).
+	const AssetPath& VertexSourcePath() const { return sh_vertPath; }
+	const AssetPath& FragmentSourcePath() const { return sh_fragPath; }
 
 	/**
 	 * @brief Re-parses and re-generates a single shader stage (CPU-only).

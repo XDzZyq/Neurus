@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <stdexcept>
 #include <vector>
 
 #include "asset/data/ShaderData.hpp"
@@ -280,7 +281,12 @@ void OnObjectShaderSetRequested(const neurus::editor::event::ObjectShaderSetRequ
                            const neurus::ControllerContext& ctx)
 {
 	auto mesh = ctx.resources.Get<neurus::Mesh>(e.objectUid);
-	if (!mesh || mesh->o_shader.id() == e.shaderId) return;
+	if (!mesh) return;
+	if (ctx.isReadOnly && ctx.isReadOnly(e.objectUid))
+		throw std::invalid_argument("External mesh is read-only; Make Local before editing its shader");
+	if (e.shaderId && ctx.isTransientDependency && ctx.isTransientDependency(e.shaderId))
+		throw std::invalid_argument("A reference's transient shader cannot be linked to a local mesh; Make Local first");
+	if (mesh->o_shader.id() == e.shaderId) return;
 	auto shader = e.shaderId ? ctx.resources.Get<neurus::ShaderData>(e.shaderId) : nullptr;
 	if (e.shaderId && !shader) return;
 

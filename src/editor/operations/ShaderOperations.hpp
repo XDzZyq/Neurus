@@ -146,6 +146,8 @@ public:
 		return std::make_unique<ShaderReplaceOp>(m_uid, m_newShaderId, m_oldShaderId);
 	}
 
+	std::optional<int> MutatedResourceUid() const override { return m_uid; }
+
 	std::string Label() const override
 	{
 		if (m_oldShaderId == 0) return "Create Shader";

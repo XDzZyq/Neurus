@@ -20,6 +20,15 @@ struct AppendShaderExport
 	std::string* error = nullptr;
 };
 
+struct AppendAsset
+{
+	std::string qualifiedId;
+	std::uint64_t catalogGeneration = 0;
+	int* createdUid = nullptr;
+	std::string* error = nullptr;
+	std::string* createdType = nullptr;
+};
+
 struct ReferenceAsset
 {
 	std::string qualifiedId;
@@ -27,6 +36,7 @@ struct ReferenceAsset
 	std::string* error = nullptr;
 	/// A caller returning a typed proxy must request that type before registration.
 	std::string expectedType;
+	std::string* createdType = nullptr;
 };
 struct MakeLocal { int uid = 0; std::string* error = nullptr; };
 
@@ -58,6 +68,12 @@ struct ReferenceMembershipSetRequested
 {
 	bool present;
 	std::string qualifiedId;
+	ReferenceArchive archive;
+};
+
+struct LocalAssetMembershipSetRequested
+{
+	bool present;
 	ReferenceArchive archive;
 };
 

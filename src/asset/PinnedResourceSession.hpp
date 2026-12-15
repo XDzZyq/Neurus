@@ -46,6 +46,9 @@ public:
 	PinnedResourceSession(std::vector<PinnedResourceDocument> documents,
 	                      std::vector<PinnedResourceExport> exports);
 	Root Open(const std::string& qualifiedId, const std::string& expectedType);
+	/// Validate one staged library through ordinary project components without
+	/// constructing live resources or changing the lazy runtime catalog.
+	void ValidateDocument(const std::string& revision);
 	/// Attach this pinned session to an ordinary project's deferred external UIDs.
 	/// The caller retains the session for as long as the resource pool can resolve.
 	void Bind(ResourceManager& resources);

@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <functional>
+#include <map>
 #include <unordered_set>
 #include <memory>
 #include <stdexcept>
@@ -44,6 +45,7 @@
 
 #include "core/IResourceLookup.hpp"
 #include "asset/ResourceRef.hpp"
+#include "asset/AssetStore.hpp"
 #include "core/UID.hpp"
 
 namespace cereal { class JSONOutputArchive; class JSONInputArchive; }
@@ -212,6 +214,16 @@ public:
 	std::shared_ptr<const std::string> ArchivedRecord(int id) const;
 	/// Optional temporary reconstruction for a contextual export; does not replace the deferred entry.
 	bool ExportSnapshot(int id, UID& resource, const IResourceResolver& lookup) const;
+	/// Runtime-only last committed managed file slots for this UID and concrete type.
+	struct PublishedAssets
+	{
+		std::string type;
+		AssetStore document;
+		std::map<std::string, AssetPath> slots;
+	};
+	using PublishedAssetMap = std::map<int, PublishedAssets>;
+	void SeedPublishedAssets(int uid, std::string type, const AssetStore& document,
+		const std::map<std::string, std::string>& slots);
 
 	/// Returns a cached object without invoking a loader.
 	std::shared_ptr<UID> GetLive(int id) const;
@@ -318,6 +330,10 @@ public:
 	 * @return True if an entry was removed.
 	 */
 	bool Remove(int id);
+	/// Whether a local UID can be removed without violating an export or reference guard.
+	bool CanRemove(int id) const;
+	/// Check the entire deletion set before mutating the pool, including archived deferred owners.
+	void PreflightLocalRemoval(const std::vector<int>& uids) const;
 
 	/**
 	 * @brief Drops every pooled object and its name/type indexes (project new/open).
@@ -382,6 +398,7 @@ private:
 	/// Logical-const Get materializes a deferred resource on the main thread.
 	mutable std::unordered_map<int, DeferredResource> res_deferred;
 	mutable std::unordered_map<int, std::shared_ptr<UID>> res_live;
+	mutable PublishedAssetMap res_publishedAssets;
 	mutable std::unordered_map<int, std::string> res_external;
 	ExternalResolver res_externalResolver;
 	ExternalClosureResolver res_externalClosureResolver;

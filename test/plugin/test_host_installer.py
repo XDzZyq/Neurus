@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import builtins
+import contextlib
 import importlib.util
 import json
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -351,6 +353,33 @@ class PackageTests(unittest.TestCase):
             self.assertEqual(normalized["exports"], [])
             self.assertEqual(len(normalized["libraries"]), 2)
 
+    def test_present_empty_export_component_is_not_an_absent_component(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            package = self.make_package(Path(temporary), LIBRARY_MANIFEST)
+            first, _ = self.make_library_documents(package)
+            document = json.loads(first.read_text(encoding="utf-8"))
+            document["project"]["proj_exports"] = {}
+            first.write_text(json.dumps(document), encoding="utf-8")
+            files, digest = helper.package_files(package)
+            with self.assertRaises(helper.PluginError) as error:
+                helper.normalized_manifest(files, digest)
+            self.assertEqual(error.exception.code, "invalid_library")
+            self.assertIn("exports", str(error.exception))
+
+    def test_staged_library_discovery_reports_ordinary_metadata_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            env = {"NEURUS_PLUGIN_ROOT": str(root / "plugins"),
+                   "NEURUS_PLUGIN_VALIDATION_ENV": str(root / "python-env")}
+            detail = "tint_provider/assets/tint.neurus.json: UID 1 type neurus::ComputeShader: invalid ordinary resource metadata"
+            response = json.dumps({"ok": False, "error": {"code": "invalid_argument",
+                                                       "message": detail, "details": {}}})
+            with patch.object(helper, "run_cli", return_value=(1, response, "")):
+                with self.assertRaises(helper.PluginError) as error:
+                    helper.host_catalog(root / "neurus", env, "staged")
+            self.assertEqual(error.exception.code, "host_discovery_failed")
+            self.assertIn(detail, str(error.exception))
+
     def test_installed_library_snapshot_uses_persisted_index(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -621,6 +650,38 @@ id = "run"
             self.assertEqual(error.exception.code, "package_changed")
             self.assertFalse((store / "registry.json").exists())
 
+    def test_full_validation_rejects_source_changed_before_staging(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            package = self.make_package(root)
+            store = root / "store"
+            cli = root / "neurus"
+            cli.write_bytes(b"")
+            source = package / "res" / "python" / "tools.py"
+            original_package_files = helper.package_files
+            reads = 0
+
+            def change_after_first_read(path):
+                nonlocal reads
+                result = original_package_files(path)
+                if Path(path) == package:
+                    reads += 1
+                    if reads == 1:
+                        source.write_text("def run(ctx, argv): return ['changed']\n",
+                                          encoding="utf-8")
+                return result
+
+            with patch.object(helper, "package_files", side_effect=change_after_first_read), \
+                 patch.object(helper, "run_cli", return_value=(1, "", "host invocation reached")) as run_cli:
+                report = helper.validate(store, root / "env", cli, package, False)
+
+            self.assertGreaterEqual(reads, 2, "Staging must re-read the source after validation")
+            self.assertFalse(report["ok"], report)
+            self.assertEqual(report["code"], "package_changed", report)
+            self.assertFalse(run_cli.called, "Changed package must be rejected before host invocation")
+            self.assertFalse((store / "registry.json").exists(),
+                             "Staged validation must not publish into the real registry")
+
     def test_enable_rejects_generation_changed_during_validation(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -644,6 +705,80 @@ id = "run"
                     helper.main()
             self.assertEqual(error.exception.code, "stale_plugin")
             self.assertFalse(helper.registry(store)["plugins"]["test_tools"]["enabled"])
+
+    def test_generation_changed_during_direct_or_queued_validation_rejects_before_provision(self) -> None:
+        for action in ("install", "update", "enable"):
+            for queued in (False, True):
+                with self.subTest(action=action, queued=queued), tempfile.TemporaryDirectory() as temporary:
+                    root = Path(temporary)
+                    store, environment = root / "store", self.make_environment(root)
+                    package = self.dependency_package(root / "candidate", "common", "1.1.0",
+                                                      python=("example==2.0.0",))
+                    if action != "install":
+                        old = self.dependency_package(root / "old", "common")
+                        helper.install(store, environment, old)
+                        if action == "enable":
+                            helper.change(store, "common", "disable")
+                            # Enabling validates the already installed package.
+                            helper.install(store, environment, package, replacing="common",
+                                           provision=False)
+                            helper.install(store, environment,
+                                           self.dependency_package(root / "unrelated", "other"))
+                    initial = helper.registry(store)
+                    if queued:
+                        helper.schedule(store, action, "" if action == "install" else "common",
+                                        str(package) if action != "enable" else "")
+                    calls = []
+
+                    def concurrent_change(*args, **kwargs):
+                        data = helper.registry(store)
+                        data["generation"] += 1
+                        if action == "enable":
+                            data["plugins"]["other"]["generation"] = data["generation"]
+                        else:
+                            for record in data["plugins"].values():
+                                record["generation"] = data["generation"]
+                        helper.write_json_atomic(store / "registry.json", data)
+                        return {"ok": True, "manifest": {"manifest_digest":
+                                helper.package_files(package)[1]}}
+
+                    def forbid_provision(*args, **kwargs):
+                        calls.append((args, kwargs))
+                        raise AssertionError("stale validation must not provision")
+
+                    cli = root / "neurus"
+                    arguments = ["helper", "--store", str(store), "--environment", str(environment),
+                                 "--cli", str(cli), action]
+                    if action == "enable":
+                        arguments.append("common")
+                    elif action == "update":
+                        arguments.extend(("common", str(package)))
+                    else:
+                        arguments.append(str(package))
+                    with patch.object(helper, "validate_for_lifecycle", side_effect=concurrent_change), \
+                         patch.object(helper, "resolve_dependencies", side_effect=forbid_provision):
+                        if queued:
+                            result = helper.apply_pending(store, environment, cli)
+                            self.assertFalse(result["ok"])
+                            self.assertEqual(result["code"], "stale_plugin")
+                        else:
+                            with patch.object(sys, "argv", arguments):
+                                with self.assertRaises(helper.PluginError) as error:
+                                    helper.main()
+                            self.assertEqual(error.exception.code, "stale_plugin")
+                    self.assertEqual(calls, [])
+                    after = helper.registry(store)
+                    self.assertEqual(after["generation"], initial["generation"] + 1)
+                    if action == "install":
+                        self.assertNotIn("common", after["plugins"])
+                    else:
+                        self.assertEqual(after["plugins"]["common"]["manifest"],
+                                         initial["plugins"]["common"]["manifest"])
+                        if action == "enable":
+                            self.assertEqual(after["plugins"]["common"]["generation"],
+                                             initial["plugins"]["common"]["generation"])
+                    if queued:
+                        self.assertTrue(list((store / ".pending").glob("job-*/request.json")))
 
     def test_dependency_conflict_never_runs_install(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -1336,6 +1471,87 @@ id = "run"
                         self.assertTrue(helper.read_json(health, {}).get("healthy"))
                     else:
                         self.assertFalse(helper.read_json(health, {}).get("healthy", True))
+
+    def test_direct_and_pending_sync_hold_registry_before_dependency_lock(self) -> None:
+        for queued in (False, True):
+            with self.subTest(queued=queued), tempfile.TemporaryDirectory() as temporary:
+                # main() resolves CLI paths; use the same canonical spelling
+                # for lock-order assertions (macOS aliases /var to /private/var).
+                root = Path(temporary).resolve()
+                store, environment = root / "store", self.make_environment(root)
+                helper.install(store, environment, self.dependency_package(
+                    root / "initial", "common", python=("example==1",)), provision=False)
+                if queued:
+                    helper.schedule(store, "sync", "", "")
+                writer_attempting = threading.Event()
+                writer_done = threading.Event()
+                start_writer = threading.Event()
+                selected = []
+                lock_order = []
+                original_registry = helper.registry
+                original_requirements = helper.requirements
+                original_lock = helper.directory_lock
+
+                @contextlib.contextmanager
+                def trace_lock(path):
+                    if path == environment.parent / ".plugin-dependency-lock":
+                        self.assertTrue((store / ".registry-lock").is_dir(),
+                                        "Acquire registry lock before dependency lock")
+                    with original_lock(path):
+                        if path in (store / ".registry-lock",
+                                    environment.parent / ".plugin-dependency-lock"):
+                            lock_order.append(path)
+                        yield
+
+                def writer():
+                    if not start_writer.wait(5):
+                        return
+                    writer_attempting.set()
+                    with original_lock(store / ".registry-lock"):
+                        data = original_registry(store)
+                        data["plugins"]["common"]["manifest"]["dependencies"] = ["example==2"]
+                        data["generation"] += 1
+                        helper.write_json_atomic(store / "registry.json", data)
+                    writer_done.set()
+
+                thread = threading.Thread(target=writer)
+                thread.start()
+
+                def observe_requirements(data, *args, **kwargs):
+                    self.assertTrue((store / ".registry-lock").is_dir(),
+                                    "Registry snapshot must be read under its lock")
+                    start_writer.set()
+                    self.assertTrue(writer_attempting.wait(5))
+                    return original_requirements(data, *args, **kwargs)
+
+                def observe_resolver(target, requirements, apply, **kwargs):
+                    self.assertTrue((store / ".registry-lock").is_dir())
+                    self.assertTrue((environment.parent / ".plugin-dependency-lock").is_dir())
+                    self.assertFalse(writer_done.is_set(),
+                                     "Concurrent registry writer overtook the dependency snapshot")
+                    selected.extend(requirements)
+                    return {"requirements": requirements, "resolved": [], "changed": False}
+
+                args = ["helper", "--store", str(store), "--environment", str(environment),
+                        "--cli", str(root / "neurus"), "sync"]
+                try:
+                    with patch.object(helper, "requirements", side_effect=observe_requirements), \
+                         patch.object(helper, "resolve_dependencies", side_effect=observe_resolver), \
+                         patch.object(helper, "directory_lock", side_effect=trace_lock), \
+                         patch.object(sys, "argv", args):
+                        result = (helper.apply_pending(store, environment, root / "neurus")
+                                  if queued else helper.main())
+                    self.assertTrue(result["ok"], result)
+                    self.assertIn("example==1", selected)
+                    self.assertEqual(lock_order[:2], [store / ".registry-lock",
+                                                       environment.parent / ".plugin-dependency-lock"])
+                finally:
+                    start_writer.set()
+                    thread.join(timeout=5)
+                self.assertFalse(thread.is_alive(), "Concurrent writer must finish after sync")
+                self.assertTrue(writer_done.is_set())
+                self.assertEqual(helper.registry(store)["plugins"]["common"]["manifest"]
+                                 ["dependencies"], ["example==2"])
 
     def test_disabled_provider_update_validates_enabled_staged_but_publishes_disabled(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

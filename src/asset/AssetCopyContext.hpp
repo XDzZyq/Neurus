@@ -4,6 +4,7 @@
 #include "asset/detail/ProjectSaveIO.hpp"
 
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -21,6 +22,10 @@ public:
 	AssetCopyContext(const AssetCopyContext&) = delete;
 	AssetCopyContext& operator=(const AssetCopyContext&) = delete;
 	AssetPath Copy(const AssetPath& source);
+	/// Reuse only an identical, same-document managed layout for this source.
+	void PlanReuse(const AssetPath& source, const AssetPath& previous);
+	/// Publish prepared metadata only after the entire save succeeds.
+	void StagePublication(std::function<void()> publish);
 	const AssetStore& Destination() const { return m_destination; }
 	void Commit() noexcept;
 	void Rollback() noexcept;
@@ -54,6 +59,22 @@ private:
 	AssetStore m_external;
 	AssetPath ExportSource(const AssetPath& path);
 	AssetPath CopyOne(const AssetPath& source);
+	void PrepareReuse();
+	struct ReusePlan { AssetPath source, previous; };
+	std::vector<ReusePlan> m_reusePlans;
+	using ReuseKey = std::pair<const AssetStoreState*, std::filesystem::path>;
+	struct ReuseKeyHash
+	{
+		std::size_t operator()(const ReuseKey& key) const noexcept
+		{
+			return std::hash<const AssetStoreState*>{}(key.first) ^
+				(std::hash<std::filesystem::path>{}(key.second) << 1);
+		}
+	};
+	std::unordered_map<ReuseKey, AssetPath, ReuseKeyHash> m_reused;
+	std::unordered_set<ReuseKey, ReuseKeyHash> m_reuseVisited;
+	bool m_reusePrepared = false;
+	std::vector<std::function<void()>> m_publications;
 	AssetStore m_destination;
 	std::string m_prefix;
 	bool m_strict = false;

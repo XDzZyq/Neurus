@@ -108,6 +108,17 @@ protected:
 		panel.Refresh(context);
 	}
 
+	void OpenAddMenu()
+	{
+		// Route Shift+A through Qt's active widget hierarchy without requiring
+		// the native test runner to own the OS foreground window.
+		QApplication::setActiveWindow(&panel);
+		view->setFocus();
+		ASSERT_EQ(QApplication::focusWidget(), view);
+		QTest::keyClick(view, Qt::Key_A, Qt::ShiftModifier);
+		QTRY_VERIFY(QApplication::activePopupWidget() != nullptr);
+	}
+
 	QtNodes::NodeGraphicsObject* Node(const QString& name)
 	{
 		return qgraphicsitem_cast<QtNodes::NodeGraphicsObject*>(FindGraphNode(view->scene(), name));
@@ -219,11 +230,7 @@ TEST_F(GraphGestureTest, NodeClickSwitchesSelectionWithoutRebuildingTheCanvasAnd
 TEST_F(GraphGestureTest, AddPopupCancelsWithoutEditingAndAddsOneCustomNode)
 {
 	const auto history = editor.GetHistory().undo.size();
-	panel.activateWindow();
-	view->setFocus();
-	QCoreApplication::processEvents();
-	QTest::keyClick(view, Qt::Key_A, Qt::ShiftModifier);
-	QCoreApplication::processEvents();
+	OpenAddMenu();
 	auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
 	ASSERT_NE(menu, nullptr);
 	EXPECT_EQ(menu->objectName(), "renderGraphAddMenu");
@@ -235,14 +242,12 @@ TEST_F(GraphGestureTest, AddPopupCancelsWithoutEditingAndAddsOneCustomNode)
 	EXPECT_EQ(editor.GetRenderGraph().nodes.size(), 8u);
 	EXPECT_EQ(editor.GetHistory().undo.size(), history);
 	QTest::keyClick(menu, Qt::Key_Escape);
-	QCoreApplication::processEvents();
+	QTRY_VERIFY(QApplication::activePopupWidget() == nullptr);
 	editor.Edit();
 	EXPECT_EQ(editor.GetHistory().undo.size(), history);
 	EXPECT_EQ(editor.GetRenderGraph().nodes.size(), 8u);
 
-	view->setFocus();
-	QTest::keyClick(view, Qt::Key_A, Qt::ShiftModifier);
-	QCoreApplication::processEvents();
+	OpenAddMenu();
 	menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
 	ASSERT_NE(menu, nullptr);
 	QTest::mouseClick(menu, Qt::LeftButton, {}, menu->actionGeometry(menu->actions().front()).center());
@@ -258,11 +263,7 @@ TEST_F(GraphGestureTest, AddPopupCancelsWithoutEditingAndAddsOneCustomNode)
 
 TEST_F(GraphGestureTest, CameraPopupCreatesTypedSourceAndConnectsOnlyToCameraInputs)
 {
-	panel.activateWindow();
-	view->setFocus();
-	QCoreApplication::processEvents();
-	QTest::keyClick(view, Qt::Key_A, Qt::ShiftModifier);
-	QCoreApplication::processEvents();
+	OpenAddMenu();
 	auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
 	ASSERT_NE(menu, nullptr);
 	ASSERT_EQ(menu->actions().size(), 4);
@@ -926,7 +927,7 @@ TEST(NodeEditorPanelTest, PluginExportsOfferOnlyGraphTemplatesWithCapturedCatalo
 	owner.activeEnabled = false;
 	owner.exports = {{"disabled:Hidden", 34, "neurus::RenderGraphNodeData", "passes.json"}};
 	catalog.plugins.push_back(owner);
-	context.plugins = &catalog;
+	context.documentPlugins = &catalog;
 	panel.Refresh(context);
 
 	std::vector<editor::intent::AddGraphDocumentTemplate> additions;
@@ -960,6 +961,11 @@ TEST(NodeEditorPanelTest, PluginExportsOfferOnlyGraphTemplatesWithCapturedCatalo
 	ASSERT_EQ(graphTemplates->actions().size(), 1);
 	EXPECT_EQ(passes->actions().front()->text(), QStringLiteral("Bloom"));
 	EXPECT_EQ(graphTemplates->actions().front()->text(), QStringLiteral("Film"));
+	plugin::CatalogSnapshot live;
+	live.generation = 43;
+	context.plugins = &live;
+	panel.Refresh(context); // An unrelated live refresh must not replace the open document menu.
+	EXPECT_EQ(QApplication::activePopupWidget(), menu);
 	passes->actions().front()->trigger();
 	graphTemplates->actions().front()->trigger();
 	ASSERT_EQ(additions.size(), 1u);

@@ -166,6 +166,13 @@ ID but change its target, use `neurus.assets.retarget_export("tint", other_shade
 `neurus.assets.unmark_export("tint")` removes the export, not the shader.
 Save the project to publish the updated export list.
 
+For any exported resource type, `neurus.assets.append("Neurus:geometry")`
+creates an independent project copy and returns an opaque `AssetHandle` with
+read-only `uid` and `type` properties. Pass the handle to `mark_export` or
+`retarget_export`; it does not expose the resource's mutable fields. The handle
+is scoped to the project and rejects a missing or replaced resource. Use
+`append_shader` when a shader needs an editable shader proxy instead.
+
 For a library project that should keep an external shader rather than copy it,
 explicitly reference its qualified export ID:
 
@@ -176,9 +183,10 @@ local = neurus.assets.make_local(referenced)
 local.compute.code += "\n// local edit"
 ```
 
-`reference` returns a shader proxy with a project-local UID; the referenced
-shader remains read-only until `make_local` copies it into that same UID. The
-existing proxy and any other references to its UID continue to work after
+`reference` returns a shader proxy for shaders and an opaque `AssetHandle` for
+other resource types. Both carry a project-local UID; the referenced resource
+remains read-only until `make_local` copies it into that same UID. The existing
+handle or proxy and any other references to its UID continue to work after
 localization. Neither reading nor attempting an edit localizes implicitly.
 Both actions go through Editor requests, so missing exports, failed edits and
 failed localization raise an error in Python instead of silently changing the

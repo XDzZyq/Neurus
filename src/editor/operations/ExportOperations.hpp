@@ -105,6 +105,43 @@ private:
 	ReferenceArchive m_archive;
 };
 
+class AppendAssetOp final : public RollbackOperation
+{
+public:
+	AppendAssetOp() = default;
+	explicit AppendAssetOp(ReferenceArchive archive, bool present = true)
+		: m_archive(std::move(archive)), m_present(present) {}
+	void Apply(OperationContext& ctx) override
+	{
+		try
+		{
+			ctx.events.Emit(editor::event::LocalAssetMembershipSetRequested{m_present, m_archive});
+		}
+		catch (const LocalAssetRemovalBlocked& blocked)
+		{
+			// The Editor/resource preflight throws this only before a removal
+			// mutates anything; never treat other Apply failures as retryable.
+			throw ReplayRefused(blocked.what());
+		}
+	}
+	std::unique_ptr<Operation> Inverse() const override
+	{
+		return std::make_unique<AppendAssetOp>(m_archive, !m_present);
+	}
+	std::string Label() const override { return "Append Asset"; }
+	std::vector<int> RollbackDependentUids() const override
+	{
+		return m_present ? m_archive.uids : std::vector<int>{};
+	}
+	template<class Archive> void serialize(Archive& ar)
+	{
+		ar(CEREAL_NVP(m_archive), CEREAL_NVP(m_present));
+	}
+private:
+	ReferenceArchive m_archive;
+	bool m_present = true;
+};
+
 class SetExternalIdentityOp final : public RollbackOperation
 {
 public:

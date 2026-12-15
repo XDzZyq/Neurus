@@ -148,7 +148,7 @@ void ShaderGraphEditor::ShowAddMenu()
 	auto* graphs = menu->addMenu(I18n::instance().translate("Apply Render Graph"));
 	for (const auto& owner : m_plugins.plugins)
 	{
-		if (!owner.activeEnabled) continue;
+		if (!owner.activeEnabled || !m_plugins.generation) continue;
 		QMenu* passesMenu = nullptr;
 		QMenu* graphsMenu = nullptr;
 		for (const auto& item : owner.exports)
@@ -162,6 +162,8 @@ void ShaderGraphEditor::ShowAddMenu()
 				if (!passesMenu) passesMenu = plugins->addMenu(QString::fromStdString(owner.nameSpace));
 				connect(passesMenu->addAction(label), &QAction::triggered, this,
 					[this, target, position, id, generation] {
+						if (m_projectEpoch != target.projectEpoch || m_graphUid.value_or(0) != target.graphUid
+						    || m_plugins.generation != generation) return;
 						emit templateAddRequested({target, id, {}, generation,
 							static_cast<float>(position.x()), static_cast<float>(position.y())});
 					});
@@ -170,7 +172,11 @@ void ShaderGraphEditor::ShowAddMenu()
 			{
 				if (!graphsMenu) graphsMenu = graphs->addMenu(QString::fromStdString(owner.nameSpace));
 				connect(graphsMenu->addAction(label), &QAction::triggered, this,
-					[this, target, id, generation] { emit templateApplyRequested({target, id, generation}); });
+					[this, target, id, generation] {
+						if (m_projectEpoch != target.projectEpoch || m_graphUid.value_or(0) != target.graphUid
+						    || m_plugins.generation != generation) return;
+						emit templateApplyRequested({target, id, generation});
+					});
 			}
 		}
 	}
@@ -181,12 +187,17 @@ void ShaderGraphEditor::ShowAddMenu()
 
 void ShaderGraphEditor::Refresh(const UIContext& context)
 {
-	if (context.plugins && (context.plugins->generation != m_plugins.generation
-	                        || context.plugins->diagnostic != m_plugins.diagnostic))
-		m_plugins = *context.plugins;
+	if (context.documentPlugins && (context.documentPlugins->generation != m_plugins.generation
+	                                || context.documentPlugins->diagnostic != m_plugins.diagnostic))
+	{
+		if (auto* menu = findChild<QMenu*>("renderGraphAddMenu")) menu->close();
+		m_plugins = *context.documentPlugins;
+	}
 	const auto& view = context.renderGraph;
 	const auto uid = view.graph ? std::optional(view.graph->GetObjectID()) : std::nullopt;
 	const bool sameDocument = m_projectEpoch == view.projectEpoch && m_graphUid == uid;
+	if (!sameDocument)
+		if (auto* menu = findChild<QMenu*>("renderGraphAddMenu")) menu->close();
 	if (sameDocument && view.graph)
 		for (auto id : m_model->allNodeIds())
 			m_canvas->Scene().nodeGraphicsObject(id)->setSelected(

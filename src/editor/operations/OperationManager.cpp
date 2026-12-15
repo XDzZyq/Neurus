@@ -145,16 +145,23 @@ void OperationManager::Undo()
 	NEURUS_LOG("[OperationManager] Undo: popping '" << op_undo.back()->Label()
 	           << "' (undo size " << op_undo.size() << ", redo size " << op_redo.size() << ")");
 
-	std::unique_ptr<Operation> g = std::move(op_undo.back());
-	op_undo.pop_back();
-
-	std::unique_ptr<Operation> inverse = g->Inverse();
-	if (Replay(*inverse))
+	std::unique_ptr<Operation> inverse = op_undo.back()->Inverse();
+	const ReplayResult result = Replay(*inverse);
+	if (result == ReplayResult::Applied)
+	{
+		op_undo.pop_back();
 		op_redo.push_back(std::move(inverse));
+		++op_revision;
+	}
+	else if (result == ReplayResult::Failed)
+	{
+		op_undo.pop_back();
+		++op_revision;
+		NEURUS_ERR("[OperationManager] Undo failed; broken history entry dropped");
+	}
 	else
-		NEURUS_ERR("[OperationManager] Undo of '" << g->Label()
-		           << "' failed; nothing pushed to redo");
-	++op_revision;
+		NEURUS_ERR("[OperationManager] Undo of '" << op_undo.back()->Label()
+		           << "' refused before mutation; history retained");
 
 	NEURUS_LOG("[OperationManager] Undo done: (undo size " << op_undo.size()
 	           << ", redo size " << op_redo.size() << ")");
@@ -171,17 +178,24 @@ void OperationManager::Redo()
 	NEURUS_LOG("[OperationManager] Redo: popping '" << op_redo.back()->Label()
 	           << "' (undo size " << op_undo.size() << ", redo size " << op_redo.size() << ")");
 
-	std::unique_ptr<Operation> gInverse = std::move(op_redo.back());
-	op_redo.pop_back();
-
 	// The inverse of the inverse is the original forward edit.
-	std::unique_ptr<Operation> forward = gInverse->Inverse();
-	if (Replay(*forward))
+	std::unique_ptr<Operation> forward = op_redo.back()->Inverse();
+	const ReplayResult result = Replay(*forward);
+	if (result == ReplayResult::Applied)
+	{
+		op_redo.pop_back();
 		op_undo.push_back(std::move(forward));
+		++op_revision;
+	}
+	else if (result == ReplayResult::Failed)
+	{
+		op_redo.pop_back();
+		++op_revision;
+		NEURUS_ERR("[OperationManager] Redo failed; broken history entry dropped");
+	}
 	else
-		NEURUS_ERR("[OperationManager] Redo of '" << gInverse->Label()
-		           << "' failed; nothing pushed to undo");
-	++op_revision;
+		NEURUS_ERR("[OperationManager] Redo of '" << op_redo.back()->Label()
+		           << "' refused before mutation; history retained");
 
 	NEURUS_LOG("[OperationManager] Redo done: (undo size " << op_undo.size()
 	           << ", redo size " << op_redo.size() << ")");
@@ -431,12 +445,15 @@ void OperationManager::Apply(Operation& op)
 	op.Apply(ctx);
 }
 
-bool OperationManager::Replay(Operation& op)
+OperationManager::ReplayResult OperationManager::Replay(Operation& op)
 {
+	bool applying = false;
 	try
 	{
 		op_bus.Emit(editor::event::OperationReplayStarted{});
+		applying = true;
 		Apply(op);
+		applying = false;
 		try
 		{
 			op_bus.Emit(editor::event::OperationCommitRequested{false, true});
@@ -447,7 +464,14 @@ bool OperationManager::Replay(Operation& op)
 			throw;
 		}
 		op_bus.Emit(editor::event::OperationCommitFinished{});
-		return true;
+		return ReplayResult::Applied;
+	}
+	catch (const ReplayRefused& refusal)
+	{
+		NEURUS_ERR("[OperationManager] Replay of '" << op.Label()
+		           << "' refused before mutation: " << refusal.what());
+		op_bus.Emit(editor::event::OperationReplayFailed{});
+		return applying ? ReplayResult::Refused : ReplayResult::Failed;
 	}
 	catch (const std::exception& failure)
 	{
@@ -458,7 +482,7 @@ bool OperationManager::Replay(Operation& op)
 		NEURUS_ERR("[OperationManager] Replay of '" << op.Label() << "' threw a non-standard exception");
 	}
 	op_bus.Emit(editor::event::OperationReplayFailed{});
-	return false;
+	return ReplayResult::Failed;
 }
 
 void OperationManager::EnforceUndoLimit()

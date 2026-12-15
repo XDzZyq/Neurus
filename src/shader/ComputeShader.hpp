@@ -198,6 +198,8 @@ public:
 	 * Each entry holds a uniform name, its GLSL type and default value.
 	 */
 	const std::vector<Default>& GetDefaults() const { return sh_defaults; }
+	/// Independently serialized source path (may differ from the compute stage path).
+	const AssetPath& SourcePath() const { return sh_compPath; }
 
 private:
 	AssetPath sh_compPath;           ///< Path to the original GLSL source file

@@ -220,8 +220,8 @@ def index_libraries(plugin: dict, contents: dict[str, bytes], provider: str) -> 
         next_uid = resources.get("next_uid")
         if (type(next_uid) is not int or not max(records, default=0) < next_uid <= MAX_UID):
             fail("invalid_library", f"Invalid resource pool next_uid in {source}")
-        component = project.get("proj_exports", {})
-        if not isinstance(component, dict) or not isinstance(component.get("exports", []), list):
+        component = project.get("proj_exports", {"exports": []})
+        if not isinstance(component, dict) or not isinstance(component.get("exports"), list):
             fail("invalid_library", f"Invalid exports in {source}")
         for item in component.get("exports", []):
             if not isinstance(item, dict) or set(item) != {"id", "uid", "type"}:
@@ -683,9 +683,9 @@ def proposed_providers(data: dict, candidate: dict | None = None,
     for provider in sorted(proposed):
         visit(provider, [])
 
-    # The graph is now checked for missing providers and cycles. Compute one
-    # deterministic root-to-requester path per node in linear graph space,
-    # even when a shared dependency was first visited from a shorter branch.
+    # The graph is now checked for missing providers and cycles. Propagate one
+    # deterministic representative chain per node without enumerating every
+    # possible path through shared dependencies.
     chains: dict[str, tuple[str, ...]] = {}
     for provider in reversed(order):
         chain = chains.setdefault(provider, (provider,))
@@ -998,7 +998,8 @@ def resolve_dependencies(environment: Path, requirements_list: list[str], apply:
 
 
 def install(store: Path, environment: Path, source: Path, replacing: str = "",
-            provision: bool = True, expected_digest: str = "") -> dict:
+            provision: bool = True, expected_digest: str = "",
+            expected_generation: int | None = None) -> dict:
     files, digest = package_files(source)
     if expected_digest and digest != expected_digest:
         fail("package_changed", "Package content changed after validation")
@@ -1008,6 +1009,8 @@ def install(store: Path, environment: Path, source: Path, replacing: str = "",
         fail("breaking_update", "Update must retain its provider")
     with directory_lock(store / ".registry-lock"):
         data = registry(store)
+        if expected_generation is not None and data["generation"] != expected_generation:
+            fail("stale_plugin", f"Plugin catalog changed during validation: {namespace}")
         reject_provider_collision(data, namespace)
         existing = data["plugins"].get(namespace)
         if existing and not replacing:
@@ -1051,10 +1054,14 @@ def install(store: Path, environment: Path, source: Path, replacing: str = "",
 
 
 def change(store: Path, namespace: str, action: str,
-           environment: Path | None = None, expected_digest: str = "",
-           expected_generation: int | None = None) -> dict:
+            environment: Path | None = None, expected_digest: str = "",
+            expected_generation: int | None = None,
+            expected_catalog_generation: int | None = None) -> dict:
     with directory_lock(store / ".registry-lock"):
         data = registry(store)
+        if (expected_catalog_generation is not None
+                and data["generation"] != expected_catalog_generation):
+            fail("stale_plugin", f"Plugin catalog changed during validation: {namespace}")
         record = data["plugins"].get(namespace)
         if not record:
             fail("not_installed", f"Provider is not installed: {namespace}")
@@ -1184,6 +1191,14 @@ def installed_package_root(store: Path, namespace: str, record: dict | None = No
     return root
 
 
+def sync_dependencies(store: Path, environment: Path) -> dict:
+    with directory_lock(store / ".registry-lock"):
+        data = registry(store)
+        selected = requirements(data)
+        with directory_lock(environment.parent / ".plugin-dependency-lock"):
+            return resolve_dependencies(environment, selected, True, lock_held=True)
+
+
 def apply_pending(store: Path, environment: Path, cli: Path) -> dict:
     completed = []
     pending = store / ".pending"
@@ -1217,29 +1232,38 @@ def apply_pending(store: Path, environment: Path, cli: Path) -> dict:
                     if digest != request.get("manifest_digest"):
                         fail("invalid_pending", "Queued package content changed")
                     preflight_install(store, job / "package")
+                    with directory_lock(store / ".registry-lock"):
+                        expected_generation = registry(store)["generation"]
                     validated = validate_for_lifecycle(store, environment, cli, job / "package")
                     install(store, environment, job / "package",
-                            expected_digest=validated["manifest"]["manifest_digest"])
+                            expected_digest=validated["manifest"]["manifest_digest"],
+                            expected_generation=expected_generation)
                 elif action == "update":
                     _, digest = package_files(job / "package")
                     if digest != request.get("manifest_digest"):
                         fail("invalid_pending", "Queued package content changed")
                     preflight_install(store, job / "package", namespace)
+                    with directory_lock(store / ".registry-lock"):
+                        expected_generation = registry(store)["generation"]
                     validated = validate_for_lifecycle(store, environment, cli, job / "package")
                     install(store, environment, job / "package", namespace,
-                            expected_digest=validated["manifest"]["manifest_digest"])
+                            expected_digest=validated["manifest"]["manifest_digest"],
+                            expected_generation=expected_generation)
                 elif action == "enable":
-                    record = registry(store)["plugins"].get(namespace)
+                    with directory_lock(store / ".registry-lock"):
+                        data = registry(store)
+                        expected_generation = data["generation"]
+                        record = data["plugins"].get(namespace)
                     if not record:
                         fail("not_installed", f"Provider is not installed: {namespace}")
                     validate_for_lifecycle(store, environment, cli,
                                            installed_package_root(store, namespace, record), enabling=True)
                     change(store, namespace, "enable", environment,
-                           expected_digest=record["manifest"]["manifest_digest"],
-                           expected_generation=record["generation"])
+                            expected_digest=record["manifest"]["manifest_digest"],
+                            expected_generation=record["generation"],
+                            expected_catalog_generation=expected_generation)
                 elif action == "sync":
-                    data = registry(store)
-                    resolve_dependencies(environment, requirements(data), True)
+                    sync_dependencies(store, environment)
                 else:
                     fail("invalid_pending", f"Invalid queued action: {action}")
             except PluginError as error:
@@ -1287,7 +1311,12 @@ def host_catalog(cli: Path, env: dict[str, str], session_name: str) -> dict:
     code, stdout, stderr = run_cli(cli, env, ["plugins", "list", "--session", session_name,
                                                "--format", "json"])
     if code:
-        fail("host_discovery_failed", stderr or stdout)
+        try:
+            result = json.loads(stdout)
+            message = result.get("message") or result.get("error", {}).get("message")
+        except (ValueError, TypeError, AttributeError):
+            message = None
+        fail("host_discovery_failed", message or stderr or stdout)
     try:
         return json.loads(stdout)["catalog"]
     except (ValueError, KeyError, TypeError) as error:
@@ -1301,6 +1330,8 @@ def wait_host_state(cli: Path, env: dict[str, str], session_name: str,
         catalog = host_catalog(cli, env, session_name)
         item = next((item for item in catalog.get("plugins", [])
                      if item.get("namespace") == namespace), None)
+        if expected is True and item is not None and item.get("diagnostic"):
+            fail("host_discovery_failed", f"{namespace}: {item['diagnostic']}")
         if (expected is None and item is None) or (item is not None
                                                     and item.get("enabled") is expected):
             return True, catalog
@@ -1338,6 +1369,10 @@ def _validate(store: Path, environment: Path, cli: Path, source: Path,
             dependencies = resolve_dependencies(validation_environment, selected, True, isolated=True)
         else:
             dependencies = {"requirements": [], "resolved": [], "changed": False}
+            if (environment / "pyvenv.cfg").is_file():
+                shutil.copytree(environment, validation_environment, symlinks=False)
+            elif manifest["libraries"]:
+                fail("missing_environment", f"Staged library validation requires the shared Python environment: {environment}")
         stages.append({"name": "dependencies", "status": "passed"})
         test_store = temporary_root / "plugins"
         if store.is_dir():
@@ -1352,7 +1387,7 @@ def _validate(store: Path, environment: Path, cli: Path, source: Path,
         sessions.mkdir()
         env = dict(os.environ)
         env["NEURUS_PLUGIN_ROOT"] = str(test_store)
-        if selected:
+        if (validation_environment / "pyvenv.cfg").is_file():
             env["NEURUS_PLUGIN_VALIDATION_ENV"] = str(validation_environment.resolve())
         else:
             env.pop("NEURUS_PLUGIN_VALIDATION_ENV", None)
@@ -1363,7 +1398,7 @@ def _validate(store: Path, environment: Path, cli: Path, source: Path,
         host_pid = 0
         try:
             installed = install(test_store, environment, source, replacing=replacing,
-                                 provision=False)
+                                 provision=False, expected_digest=digest)
             if replacing and not data["plugins"][replacing]["enabled"]:
                 staged_registry = registry(test_store)
                 staged_registry["plugins"][replacing]["enabled"] = True
@@ -1389,6 +1424,15 @@ def _validate(store: Path, environment: Path, cli: Path, source: Path,
                 return output(False, "host_project_failed", "Dedicated host could not create a project",
                               manifest=manifest, stages=stages, dependencies=dependencies,
                               artifacts_path=str(temporary_root))
+            if manifest["libraries"]:
+                try:
+                    host_catalog(cli, env, session_name)
+                except PluginError as error:
+                    validation_stage(stages, "library_metadata", False, str(error))
+                    return output(False, "invalid_library", str(error), manifest=manifest,
+                                  stages=stages, dependencies=dependencies,
+                                  artifacts_path=str(temporary_root))
+                validation_stage(stages, "library_metadata", True)
             discovered, catalog = wait_host_state(cli, env, session_name, manifest["namespace"], True)
             plugin_item = next((item for item in catalog.get("plugins", [])
                                 if item.get("namespace") == manifest["namespace"]), {})
@@ -1614,29 +1658,38 @@ def main() -> dict:
         return snapshot(store)
     if args.action == "install" and len(args.items) == 1:
         preflight_install(store, Path(args.items[0]))
+        with directory_lock(store / ".registry-lock"):
+            expected_generation = registry(store)["generation"]
         validated = validate_for_lifecycle(store, environment, args.cli.resolve(), Path(args.items[0]))
         return install(store, environment, Path(args.items[0]),
-                       expected_digest=validated["manifest"]["manifest_digest"])
+                       expected_digest=validated["manifest"]["manifest_digest"],
+                       expected_generation=expected_generation)
     if args.action == "update" and len(args.items) == 2:
         preflight_install(store, Path(args.items[1]), args.items[0])
+        with directory_lock(store / ".registry-lock"):
+            expected_generation = registry(store)["generation"]
         validated = validate_for_lifecycle(store, environment, args.cli.resolve(), Path(args.items[1]))
         return install(store, environment, Path(args.items[1]), args.items[0],
-                       expected_digest=validated["manifest"]["manifest_digest"])
+                       expected_digest=validated["manifest"]["manifest_digest"],
+                       expected_generation=expected_generation)
     if args.action in ("enable", "disable", "uninstall") and len(args.items) == 1:
         if args.action == "enable":
-            record = registry(store)["plugins"].get(args.items[0])
+            with directory_lock(store / ".registry-lock"):
+                data = registry(store)
+                expected_generation = data["generation"]
+                record = data["plugins"].get(args.items[0])
             if not record:
                 fail("not_installed", f"Provider is not installed: {args.items[0]}")
             validate_for_lifecycle(store, environment, args.cli.resolve(),
                                    installed_package_root(store, args.items[0], record), enabling=True)
             return change(store, args.items[0], args.action, environment,
-                          expected_digest=record["manifest"]["manifest_digest"],
-                          expected_generation=record["generation"])
+                           expected_digest=record["manifest"]["manifest_digest"],
+                           expected_generation=record["generation"],
+                           expected_catalog_generation=expected_generation)
         return change(store, args.items[0], args.action,
                       None)
     if args.action == "sync" and not args.items:
-        data = registry(store)
-        result = resolve_dependencies(environment, requirements(data), True)
+        result = sync_dependencies(store, environment)
         return output(True, message="Shared dependencies synchronized", dependencies=result)
     if args.action == "schedule" and len(args.items) == 3:
         return schedule(store, args.items[0], args.items[1], args.items[2])

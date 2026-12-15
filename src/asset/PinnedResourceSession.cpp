@@ -85,6 +85,13 @@ std::shared_ptr<ResourceManager> PinnedResourceSession::DocumentPool(const std::
 	return pool;
 }
 
+void PinnedResourceSession::ValidateDocument(const std::string& revision)
+{
+	// Project loads ResourceComponent and ExportComponent structurally from the
+	// immutable snapshot; registered resource bodies remain deferred.
+	(void)DocumentPool(revision);
+}
+
 PinnedResourceSession::Root PinnedResourceSession::Open(const std::string& qualifiedId,
 	const std::string& expectedType)
 {

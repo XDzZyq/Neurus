@@ -346,6 +346,9 @@ void Editor::Initialize()
 	ed_eventBus.Subscribe<editor::intent::AppendShaderExport>([this](const auto& e) {
 		OnAppendShaderExport(e);
 	});
+	ed_eventBus.Subscribe<editor::intent::AppendAsset>([this](const auto& e) {
+		OnAppendAsset(e);
+	});
 	ed_eventBus.Subscribe<editor::intent::ReferenceAsset>([this](const auto& e) {
 		OnReferenceAsset(e);
 	});
@@ -955,7 +958,7 @@ void Editor::NewScene()
 		ed_resources->Clear();
 		ed_pinnedResources.reset();
 		ed_pinnedExportTypes.clear();
-		ed_pinnedCatalogGeneration = 0;
+		ed_pinnedCatalog.reset();
 		BindPinnedResources();
 		ed_exports.entries.clear();
 		ed_renderManager->ResetConfig();
@@ -1112,7 +1115,7 @@ void Editor::BeginLoad()
 	ed_resources->Clear(); // Pool is restored from the project file next.
 	ed_pinnedResources.reset();
 	ed_pinnedExportTypes.clear();
-	ed_pinnedCatalogGeneration = 0;
+	ed_pinnedCatalog.reset();
 	BindPinnedResources();
 	ed_exports.entries.clear();
 	ed_renderManager->ResetConfig();
@@ -1240,6 +1243,19 @@ void Editor::OnShaderCreate(const editor::intent::CreateMeshShader& e)
 	if (!mesh)
 	{
 		fail("shader target is not a mesh");
+		return;
+	}
+	// A reference root (or its closure) must never acquire a new shader.
+	// Refuse before resolving stages or allocating the compiled replacement.
+	if (ed_resources->IsReadOnly(e.objectUid))
+	{
+		fail("External mesh is read-only; Make Local before editing its shader");
+		return;
+	}
+	if ((e.vertexSourceUid && ed_resources->IsTransientDependency(e.vertexSourceUid)) ||
+	    (e.fragmentSourceUid && ed_resources->IsTransientDependency(e.fragmentSourceUid)))
+	{
+		fail("A reference's transient shader cannot be used by a local mesh; Make Local first");
 		return;
 	}
 

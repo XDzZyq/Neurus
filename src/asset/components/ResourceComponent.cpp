@@ -9,6 +9,7 @@
 #include "asset/ResourceManager.hpp"
 #include "asset/ResourceInputArchive.hpp"
 #include "asset/ResourceType.hpp"
+#include "asset/PublishedAssetFields.hpp"
 #include "asset/PinnedResourceSession.hpp"
 
 // Force-link the polymorphic registration TUs (static libraries) so the pool's
@@ -40,6 +41,7 @@ struct ResourceRecord
 	std::string name;
 	std::string payload;
 	std::string external;
+	ResourceTypeRegistration::AssetFields assets;
 };
 
 std::pair<int, ResourceRecord> readRecord(const Json& entry)
@@ -83,7 +85,9 @@ std::pair<int, ResourceRecord> readRecord(const Json& entry)
 			: type->DefaultName();
 	}
 	return {key.get<int>(), {type, std::move(name), entry.dump(),
-		hasExternal ? entry.at("external").get<std::string>() : std::string{}}};
+		hasExternal ? entry.at("external").get<std::string>() : std::string{},
+		hasData ? detail::StoredAssetFields(*type, entry.at("data"))
+			: ResourceTypeRegistration::AssetFields{}}};
 }
 
 void registerRecord(ResourceManager& pool, int id, ResourceRecord& record,
@@ -163,8 +167,12 @@ void ResourceComponent::LoadJson(const std::string& object, const AssetStore& st
 		}
 		catch (const std::exception& error)
 		{
+			std::string identity;
+			if (entry.is_object() && entry.contains("key") && entry.at("key").is_number_integer() &&
+			    entry.contains("type") && entry.at("type").is_string())
+				identity = " UID " + entry.at("key").dump() + " type " + entry.at("type").get<std::string>();
 			throw std::runtime_error(
-				"Unreadable resource record #" + std::to_string(index) + ": " + error.what());
+				"Unreadable resource record #" + std::to_string(index) + identity + ": " + error.what());
 		}
 		++index;
 	}
@@ -192,6 +200,8 @@ void ResourceComponent::LoadJson(const std::string& object, const AssetStore& st
 		else registerRecord(m_resources, id, record, store);
 		if (record.external.empty() && !record.type->name_field.empty())
 			m_resources.SetName(id, record.name);
+		if (!record.assets.empty())
+			m_resources.SeedPublishedAssets(id, record.type->name, store, record.assets);
 	}
 	m_resources.RaiseNextId(static_cast<int>(nextUid));
 }

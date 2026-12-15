@@ -15,8 +15,10 @@
 
 #pragma once
 
+#include <exception>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -29,6 +31,14 @@
 #include "editor/operations/OperationContext.hpp"
 
 namespace neurus {
+
+/// An atomic replay rejected before it mutated the document. Unlike a general
+/// Apply failure, its history entry remains safe to retry after the blocker is removed.
+class ReplayRefused final : public std::runtime_error
+{
+public:
+	using std::runtime_error::runtime_error;
+};
 
 /**
  * @brief Base class for all undoable operations.
@@ -218,9 +228,31 @@ public:
 		}
 		catch (...)
 		{
-			while (applied > 0)
-				m_ops[--applied]->Inverse()->Apply(ctx);
-			throw;
+			// The first child refused before any part of this composite ran:
+			// preserve the atomic refusal so the caller can retry it later.
+			if (applied == 0) throw;
+			const auto failure = std::current_exception();
+			try
+			{
+				while (applied > 0)
+					m_ops[--applied]->Inverse()->Apply(ctx);
+			}
+			catch (const ReplayRefused& refused)
+			{
+				throw std::runtime_error(refused.what());
+			}
+			// Earlier children may already have mutated the document (and even
+			// their compensation can be partial). A composite is not an atomic
+			// pre-mutation refusal, even when its child reports one.
+			try
+			{
+				std::rethrow_exception(failure);
+			}
+			catch (const ReplayRefused& refused)
+			{
+				throw std::runtime_error(refused.what());
+			}
+			std::rethrow_exception(failure);
 		}
 	}
 

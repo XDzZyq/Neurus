@@ -102,6 +102,7 @@ public:
 	 * @return Const reference to the stored path (empty for procedural data).
 	 */
 	const std::string& GetPath() const { return m_path.Path(); }
+	const AssetPath& SourcePath() const { return m_path; }
 
 	/** @brief Get number of unique vertices in the interleaved array. */
 	size_t GetVertexCount() const;

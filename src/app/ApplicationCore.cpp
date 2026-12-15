@@ -3,6 +3,8 @@
 #include "app/Preferences.hpp"
 
 #include "asset/Project.hpp"
+#include "asset/AssetStore.hpp"
+#include "asset/PinnedResourceSession.hpp"
 #include "shader/BuiltInRenderData.hpp"
 #include "shader/registrations/ShaderRegistration.hpp"
 #include "editor/components/EditorComponent.hpp"
@@ -330,6 +332,37 @@ command::CommandResult ApplicationCore::ExecutePluginCommand(
 	if (request.name == command::kPluginList)
 	{
 		const auto snapshot = m_plugins->Snapshot();
+		const std::string validationEnvironment = EnvironmentValue("NEURUS_PLUGIN_VALIDATION_ENV");
+		if (!validationEnvironment.empty() &&
+		    FromUtf8(validationEnvironment) == m_plugins->EnvironmentRoot())
+		{
+			for (const auto& descriptor : snapshot.plugins)
+			{
+				if (!descriptor.activeEnabled) continue;
+				for (const auto& library : descriptor.libraries)
+				{
+					const std::string source = Utf8Path(library.source);
+					try
+					{
+						const auto revision = descriptor.nameSpace + ":" + source;
+						std::vector<PinnedResourceExport> exports;
+						for (const auto& entry : descriptor.exports)
+							if (entry.source == library.source)
+								exports.push_back({entry.id, entry.type, entry.uid, revision});
+						auto session = std::make_shared<PinnedResourceSession>(
+							std::vector<PinnedResourceDocument>{{revision,
+								AssetStore::Open(descriptor.packageRoot).Bind(source), library.document}},
+							std::move(exports));
+						session->ValidateDocument(revision);
+					}
+					catch (const std::exception& error)
+					{
+						return command::CommandResult::Failure(command::CommandErrorCode::InvalidArgument,
+							descriptor.nameSpace + "/" + source + ": " + error.what());
+					}
+				}
+			}
+		}
 		command::Json plugins = command::Json::array();
 		for (const auto& descriptor : snapshot.plugins)
 			plugins.push_back(PluginDescriptorJson(descriptor));

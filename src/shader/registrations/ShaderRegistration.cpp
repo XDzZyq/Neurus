@@ -77,11 +77,24 @@ bool ValidShaderRecord(const nlohmann::ordered_json& data)
 {
 	return data.contains("stages") && ValidShaderPayloadTypes(data);
 }
+
+neurus::ResourceTypeRegistration::AssetSources ComputeSourceAssets(const neurus::UID& resource)
+{
+	return {{"m_compPath", static_cast<const neurus::ComputeShader&>(resource).SourcePath()}};
+}
+
+neurus::ResourceTypeRegistration::AssetSources RenderSourceAssets(const neurus::UID& resource)
+{
+	const auto& shader = static_cast<const neurus::RenderShader&>(resource);
+	return {{"m_vertPath", shader.VertexSourcePath()}, {"m_fragPath", shader.FragmentSourcePath()}};
+}
 } // namespace
 
 // --- Derived shader registration (concrete leaves only) ---
-NEURUS_REGISTER_RESOURCE_TYPE(RenderShader, 1, ValidShaderRecord, UsableShader)
-NEURUS_REGISTER_RESOURCE_TYPE(ComputeShader, 1, ValidShaderRecord, UsableComputeShader)
+NEURUS_REGISTER_RESOURCE_TYPE(RenderShader, 1, ValidShaderRecord, UsableShader,
+	"m_name", {}, {}, RenderSourceAssets)
+NEURUS_REGISTER_RESOURCE_TYPE(ComputeShader, 1, ValidShaderRecord, UsableComputeShader,
+	"m_name", {}, {}, ComputeSourceAssets)
 
 // --- Polymorphic relations (UID base -> shader leaves) ---
 CEREAL_REGISTER_POLYMORPHIC_RELATION(neurus::UID, neurus::RenderShader)

@@ -8,6 +8,7 @@
 
 #include "asset/data/render_graph/CPUGraphValidation.hpp"
 #include "asset/data/RenderGraphNodeData.hpp"
+#include "asset/ResourceType.hpp"
 #include "editor/events/GraphEvents.hpp"
 #include "editor/events/ExportEvents.hpp"
 #include "script/bindings/Bindings.hpp"
@@ -126,8 +127,46 @@ struct NodeProxy
 	}
 };
 
+// Opaque resource identity: no mutable pool access and no borrowed resource
+// pointer survives a run. The project epoch prevents reused UIDs from crossing
+// a new/open boundary.
+struct AssetHandle : ProxyBase
+{
+	std::string type;
+	std::uint64_t projectEpoch = 0;
+
+	void Check() const
+	{
+		if (!view || !view->ctx || !view->ctx->graphProvider ||
+		    view->ctx->graphProvider().projectEpoch != projectEpoch)
+			throw py::value_error("Asset handle belongs to a previous project");
+		const auto* pool = view->ctx->resources;
+		const auto object = pool ? pool->Get(uid) : nullptr;
+		const auto* registration = object ? ResourceTypeRegistration::Find(typeid(*object)) : nullptr;
+		if (!registration || registration->name != type)
+			throw py::value_error("Asset handle refers to a missing or changed resource");
+	}
+};
+
+AssetHandle MakeAssetHandle(int uid, std::string type, const ScriptView* view)
+{
+	if (!view || !view->ctx || !view->ctx->graphProvider)
+		throw std::runtime_error("No project is available for an asset handle");
+	AssetHandle handle{{uid, view}, std::move(type), view->ctx->graphProvider().projectEpoch};
+	handle.Check();
+	return handle;
+}
+
 int ExportUid(py::handle resource, const ScriptView* view)
 {
+	if (py::isinstance<AssetHandle>(resource))
+	{
+		const auto& asset = py::cast<const AssetHandle&>(resource);
+		if (asset.view != view)
+			throw py::value_error("Asset handle belongs to another script view");
+		asset.Check();
+		return asset.uid;
+	}
 	if (py::isinstance<GraphProxy>(resource))
 	{
 		const auto& graph = py::cast<const GraphProxy&>(resource);
@@ -170,7 +209,7 @@ int ExportUid(py::handle resource, const ScriptView* view)
 		object.Resolve();
 		return object.uid;
 	}
-	throw py::type_error("Expected a pooled render graph, graph node, shader, or object proxy");
+	throw py::type_error("Expected an asset handle or pooled render graph, graph node, shader, or object proxy");
 }
 
 enum class SocketKind { Input, Output, SceneOutput };
@@ -433,6 +472,9 @@ void InstallGraphProxy(py::module_& render, const ScriptView* view)
 
 void InstallAssetBindings(py::module_& assets, const ScriptView* view)
 {
+	py::class_<AssetHandle>(assets, "AssetHandle")
+		.def_property_readonly("uid", [](const AssetHandle& asset) { asset.Check(); return asset.uid; })
+		.def_property_readonly("type", [](const AssetHandle& asset) { asset.Check(); return asset.type; });
 	assets.def("mark_export", [view](py::object resource, const std::string& id) {
 		const int uid = ExportUid(resource, view);
 		EmitCheckedEvent(ProxyBase{uid, view}, editor::intent::MarkExport{uid, id});
@@ -453,14 +495,27 @@ void InstallAssetBindings(py::module_& assets, const ScriptView* view)
 		shader.Resolve();
 		return shader;
 	}, py::arg("qualified_id"));
-	assets.def("reference", [view](const std::string& qualifiedId) {
+	assets.def("append", [view](const std::string& qualifiedId) {
 		int uid = 0;
-		EmitCheckedEvent(ProxyBase{0, view}, editor::intent::ReferenceAsset{qualifiedId, &uid, nullptr, "shader"});
-		if (uid <= 0)
+		std::string type;
+		EmitCheckedEvent(ProxyBase{0, view}, editor::intent::AppendAsset{qualifiedId, 0, &uid, nullptr, &type});
+		if (uid <= 0 || type.empty())
+			throw std::runtime_error("No asset was appended");
+		return MakeAssetHandle(uid, std::move(type), view);
+	}, py::arg("qualified_id"));
+	assets.def("reference", [view](const std::string& qualifiedId) -> py::object {
+		int uid = 0;
+		std::string type;
+		EmitCheckedEvent(ProxyBase{0, view}, editor::intent::ReferenceAsset{qualifiedId, &uid, nullptr, {}, &type});
+		if (uid <= 0 || type.empty())
 			throw std::runtime_error("No asset was referenced");
-		ShaderProxy shader(uid, view);
-		shader.Resolve();
-		return shader;
+		if (type == "neurus::RenderShader" || type == "neurus::ComputeShader")
+		{
+			ShaderProxy shader(uid, view);
+			shader.Resolve();
+			return py::cast(shader);
+		}
+		return py::cast(MakeAssetHandle(uid, std::move(type), view));
 	}, py::arg("qualified_id"));
 	assets.def("make_local", [view](py::object resource) {
 		const int uid = ExportUid(resource, view);

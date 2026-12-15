@@ -860,6 +860,63 @@ TEST(PluginLifecycleTest, ImportedModuleOnlyProviderRevisionRequiresAnotherResta
 	EXPECT_TRUE(restarted.Info("lifecycle_consumer")->activeEnabled);
 }
 
+TEST(PluginLifecycleTest, StagedListValidatesOrdinaryLibraryMetadataWithoutLoadingLiveCatalog)
+{
+	LifecycleFiles files;
+	using Json = LifecycleFiles::Json;
+	auto manifest = LifecycleFiles::Manifest("lifecycle_provider", 'a', Json::object(), Json::array());
+	manifest["libraries"] = Json::array({{{"source", "assets/tint.neurus.json"}}});
+	manifest["exports"] = Json::array({{{"id", "lifecycle_provider:tint_shader"}, {"uid", 1},
+		{"type", "neurus::ComputeShader"}, {"source", "assets/tint.neurus.json"}}});
+	const auto fixture = std::filesystem::path(__FILE__).parent_path().parent_path() /
+		"fixtures/plugin_templates/passes/tint.neurus.json";
+	std::ifstream input(fixture);
+	ASSERT_TRUE(input.good());
+	Json document = Json::parse(input);
+	auto& pool = document["project"]["m_resources"];
+	pool["resources_"] = Json::array({pool["resources_"][0]});
+	pool["next_uid"] = 2;
+	document["project"]["proj_exports"]["exports"] = Json::array({
+		{{"id", "tint_shader"}, {"uid", 1}, {"type", "neurus::ComputeShader"}}});
+	const auto source = files.Package(manifest) / "assets/tint.neurus.json";
+	LifecycleFiles::Write(source, document.dump());
+	LifecycleFiles::Write(files.Package(manifest) / "manifest.json", manifest.dump());
+	files.Publish(manifest, nullptr, 1);
+	struct RestoreEnvironment
+	{
+		std::string root = neurus::EnvironmentValue("NEURUS_PLUGIN_ROOT");
+		std::string validation = neurus::EnvironmentValue("NEURUS_PLUGIN_VALIDATION_ENV");
+		~RestoreEnvironment()
+		{
+			neurus::SetEnvironmentValue("NEURUS_PLUGIN_ROOT", root.empty() ? nullptr : root.c_str());
+			neurus::SetEnvironmentValue("NEURUS_PLUGIN_VALIDATION_ENV",
+				validation.empty() ? nullptr : validation.c_str());
+		}
+	} restore;
+	const auto environment = files.root / "validation-env";
+	ASSERT_TRUE(neurus::SetEnvironmentValue("NEURUS_PLUGIN_ROOT", files.store.string().c_str()));
+	ASSERT_TRUE(neurus::SetEnvironmentValue("NEURUS_PLUGIN_VALIDATION_ENV",
+		environment.string().c_str()));
+	neurus::ApplicationCore app;
+	app.InitializePlugins(neurus::plugin::PluginPaths{files.store, {}, {}, environment, {}});
+	neurus::Editor editor(nullptr, app.RenderDefaults());
+	const auto list = [&] { return app.ExecutePluginCommand(
+		{neurus::command::kPluginList, Json::object()}, editor); };
+	EXPECT_TRUE(list().ok);
+	document["project"]["m_resources"]["resources_"][0]["data"] = Json::object();
+	// A new immutable catalog snapshot must inspect ordinary metadata; no
+	// resource construction is requested from the live editor.
+	manifest["manifest_digest"] = std::string(64, 'b');
+	LifecycleFiles::Write(files.Package(manifest) / "assets/tint.neurus.json", document.dump());
+	LifecycleFiles::Write(files.Package(manifest) / "manifest.json", manifest.dump());
+	files.Publish(manifest, nullptr, 2);
+	const auto rejected = list();
+	EXPECT_FALSE(rejected.ok);
+	EXPECT_NE(rejected.message.find("lifecycle_provider/assets/tint.neurus.json"), std::string::npos);
+	EXPECT_NE(rejected.message.find("UID 1 type neurus::ComputeShader"), std::string::npos);
+	EXPECT_NE(rejected.message.find("invalid pooled resource payload"), std::string::npos);
+}
+
 TEST(PluginLifecycleTest, InvokedViewerKeepsLiveResourceOnlyProviderUpdate)
 {
 	LifecycleFiles files;
