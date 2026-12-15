@@ -13,11 +13,12 @@
 #include <utility>
 #include <vector>
 
-namespace neurus::project { struct RenderGraphNodeRecord; }
+namespace neurus::project { struct RenderGraphNodeRecord; struct RenderGraphRecord; }
 
 namespace neurus {
 
 struct CPUGraphDiagnostic;
+struct GraphSelectionState;
 
 namespace editor::intent {
 
@@ -77,6 +78,24 @@ struct SelectGraphDocumentNode
 } // namespace editor::intent
 
 namespace editor::event {
+
+/// Synchronous handoff of an imported template after its temporary graph has
+/// relinquished its definitions. The caller owns the imported closure and scope.
+struct GraphTemplateReplaceRequested
+{
+	const project::RenderGraphRecord& record;
+	const std::vector<int>& importedUids;
+	const GraphSelectionState& originalSelection;
+	std::string* error;
+};
+
+struct GraphTemplateSelectionCaptureRequested { GraphSelectionState& selection; };
+struct GraphTemplateNodeSelectionRequested
+{
+	int nodeUid;
+	const GraphSelectionState& originalSelection;
+	std::string* error;
+};
 
 struct GraphNodeSelectionRequested
 {

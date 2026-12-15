@@ -18,10 +18,12 @@
 #include "command/Commands.hpp"
 #include "core/Log.hpp"
 #include "editor/Editor.hpp"
+#include "editor/PluginResources.hpp"
 #include "editor/RenderManager.hpp"
 #include "script/ScriptConsole.hpp"
 #include "script/ScriptEngine.hpp"
 #include "script/ScriptPolicy.hpp"
+#include "script/PluginUnitTests.hpp"
 #include "plugin/PluginManager.hpp"
 #include "platform/PlatformProcess.hpp"
 
@@ -332,42 +334,41 @@ command::CommandResult ApplicationCore::ExecutePluginCommand(
 	if (request.name == command::kPluginList)
 	{
 		const auto snapshot = m_plugins->Snapshot();
-		const std::string validationEnvironment = EnvironmentValue("NEURUS_PLUGIN_VALIDATION_ENV");
-		if (!validationEnvironment.empty() &&
-		    FromUtf8(validationEnvironment) == m_plugins->EnvironmentRoot())
-		{
-			for (const auto& descriptor : snapshot.plugins)
-			{
-				if (!descriptor.activeEnabled) continue;
-				for (const auto& library : descriptor.libraries)
-				{
-					const std::string source = Utf8Path(library.source);
-					try
-					{
-						const auto revision = descriptor.nameSpace + ":" + source;
-						std::vector<PinnedResourceExport> exports;
-						for (const auto& entry : descriptor.exports)
-							if (entry.source == library.source)
-								exports.push_back({entry.id, entry.type, entry.uid, revision});
-						auto session = std::make_shared<PinnedResourceSession>(
-							std::vector<PinnedResourceDocument>{{revision,
-								AssetStore::Open(descriptor.packageRoot).Bind(source), library.document}},
-							std::move(exports));
-						session->ValidateDocument(revision);
-					}
-					catch (const std::exception& error)
-					{
-						return command::CommandResult::Failure(command::CommandErrorCode::InvalidArgument,
-							descriptor.nameSpace + "/" + source + ": " + error.what());
-					}
-				}
-			}
-		}
 		command::Json plugins = command::Json::array();
 		for (const auto& descriptor : snapshot.plugins)
 			plugins.push_back(PluginDescriptorJson(descriptor));
 		return command::CommandResult::Success({{"generation", snapshot.generation},
 		                                       {"plugins", plugins}, {"diagnostic", snapshot.diagnostic}});
+	}
+	if (request.name == command::kPluginValidateLibraries)
+	{
+		const std::string validationEnvironment = EnvironmentValue("NEURUS_PLUGIN_VALIDATION_ENV");
+		if (validationEnvironment.empty() ||
+		    FromUtf8(validationEnvironment) != m_plugins->EnvironmentRoot())
+			return command::CommandResult::Failure(command::CommandErrorCode::InvalidArgument,
+				"Library validation requires a staged plugin environment.");
+		for (const auto& descriptor : m_plugins->Snapshot().plugins)
+		{
+			if (!descriptor.activeEnabled) continue;
+			for (const auto& library : descriptor.libraries)
+			{
+				const std::string source = Utf8Path(library.source);
+				try
+				{
+					const auto revision = PluginLibraryRevision(descriptor, library);
+					auto session = std::make_shared<PinnedResourceSession>(
+						std::vector<PinnedResourceDocument>{PluginLibraryDocument(descriptor, library, revision)},
+						PluginLibraryExports(descriptor, library, revision));
+					session->ValidateDocument(revision);
+				}
+				catch (const std::exception& error)
+				{
+					return command::CommandResult::Failure(command::CommandErrorCode::InvalidArgument,
+						descriptor.nameSpace + "/" + source + ": " + error.what());
+				}
+			}
+		}
+		return command::CommandResult::Success({{"validated", true}});
 	}
 	if (request.name == command::kPluginInfo)
 	{
@@ -421,104 +422,12 @@ command::CommandResult ApplicationCore::ExecutePluginCommand(
 			try
 			{
 				const auto environment = m_plugins->EnvironmentRoot();
-				const auto executable = m_plugins->PythonExecutable();
-				const auto stagedPython = environment / "bin/python";
-				const auto windowsPython = environment / "Scripts/python.exe";
-				const auto validationEnvironment = EnvironmentValue("NEURUS_PLUGIN_VALIDATION_ENV");
-				const bool staged = !validationEnvironment.empty() &&
-					FromUtf8(validationEnvironment) == environment;
-				const auto python = std::filesystem::is_regular_file(stagedPython) ? stagedPython :
-					std::filesystem::is_regular_file(windowsPython) ? windowsPython : executable;
-			if (!std::filesystem::is_regular_file(python) ||
-			    (staged && (!std::filesystem::is_regular_file(environment / "pyvenv.cfg") ||
-			                python == executable)))
-					return command::CommandResult::Failure(command::CommandErrorCode::IoError,
-						"Plugin unit-test Python executable is unavailable: venv=" +
-						Utf8Path(environment) + ", bin=" + Utf8Path(stagedPython) +
-						", Scripts=" + Utf8Path(windowsPython) + ", configured=" +
-						Utf8Path(executable));
-				command::Json roots = command::Json::array();
-				for (const auto& [name, root] : tests.providerRoots)
-					roots.push_back({name, root});
-				roots.push_back({tests.nameSpace, tests.pythonRoot});
-				const std::string source = R"PY(import builtins, importlib, importlib.util, json, pathlib, sys, types, unittest
-start, pattern, roots, edges = sys.argv[1:5]
-permissions = {name: set(providers) for name, providers in json.loads(edges)}
-owner = json.loads(roots)[-1][0]
-tests_root = pathlib.Path(start).resolve()
-original_import = builtins.__import__
-resolve_name = importlib.util.resolve_name
-original_import_module = importlib.import_module
-def declared_owner(namespace, filename):
-    if filename:
-        try:
-            if pathlib.Path(filename).resolve().is_relative_to(tests_root):
-                return owner
-        except (OSError, ValueError, TypeError):
-            pass
-    parts = namespace.split('.')
-    if len(parts) > 1 and parts[0] == 'neurus_plugins':
-        return parts[1]
-    return None
-def origin_from_frame(frame):
-    while frame:
-        found = declared_owner(frame.f_globals.get('__name__', ''),
-                               frame.f_globals.get('__file__'))
-        if found:
-            return found
-        frame = frame.f_back
-    return None
-def check_edge(origin, target):
-    if origin and target.startswith('neurus_plugins.'):
-        destination = target.split('.')[1]
-        if destination != origin and destination not in permissions.get(origin, ()):
-            raise ImportError("plugin '%s' has not declared provider '%s'" % (origin, destination))
-def guarded_import_module(name, package=None):
-    target = resolve_name(name, package) if name.startswith('.') else name
-    check_edge(origin_from_frame(sys._getframe(1)), target)
-    return original_import_module(name, package)
-def guarded_import(name, globals=None, locals=None, fromlist=(), level=0):
-    if globals:
-        caller = globals.get('__package__') or globals.get('__name__', '')
-        origin = declared_owner(globals.get('__name__', ''), globals.get('__file__'))
-        if origin:
-            package = globals.get('__package__') or caller.rpartition('.')[0]
-            target = resolve_name('.' * level + name, package) if level else name
-            targets = [target]
-            if target == 'neurus_plugins':
-                targets.extend(target + '.' + child for child in fromlist or () if isinstance(child, str))
-            for target in targets:
-                check_edge(origin, target)
-    return original_import(name, globals, locals, fromlist, level)
-builtins.__import__ = guarded_import
-importlib.import_module = guarded_import_module
-parent = types.ModuleType('neurus_plugins')
-parent.__path__ = []
-sys.modules['neurus_plugins'] = parent
-for name, root in json.loads(roots):
-    key = 'neurus_plugins.' + name
-    initializer = pathlib.Path(root) / '__init__.py'
-    if initializer.is_file():
-        spec = importlib.util.spec_from_file_location(key, initializer, submodule_search_locations=[root])
-        module = importlib.util.module_from_spec(spec)
-        sys.modules[key] = module
-        spec.loader.exec_module(module)
-    else:
-        module = types.ModuleType(key)
-        module.__package__ = key
-        module.__path__ = [root]
-        sys.modules[key] = module
-    setattr(parent, name, module)
-suite = unittest.defaultTestLoader.discover(start, pattern=pattern)
-result = unittest.TextTestRunner(verbosity=2).run(suite)
-print('NEURUS_UNIT_RESULT:' + json.dumps({'tests': result.testsRun,
-    'failures': len(result.failures), 'errors': len(result.errors)}), flush=True)
-sys.exit(not result.wasSuccessful() or result.testsRun == 0)
-)PY";
-				const auto report = RunCapturedProcess(python,
-					{"-I", "-c", source, tests.testsPath,
-					 tests.pattern, roots.dump(), command::Json(tests.providerDependencies).dump()},
-					std::chrono::seconds(300));
+				const auto unit = script::RunPluginUnitTests(tests, environment,
+					m_plugins->PythonExecutable(),
+					!EnvironmentValue("NEURUS_PLUGIN_VALIDATION_ENV").empty() &&
+					FromUtf8(EnvironmentValue("NEURUS_PLUGIN_VALIDATION_ENV")) == environment);
+				const auto& report = unit.process;
+				const auto& python = unit.python;
 				command::Json counts = nullptr;
 				constexpr std::string_view marker = "NEURUS_UNIT_RESULT:";
 				const auto position = report.output.rfind(marker);

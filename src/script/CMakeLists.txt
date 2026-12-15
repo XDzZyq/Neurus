@@ -20,6 +20,9 @@ add_library(neurus_script STATIC
 	ScriptEngineImpl.hpp
 	ScriptImports.hpp
 	ScriptImports.cpp
+	PluginImports.hpp
+	PluginUnitTests.hpp
+	PluginUnitTests.cpp
 	ScriptPolicy.hpp
 	ScriptPolicy.cpp
 	ScriptSandbox.hpp
@@ -35,6 +38,8 @@ add_library(neurus_script STATIC
 	bindings/DataBindings.cpp
 	bindings/SceneBindings.cpp
 	bindings/ConfigBindings.cpp
+	bindings/AssetBindings.cpp
+	bindings/GraphBindings.hpp
 	bindings/GraphBindings.cpp
 	bindings/ShaderBindings.hpp
 	bindings/ShaderBindings.cpp

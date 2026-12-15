@@ -36,6 +36,7 @@
 #include "script/ScriptDispatch.hpp"
 #include "script/ScriptEngine.hpp"
 #include "script/ScriptImports.hpp"
+#include "script/PluginImports.hpp"
 #include "script/ScriptSandbox.hpp"
 #include "script/bindings/Bindings.hpp"
 #include "script/ScriptView.hpp"
@@ -278,6 +279,7 @@ struct ScriptEngine::Impl
 		// reference: their destructors decref, which must not happen after the
 		// interpreter is gone.
 		sc_imports.Release();
+		sc_pluginImports = pybind11::object();
 		// Drop the module handle before finalizing: its destructor decrefs, which
 		// must not happen after the interpreter is gone.
 		sc_neuru = pybind11::module_();
@@ -754,50 +756,18 @@ struct ScriptEngine::Impl
 private:
 	std::string EnsurePluginPackage(const std::string& nameSpace, const std::string& pythonRoot)
 	{
-		// Parent and child are private packages; plugin paths never enter sys.path.
-		pybind11::module_ sys = pybind11::module_::import("sys");
-		pybind11::dict modules = sys.attr("modules");
-		pybind11::module_ types = pybind11::module_::import("types");
-		if (!modules.contains("neurus_plugins"))
-		{
-			pybind11::object root = types.attr("ModuleType")("neurus_plugins");
-			root.attr("__path__") = pybind11::list();
-			modules["neurus_plugins"] = root;
-		}
-		const std::string packageName = "neurus_plugins." + nameSpace;
-		if (modules.contains(packageName.c_str())) return packageName;
-		pybind11::list paths;
-		paths.append(pythonRoot);
-		const std::filesystem::path initializer =
-			std::filesystem::path(std::u8string(pythonRoot.begin(), pythonRoot.end())) / "__init__.py";
-		if (std::filesystem::is_regular_file(initializer))
-		{
-			pybind11::module_ util = pybind11::module_::import("importlib.util");
-			const auto encoded = initializer.u8string();
-			pybind11::object spec = util.attr("spec_from_file_location")(
-				packageName, std::string(encoded.begin(), encoded.end()),
-				pybind11::arg("submodule_search_locations") = paths);
-			pybind11::object package = util.attr("module_from_spec")(spec);
-			modules[pybind11::str(packageName)] = package;
-			// The initializer may import child modules before raising. Pin its
-			// revision before any Python from the package executes.
-			if (sc_pluginPackageMounted) sc_pluginPackageMounted(nameSpace, pythonRoot);
-			try { spec.attr("loader").attr("exec_module")(package); }
-			catch (...) { modules.attr("pop")(packageName, pybind11::none()); throw; }
-			pybind11::object root = modules["neurus_plugins"];
-			root.attr(nameSpace.c_str()) = package;
-		}
-		else
-		{
-			pybind11::object package = types.attr("ModuleType")(packageName);
-			package.attr("__path__") = paths;
-			package.attr("__package__") = packageName;
-			modules[pybind11::str(packageName)] = package;
-			pybind11::object root = modules["neurus_plugins"];
-			root.attr(nameSpace.c_str()) = package;
-			if (sc_pluginPackageMounted) sc_pluginPackageMounted(nameSpace, pythonRoot);
-		}
-		return packageName;
+		pybind11::object mounted = pybind11::none();
+		if (sc_pluginPackageMounted)
+			mounted = pybind11::cpp_function([this](const std::string& name, const std::string& root)
+			{ sc_pluginPackageMounted(name, root); });
+		if (sc_sandbox && sc_sandbox->IsInstalled())
+			return sc_sandbox->MountPluginPackage(nameSpace, pythonRoot, mounted).cast<std::string>();
+		// Trusted runs remain usable when the sandbox could not install.
+		if (!sc_pluginImports) sc_pluginImports = pybind11::dict();
+		pybind11::dict imports = sc_pluginImports.cast<pybind11::dict>();
+		if (!imports.contains("mount_plugin_package"))
+			pybind11::exec(script::kPluginImportSource, imports, imports);
+		return imports["mount_plugin_package"](nameSpace, pythonRoot, mounted).cast<std::string>();
 	}
 
 	struct PluginImports
@@ -818,7 +788,7 @@ private:
 		const std::string& nameSpace, const std::string& pythonRoot,
 		const std::string& testOwner = {}, const std::string& testRoot = {})
 	{
-		const bool guard = !dependencies.empty() && sc_sandbox->IsInstalled();
+		const bool guard = !dependencies.empty() && sc_sandbox && sc_sandbox->IsInstalled();
 		if (guard) sc_sandbox->SetPluginDependencies(dependencies, testOwner, testRoot);
 		PluginImports scope{sc_sandbox.get(), guard};
 		for (const auto& [provider, root] : roots)
@@ -1436,6 +1406,7 @@ private:
 	ScriptEngine::PluginPackageMounted sc_pluginPackageMounted;
 	std::string sc_envPath;              ///< Environment requested at initialization.
 	pybind11::module_ sc_neuru;           ///< Embedded module; views registered once.
+	pybind11::object sc_pluginImports;    ///< Fallback created after interpreter startup.
 	ScriptImportRecorder sc_imports;      ///< Import recording, preload and hot reload.
 	ScriptConsoleBuffer sc_console;
 	ScriptDispatch sc_dispatch;          ///< Funnel for scripted mutations; attached by SetEventQueue().

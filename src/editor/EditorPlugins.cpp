@@ -1,11 +1,11 @@
 #include "editor/Editor.hpp"
+#include "editor/PluginResources.hpp"
 
 #include "asset/data/RenderGraphData.hpp"
 #include "asset/data/RenderGraphNodeData.hpp"
 #include "asset/data/ShaderData.hpp"
 #include "asset/ResourceType.hpp"
 #include "asset/Project.hpp"
-#include "asset/AssetStore.hpp"
 #include "asset/ResourceImport.hpp"
 #include "asset/ReferenceArchive.hpp"
 #include "asset/PinnedResourceSession.hpp"
@@ -22,14 +22,12 @@
 #include "editor/events/SceneEvents.hpp"
 #include "editor/events/ShaderEvents.hpp"
 #include "editor/operations/GraphTopologyOperations.hpp"
-#include "editor/operations/ExportOperations.hpp"
 #include "plugin/PluginManager.hpp"
-#include "shader/ComputeShader.hpp"
-#include "shader/RenderShader.hpp"
 #include "scene/Scene.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <memory>
 #include <sstream>
 #include <map>
@@ -44,28 +42,7 @@ namespace neurus
 namespace
 {
 
-GraphSelectionState CaptureGraphSelection(const Scene& scene, const RenderGraphData* graph)
-{
-	GraphSelectionState state;
-	SnapshotSelectionUids(scene.selections, state.selectedUids, state.activeUid);
-	if (!graph) return state;
-	state.graphUid = graph->GetObjectID();
-	for (const auto& name : graph->selections.GetSelectedList())
-		if (const auto* node = graph->FindNode(name))
-			state.selectedNodeUids.push_back(graph->NodeUid(*node));
-	if (const auto* active = graph->FindNode(graph->selections.GetActiveObject()))
-		state.activeNodeUid = graph->NodeUid(*active);
-	return state;
-}
-
-struct SourceExport
-{
-	std::shared_ptr<ResourceManager> resources;
-	std::shared_ptr<PinnedResourceSession> session;
-	int uid = 0;
-};
-
-ResourceImportResult importExport(ResourceManager& destination, const SourceExport& source,
+ResourceImportResult importExport(ResourceManager& destination, const PluginSource& source,
 	std::string_view qualifiedId)
 {
 	try { return ImportResources(destination, *source.resources, source.uid); }
@@ -86,15 +63,11 @@ std::shared_ptr<PinnedResourceSession> pinnedCatalog(const plugin::CatalogSnapsh
 		for (const auto& library : descriptor.libraries)
 		{
 			if (!library.document) continue;
-			const auto sourcePath = library.source.generic_u8string();
-			const auto path = AssetStore::Open(descriptor.packageRoot).Bind(
-				std::string(sourcePath.begin(), sourcePath.end()));
-			const auto revision = descriptor.nameSpace + ":" + descriptor.version + ":" +
-				descriptor.manifestDigest + ":" + std::string(sourcePath.begin(), sourcePath.end());
-			documents.push_back({revision, path, library.document});
-			for (const auto& entry : descriptor.exports)
-				if (entry.source == library.source)
-					exports.push_back({entry.id, entry.type, entry.uid, revision});
+			const auto revision = PluginLibraryRevision(descriptor, library);
+			documents.push_back(PluginLibraryDocument(descriptor, library, revision));
+			auto libraryExports = PluginLibraryExports(descriptor, library, revision);
+			exports.insert(exports.end(), std::make_move_iterator(libraryExports.begin()),
+				std::make_move_iterator(libraryExports.end()));
 		}
 	}
 	auto session = std::make_shared<PinnedResourceSession>(std::move(documents), exports);
@@ -113,10 +86,94 @@ void requireTemplateTarget(const RenderGraphView& view, const GraphDocumentTarge
 		throw std::invalid_argument(std::string("Render graph document changed before template ") + action);
 }
 
+// Scope completion is shared by asset and template imports. A caller-owned
+// scope must be rejected rather than closed by the nested action.
+std::string finishImportScope(OperationManager& operations, IEventQueue& events,
+	bool scopeStarted, bool ownScope, std::string error)
+{
+	if (scopeStarted)
+	{
+		const auto commitError = operations.EndCommandScope(error.empty());
+		if (error.empty()) error = commitError;
+	}
+	else if (!ownScope && !error.empty())
+		events.Emit(editor::event::OperationRejected{error});
+	return error;
+}
+
 } // namespace
 
 void Editor::InitializeAssetMembership()
 {
+	ed_ctx.hasOpenScope = [this] { return ed_operations.HasOpenScope(); };
+	ed_ctx.beginPluginScope = [this](const std::string& label) {
+		ed_operations.BeginCommandScope(label);
+		return ed_operations.HasOpenScope();
+	};
+	ed_ctx.endPluginScope = [this](bool success) { return ed_operations.EndCommandScope(success); };
+	ed_ctx.discardPluginImport = [this](const ReferenceArchive& archive) {
+		// Definitions can own shaders with lower UIDs. Drop dependents first.
+		for (const int uid : archive.uids)
+			if (ed_resources->Get<RenderGraphNodeData>(uid)) ed_renderManager->DiscardCreation(uid);
+		for (auto it = archive.uids.rbegin(); it != archive.uids.rend(); ++it)
+			if (ed_resources->Contains(*it)) ed_renderManager->DiscardCreation(*it);
+	};
+	ed_ctx.openPlugin = [this](const std::string& id, const std::string& expected,
+		std::uint64_t generation, bool reference) {
+		int sourceUid = 0;
+		std::string type;
+		auto pool = OpenPinnedExport(id, expected, generation, sourceUid, &type);
+		PluginSource source{std::move(pool), ed_pinnedResources, sourceUid, std::move(type)};
+		if (reference)
+		{
+			const auto resource = source.resources->Get(source.uid);
+			if (!resource) throw std::runtime_error("Reference source resource is unavailable");
+			const auto* registered = ResourceTypeRegistration::Find(typeid(*resource));
+			if (!registered) throw std::runtime_error("Reference source type is unregistered");
+			if (registered->name != source.type)
+				throw std::runtime_error("Reference source type changed: " + id);
+		}
+		return source;
+	};
+	ed_ctx.importPlugin = [this](const PluginSource& source, const std::string& id, bool reference) {
+		const auto imported = importExport(*ed_resources, source, id);
+		ReferenceArchive archive;
+		archive.rootUid = imported.rootUid;
+		archive.uids = imported.createdUids;
+		try
+		{
+			if (ed_resources->RegisteredTypeName(imported.rootUid) != source.type || !ed_resources->Get(imported.rootUid))
+				throw std::runtime_error("Imported plugin asset has incompatible type");
+			archive = CaptureReference(*ed_resources, imported.rootUid, imported.createdUids);
+			if (reference)
+			{
+				ed_resources->SetExternalIdentity(imported.rootUid, id);
+				ed_resources->MarkReferenceClosure(imported.rootUid, id, imported.createdUids);
+			}
+		}
+		catch (...)
+		{
+			ed_ctx.discardPluginImport(archive);
+			throw;
+		}
+		return PluginImport{std::move(archive), source.type};
+	};
+	ed_ctx.preparePluginLocalization = [this](int uid) {
+		PluginLocalization result;
+		result.external = ed_resources->ExternalId(uid);
+		if (result.external.empty()) throw std::invalid_argument("Asset is not an external reference");
+		result.wasDeferred = !ed_resources->GetLive(uid);
+		const auto resource = ed_resources->Get(uid);
+		if (!resource) throw std::runtime_error("External resource is unavailable for localization");
+		try { result.archive = CaptureLocalization(*ed_resources, uid); }
+		catch (...)
+		{
+			if (result.wasDeferred) ed_resources->ResetReferenceToDeferred(uid);
+			throw;
+		}
+		return result;
+	};
+	ed_ctx.resetPluginDeferred = [this](int uid) { ed_resources->ResetReferenceToDeferred(uid); };
 	ed_eventBus.Subscribe<editor::event::ReferenceMembershipSetRequested>([this](const auto& e) {
 		if (e.present) RestoreReference(*ed_resources, e.archive, e.qualifiedId);
 		else
@@ -176,7 +233,8 @@ void Editor::BindPinnedResources()
 }
 
 std::shared_ptr<ResourceManager> Editor::OpenPinnedExport(const std::string& qualifiedId,
-	const std::string& expectedType, std::uint64_t catalogGeneration, int& sourceUid)
+	const std::string& expectedType, std::uint64_t catalogGeneration, int& sourceUid,
+	std::string* actualType)
 {
 	if (!ed_plugins) throw std::runtime_error("Plugin catalog is not initialized");
 	if (catalogGeneration && catalogGeneration != DocumentPluginCatalog().generation)
@@ -184,6 +242,7 @@ std::shared_ptr<ResourceManager> Editor::OpenPinnedExport(const std::string& qua
 	if (!ed_pinnedResources) BindPinnedResources();
 	if (catalogGeneration && catalogGeneration != DocumentPluginCatalog().generation)
 		throw std::invalid_argument("Plugin template selection is stale for this project");
+	if (!ed_pinnedResources) throw std::invalid_argument("Plugin export is unavailable: " + qualifiedId);
 	const auto separator = qualifiedId.find(':');
 	if (separator == 0 || separator == std::string::npos || separator + 1 == qualifiedId.size())
 		throw std::invalid_argument("Export ID must be provider:id");
@@ -192,216 +251,12 @@ std::shared_ptr<ResourceManager> Editor::OpenPinnedExport(const std::string& qua
 		throw std::invalid_argument("Plugin export is unavailable: " + qualifiedId);
 	const bool shader = found->second == "neurus::ComputeShader" ||
 		found->second == "neurus::RenderShader";
-	if (found->second != expectedType && !(expectedType == "shader" && shader))
+	if ((!expectedType.empty() && found->second != expectedType) && !(expectedType == "shader" && shader))
 		throw std::invalid_argument("Plugin export has incompatible type: " + qualifiedId);
-	const auto opened = ed_pinnedResources->Open(qualifiedId, expectedType);
+	if (actualType) *actualType = found->second;
+	const auto opened = ed_pinnedResources->Open(qualifiedId, found->second);
 	sourceUid = opened.uid;
 	return opened.resources;
-}
-
-void Editor::OnAppendShaderExport(const editor::intent::AppendShaderExport& e)
-{
-	OnAppendAsset({e.qualifiedId, e.catalogGeneration, e.createdUid, e.error, nullptr, "shader"});
-}
-
-void Editor::OnReferenceAsset(const editor::intent::ReferenceAsset& e)
-{
-	if (e.createdUid) *e.createdUid = 0;
-	if (e.createdType) e.createdType->clear();
-	std::string error;
-	int uid = 0;
-	std::vector<int> createdUids;
-	const bool ownScope = !ed_operations.HasOpenScope();
-	bool scopeStarted = false;
-	try
-	{
-		if (!ed_plugins) throw std::runtime_error("Plugin catalog is not initialized");
-		if (!ed_pinnedResources) BindPinnedResources();
-		const bool shaderOnly = e.expectedType == "shader";
-		const auto separator = e.qualifiedId.find(':');
-		if (separator == 0 || separator == std::string::npos || separator + 1 == e.qualifiedId.size())
-			throw std::invalid_argument("Export ID must be provider:id");
-		const auto found = ed_pinnedExportTypes.find(e.qualifiedId);
-		if (found == ed_pinnedExportTypes.end())
-			throw std::invalid_argument("Plugin export is unavailable: " + e.qualifiedId);
-		const auto& type = found->second;
-		const bool isShader = type == "neurus::ComputeShader" || type == "neurus::RenderShader";
-		if ((shaderOnly && !isShader) ||
-			(!e.expectedType.empty() && !shaderOnly && type != e.expectedType))
-			throw std::invalid_argument("Plugin export has incompatible type: " + e.qualifiedId);
-		const auto opened = ed_pinnedResources->Open(e.qualifiedId, type);
-		SourceExport source{opened.resources, ed_pinnedResources, opened.uid};
-		const auto resource = source.resources->Get(source.uid);
-		if (!resource) throw std::runtime_error("Reference source resource is unavailable");
-		const auto* sourceType = ResourceTypeRegistration::Find(typeid(*resource));
-		if (!sourceType) throw std::runtime_error("Reference source type is unregistered");
-		if (sourceType->name != type)
-			throw std::runtime_error("Reference source type changed: " + e.qualifiedId);
-		ed_eventBus.Emit(editor::event::ShaderEditingFinishRequested{});
-		if (ownScope)
-		{
-			ed_operations.BeginCommandScope("Reference Asset");
-			scopeStarted = ed_operations.HasOpenScope();
-			if (!scopeStarted) throw std::logic_error("Could not open reference operation scope");
-		}
-		const auto imported = importExport(*ed_resources, source, e.qualifiedId);
-		uid = imported.rootUid;
-		createdUids = imported.createdUids;
-		const auto archive = CaptureReference(*ed_resources, uid, createdUids);
-		ed_resources->SetExternalIdentity(uid, e.qualifiedId);
-		ed_resources->MarkReferenceClosure(uid, e.qualifiedId, createdUids);
-		ed_ctx.ops.Submit(std::make_unique<ReferenceAssetOp>(e.qualifiedId, archive));
-	}
-	catch (const std::exception& failure) { error = failure.what(); }
-	if (scopeStarted)
-	{
-		const auto commitError = ed_operations.EndCommandScope(error.empty());
-		if (error.empty()) error = commitError;
-	}
-	else if (!ownScope && !error.empty())
-		ed_eventBus.Emit(editor::event::OperationRejected{error});
-	if (!error.empty())
-	{
-		if (uid && ed_resources->Contains(uid)) ed_renderManager->DiscardCreation(uid);
-		for (const int created : createdUids)
-			if (ed_resources->Contains(created)) ed_renderManager->DiscardCreation(created);
-		NEURUS_ERR("[Editor] Reference asset: " << error);
-	}
-	else
-	{
-		if (e.createdUid) *e.createdUid = uid;
-		if (e.createdType) *e.createdType = ed_resources->RegisteredTypeName(uid);
-	}
-	if (e.error) *e.error = error;
-}
-
-void Editor::OnAppendAsset(const editor::intent::AppendAsset& e)
-{
-	if (e.createdUid) *e.createdUid = 0;
-	if (e.createdType) e.createdType->clear();
-	std::string error;
-	int uid = 0;
-	std::vector<int> createdUids;
-	const bool ownScope = !ed_operations.HasOpenScope();
-	bool scopeStarted = false;
-	bool importTracked = false;
-	try
-	{
-		if (!ed_plugins) throw std::runtime_error("Plugin catalog is not initialized");
-		if (e.catalogGeneration && e.catalogGeneration != DocumentPluginCatalog().generation)
-			throw std::invalid_argument("Plugin template selection is stale");
-		if (!ed_pinnedResources) BindPinnedResources();
-		if (e.catalogGeneration && e.catalogGeneration != DocumentPluginCatalog().generation)
-			throw std::invalid_argument("Plugin template selection is stale for this project");
-		if (!ed_pinnedResources) throw std::invalid_argument("Plugin export is unavailable: " + e.qualifiedId);
-		const auto separator = e.qualifiedId.find(':');
-		if (separator == 0 || separator == std::string::npos || separator + 1 == e.qualifiedId.size())
-			throw std::invalid_argument("Export ID must be provider:id");
-		const auto found = ed_pinnedExportTypes.find(e.qualifiedId);
-		if (found == ed_pinnedExportTypes.end())
-			throw std::invalid_argument("Plugin export is unavailable: " + e.qualifiedId);
-		const bool shader = found->second == "neurus::ComputeShader" ||
-			found->second == "neurus::RenderShader";
-		if ((!e.expectedType.empty() && e.expectedType != "shader" &&
-		     e.expectedType != found->second) || (e.expectedType == "shader" && !shader))
-			throw std::invalid_argument("Plugin export has incompatible type: " + e.qualifiedId);
-		const auto opened = ed_pinnedResources->Open(e.qualifiedId, found->second);
-		SourceExport source{opened.resources, ed_pinnedResources, opened.uid};
-		ed_eventBus.Emit(editor::event::ShaderEditingFinishRequested{});
-		if (ownScope)
-		{
-			ed_operations.BeginCommandScope(e.expectedType == "shader" ? "Append Shader Export" : "Append Asset");
-			scopeStarted = ed_operations.HasOpenScope();
-			if (!scopeStarted) throw std::logic_error("Could not open asset append operation scope");
-		}
-		const auto imported = importExport(*ed_resources, source, e.qualifiedId);
-		uid = imported.rootUid;
-		createdUids = imported.createdUids;
-		if (ed_resources->RegisteredTypeName(uid) != found->second || !ed_resources->Get(uid))
-			throw std::runtime_error("Imported plugin asset has incompatible type");
-		const auto archive = CaptureReference(*ed_resources, uid, createdUids);
-		ed_ctx.ops.Submit(std::make_unique<AppendAssetOp>(archive, true,
-			e.expectedType == "shader" ? "Append Shader Export" : "Append Asset"));
-		importTracked = true;
-	}
-	catch (const std::exception& failure) { error = failure.what(); }
-	if (scopeStarted)
-	{
-		const auto commitError = ed_operations.EndCommandScope(error.empty());
-		if (error.empty()) error = commitError;
-	}
-	else if (!ownScope && !error.empty())
-		ed_eventBus.Emit(editor::event::OperationRejected{error});
-	if (!error.empty())
-	{
-		if (!importTracked)
-			for (auto it = createdUids.rbegin(); it != createdUids.rend(); ++it)
-				if (ed_resources->Contains(*it)) ed_renderManager->DiscardCreation(*it);
-		NEURUS_ERR("[Editor] Append asset: " << error);
-	}
-	else
-	{
-		if (e.createdUid) *e.createdUid = uid;
-		if (e.createdType) *e.createdType = ed_resources->RegisteredTypeName(uid);
-	}
-	if (e.error) *e.error = error;
-}
-
-void Editor::OnMakeLocal(const editor::intent::MakeLocal& e)
-{
-	std::string error;
-	const bool ownScope = !ed_operations.HasOpenScope();
-	bool scopeStarted = false;
-	bool identityChanged = false;
-	bool operationTracked = false;
-	bool materialized = false;
-	std::string external;
-	ReferenceArchive archive;
-	bool wasDeferred = false;
-	try
-	{
-		external = ed_resources->ExternalId(e.uid);
-		if (external.empty()) throw std::invalid_argument("Asset is not an external reference");
-		wasDeferred = !ed_resources->GetLive(e.uid);
-		const auto resource = ed_resources->Get(e.uid);
-		if (!resource) throw std::runtime_error("External resource is unavailable for localization");
-		materialized = wasDeferred;
-		archive = CaptureLocalization(*ed_resources, e.uid);
-		ed_eventBus.Emit(editor::event::ShaderEditingFinishRequested{});
-		if (ownScope)
-		{
-			ed_operations.BeginCommandScope("Make Local");
-			scopeStarted = ed_operations.HasOpenScope();
-			if (!scopeStarted) throw std::logic_error("Could not open localization operation scope");
-		}
-		ed_eventBus.Emit(editor::event::ExternalIdentitySetRequested{e.uid, external, archive, true, false});
-		identityChanged = true;
-		ed_ctx.ops.Submit(std::make_unique<SetExternalIdentityOp>(e.uid, external, "", archive, wasDeferred));
-		operationTracked = true;
-	}
-	catch (const std::exception& failure)
-	{
-		error = failure.what();
-	}
-	if (!error.empty() && identityChanged && !operationTracked)
-	{
-		try { ed_eventBus.Emit(editor::event::ExternalIdentitySetRequested{
-			e.uid, external, archive, false, wasDeferred}); }
-		catch (const std::exception& restore) { error += "; identity restoration failed: "; error += restore.what(); }
-	}
-	else if (!error.empty() && materialized && !identityChanged)
-	{
-		try { ed_resources->ResetReferenceToDeferred(e.uid); }
-		catch (const std::exception& restore) { error += "; deferred restoration failed: "; error += restore.what(); }
-	}
-	if (scopeStarted)
-	{
-		const auto commitError = ed_operations.EndCommandScope(error.empty());
-		if (error.empty()) error = commitError;
-	}
-	else if (!ownScope && !error.empty())
-		ed_eventBus.Emit(editor::event::OperationRejected{error});
-	if (e.error) *e.error = error;
 }
 
 void Editor::OnAddGraphDocumentTemplate(const editor::intent::AddGraphDocumentTemplate& e)
@@ -426,11 +281,11 @@ void Editor::OnAddGraphDocumentTemplate(const editor::intent::AddGraphDocumentTe
 			throw std::invalid_argument("Graph layout coordinates must be finite");
 		int sourceUid = 0;
 		auto sourcePool = OpenPinnedExport(e.qualifiedId, "neurus::RenderGraphNodeData", e.catalogGeneration, sourceUid);
-		SourceExport source{sourcePool, ed_pinnedResources, sourceUid};
+		PluginSource source{sourcePool, ed_pinnedResources, sourceUid};
 		const auto sourceDefinition = source.resources->Get<RenderGraphNodeData>(source.uid);
 		if (!sourceDefinition) throw std::runtime_error("Plugin node export is unavailable");
 		const std::string sourceName = sourceDefinition->name;
-		originalSelection = CaptureGraphSelection(GetScene(), ed_renderManager->GraphData().get());
+		ed_eventBus.Emit(editor::event::GraphTemplateSelectionCaptureRequested{originalSelection});
 		ed_eventBus.Emit(editor::event::ShaderEditingFinishRequested{});
 		if (ownScope)
 		{
@@ -463,30 +318,13 @@ void Editor::OnAddGraphDocumentTemplate(const editor::intent::AddGraphDocumentTe
 			if (error.empty())
 			{
 				createdNode = name;
-				GraphSelectionState selected;
-				selected.graphUid = ed_renderManager->GraphData()->GetObjectID();
-				selected.selectedNodeUids = {imported.rootUid};
-				selected.activeNodeUid = imported.rootUid;
-				ed_eventBus.Emit(editor::event::GraphSelectionRestoreRequested{
-					selected.selectedUids, selected.activeUid, selected.graphUid,
-					selected.selectedNodeUids, selected.activeNodeUid});
-				ed_operations.Submit(std::make_unique<GraphSelectionOp>(originalSelection, std::move(selected)));
-			}
-			if (error.empty())
-			{
-				const auto problems = ValidateCPUGraph(*ed_renderManager->GraphData(), ed_renderManager->Defaults());
-				if (!problems.empty()) error = problems.front().message;
+				ed_eventBus.Emit(editor::event::GraphTemplateNodeSelectionRequested{
+					imported.rootUid, originalSelection, &error});
 			}
 		}
 	}
 	catch (const std::exception& failure) { error = failure.what(); }
-	if (scopeStarted)
-	{
-		const auto commitError = ed_operations.EndCommandScope(error.empty());
-		if (error.empty()) error = commitError;
-	}
-	else if (!ownScope && !error.empty())
-		ed_eventBus.Emit(editor::event::OperationRejected{error});
+	error = finishImportScope(ed_operations, ed_eventBus, scopeStarted, ownScope, std::move(error));
 	if (!error.empty())
 	{
 		if (!importTracked)
@@ -521,12 +359,12 @@ void Editor::OnApplyGraphDocumentTemplate(const editor::intent::ApplyGraphDocume
 	try
 	{
 		if (!ed_plugins) throw std::runtime_error("Plugin catalog is not initialized");
-		originalSelection = CaptureGraphSelection(GetScene(), ed_renderManager->GraphData().get());
 		int sourceUid = 0;
 		auto sourcePool = OpenPinnedExport(e.qualifiedId, "neurus::RenderGraphData", e.catalogGeneration, sourceUid);
-		SourceExport source{sourcePool, ed_pinnedResources, sourceUid};
+		PluginSource source{sourcePool, ed_pinnedResources, sourceUid};
 		const auto sourceGraph = source.resources->Get<RenderGraphData>(source.uid);
 		if (!sourceGraph) throw std::invalid_argument("Plugin graph export is unavailable");
+		ed_eventBus.Emit(editor::event::GraphTemplateSelectionCaptureRequested{originalSelection});
 		const auto diagnostics = ValidateCPUGraph(*sourceGraph, ed_renderManager->Defaults());
 		if (!diagnostics.empty())
 			throw std::invalid_argument(diagnostics.front().message);
@@ -544,88 +382,16 @@ void Editor::OnApplyGraphDocumentTemplate(const editor::intent::ApplyGraphDocume
 		const auto importedGraph = ed_resources->Get<RenderGraphData>(imported.rootUid);
 		if (!importedGraph) throw std::invalid_argument("Imported plugin graph is unavailable");
 		const auto record = project::ToRecord(*importedGraph);
-		std::map<int, std::string> importedNames;
-		for (const auto& node : record.nodes)
-			importedNames.emplace(node.uid, node.name);
 		// The imported graph claims its definitions until its membership is released.
 		// Transfer only the definitions: the destination graph keeps its own UID.
 		while (!importedGraph->nodes.empty())
 			importedGraph->RemoveNode(importedGraph->nodes.back().get());
 		ed_resources->Remove(imported.rootUid);
-		for (const int uid : importedUids)
-			if (uid != imported.rootUid)
-				ed_eventBus.Emit(editor::event::GraphResourceCreated{uid});
 		importTracked = true;
-		const auto view = GetRenderGraphView();
-		if (!view.graph)
-			ed_eventBus.Emit(editor::intent::CreateRenderGraph{&error});
-		if (error.empty())
-		{
-			GraphSelectionState cleared;
-			cleared.graphUid = ed_renderManager->GraphData()->GetObjectID();
-			ed_eventBus.Emit(editor::event::GraphSelectionRestoreRequested{
-				cleared.selectedUids, cleared.activeUid, cleared.graphUid,
-				cleared.selectedNodeUids, cleared.activeNodeUid});
-			ed_operations.Submit(std::make_unique<GraphSelectionOp>(originalSelection, cleared));
-		}
-		if (error.empty())
-		{
-			std::vector<std::string> oldNames;
-			for (const auto& node : ed_renderManager->GraphData()->nodes)
-				oldNames.push_back(node->name);
-			for (const auto& name : oldNames)
-			{
-				ed_eventBus.Emit(editor::intent::RemoveRenderGraphNode{name, &error});
-				if (!error.empty()) break;
-			}
-		}
-		bool firstImportedNode = true;
-		for (const auto& node : record.nodes)
-		{
-			if (!error.empty()) break;
-			ed_eventBus.Emit(editor::intent::AddRenderGraphNodeRecord{
-				node, false, false, &error, firstImportedNode ? importedUids : std::vector<int>{}});
-			firstImportedNode = false;
-		}
-		for (const auto& edge : record.edges)
-		{
-			if (!error.empty()) break;
-			ed_eventBus.Emit(editor::intent::ConnectRenderGraph{
-				{importedNames.at(edge.from), edge.fromPort}, {importedNames.at(edge.to), edge.toPort}, &error});
-		}
-		for (const auto& output : record.outputs)
-		{
-			if (!error.empty()) break;
-			ed_eventBus.Emit(editor::intent::ConnectRenderGraph{
-				{importedNames.at(output.node), output.port}, {{}, output.name}, &error});
-		}
-		if (error.empty())
-		{
-			GraphSelectionState cleared;
-			cleared.graphUid = ed_renderManager->GraphData()->GetObjectID();
-			GraphSelectionState selected;
-			selected.graphUid = cleared.graphUid;
-			selected.selectedNodeUids = record.selectedNodes;
-			selected.activeNodeUid = record.activeNode;
-			ed_eventBus.Emit(editor::event::GraphSelectionRestoreRequested{
-				selected.selectedUids, selected.activeUid, selected.graphUid,
-				selected.selectedNodeUids, selected.activeNodeUid});
-			ed_operations.Submit(std::make_unique<GraphSelectionOp>(std::move(cleared), std::move(selected)));
-		}
-		if (error.empty())
-		{
-			const auto problems = ValidateCPUGraph(*ed_renderManager->GraphData(), ed_renderManager->Defaults());
-			if (!problems.empty()) error = problems.front().message;
-		}
+		ed_eventBus.Emit(editor::event::GraphTemplateReplaceRequested{record, importedUids, originalSelection, &error});
 	}
 	catch (const std::exception& failure) { error = failure.what(); }
-	if (scopeStarted)
-	{
-		const auto commitError = ed_operations.EndCommandScope(error.empty());
-		if (error.empty()) error = commitError;
-	}
-	else if (!ownScope && !error.empty())
-		ed_eventBus.Emit(editor::event::OperationRejected{error});
+	error = finishImportScope(ed_operations, ed_eventBus, scopeStarted, ownScope, std::move(error));
 	if (!error.empty())
 	{
 		if (!importTracked)

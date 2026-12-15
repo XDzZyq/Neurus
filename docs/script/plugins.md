@@ -228,8 +228,11 @@ reserved for future downloads. Static validation checks package structure,
 provider constraints and the installed provider graph, libraries, typed export
 metadata, paths and configuration without installing Python dependencies or
 starting a host. Full validation resolves enabled Python requirements, uses a
-staged store and dedicated host/session, exercises declared invocations and
-routes both test modes through `neurus plugin PROVIDER test`. It probes lifecycle
+staged store and dedicated host/session, and explicitly validates each library's
+resource metadata before exercising declared invocations. `neurus plugins list`
+only lists descriptors, even in a staged session. Both test modes use
+`neurus plugin PROVIDER test` and share the same package mounting and provider
+dependency checks across interpreters. Full validation probes lifecycle
 transitions unless enabled consumers require the provider; then it checks that
 those consumers remain enabled without temporarily removing their dependency.
 Failed or incomplete validation does not publish

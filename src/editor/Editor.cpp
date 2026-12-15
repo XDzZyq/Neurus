@@ -343,18 +343,6 @@ void Editor::Initialize()
 	ed_eventBus.Subscribe<editor::intent::AddGraphDocumentTemplate>([this](const auto& e) {
 		OnAddGraphDocumentTemplate(e);
 	});
-	ed_eventBus.Subscribe<editor::intent::AppendShaderExport>([this](const auto& e) {
-		OnAppendShaderExport(e);
-	});
-	ed_eventBus.Subscribe<editor::intent::AppendAsset>([this](const auto& e) {
-		OnAppendAsset(e);
-	});
-	ed_eventBus.Subscribe<editor::intent::ReferenceAsset>([this](const auto& e) {
-		OnReferenceAsset(e);
-	});
-	ed_eventBus.Subscribe<editor::intent::MakeLocal>([this](const auto& e) {
-		OnMakeLocal(e);
-	});
 	ed_eventBus.Subscribe<editor::intent::ApplyGraphDocumentTemplate>([this](const auto& e) {
 		OnApplyGraphDocumentTemplate(e);
 	});

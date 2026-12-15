@@ -2,6 +2,7 @@
 
 #include "asset/data/ShaderData.hpp"
 #include "asset/data/RenderGraphNodeData.hpp"
+#include "asset/data/render_graph/RenderGraphRecord.hpp"
 #include "editor/RenderManager.hpp"
 #include "editor/events/EditorEvents.hpp"
 #include "editor/events/OperationEvents.hpp"
@@ -17,6 +18,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <stdexcept>
 #include <type_traits>
 
@@ -506,10 +508,100 @@ void ChangeNodeShader(const ControllerContext& ctx, const editor::event::GraphNo
 	graph.SyncMember(node);
 }
 
+GraphSelectionState CaptureTemplateSelection(const ControllerContext& ctx)
+{
+	GraphSelectionState state;
+	if (const auto* scene = ctx.scene())
+		SnapshotSelectionUids(scene->selections, state.selectedUids, state.activeUid);
+	if (const auto& graph = ctx.render->GraphData())
+	{
+		state.graphUid = graph->GetObjectID();
+		for (const auto& name : graph->selections.GetSelectedList())
+			if (const auto* node = graph->FindNode(name))
+				state.selectedNodeUids.push_back(graph->NodeUid(*node));
+		if (const auto* active = graph->FindNode(graph->selections.GetActiveObject()))
+			state.activeNodeUid = graph->NodeUid(*active);
+	}
+	return state;
+}
+
+void ReplaceTemplate(const ControllerContext& ctx, const editor::event::GraphTemplateReplaceRequested& e)
+{
+	std::string& error = *e.error;
+	const auto& originalSelection = e.originalSelection;
+	std::map<int, std::string> names;
+	for (const auto& node : e.record.nodes) names.emplace(node.uid, node.name);
+	for (const int uid : e.importedUids)
+		if (ctx.resources.Contains(uid)) ctx.events.Emit(editor::event::GraphResourceCreated{uid});
+	if (!ctx.render->GraphData()) ctx.events.Emit(editor::intent::CreateRenderGraph{&error});
+	if (!error.empty()) return;
+	GraphSelectionState cleared;
+	cleared.graphUid = Document(ctx).GetObjectID();
+	ctx.events.Emit(editor::event::GraphSelectionRestoreRequested{
+		cleared.selectedUids, cleared.activeUid, cleared.graphUid,
+		cleared.selectedNodeUids, cleared.activeNodeUid});
+	ctx.ops.Submit(std::make_unique<GraphSelectionOp>(originalSelection, cleared));
+	std::vector<std::string> oldNames;
+	for (const auto& node : Document(ctx).nodes) oldNames.push_back(node->name);
+	for (const auto& name : oldNames)
+	{
+		ctx.events.Emit(editor::intent::RemoveRenderGraphNode{name, &error});
+		if (!error.empty()) return;
+	}
+	bool first = true;
+	for (const auto& node : e.record.nodes)
+	{
+		ctx.events.Emit(editor::intent::AddRenderGraphNodeRecord{
+			node, false, false, &error, first ? e.importedUids : std::vector<int>{}});
+		if (!error.empty()) return;
+		first = false;
+	}
+	for (const auto& edge : e.record.edges)
+	{
+		ctx.events.Emit(editor::intent::ConnectRenderGraph{
+			{names.at(edge.from), edge.fromPort}, {names.at(edge.to), edge.toPort}, &error});
+		if (!error.empty()) return;
+	}
+	for (const auto& output : e.record.outputs)
+	{
+		ctx.events.Emit(editor::intent::ConnectRenderGraph{
+			{names.at(output.node), output.port}, {{}, output.name}, &error});
+		if (!error.empty()) return;
+	}
+	GraphSelectionState selected;
+	selected.graphUid = cleared.graphUid;
+	selected.selectedNodeUids = e.record.selectedNodes;
+	selected.activeNodeUid = e.record.activeNode;
+	ctx.events.Emit(editor::event::GraphSelectionRestoreRequested{
+		selected.selectedUids, selected.activeUid, selected.graphUid,
+		selected.selectedNodeUids, selected.activeNodeUid});
+	ctx.ops.Submit(std::make_unique<GraphSelectionOp>(std::move(cleared), std::move(selected)));
+	const auto problems = ValidateCPUGraph(Document(ctx), ctx.render->Defaults());
+	if (!problems.empty()) error = problems.front().message;
+}
+
 } // namespace
 
 void RenderGraphController::Init(ControllerContext& ctx)
 {
+	ctx.events.Subscribe<editor::event::GraphTemplateSelectionCaptureRequested>([&ctx](const auto& e) {
+		e.selection = CaptureTemplateSelection(ctx);
+	});
+	ctx.events.Subscribe<editor::event::GraphTemplateNodeSelectionRequested>([&ctx](const auto& e) {
+		GraphSelectionState selected;
+		selected.graphUid = Document(ctx).GetObjectID();
+		selected.selectedNodeUids = {e.nodeUid};
+		selected.activeNodeUid = e.nodeUid;
+		ctx.events.Emit(editor::event::GraphSelectionRestoreRequested{
+			selected.selectedUids, selected.activeUid, selected.graphUid,
+			selected.selectedNodeUids, selected.activeNodeUid});
+		ctx.ops.Submit(std::make_unique<GraphSelectionOp>(e.originalSelection, std::move(selected)));
+		const auto problems = ValidateCPUGraph(Document(ctx), ctx.render->Defaults());
+		if (!problems.empty()) *e.error = problems.front().message;
+	});
+	ctx.events.Subscribe<editor::event::GraphTemplateReplaceRequested>([&ctx](const auto& e) {
+		ReplaceTemplate(ctx, e);
+	});
 	// Live requests and history replay share these document mutation handlers.
 	ctx.events.Subscribe<editor::event::GraphNodePositionSetRequested>([&ctx](const auto& e) { MoveNode(ctx, e); });
 	ctx.events.Subscribe<editor::event::GraphNodeWidthSetRequested>([&ctx](const auto& e) { ResizeNode(ctx, e); });

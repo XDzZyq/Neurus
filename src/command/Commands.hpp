@@ -50,6 +50,8 @@ inline constexpr const char* kPluginInvoke = "plugin.invoke";
 inline constexpr const char* kPluginList = "plugin.list";
 inline constexpr const char* kPluginInfo = "plugin.info";
 inline constexpr const char* kPluginTest = "plugin.test";
+// Internal action used only by the staged installer; not a public plugin CLI action.
+inline constexpr const char* kPluginValidateLibraries = "plugin.validate_libraries";
 
 // --- Snapshots ---
 inline constexpr const char* kSnapshotCapture = "snapshot.capture";

@@ -1426,7 +1426,11 @@ def _validate(store: Path, environment: Path, cli: Path, source: Path,
                               artifacts_path=str(temporary_root))
             if manifest["libraries"]:
                 try:
-                    host_catalog(cli, env, session_name)
+                    code, stdout, stderr = run_cli(
+                        cli, env, ["plugins", "validate-libraries-internal", "--session",
+                                   session_name, "--format", "json"], 60)
+                    if code:
+                        fail("invalid_library", stderr or stdout)
                 except PluginError as error:
                     validation_stage(stages, "library_metadata", False, str(error))
                     return output(False, "invalid_library", str(error), manifest=manifest,

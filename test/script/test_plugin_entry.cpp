@@ -860,7 +860,7 @@ TEST(PluginLifecycleTest, ImportedModuleOnlyProviderRevisionRequiresAnotherResta
 	EXPECT_TRUE(restarted.Info("lifecycle_consumer")->activeEnabled);
 }
 
-TEST(PluginLifecycleTest, StagedListValidatesOrdinaryLibraryMetadataWithoutLoadingLiveCatalog)
+TEST(PluginLifecycleTest, StagedValidationChecksOrdinaryLibraryMetadataWhileListingStaysLazy)
 {
 	LifecycleFiles files;
 	using Json = LifecycleFiles::Json;
@@ -900,9 +900,9 @@ TEST(PluginLifecycleTest, StagedListValidatesOrdinaryLibraryMetadataWithoutLoadi
 	neurus::ApplicationCore app;
 	app.InitializePlugins(neurus::plugin::PluginPaths{files.store, {}, {}, environment, {}});
 	neurus::Editor editor(nullptr, app.RenderDefaults());
-	const auto list = [&] { return app.ExecutePluginCommand(
-		{neurus::command::kPluginList, Json::object()}, editor); };
-	EXPECT_TRUE(list().ok);
+	const auto validate = [&] { return app.ExecutePluginCommand(
+		{neurus::command::kPluginValidateLibraries, Json::object()}, editor); };
+	EXPECT_TRUE(validate().ok);
 	document["project"]["m_resources"]["resources_"][0]["data"] = Json::object();
 	// A new immutable catalog snapshot must inspect ordinary metadata; no
 	// resource construction is requested from the live editor.
@@ -910,7 +910,8 @@ TEST(PluginLifecycleTest, StagedListValidatesOrdinaryLibraryMetadataWithoutLoadi
 	LifecycleFiles::Write(files.Package(manifest) / "assets/tint.neurus.json", document.dump());
 	LifecycleFiles::Write(files.Package(manifest) / "manifest.json", manifest.dump());
 	files.Publish(manifest, nullptr, 2);
-	const auto rejected = list();
+	EXPECT_TRUE(app.ExecutePluginCommand({neurus::command::kPluginList, Json::object()}, editor).ok);
+	const auto rejected = validate();
 	EXPECT_FALSE(rejected.ok);
 	EXPECT_NE(rejected.message.find("lifecycle_provider/assets/tint.neurus.json"), std::string::npos);
 	EXPECT_NE(rejected.message.find("UID 1 type neurus::ComputeShader"), std::string::npos);

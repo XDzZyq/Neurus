@@ -60,6 +60,7 @@ CommandCatalog MakeCommandCatalog()
 		                  {"namespace"}},
 		CommandDescriptor{"plugin.test", "Run an installed plugin's declared tests.", true, true,
 		                  {"namespace"}},
+		CommandDescriptor{"plugin.validate_libraries", "Validate staged plugin libraries.", false, false, {}},
 		CommandDescriptor{"snapshot.capture", "Capture the viewport or all attachments.", true, false, {"path"}},
 	});
 }

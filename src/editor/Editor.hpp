@@ -364,13 +364,10 @@ private:
 	void OnImportShader(const editor::intent::ImportShader& e); // pool only
 	void OnAddGraphDocumentTemplate(const editor::intent::AddGraphDocumentTemplate& e);
 	void OnApplyGraphDocumentTemplate(const editor::intent::ApplyGraphDocumentTemplate& e);
-	void OnAppendShaderExport(const editor::intent::AppendShaderExport& e);
-	void OnAppendAsset(const editor::intent::AppendAsset& e);
-	void OnReferenceAsset(const editor::intent::ReferenceAsset& e);
-	void OnMakeLocal(const editor::intent::MakeLocal& e);
 	void BindPinnedResources();
 	std::shared_ptr<ResourceManager> OpenPinnedExport(const std::string& qualifiedId,
-		const std::string& expectedType, std::uint64_t catalogGeneration, int& sourceUid);
+		const std::string& expectedType, std::uint64_t catalogGeneration, int& sourceUid,
+		std::string* actualType = nullptr);
 	void InitializeAssetMembership();
 	void OnSceneObjectGpuUpload(int objectUid);
 

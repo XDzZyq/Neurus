@@ -81,6 +81,9 @@ public:
 	void SetPluginDependencies(const std::vector<std::pair<std::string, std::vector<std::string>>>& edges,
 	                           const std::string& testOwner = {}, const std::string& testRoot = {});
 	void ClearPluginDependencies();
+	/// Mount a private plugin package, notifying the host before its initializer executes.
+	pybind11::object MountPluginPackage(const std::string& nameSpace, const std::string& root,
+	                                   pybind11::object onMount);
 
 	/**
 	 * @brief Classifies a Python exception against the sandbox exception types.

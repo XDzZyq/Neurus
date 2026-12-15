@@ -307,6 +307,10 @@ void PluginsCommand::Register(CLI::App& parent, const GlobalOptions& globals)
 			child->add_flag("--static-only", m_staticOnly,
 			                "Validate package metadata without resolving dependencies.");
 	}
+	CLI::App* internal = m_app->add_subcommand("validate-libraries-internal");
+	internal->group("");
+	AddFormatOption(*internal, m_format);
+	AddSessionOption(*internal, m_session);
 }
 
 bool PluginsCommand::Selected() const
@@ -319,6 +323,17 @@ CliExit PluginsCommand::Execute()
 	for (const auto* child : m_app->get_subcommands([](const CLI::App*) { return true; }))
 		if (child->parsed()) m_action = child->get_name();
 	const OutputFormat format = Format(m_format);
+	if (m_action == "validate-libraries-internal")
+	{
+		CliExit exitCode = CliExit::Ok;
+		const auto response = RunSessionCommand(SessionName(m_session),
+			{command::kPluginValidateLibraries, command::Json::object()}, format, exitCode);
+		if (!response) return exitCode;
+		if (format == OutputFormat::Json)
+			std::cout << command::Json{{"ok", true}, {"validation", response->details}}.dump(2) << '\n';
+		else std::cout << response->details.dump(2) << '\n';
+		return CliExit::Ok;
+	}
 	if ((m_action == "list" || m_action == "info") && SessionName(m_session))
 	{
 		CliExit exitCode = CliExit::Ok;
