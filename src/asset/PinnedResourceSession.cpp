@@ -98,7 +98,7 @@ PinnedResourceSession::Root PinnedResourceSession::Open(const std::string& quali
 	const auto found = m_state->exports.find(qualifiedId);
 	if (found == m_state->exports.end()) throw ExternalResolutionError("Plugin export is unavailable: " + qualifiedId);
 	const auto& entry = found->second;
-	if (entry.type != expectedType && !(expectedType == "shader" &&
+	if (!expectedType.empty() && entry.type != expectedType && !(expectedType == "shader" &&
 		(entry.type == "neurus::ComputeShader" || entry.type == "neurus::RenderShader")))
 		throw ExternalResolutionError("Plugin export has incompatible type: " + qualifiedId);
 	const auto pool = DocumentPool(entry.revision);
@@ -121,7 +121,7 @@ PinnedResourceSession::Root PinnedResourceSession::Open(const std::string& quali
 	}
 	m_state->chain.pop_back();
 	m_state->resolving.erase(key);
-	return {pool, entry.uid};
+	return {pool, entry.uid, entry.type};
 }
 
 void PinnedResourceSession::Bind(ResourceManager& resources)

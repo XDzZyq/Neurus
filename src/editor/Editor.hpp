@@ -1,7 +1,6 @@
 #pragma once
 
 #include <memory>
-#include <map>
 #include <optional>
 #include <string>
 #include <utility>
@@ -365,9 +364,9 @@ private:
 	void OnAddGraphDocumentTemplate(const editor::intent::AddGraphDocumentTemplate& e);
 	void OnApplyGraphDocumentTemplate(const editor::intent::ApplyGraphDocumentTemplate& e);
 	void BindPinnedResources();
-	std::shared_ptr<ResourceManager> OpenPinnedExport(const std::string& qualifiedId,
-		const std::string& expectedType, std::uint64_t catalogGeneration, int& sourceUid,
-		std::string* actualType = nullptr);
+	void ResetPinnedResources();
+	PluginSource OpenPinnedExport(const std::string& qualifiedId,
+		const std::string& expectedType, std::uint64_t catalogGeneration);
 	void InitializeAssetMembership();
 	void OnSceneObjectGpuUpload(int objectUid);
 
@@ -427,7 +426,6 @@ private:
 	std::unique_ptr<RenderManager> ed_renderManager;
 	plugin::PluginManager* ed_plugins = nullptr; ///< Borrowed during event dispatch; unused by destruction.
 	std::shared_ptr<PinnedResourceSession> ed_pinnedResources;
-	std::map<std::string, std::string> ed_pinnedExportTypes;
 	std::optional<plugin::CatalogSnapshot> ed_pinnedCatalog;
 	std::optional<std::pair<ShaderEditorTarget, std::string>> ed_shaderCreateError;
 

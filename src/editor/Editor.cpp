@@ -944,10 +944,7 @@ void Editor::NewScene()
 
 		ed_scene = std::make_unique<Scene>();
 		ed_resources->Clear();
-		ed_pinnedResources.reset();
-		ed_pinnedExportTypes.clear();
-		ed_pinnedCatalog.reset();
-		BindPinnedResources();
+		ResetPinnedResources();
 		ed_exports.entries.clear();
 		ed_renderManager->ResetConfig();
 
@@ -1101,10 +1098,7 @@ void Editor::BeginLoad()
 
 	ed_scene = std::make_unique<Scene>();
 	ed_resources->Clear(); // Pool is restored from the project file next.
-	ed_pinnedResources.reset();
-	ed_pinnedExportTypes.clear();
-	ed_pinnedCatalog.reset();
-	BindPinnedResources();
+	ResetPinnedResources();
 	ed_exports.entries.clear();
 	ed_renderManager->ResetConfig();
 	ed_renderManager->ResetGraph(false);

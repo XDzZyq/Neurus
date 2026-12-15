@@ -42,7 +42,7 @@ public:
 class PinnedResourceSession : public std::enable_shared_from_this<PinnedResourceSession>
 {
 public:
-	struct Root { std::shared_ptr<ResourceManager> resources; int uid; };
+	struct Root { std::shared_ptr<ResourceManager> resources; int uid; std::string type; };
 	PinnedResourceSession(std::vector<PinnedResourceDocument> documents,
 	                      std::vector<PinnedResourceExport> exports);
 	Root Open(const std::string& qualifiedId, const std::string& expectedType);

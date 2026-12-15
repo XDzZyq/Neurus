@@ -5,12 +5,9 @@
 #include "asset/data/RenderGraphNodeData.hpp"
 #include "asset/data/ShaderData.hpp"
 #include "asset/ResourceType.hpp"
-#include "asset/Project.hpp"
 #include "asset/ResourceImport.hpp"
 #include "asset/ReferenceArchive.hpp"
 #include "asset/PinnedResourceSession.hpp"
-#include "asset/components/ExportComponent.hpp"
-#include "asset/components/ResourceComponent.hpp"
 #include "asset/data/render_graph/CPUGraphValidation.hpp"
 #include "shader/BuiltInRenderData.hpp"
 #include "asset/data/render_graph/RenderGraphRecord.hpp"
@@ -30,7 +27,6 @@
 #include <iterator>
 #include <memory>
 #include <sstream>
-#include <map>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -52,8 +48,7 @@ ResourceImportResult importExport(ResourceManager& destination, const PluginSour
 	}
 }
 
-std::shared_ptr<PinnedResourceSession> pinnedCatalog(const plugin::CatalogSnapshot& snapshot,
-	std::map<std::string, std::string>& exportTypes)
+std::shared_ptr<PinnedResourceSession> pinnedCatalog(const plugin::CatalogSnapshot& snapshot)
 {
 	std::vector<PinnedResourceDocument> documents;
 	std::vector<PinnedResourceExport> exports;
@@ -70,11 +65,9 @@ std::shared_ptr<PinnedResourceSession> pinnedCatalog(const plugin::CatalogSnapsh
 				std::make_move_iterator(libraryExports.end()));
 		}
 	}
-	auto session = std::make_shared<PinnedResourceSession>(std::move(documents), exports);
-	exportTypes.clear();
-	for (const auto& entry : exports)
-		exportTypes.emplace(entry.qualifiedId, entry.type);
-	return session;
+	const bool hasExports = !exports.empty();
+	auto session = std::make_shared<PinnedResourceSession>(std::move(documents), std::move(exports));
+	return hasExports ? session : nullptr;
 }
 
 void requireTemplateTarget(const RenderGraphView& view, const GraphDocumentTarget& target,
@@ -101,6 +94,15 @@ std::string finishImportScope(OperationManager& operations, IEventQueue& events,
 	return error;
 }
 
+void discardUntrackedImport(ResourceManager& resources, RenderManager& render,
+	const std::vector<int>& uids, int removedGraphUid = 0)
+{
+	for (const int uid : uids)
+		if (resources.Get<RenderGraphNodeData>(uid)) render.DiscardCreation(uid);
+	for (const int uid : uids)
+		if (uid != removedGraphUid && resources.Contains(uid)) render.DiscardCreation(uid);
+}
+
 } // namespace
 
 void Editor::InitializeAssetMembership()
@@ -111,6 +113,13 @@ void Editor::InitializeAssetMembership()
 		return ed_operations.HasOpenScope();
 	};
 	ed_ctx.endPluginScope = [this](bool success) { return ed_operations.EndCommandScope(success); };
+	const auto requireInactive = [this](const ReferenceArchive& archive, const char* kind) {
+		for (const int uid : archive.uids)
+			if (ed_renderManager->GraphData().id() == uid ||
+			    (ed_scene && ed_scene->obj_list.contains(uid)))
+				throw LocalAssetRemovalBlocked(std::string("Cannot remove an active ") + kind +
+					" UID " + std::to_string(uid));
+	};
 	ed_ctx.discardPluginImport = [this](const ReferenceArchive& archive) {
 		// Definitions can own shaders with lower UIDs. Drop dependents first.
 		for (const int uid : archive.uids)
@@ -120,10 +129,7 @@ void Editor::InitializeAssetMembership()
 	};
 	ed_ctx.openPlugin = [this](const std::string& id, const std::string& expected,
 		std::uint64_t generation, bool reference) {
-		int sourceUid = 0;
-		std::string type;
-		auto pool = OpenPinnedExport(id, expected, generation, sourceUid, &type);
-		PluginSource source{std::move(pool), ed_pinnedResources, sourceUid, std::move(type)};
+		const auto source = OpenPinnedExport(id, expected, generation);
 		if (reference)
 		{
 			const auto resource = source.resources->Get(source.uid);
@@ -174,30 +180,22 @@ void Editor::InitializeAssetMembership()
 		return result;
 	};
 	ed_ctx.resetPluginDeferred = [this](int uid) { ed_resources->ResetReferenceToDeferred(uid); };
-	ed_eventBus.Subscribe<editor::event::ReferenceMembershipSetRequested>([this](const auto& e) {
+	ed_eventBus.Subscribe<editor::event::ReferenceMembershipSetRequested>([this, requireInactive](const auto& e) {
 		if (e.present) RestoreReference(*ed_resources, e.archive, e.qualifiedId);
 		else
 		{
 			if (ed_resources->ExternalId(e.archive.rootUid) != e.qualifiedId)
 				throw LocalAssetRemovalBlocked("Reference root identity changed before removal");
-			for (const int uid : e.archive.uids)
-				if (ed_renderManager->GraphData().id() == uid ||
-				    (ed_scene && ed_scene->obj_list.contains(uid)))
-					throw LocalAssetRemovalBlocked("Cannot remove an active reference UID " + std::to_string(uid));
+			requireInactive(e.archive, "reference");
 			RemoveReference(*ed_resources, e.archive.rootUid);
 		}
 	});
-	ed_eventBus.Subscribe<editor::event::LocalAssetMembershipSetRequested>([this](const auto& e) {
+	ed_eventBus.Subscribe<editor::event::LocalAssetMembershipSetRequested>([this, requireInactive](const auto& e) {
 		if (e.present) RestoreLocalAsset(*ed_resources, e.archive);
 		else
 		{
 			// Scene and active graph membership are editor-owned, not pool records.
-			for (const int uid : e.archive.uids)
-			{
-				if (ed_renderManager->GraphData().id() == uid ||
-					(ed_scene && ed_scene->obj_list.contains(uid)))
-					throw LocalAssetRemovalBlocked("Cannot remove an active local asset UID " + std::to_string(uid));
-			}
+			requireInactive(e.archive, "local asset");
 			RemoveLocalAsset(*ed_resources, e.archive);
 		}
 	});
@@ -217,24 +215,29 @@ plugin::CatalogSnapshot Editor::DocumentPluginCatalog() const
 	return ed_plugins ? ed_plugins->Snapshot() : plugin::CatalogSnapshot{};
 }
 
+void Editor::ResetPinnedResources()
+{
+	ed_pinnedResources.reset();
+	ed_pinnedCatalog.reset();
+	BindPinnedResources();
+}
+
 void Editor::BindPinnedResources()
 {
+	if (ed_pinnedResources) return;
 	if (!ed_plugins) return;
 	const auto snapshot = ed_plugins->Snapshot();
-	std::map<std::string, std::string> exportTypes;
-	auto pinned = pinnedCatalog(snapshot, exportTypes);
+	auto pinned = pinnedCatalog(snapshot);
 	// A new scene can precede installation. Bind on the first explicit reference
 	// instead of permanently pinning an empty catalog at scene creation.
-	if (exportTypes.empty()) return;
+	if (!pinned) return;
 	pinned->Bind(*ed_resources);
-	ed_pinnedExportTypes = std::move(exportTypes);
 	ed_pinnedCatalog = snapshot;
 	ed_pinnedResources = std::move(pinned);
 }
 
-std::shared_ptr<ResourceManager> Editor::OpenPinnedExport(const std::string& qualifiedId,
-	const std::string& expectedType, std::uint64_t catalogGeneration, int& sourceUid,
-	std::string* actualType)
+PluginSource Editor::OpenPinnedExport(const std::string& qualifiedId,
+	const std::string& expectedType, std::uint64_t catalogGeneration)
 {
 	if (!ed_plugins) throw std::runtime_error("Plugin catalog is not initialized");
 	if (catalogGeneration && catalogGeneration != DocumentPluginCatalog().generation)
@@ -246,17 +249,8 @@ std::shared_ptr<ResourceManager> Editor::OpenPinnedExport(const std::string& qua
 	const auto separator = qualifiedId.find(':');
 	if (separator == 0 || separator == std::string::npos || separator + 1 == qualifiedId.size())
 		throw std::invalid_argument("Export ID must be provider:id");
-	const auto found = ed_pinnedExportTypes.find(qualifiedId);
-	if (found == ed_pinnedExportTypes.end())
-		throw std::invalid_argument("Plugin export is unavailable: " + qualifiedId);
-	const bool shader = found->second == "neurus::ComputeShader" ||
-		found->second == "neurus::RenderShader";
-	if ((!expectedType.empty() && found->second != expectedType) && !(expectedType == "shader" && shader))
-		throw std::invalid_argument("Plugin export has incompatible type: " + qualifiedId);
-	if (actualType) *actualType = found->second;
-	const auto opened = ed_pinnedResources->Open(qualifiedId, found->second);
-	sourceUid = opened.uid;
-	return opened.resources;
+	const auto opened = ed_pinnedResources->Open(qualifiedId, expectedType);
+	return {opened.resources, ed_pinnedResources, opened.uid, opened.type};
 }
 
 void Editor::OnAddGraphDocumentTemplate(const editor::intent::AddGraphDocumentTemplate& e)
@@ -279,9 +273,7 @@ void Editor::OnAddGraphDocumentTemplate(const editor::intent::AddGraphDocumentTe
 		if (!ed_plugins) throw std::runtime_error("Plugin catalog is not initialized");
 		if (!std::isfinite(e.x) || !std::isfinite(e.y))
 			throw std::invalid_argument("Graph layout coordinates must be finite");
-		int sourceUid = 0;
-		auto sourcePool = OpenPinnedExport(e.qualifiedId, "neurus::RenderGraphNodeData", e.catalogGeneration, sourceUid);
-		PluginSource source{sourcePool, ed_pinnedResources, sourceUid};
+		const auto source = OpenPinnedExport(e.qualifiedId, "neurus::RenderGraphNodeData", e.catalogGeneration);
 		const auto sourceDefinition = source.resources->Get<RenderGraphNodeData>(source.uid);
 		if (!sourceDefinition) throw std::runtime_error("Plugin node export is unavailable");
 		const std::string sourceName = sourceDefinition->name;
@@ -328,12 +320,7 @@ void Editor::OnAddGraphDocumentTemplate(const editor::intent::AddGraphDocumentTe
 	if (!error.empty())
 	{
 		if (!importTracked)
-		{
-			for (int uid : importedUids)
-				if (ed_resources->Get<RenderGraphNodeData>(uid)) ed_renderManager->DiscardCreation(uid);
-			for (int uid : importedUids)
-				if (ed_resources->Contains(uid)) ed_renderManager->DiscardCreation(uid);
-		}
+			discardUntrackedImport(*ed_resources, *ed_renderManager, importedUids);
 		NEURUS_ERR("[Editor] Node export: " << error);
 	}
 	if (error.empty() && e.createdId) *e.createdId = std::move(createdNode);
@@ -359,9 +346,7 @@ void Editor::OnApplyGraphDocumentTemplate(const editor::intent::ApplyGraphDocume
 	try
 	{
 		if (!ed_plugins) throw std::runtime_error("Plugin catalog is not initialized");
-		int sourceUid = 0;
-		auto sourcePool = OpenPinnedExport(e.qualifiedId, "neurus::RenderGraphData", e.catalogGeneration, sourceUid);
-		PluginSource source{sourcePool, ed_pinnedResources, sourceUid};
+		const auto source = OpenPinnedExport(e.qualifiedId, "neurus::RenderGraphData", e.catalogGeneration);
 		const auto sourceGraph = source.resources->Get<RenderGraphData>(source.uid);
 		if (!sourceGraph) throw std::invalid_argument("Plugin graph export is unavailable");
 		ed_eventBus.Emit(editor::event::GraphTemplateSelectionCaptureRequested{originalSelection});
@@ -398,11 +383,7 @@ void Editor::OnApplyGraphDocumentTemplate(const editor::intent::ApplyGraphDocume
 		{
 			// The temporary graph has already been removed. Release imported
 			// definitions before their shared shader regardless of source UID order.
-			for (const int uid : importedUids)
-				if (ed_resources->Get<RenderGraphNodeData>(uid)) ed_renderManager->DiscardCreation(uid);
-			for (const int uid : importedUids)
-				if (uid != importedGraphUid && ed_resources->Contains(uid))
-					ed_renderManager->DiscardCreation(uid);
+			discardUntrackedImport(*ed_resources, *ed_renderManager, importedUids, importedGraphUid);
 		}
 		NEURUS_ERR("[Editor] Graph template: " << error);
 	}
