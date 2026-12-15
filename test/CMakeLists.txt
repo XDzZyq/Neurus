@@ -375,11 +375,36 @@ if(WIN32 AND TARGET shaderc_shared)
 			$<TARGET_FILE:shaderc_shared> $<TARGET_FILE_DIR:neurus_cpu_test>
 	)
 endif()
-gtest_discover_tests(neurus_cpu_test
-	TEST_PREFIX "Neurus.CPU."
-	NO_PRETTY_TYPES NO_PRETTY_VALUES
-	DISCOVERY_TIMEOUT 30
+# Discover CPU cases once after linking. CTest groups them when it reads the
+# configuration-specific JSON, so changes to labels do not require relinking.
+get_property(_neurus_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+set(_neurus_cpu_dir "${CMAKE_CURRENT_BINARY_DIR}")
+set(_neurus_cpu_include "${_neurus_cpu_dir}/neurus_cpu_$<CONFIG>_include.cmake")
+file(GENERATE OUTPUT "${_neurus_cpu_include}"
+	CONTENT "set(NEURUS_CPU_EXECUTABLE [==[$<TARGET_FILE:neurus_cpu_test>]==])
+set(NEURUS_CPU_WORKING_DIR [==[${CMAKE_BINARY_DIR}]==])
+set(NEURUS_CPU_JSON [==[${_neurus_cpu_dir}/neurus_cpu_$<CONFIG>_list.json]==])
+include([==[${CMAKE_SOURCE_DIR}/cmake/NeurusCPUDiscover.cmake]==])
+")
+if(_neurus_multi_config)
+	file(WRITE "${_neurus_cpu_dir}/neurus_cpu_include.cmake"
+		"set(cpu_include \"${_neurus_cpu_dir}/neurus_cpu_\${CTEST_CONFIGURATION_TYPE}_include.cmake\")
+if(NOT EXISTS \"\${cpu_include}\")
+  message(FATAL_ERROR \"Missing CPU test include for configuration '\${CTEST_CONFIGURATION_TYPE}'\")
+endif()
+include(\"\${cpu_include}\")
+")
+	set(_neurus_cpu_include "${_neurus_cpu_dir}/neurus_cpu_include.cmake")
+else()
+	set(_neurus_cpu_include "${_neurus_cpu_dir}/neurus_cpu_${CMAKE_BUILD_TYPE}_include.cmake")
+endif()
+add_custom_command(TARGET neurus_cpu_test POST_BUILD
+	BYPRODUCTS "${_neurus_cpu_dir}/neurus_cpu_$<CONFIG>_list.json"
+	COMMAND "${CMAKE_COMMAND}" -E rm -f "${_neurus_cpu_dir}/neurus_cpu_$<CONFIG>_list.json"
+	COMMAND "$<TARGET_FILE:neurus_cpu_test>" --gtest_list_tests
+		"--gtest_output=json:${_neurus_cpu_dir}/neurus_cpu_$<CONFIG>_list.json"
 	WORKING_DIRECTORY "${CMAKE_BINARY_DIR}"
+	VERBATIM
 )
 add_test(NAME Neurus.LayerBoundaries
 	COMMAND "${Python_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/check_layer_boundaries.py"
@@ -403,3 +428,4 @@ gtest_discover_tests(neurus_test
 set_tests_properties(Neurus.LayerBoundaries PROPERTIES LABELS "Layer::Architecture;Severity::High")
 set_tests_properties(Neurus.LayerBoundaryChecker PROPERTIES LABELS "Layer::Architecture;Severity::Medium")
 set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES "${CMAKE_SOURCE_DIR}/cmake/NeurusTestLabels.cmake")
+set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES "${_neurus_cpu_include}")
