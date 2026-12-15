@@ -337,7 +337,7 @@ void MeshData::ComputeCenter()
 bool MeshData::LoadObj(const std::string& path)
 {
 	NEURUS_TIMER("mesh load '" + path + "'");
-	std::ifstream file(std::filesystem::u8path(path));
+	std::ifstream file(Utf8AssetPath(path));
 	if (!file.is_open())
 	{
 		NEURUS_ERR("MeshData::LoadObj failed to open: " << m_path.Description() << " at " << path);

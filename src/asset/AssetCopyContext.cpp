@@ -29,7 +29,7 @@ std::string utf8GenericPath(const std::filesystem::path& path)
 // aliases in the exported tree; only Resolve() authorizes the actual read.
 std::filesystem::path layoutPath(const AssetPath& source)
 {
-	const auto authored = source.Store().Root() / std::filesystem::u8path(source.Path());
+	const auto authored = source.Store().Root() / Utf8AssetPath(source.Path());
 	const auto normalized = authored.lexically_normal();
 	if (normalized != authored)
 	{
@@ -88,7 +88,7 @@ AssetCopyContext::AssetCopyContext(AssetStore destination, std::string relativeP
 	: m_destination(std::move(destination)), m_prefix(std::move(relativePrefix)), m_strict(strict)
 {
 	if (!m_destination) throw std::invalid_argument("Asset copy destination is unbound");
-	if (!m_prefix.empty()) (void)destinationPath(m_destination, std::filesystem::u8path(m_prefix));
+	if (!m_prefix.empty()) (void)destinationPath(m_destination, Utf8AssetPath(m_prefix));
 }
 
 AssetCopyContext::~AssetCopyContext()
@@ -109,7 +109,7 @@ void AssetCopyContext::PlanReuse(const AssetPath& source, const AssetPath& previ
 	// CopyOne sees the export snapshot, not the live source store. Prepare it
 	// now so planned identities and copied identities are the same.
 	const auto exported = ExportSource(source);
-	const auto oldRelative = std::filesystem::u8path(previous.Path()).lexically_normal();
+	const auto oldRelative = Utf8AssetPath(previous.Path()).lexically_normal();
 	const auto bundle = previous.m_store->bundle;
 	const auto inside = oldRelative.lexically_relative(bundle);
 	if (bundle.empty() || oldRelative.is_absolute() || inside.empty() || inside.is_absolute() ||
@@ -189,7 +189,7 @@ AssetPath AssetCopyContext::ExportSource(const AssetPath& path)
 		const auto file = path.Resolve();
 		if (!m_strict && !std::filesystem::is_regular_file(file))
 		{
-			const auto authored = std::filesystem::u8path(path.Path());
+			const auto authored = Utf8AssetPath(path.Path());
 			if (authored.is_absolute()) return path;
 			// A new, unresolved relative reference is editable only in place.
 			// Never reinterpret it against a different document directory.
@@ -307,7 +307,7 @@ void AssetCopyContext::PrepareReuse()
 			const auto sourceRoot = source.m_store->root;
 			const auto destinationRoot = m_destination.Root();
 			const auto oldBundle = previous.m_store->root / previous.m_store->bundle;
-			const auto newBundle = destinationRoot / std::filesystem::u8path(m_prefix);
+			const auto newBundle = destinationRoot / Utf8AssetPath(m_prefix);
 			if (source.m_store->root == destinationRoot || !within(oldBundle, destinationRoot) ||
 			    oldBundle != newBundle) { reject(); continue; }
 			const auto& sourceLayout = DependencyLayout(source.Store());
@@ -390,10 +390,10 @@ void AssetCopyContext::PrepareReuse()
 	{
 		for (const auto& [parent, children] : store->dependencies)
 		{
-			const auto from = (store->root / std::filesystem::u8path(parent)).lexically_normal();
+			const auto from = (store->root / Utf8AssetPath(parent)).lexically_normal();
 			for (const auto& child : children)
 			{
-				const auto to = (store->root / std::filesystem::u8path(child)).lexically_normal();
+				const auto to = (store->root / Utf8AssetPath(child)).lexically_normal();
 				if (mapping.contains(to) && !mapping.contains(from)) rejected.insert(store);
 			}
 		}
@@ -422,7 +422,7 @@ AssetPath AssetCopyContext::CopyOne(const AssetPath& source)
 		// change. Never allow a missing managed file or import to pass through.
 		if (!m_strict && source.Store().Root() == m_destination.Root()
 		    && source.m_store->packageRoot.empty() && !source.m_store->bundle.empty()
-		    && std::filesystem::u8path(source.Path()).is_relative())
+		    && Utf8AssetPath(source.Path()).is_relative())
 		{
 			const auto relative = sourcePath.lexically_relative(source.Store().Root() / source.m_store->bundle);
 			const auto local = sourcePath.lexically_relative(m_destination.Root());
@@ -458,7 +458,7 @@ AssetPath AssetCopyContext::CopyOne(const AssetPath& source)
 	{
 		const auto inside = authoredPath.lexically_relative(m_destination.Root());
 		const auto prefixRelative = m_prefix.empty() ? inside
-			: inside.lexically_relative(std::filesystem::u8path(m_prefix));
+			: inside.lexically_relative(Utf8AssetPath(m_prefix));
 		// Keep an authored tree rooted beside the document. A different
 		// document's managed bundle, even in this directory, needs its own copy.
 		const auto& bundle = source.m_store->bundle;
@@ -473,7 +473,7 @@ AssetPath AssetCopyContext::CopyOne(const AssetPath& source)
 			if (const auto found = m_copied.find(key); found != m_copied.end())
 				return found->second;
 			auto target = m_destination.Bind(utf8GenericPath(inside));
-			if (authored && std::filesystem::u8path(source.Path()).is_relative())
+			if (authored && Utf8AssetPath(source.Path()).is_relative())
 			{
 				auto original = m_destination.Bind(source.Path());
 				if (original.Resolve() == sourcePath) target = std::move(original);
@@ -497,7 +497,7 @@ AssetPath AssetCopyContext::CopyOne(const AssetPath& source)
 	auto groupIt = m_groups.find(storeKey);
 	if (groupIt == m_groups.end())
 	{
-		const auto parent = destinationPath(m_destination, std::filesystem::u8path(m_prefix));
+		const auto parent = destinationPath(m_destination, Utf8AssetPath(m_prefix));
 		std::vector<std::filesystem::path> missing;
 		for (auto directory = parent; !std::filesystem::exists(directory);
 		     directory = directory.parent_path())
@@ -509,7 +509,7 @@ AssetPath AssetCopyContext::CopyOne(const AssetPath& source)
 		{
 			const auto name = "source-" + std::to_string(index);
 			const auto directory = destinationPath(m_destination,
-				std::filesystem::u8path(m_prefix) / name);
+				Utf8AssetPath(m_prefix) / name);
 			if (!std::filesystem::create_directory(directory)) continue;
 			m_createdDirectories.push_back(directory);
 			groupIt = m_groups.emplace(storeKey, name).first;
@@ -541,7 +541,7 @@ AssetPath AssetCopyContext::CopyOne(const AssetPath& source)
 	}
 	const auto key = group + ":" + utf8GenericPath(authoredPath);
 	if (const auto found = m_copied.find(key); found != m_copied.end()) return found->second;
-	auto relative = std::filesystem::u8path(m_prefix) / group / subtree;
+	auto relative = Utf8AssetPath(m_prefix) / group / subtree;
 	auto target = m_destination.Bind(utf8GenericPath(relative));
 	auto targetPath = destinationPath(m_destination, relative);
 	std::vector<std::filesystem::path> missing;

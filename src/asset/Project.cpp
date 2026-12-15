@@ -88,7 +88,7 @@ void Project::Save(const std::string& path) const
 
 void detail::SaveProjectFile(const Project& project, const std::string& path, ProjectSaveIO& files)
 {
-	const auto document = std::filesystem::absolute(std::filesystem::u8path(path));
+	const auto document = std::filesystem::absolute(Utf8AssetPath(path));
 	StagedDocument staging(document);
 	std::ofstream os(staging.path, std::ios::binary);
 	if (!os.is_open())
@@ -98,7 +98,7 @@ void detail::SaveProjectFile(const Project& project, const std::string& path, Pr
 
 	const auto filename = document.filename().generic_u8string();
 	const auto bundle = std::string(filename.begin(), filename.end()) + ".assets";
-	const auto destination = AssetStore::Open(document.parent_path()).ForDocument(std::filesystem::u8path(bundle));
+	const auto destination = AssetStore::Open(document.parent_path()).ForDocument(Utf8AssetPath(bundle));
 	AssetCopyContext assets(destination, bundle);
 	assets.m_files = &files;
 	{
@@ -119,7 +119,7 @@ void detail::SaveProjectFile(const Project& project, const std::string& path, Pr
 
 void Project::Load(const std::string& path)
 {
-	const auto document = std::filesystem::absolute(std::filesystem::u8path(path));
+	const auto document = std::filesystem::absolute(Utf8AssetPath(path));
 	const auto filename = document.filename().generic_u8string();
 	Load(AssetStore::Open(document.parent_path(), AssetAccess::Project).Bind(
 		std::string(filename.begin(), filename.end())));
@@ -143,13 +143,13 @@ void Project::Load(const AssetPath& document, const nlohmann::ordered_json& pars
 {
 	if (!document.IsBound())
 	{
-		const auto path = std::filesystem::absolute(std::filesystem::u8path(document.Path()));
+		const auto path = std::filesystem::absolute(Utf8AssetPath(document.Path()));
 		const auto filename = path.filename().generic_u8string();
 		const auto bound = AssetStore::Open(path.parent_path(), AssetAccess::Project).Bind(
 			std::string(filename.begin(), filename.end()));
 		return Load(bound, parsed);
 	}
-	const auto store = document.Store().DeclaringDocument(std::filesystem::u8path(document.Path()));
+	const auto store = document.Store().DeclaringDocument(Utf8AssetPath(document.Path()));
 	const auto& project = parsed.at("project");
 	if (!project.is_object())
 		throw std::runtime_error("Project root must be an object");

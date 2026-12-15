@@ -491,7 +491,8 @@ void ResourceManager::SetExternalIdentity(int id, const std::string& qualifiedId
 		throw std::invalid_argument("External identity requires a live pooled resource at UID " +
 			std::to_string(id));
 	const auto* registered = ResourceTypeRegistration::Find(entry->second.type);
-	if (!registered || std::type_index(typeid(*live)) != registered->type)
+	const auto* liveResource = live.get();
+	if (!registered || std::type_index(typeid(*liveResource)) != registered->type)
 		throw std::invalid_argument("External identity requires an exact registered resource type at UID " +
 			std::to_string(id));
 	if (ExternalId(id) == qualifiedId) return;
@@ -729,14 +730,14 @@ std::shared_ptr<const std::string> ResourceManager::ArchivedRecord(int id) const
 }
 
 void ResourceManager::SeedPublishedAssets(int uid, std::string type, const AssetStore& document,
-	const std::map<std::string, std::string>& slots)
+	const std::map<std::string, std::string>& assetPaths)
 {
-	if (!Contains(uid) || RegisteredTypeName(uid) != type || !ExternalId(uid).empty() || slots.empty()) return;
+	if (!Contains(uid) || RegisteredTypeName(uid) != type || !ExternalId(uid).empty() || assetPaths.empty()) return;
 	PublishedAssets hint{std::move(type), document, {}};
-	for (const auto& [key, path] : slots)
+	for (const auto& [key, path] : assetPaths)
 	{
 		if (path.empty()) continue;
-		const auto authored = std::filesystem::u8path(path);
+		const auto authored = Utf8AssetPath(path);
 		const auto relative = authored.lexically_normal();
 		if (relative.is_absolute() || relative.empty() || relative != authored) continue;
 		auto first = relative.begin();
@@ -749,11 +750,11 @@ void ResourceManager::SeedPublishedAssets(int uid, std::string type, const Asset
 			const auto resolved = bound.Resolve();
 			const auto inside = resolved.lexically_relative(document.Root());
 			if (inside.empty() || *inside.begin() == "..") continue;
-			hint.slots.emplace(key, std::move(bound));
+			hint.assetPaths.emplace(key, std::move(bound));
 		}
 		catch (const std::exception&) { continue; }
 	}
-	if (!hint.slots.empty()) res_publishedAssets.insert_or_assign(uid, std::move(hint));
+	if (!hint.assetPaths.empty()) res_publishedAssets.insert_or_assign(uid, std::move(hint));
 }
 
 bool ResourceManager::ExportSnapshot(int id, UID& resource, const IResourceResolver& lookup) const

@@ -684,7 +684,7 @@ TEST(ProjectSaveTest, RepeatedSaveAsReusesManagedAssets)
 		ResourceManager resources;
 		project::Project writer;
 		writer.Register<project::ResourceComponent>(resources);
-		const auto source = AssetStore::Open(fs::u8path(TEST_SOURCE_DIR) / "res");
+		const auto source = AssetStore::Open(Utf8AssetPath(TEST_SOURCE_DIR) / "res");
 		writer.Load(source.Bind("shadow.neurus.json"));
 		writer.Save(document);
 		ASSERT_TRUE(fs::is_directory(bundle));
@@ -810,7 +810,7 @@ void CheckRelocatedInclude(const fs::path& root, int id, const char* field,
 		ASSERT_NE(text.find("#include \"" + literal + "\""), std::string::npos) << path;
 		// Follow the directive on disk independently of dependency metadata and
 		// AssetPath::Relative. A copied canonical target alone is insufficient.
-		const auto included = main.Resolve().parent_path() / fs::u8path(literal);
+		const auto included = main.Resolve().parent_path() / Utf8AssetPath(literal);
 		EXPECT_EQ(ReadSaveFailureBytes(included), bytes) << included;
 		const auto expanded = ShaderData::ReadSource(main);
 		ASSERT_TRUE(expanded);
@@ -1177,7 +1177,7 @@ TEST(ProjectSaveTest, DeferredIncludesAfterRelocation)
 	const int id = document.at("project").at("m_resources").at("resources_").at(0).at("key").get<int>();
 	const std::string bytes = "const uint relocatedValue = 137u;\n";
 	WriteSaveFailureBytes(source / "shared/common.glsl", "#include \"色彩.glsl\"\n");
-	WriteSaveFailureBytes(source / "shared" / fs::u8path(u8"色彩.glsl"), bytes);
+	WriteSaveFailureBytes(source / "shared" / fs::path(u8"色彩.glsl"), bytes);
 	WriteSaveFailureBytes(source / "A.json", document.dump());
 	{
 		ResourceManager resources;
@@ -1554,7 +1554,7 @@ TEST(ProjectSaveTest, ReplacesExistingUtf8DocumentWithOwnAssets)
 	SaveFailureDirectory directory;
 	const auto sourceRoot = directory.path / "source";
 	ASSERT_TRUE(fs::create_directory(sourceRoot));
-	const auto document = directory.path / fs::u8path(u8"项目-é.neurus.json");
+	const auto document = directory.path / fs::path(u8"项目-é.neurus.json");
 	WriteSaveMeshPair(sourceRoot);
 	const auto source = AssetStore::Open(sourceRoot);
 	ResourceManager resources;
@@ -1565,7 +1565,7 @@ TEST(ProjectSaveTest, ReplacesExistingUtf8DocumentWithOwnAssets)
 	const std::string path(utf8.begin(), utf8.end());
 	ASSERT_NO_THROW(writer.Save(path));
 	const auto before = ReadSaveFailureBytes(document);
-	const auto assetRoot = fs::u8path(path + ".assets");
+	const auto assetRoot = Utf8AssetPath(path + ".assets");
 	const auto assetsBefore = SnapshotSaveFailureAssets(assetRoot);
 	ASSERT_FALSE(assetsBefore.empty());
 	const auto sourceDependencies = source.Dependencies();

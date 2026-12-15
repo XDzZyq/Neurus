@@ -134,8 +134,8 @@ void ResourceManager::save(cereal::JSONOutputArchive& ar) const
 		if (!copies || !copies->m_files) return;
 		PublishedAssets hint{type.name, copies->Destination(), {}};
 		for (const auto& [slot, path] : detail::StoredAssetFields(type, body))
-			if (!path.empty()) hint.slots.emplace(slot, copies->Destination().Bind(path));
-		if (!hint.slots.empty()) published.insert_or_assign(uid, std::move(hint));
+			if (!path.empty()) hint.assetPaths.emplace(slot, copies->Destination().Bind(path));
+		if (!hint.assetPaths.empty()) published.insert_or_assign(uid, std::move(hint));
 	};
 	if (output)
 	{
@@ -178,7 +178,7 @@ void ResourceManager::save(cereal::JSONOutputArchive& ar) const
 			if (!source) continue;
 			const auto sources = detail::SourceAssetFields(*type, *source);
 			for (const auto& [key, path] : sources)
-				if (const auto it = prior->second.slots.find(key); it != prior->second.slots.end()
+				if (const auto it = prior->second.assetPaths.find(key); it != prior->second.assetPaths.end()
 					&& !path.empty() && path.IsBound())
 					copies->PlanReuse(path, it->second);
 		}
@@ -207,7 +207,8 @@ void ResourceManager::save(cereal::JSONOutputArchive& ar) const
 				const auto* type = snapshots->Type(id);
 				const auto backing = res_deferred.at(id).backing;
 				const auto snapshot = snapshots->Prepared(id);
-				if (snapshot && std::type_index(typeid(*snapshot)) == type->type)
+				const auto* snapshotResource = snapshot.get();
+				if (snapshotResource && std::type_index(typeid(*snapshotResource)) == type->type)
 				{
 					if (copies && copies->m_files && backing)
 					{
@@ -272,11 +273,11 @@ void ResourceManager::save(cereal::JSONOutputArchive& ar) const
 					// AssetPath equality checks both store identity and spelling.
 					if (source == *binding.field)
 					{
-						hint.slots.emplace(slot, binding.target);
+						hint.assetPaths.emplace(slot, binding.target);
 						break;
 					}
 				}
-			if (!hint.slots.empty()) published.insert_or_assign(id, std::move(hint));
+			if (!hint.assetPaths.empty()) published.insert_or_assign(id, std::move(hint));
 		}
 		ar.finishNode();
 	}

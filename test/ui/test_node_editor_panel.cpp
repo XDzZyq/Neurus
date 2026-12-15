@@ -112,7 +112,7 @@ protected:
 	{
 		// Route Shift+A through Qt's active widget hierarchy without requiring
 		// the native test runner to own the OS foreground window.
-		QApplication::setActiveWindow(&panel);
+		QT_IGNORE_DEPRECATIONS(QApplication::setActiveWindow(&panel);)
 		view->setFocus();
 		ASSERT_EQ(QApplication::focusWidget(), view);
 		QTest::keyClick(view, Qt::Key_A, Qt::ShiftModifier);
@@ -885,8 +885,8 @@ TEST(NodeEditorPanelTest, AddPopupBeforeGraphCreationCarriesTheDisplayedTarget)
 	                 [&](const auto& request) { requests.push_back(request); });
 	panel.resize(600, 400);
 	panel.show();
-	panel.activateWindow();
-	ASSERT_TRUE(QTest::qWaitForWindowActive(&panel));
+	QT_IGNORE_DEPRECATIONS(QApplication::setActiveWindow(&panel);)
+	ASSERT_EQ(QApplication::activeWindow(), &panel);
 	panel.setFocus();
 	QCoreApplication::processEvents();
 	ASSERT_TRUE(panel.hasFocus());
@@ -938,8 +938,8 @@ TEST(NodeEditorPanelTest, PluginExportsOfferOnlyGraphTemplatesWithCapturedCatalo
 	                 [&](const auto& request) { applications.push_back(request); });
 	panel.resize(600, 400);
 	panel.show();
-	panel.activateWindow();
-	ASSERT_TRUE(QTest::qWaitForWindowActive(&panel));
+	QT_IGNORE_DEPRECATIONS(QApplication::setActiveWindow(&panel);)
+	ASSERT_EQ(QApplication::activeWindow(), &panel);
 	panel.setFocus();
 	QCoreApplication::processEvents();
 	ASSERT_TRUE(panel.hasFocus());

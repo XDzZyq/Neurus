@@ -36,7 +36,7 @@ std::string expandSourceIncludes(const AssetPath& sourcePath, const std::string&
 			if (quote == std::string::npos || end == std::string::npos)
 				throw std::invalid_argument("Shader includes require quoted local paths");
 			const auto literal = line.substr(quote + 1, end - quote - 1);
-			if (literal.empty() || std::filesystem::u8path(literal).has_root_path())
+			if (literal.empty() || Utf8AssetPath(literal).has_root_path())
 				throw std::invalid_argument("Shader include must be relative to " + sourcePath.Description());
 			const AssetPath include = sourcePath.Relative(literal);
 			const auto resolved = include.Resolve();

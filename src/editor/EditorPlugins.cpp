@@ -134,7 +134,8 @@ void Editor::InitializeAssetMembership()
 		{
 			const auto resource = source.resources->Get(source.uid);
 			if (!resource) throw std::runtime_error("Reference source resource is unavailable");
-			const auto* registered = ResourceTypeRegistration::Find(typeid(*resource));
+			const auto* sourceResource = resource.get();
+			const auto* registered = ResourceTypeRegistration::Find(typeid(*sourceResource));
 			if (!registered) throw std::runtime_error("Reference source type is unregistered");
 			if (registered->name != source.type)
 				throw std::runtime_error("Reference source type changed: " + id);

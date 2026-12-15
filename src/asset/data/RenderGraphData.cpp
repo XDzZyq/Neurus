@@ -762,16 +762,10 @@ void RenderGraphData::RefreshMember(int uid)
 	auto* projection = nodes[index].get();
 	// Reconcile by port key so unchanged socket addresses and their edges survive.
 	// A removed connected port is a draft diagnostic, never silently disconnected.
-	const auto reconcile = [](auto& sockets, const auto& ports) {
+	const auto reconcile = [](auto& sockets, const auto& ports, auto checkRemoval) {
 		for (const auto& socket : sockets)
 			if (std::ranges::none_of(ports, [&](const CPUPort& port) { return port.name == socket->name; }))
-			{
-				if constexpr (requires { socket->targets; })
-				{
-					if (!socket->targets.empty()) throw std::invalid_argument("Cannot remove a connected output port");
-				}
-				else if (socket->IsConnected()) throw std::invalid_argument("Cannot remove a connected input port");
-			}
+				checkRemoval(*socket);
 		for (size_t i = sockets.size(); i > 0; --i)
 		{
 			auto& socket = sockets[i - 1];
@@ -794,8 +788,12 @@ void RenderGraphData::RefreshMember(int uid)
 			else (*found)->data = port;
 		}
 	};
-	reconcile(projection->inputs, source.inputs);
-	reconcile(projection->outputs, source.outputs);
+	reconcile(projection->inputs, source.inputs, [](const auto& input) {
+		if (input.IsConnected()) throw std::invalid_argument("Cannot remove a connected input port");
+	});
+	reconcile(projection->outputs, source.outputs, [](const auto& output) {
+		if (!output.targets.empty()) throw std::invalid_argument("Cannot remove a connected output port");
+	});
 	projection->data.payload = source.payload;
 	for (auto& socket : projection->inputs) socket->owner = projection;
 	for (auto& socket : projection->outputs) socket->owner = projection;

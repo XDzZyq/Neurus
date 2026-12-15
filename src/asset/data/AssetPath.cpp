@@ -41,8 +41,8 @@ std::filesystem::path AssetPath::Resolve() const
 	if (m_path.empty()) return {};
 	if (m_path.find('\0') != std::string::npos)
 		throw std::invalid_argument("Asset path contains a null character");
-	if (!m_store) return std::filesystem::u8path(ResolveAssetPath(m_path));
-	const auto authored = std::filesystem::u8path(m_path);
+	if (!m_store) return Utf8AssetPath(ResolveAssetPath(m_path));
+	const auto authored = Utf8AssetPath(m_path);
 	const auto& boundary = m_store->packageRoot;
 	if (!boundary.empty() && authored.has_root_path())
 		throw std::invalid_argument("Absolute asset path is outside its package: " + Description());
@@ -68,8 +68,8 @@ AssetStore AssetPath::Store() const { return AssetStore(m_store); }
 
 AssetPath AssetPath::Relative(std::string_view path) const
 {
-	const auto child = (std::filesystem::u8path(m_path).parent_path() /
-	                    std::filesystem::u8path(std::string(path)));
+	const auto child = (Utf8AssetPath(m_path).parent_path() /
+	                    Utf8AssetPath(path));
 	// Normalize redundant segments only when they name the same file. Folding
 	// '..' before resolving symlinks can conceal a package escape.
 	AssetPath result(m_store, utf8GenericPath(child));
@@ -101,11 +101,11 @@ std::string MakePortableAssetPath(const std::string& path)
 		return path;
 
 	std::error_code ec;
-	const auto resDir = std::filesystem::weakly_canonical(std::filesystem::u8path(NEURUS_RES_DIR), ec);
+	const auto resDir = std::filesystem::weakly_canonical(Utf8AssetPath(NEURUS_RES_DIR), ec);
 	if (ec)
 		return path;
 
-	const auto abs = std::filesystem::weakly_canonical(std::filesystem::u8path(path), ec);
+	const auto abs = std::filesystem::weakly_canonical(Utf8AssetPath(path), ec);
 	if (ec)
 		return path;
 

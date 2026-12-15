@@ -1164,7 +1164,7 @@ int Editor::ImportMeshObject(const std::string& path, const std::string& name,
 		// returns the path as given when nothing matches, so this still tests
 		// what the caller named.
 		std::error_code fsError;
-		if (!std::filesystem::is_regular_file(std::filesystem::u8path(ResolveAssetPath(path)), fsError))
+		if (!std::filesystem::is_regular_file(Utf8AssetPath(ResolveAssetPath(path)), fsError))
 		{
 			error = "Mesh file not found: " + path;
 			return 0;

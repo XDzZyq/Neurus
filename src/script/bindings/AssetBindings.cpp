@@ -33,7 +33,8 @@ struct AssetHandle : ProxyBase
 			throw py::value_error("Asset handle belongs to a previous project");
 		const auto* pool = view->ctx->resources;
 		const auto object = pool ? pool->Get(uid) : nullptr;
-		const auto* registration = object ? ResourceTypeRegistration::Find(typeid(*object)) : nullptr;
+		const auto* resource = object.get();
+		const auto* registration = resource ? ResourceTypeRegistration::Find(typeid(*resource)) : nullptr;
 		if (!registration || registration->name != type)
 			throw py::value_error("Asset handle refers to a missing or changed resource");
 	}

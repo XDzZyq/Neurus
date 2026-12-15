@@ -30,7 +30,7 @@ ResourceOutputArchive::ResourceOutputArchive(std::ostream& stream, AssetCopyCont
 AssetPath ResourceOutputArchive::ExportSource(const AssetPath& path, bool deferred) const
 {
 	if (!m_context || path.empty()) return path;
-	if (deferred && !path.IsBound() && std::filesystem::u8path(path.Path()).is_relative())
+	if (deferred && !path.IsBound() && Utf8AssetPath(path.Path()).is_relative())
 		throw std::runtime_error("Cannot relocate deferred asset without a source root: " + path.Path());
 	return m_context->ExportSource(path);
 }

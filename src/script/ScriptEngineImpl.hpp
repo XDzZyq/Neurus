@@ -92,6 +92,17 @@ struct ScriptEngine::Impl
 			std::filesystem::path(std::u8string(pluginRoot.begin(), pluginRoot.end())).is_absolute();
 		sc_envPath = staged ? validationEnvironment :
 			(envPath.empty() ? std::string(NEURUS_PYTHON_ENV) : envPath);
+		// Set the filesystem encoding before PyConfig_SetBytesString can implicitly
+		// preinitialize Python under an ASCII locale (e.g. headless Linux CI).
+		PyPreConfig preconfig;
+		PyPreConfig_InitIsolatedConfig(&preconfig);
+		preconfig.utf8_mode = 1;
+		PyStatus status = Py_PreInitialize(&preconfig);
+		if (PyStatus_Exception(status))
+		{
+			NEURUS_ERR("ScriptEngine: Py_PreInitialize failed: " << statusText(status));
+			return false;
+		}
 		PyConfig config;
 		PyConfig_InitIsolatedConfig(&config);
 		// In Python 3.12 site.venv() establishes sys.prefix from pyvenv.cfg.
@@ -101,7 +112,7 @@ struct ScriptEngine::Impl
 		// The venv does not contain the standard library. CPython must resolve
 		// codecs and extension modules against the real base interpreter even
 		// when its executable belongs to the staged venv.
-		PyStatus status = PyConfig_SetBytesString(&config, &config.home, NEURUS_PYTHON_HOME);
+		status = PyConfig_SetBytesString(&config, &config.home, NEURUS_PYTHON_HOME);
 		if (PyStatus_Exception(status))
 		{
 			PyConfig_Clear(&config);

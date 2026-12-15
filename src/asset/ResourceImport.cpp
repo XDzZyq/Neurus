@@ -83,7 +83,8 @@ static ResourceImportResult ImportResourcesImpl(ResourceManager& targetPool, con
 			const auto source = definingPool.Get(sourceUid);
 			if (!source)
 				throw std::runtime_error("Could not load imported resource UID " + std::to_string(sourceUid));
-			const auto* type = ResourceTypeRegistration::Find(typeid(*source));
+			const auto* sourceResource = source.get();
+			const auto* type = ResourceTypeRegistration::Find(typeid(*sourceResource));
 			if (!type)
 				throw std::runtime_error("Unregistered imported resource type at UID " + std::to_string(sourceUid));
 			std::ostringstream output;
@@ -94,7 +95,8 @@ static ResourceImportResult ImportResourcesImpl(ResourceManager& targetPool, con
 				type->WriteBody(archive, *source);
 			}
 			auto destination = type->Create();
-			if (!destination || std::type_index(typeid(*destination)) != type->type)
+			const auto* destinationResource = destination.get();
+			if (!destinationResource || std::type_index(typeid(*destinationResource)) != type->type)
 				throw std::runtime_error("Invalid factory for imported resource UID " + std::to_string(sourceUid));
 			const bool isRoot = detachedRoot && &consumer == &sourcePool && consumerUid == rootUid;
 			const int destinationUid = isRoot ? 0 : targetPool.Register(destination);

@@ -24,8 +24,8 @@ TEST(AssetPathTest, DocumentRelativeRootsAndShaderIncludes)
 	const std::string bytes = "const uint tint = 73u;\n";
 	std::ofstream(root / "shaders/main.glsl") << "#include \"parts/header.glsl\"\n";
 	std::ofstream(root / "shaders/parts/header.glsl") << "#include \"" << leaf << "\"\n";
-	std::ofstream(root / "shaders/parts" / fs::u8path(leaf)) << bytes;
-	std::ofstream(root / fs::u8path(leaf)) << "wrong base\n";
+	std::ofstream(root / "shaders/parts" / Utf8AssetPath(leaf)) << bytes;
+	std::ofstream(root / Utf8AssetPath(leaf)) << "wrong base\n";
 
 	const auto main = store.Bind("shaders/main.glsl");
 	EXPECT_EQ(main, store.Bind(main.Path()));
@@ -35,7 +35,7 @@ TEST(AssetPathTest, DocumentRelativeRootsAndShaderIncludes)
 	const auto header = main.Relative("parts/header.glsl");
 	const auto color = header.Relative(leaf);
 	EXPECT_EQ(store.Dependencies(), before);
-	EXPECT_EQ(color.Resolve(), fs::canonical(root / "shaders/parts" / fs::u8path(leaf)));
+	EXPECT_EQ(color.Resolve(), fs::canonical(root / "shaders/parts" / Utf8AssetPath(leaf)));
 	EXPECT_EQ(store.Dependencies(), before);
 	const auto expanded = ShaderData::ReadSource(main);
 	ASSERT_TRUE(expanded);
@@ -87,7 +87,7 @@ TEST(AssetPathTest, RejectsSymlinkEscape)
 	std::ofstream(outside) << "const uint escaped = 1u;\n";
 	std::ofstream(root / "main.glsl") << "#include \"parts/header.glsl\"\n";
 	std::ofstream(root / "parts/header.glsl") << "#include \"外部.glsl\"\n";
-	const auto link = root / "parts" / fs::u8path(u8"外部.glsl");
+	const auto link = root / "parts" / fs::path(u8"外部.glsl");
 	std::error_code error;
 	fs::create_symlink(outside, link, error);
 	if (error == std::errc::operation_not_permitted || error == std::errc::permission_denied

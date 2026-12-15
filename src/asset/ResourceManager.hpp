@@ -219,11 +219,11 @@ public:
 	{
 		std::string type;
 		AssetStore document;
-		std::map<std::string, AssetPath> slots;
+		std::map<std::string, AssetPath> assetPaths;
 	};
 	using PublishedAssetMap = std::map<int, PublishedAssets>;
 	void SeedPublishedAssets(int uid, std::string type, const AssetStore& document,
-		const std::map<std::string, std::string>& slots);
+		const std::map<std::string, std::string>& assetPaths);
 
 	/// Returns a cached object without invoking a loader.
 	std::shared_ptr<UID> GetLive(int id) const;

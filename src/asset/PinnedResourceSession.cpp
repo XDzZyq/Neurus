@@ -196,7 +196,8 @@ std::shared_ptr<UID> PinnedResourceSession::Resolve(int, std::type_index type,
 	{
 		const auto pool = DocumentPool(entry.revision);
 		const auto source = pool->Get(entry.uid);
-		if (!source || std::type_index(typeid(*source)) != type)
+		const auto* sourceResource = source.get();
+		if (!sourceResource || std::type_index(typeid(*sourceResource)) != type)
 			throw std::runtime_error("source resource is missing or has an incompatible type");
 		if (!pool->ExternalId(entry.uid).empty())
 			throw std::runtime_error("source export unexpectedly resolves through an external record");

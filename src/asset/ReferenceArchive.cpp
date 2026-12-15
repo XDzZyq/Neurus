@@ -64,7 +64,7 @@ std::filesystem::path checkedPath(const std::string& path)
 {
 	if (path.empty() || path.find('\0') != std::string::npos)
 		throw std::invalid_argument("Reference archive has an invalid file path");
-	const auto file = std::filesystem::u8path(path);
+	const auto file = Utf8AssetPath(path);
 	if (file.is_absolute() || file.has_root_name() || file.has_root_directory() ||
 		file.lexically_normal() != file ||
 		std::any_of(file.begin(), file.end(), [](const auto& part) { return part == "." || part == ".."; }))
@@ -97,7 +97,7 @@ void validate(const ReferenceArchive& archive)
 	}
 	for (const auto& path : paths)
 	{
-		auto parent = std::filesystem::u8path(path).parent_path();
+		auto parent = Utf8AssetPath(path).parent_path();
 		while (!parent.empty())
 		{
 			if (paths.contains(utf8(parent)))
@@ -160,7 +160,8 @@ ReferenceArchive capture(const ResourceManager& resources, int rootUid,
 			throw std::invalid_argument("Reference capture requires local owned UIDs");
 		const auto object = resources.Get(uid);
 		if (!object) throw std::runtime_error("Missing reference closure UID " + std::to_string(uid));
-		const auto* type = ResourceTypeRegistration::Find(typeid(*object));
+		const auto* resource = object.get();
+		const auto* type = ResourceTypeRegistration::Find(typeid(*resource));
 		if (!type) throw std::invalid_argument("Unregistered reference closure type");
 		std::ostringstream stream;
 		{
@@ -333,15 +334,15 @@ std::vector<int> matchedClosure(const ReferenceArchive& current, const Reference
 		std::map<std::filesystem::path, std::string> relativeChildren;
 		for (const auto& child : oldChildren)
 		{
-			const auto relative = std::filesystem::u8path(child).lexically_relative(
-				std::filesystem::u8path(target).parent_path());
+			const auto relative = Utf8AssetPath(child).lexically_relative(
+				Utf8AssetPath(target).parent_path());
 			if (relative.empty() || relative.is_absolute() || !relativeChildren.emplace(relative, child).second)
 				throw std::invalid_argument("Reference asset include layout differs from history");
 		}
 		for (const auto& child : children)
 		{
-			const auto relative = std::filesystem::u8path(child).lexically_relative(
-				std::filesystem::u8path(source).parent_path());
+			const auto relative = Utf8AssetPath(child).lexically_relative(
+				Utf8AssetPath(source).parent_path());
 			const auto found = relativeChildren.find(relative);
 			if (found == relativeChildren.end())
 				throw std::invalid_argument("Reference asset include layout differs from history");
@@ -399,7 +400,7 @@ std::vector<int> matchedClosure(const ReferenceArchive& current, const Reference
 			auto& value = it.value();
 			if (value.is_string())
 			{
-				const auto path = std::filesystem::u8path(value.get<std::string>());
+				const auto path = Utf8AssetPath(value.get<std::string>());
 				if (path.is_absolute())
 				{
 					const auto relative = path.lexically_relative(currentPool.store.Root());
@@ -408,7 +409,7 @@ std::vector<int> matchedClosure(const ReferenceArchive& current, const Reference
 						const auto mapped = fileMap.find(utf8(relative));
 						if (mapped == fileMap.end())
 							throw std::invalid_argument("Reference body uses an unowned asset");
-						value = utf8(savedPool.store.Root() / std::filesystem::u8path(mapped->second));
+						value = utf8(savedPool.store.Root() / Utf8AssetPath(mapped->second));
 					}
 				}
 			}

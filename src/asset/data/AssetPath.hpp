@@ -18,6 +18,12 @@ namespace cereal { class JSONInputArchive; class JSONOutputArchive; }
 namespace neurus
 {
 
+/// Construct a native filesystem path from UTF-8 bytes on every platform.
+inline std::filesystem::path Utf8AssetPath(std::string_view value)
+{
+	return std::filesystem::path(std::u8string(value.begin(), value.end()));
+}
+
 struct AssetStoreState;
 class AssetStore;
 class AssetPath;

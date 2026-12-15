@@ -313,7 +313,7 @@ bool ImageData::SaveHDR(const std::string& path) const
 
 void ImageData::LoadFromPath(const std::string& path)
 {
-	std::ifstream input(std::filesystem::u8path(path), std::ios::binary | std::ios::ate);
+	std::ifstream input(Utf8AssetPath(path), std::ios::binary | std::ios::ate);
 	const std::streamoff length = input.tellg();
 	if (length <= 0 || length > std::numeric_limits<int>::max())
 	{

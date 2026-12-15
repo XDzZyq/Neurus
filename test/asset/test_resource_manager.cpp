@@ -969,10 +969,10 @@ TEST(ResourceManagerTest, AssetCopyFailureRollsBackFilesAndKeepsSharedReferences
 	const std::u8string unicodeChild = u8"\u4f9d\u8d56.txt";
 	const std::string name(unicodeName.begin(), unicodeName.end());
 	const std::string child(unicodeChild.begin(), unicodeChild.end());
-	const auto sourcePath = files.root / std::filesystem::u8path(name);
+	const auto sourcePath = files.root / Utf8AssetPath(name);
 	std::filesystem::create_directories(sourcePath.parent_path());
 	std::ofstream(sourcePath) << "shared";
-	std::ofstream(sourcePath.parent_path() / std::filesystem::u8path(child)) << "dependency";
+	std::ofstream(sourcePath.parent_path() / Utf8AssetPath(child)) << "dependency";
 	const auto assets = AssetStore::Open(files.root);
 	ResourceManager source, destination;
 	auto root = source.Load<FileResource>();
