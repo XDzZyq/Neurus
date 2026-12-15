@@ -1,6 +1,7 @@
 #pragma once
 
 #include <memory>
+#include <map>
 #include <optional>
 #include <string>
 #include <utility>
@@ -33,6 +34,7 @@ class MeshData;
 class RenderGraphData;
 class RenderManager;
 class BuiltInRenderData;
+class PinnedResourceSession;
 namespace plugin { class PluginManager; }
 namespace render { class RenderRequestSink; }
 class Scene;
@@ -360,6 +362,11 @@ private:
 	void OnAddGraphDocumentTemplate(const editor::intent::AddGraphDocumentTemplate& e);
 	void OnApplyGraphDocumentTemplate(const editor::intent::ApplyGraphDocumentTemplate& e);
 	void OnAppendShaderExport(const editor::intent::AppendShaderExport& e);
+	void OnReferenceAsset(const editor::intent::ReferenceAsset& e);
+	void OnMakeLocal(const editor::intent::MakeLocal& e);
+	void BindPinnedResources();
+	std::shared_ptr<ResourceManager> OpenPinnedExport(const std::string& qualifiedId,
+		const std::string& expectedType, std::uint64_t catalogGeneration, int& sourceUid);
 	void InitializeShaderExportMembership();
 	void OnSceneObjectGpuUpload(int objectUid);
 
@@ -418,6 +425,9 @@ private:
 	 */
 	std::unique_ptr<RenderManager> ed_renderManager;
 	plugin::PluginManager* ed_plugins = nullptr; ///< Borrowed during event dispatch; unused by destruction.
+	std::shared_ptr<PinnedResourceSession> ed_pinnedResources;
+	std::map<std::string, std::string> ed_pinnedExportTypes;
+	std::uint64_t ed_pinnedCatalogGeneration = 0;
 	std::optional<std::pair<ShaderEditorTarget, std::string>> ed_shaderCreateError;
 
 	bool                  ed_dirty = false;

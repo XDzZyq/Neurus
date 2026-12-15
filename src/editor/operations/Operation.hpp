@@ -16,6 +16,7 @@
 #pragma once
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -39,6 +40,21 @@ public:
 	/// retained absolute values after compensation when their storage overlaps.
 	enum class FailurePolicy { Retain, Rollback, Reapply };
 	virtual FailurePolicy OnFailure() const { return FailurePolicy::Retain; }
+	/// Compatibility hook for a rollback operation owning one resource UID.
+	virtual std::optional<int> RollbackDependentUid() const { return std::nullopt; }
+	/// All resource UIDs whose edits depend on this atomic operation.
+	virtual std::vector<int> RollbackDependentUids() const
+	{
+		if (auto uid = RollbackDependentUid()) return {*uid};
+		return {};
+	}
+	/// A mutation of this UID is compensated if a preceding rollback owner is discarded.
+	virtual std::optional<int> MutatedResourceUid() const { return std::nullopt; }
+	virtual std::vector<int> MutatedResourceUids() const
+	{
+		if (auto uid = MutatedResourceUid()) return {*uid};
+		return {};
+	}
 	virtual bool IsNoOp() const { return false; }
 	virtual ~Operation() = default;
 
@@ -56,6 +72,9 @@ public:
 	 * @note Involution: Inverse()->Inverse() must equal the original edit.
 	 */
 	virtual std::unique_ptr<Operation> Inverse() const = 0;
+	/// Failure-only inverse; rollback operations may provide a safer compensation
+	/// than their user-facing undo. Ordinary operations use their exact inverse.
+	virtual std::unique_ptr<Operation> Compensation() const { return Inverse(); }
 
 	/**
 	 * @brief Human-readable label (for Edit menu / debugging).
@@ -131,6 +150,7 @@ public:
 		// resolves it and no-ops stale ids.
 		ctx.events.Emit(static_cast<const Derived*>(this)->MakeEvent(m_uid, m_after));
 	}
+	std::optional<int> MutatedResourceUid() const override { return m_uid; }
 
 	std::unique_ptr<Operation> Inverse() const override
 	{
@@ -210,6 +230,7 @@ public:
 	}
 
 	const auto& Children() const { return m_ops; }
+	auto& MutableChildren() { return m_ops; }
 
 	FailurePolicy OnFailure() const override
 	{

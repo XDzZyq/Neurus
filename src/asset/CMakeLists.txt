@@ -11,6 +11,8 @@ add_library(neurus_asset_data STATIC
 	ResourceImport.cpp
 	ShaderExportArchive.hpp
 	ShaderExportArchive.cpp
+	ReferenceArchive.hpp
+	ReferenceArchive.cpp
 	ResourceRef.hpp
 	ResourceInputArchive.hpp
 	ResourceInputArchive.cpp
@@ -72,6 +74,8 @@ target_compile_features(neurus_asset_data PUBLIC cxx_std_20)
 add_library(neurus_asset STATIC
 	Project.hpp
 	Project.cpp
+	PinnedResourceSession.hpp
+	PinnedResourceSession.cpp
 	Serializable.hpp
 	components/ConfigComponent.hpp
 	components/ConfigComponent.cpp

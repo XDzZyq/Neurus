@@ -2,8 +2,10 @@
 
 #include "asset/components/ExportComponent.hpp"
 #include "asset/ShaderExportArchive.hpp"
+#include "asset/ReferenceArchive.hpp"
 
 #include <string>
+#include <vector>
 #include <optional>
 #include <cstddef>
 #include <cstdint>
@@ -17,6 +19,16 @@ struct AppendShaderExport
 	int* createdUid = nullptr;
 	std::string* error = nullptr;
 };
+
+struct ReferenceAsset
+{
+	std::string qualifiedId;
+	int* createdUid = nullptr;
+	std::string* error = nullptr;
+	/// A caller returning a typed proxy must request that type before registration.
+	std::string expectedType;
+};
+struct MakeLocal { int uid = 0; std::string* error = nullptr; };
 
 struct MarkExport { int uid; std::string id; std::string* error = nullptr; };
 struct UnmarkExport { std::string id; std::string* error = nullptr; };
@@ -40,6 +52,22 @@ struct ShaderExportMembershipSetRequested
 	std::string type;
 	std::string name;
 	ShaderExportArchive archive;
+};
+
+struct ReferenceMembershipSetRequested
+{
+	bool present;
+	std::string qualifiedId;
+	ReferenceArchive archive;
+};
+
+struct ExternalIdentitySetRequested
+{
+	int uid;
+	std::string qualifiedId;
+	ReferenceArchive archive;
+	bool local = false;
+	bool restoreDeferred = false;
 };
 
 } // namespace neurus::editor::event

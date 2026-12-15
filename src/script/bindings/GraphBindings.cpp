@@ -453,6 +453,20 @@ void InstallAssetBindings(py::module_& assets, const ScriptView* view)
 		shader.Resolve();
 		return shader;
 	}, py::arg("qualified_id"));
+	assets.def("reference", [view](const std::string& qualifiedId) {
+		int uid = 0;
+		EmitCheckedEvent(ProxyBase{0, view}, editor::intent::ReferenceAsset{qualifiedId, &uid, nullptr, "shader"});
+		if (uid <= 0)
+			throw std::runtime_error("No asset was referenced");
+		ShaderProxy shader(uid, view);
+		shader.Resolve();
+		return shader;
+	}, py::arg("qualified_id"));
+	assets.def("make_local", [view](py::object resource) {
+		const int uid = ExportUid(resource, view);
+		EmitCheckedEvent(ProxyBase{uid, view}, editor::intent::MakeLocal{uid});
+		return resource;
+	}, py::arg("resource"));
 }
 
 } // namespace neurus::script

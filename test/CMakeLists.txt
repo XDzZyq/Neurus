@@ -324,6 +324,7 @@ add_executable(neurus_cpu_test
 	asset/test_pass_ports.cpp
 	asset/test_graph_component.cpp
 	asset/test_project_exports.cpp
+	asset/test_resource_import.cpp
 	plugin/test_plugin_catalog.cpp
 	asset/test_project_lazy_save.cpp
 	asset/test_shader_data.cpp

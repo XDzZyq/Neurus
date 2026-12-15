@@ -142,7 +142,7 @@ private:
 	bool Replay(Operation& op);
 	void Apply(Operation& op);
 	void Record(std::unique_ptr<Operation> op);
-	void RollbackRequests();
+	std::string RollbackRequests();
 
 	/**
 	 * @brief Evicts the oldest undo entries so the stack stays within the depth.

@@ -141,6 +141,24 @@ ID but change its target, use `neurus.assets.retarget_export("tint", other_shade
 `neurus.assets.unmark_export("tint")` removes the export, not the shader.
 Save the project to publish the updated export list.
 
+For a library project that should keep an external shader rather than copy it,
+explicitly reference its qualified export ID:
+
+```python
+referenced = neurus.assets.reference("Neurus:tint_shader")
+print(referenced.uid, referenced.compute.code)  # Reads resolve the external shader.
+local = neurus.assets.make_local(referenced)
+local.compute.code += "\n// local edit"
+```
+
+`reference` returns a shader proxy with a project-local UID; the referenced
+shader remains read-only until `make_local` copies it into that same UID. The
+existing proxy and any other references to its UID continue to work after
+localization. Neither reading nor attempting an edit localizes implicitly.
+Both actions go through Editor requests, so missing exports, failed edits and
+failed localization raise an error in Python instead of silently changing the
+project.
+
 An optional `config.jsonc` supports line and block comments, but not trailing
 commas. First installation creates the user file under
 `~/.neurus/plugins/<provider>/config.jsonc`; updates preserve it. Values fill

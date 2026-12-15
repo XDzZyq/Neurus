@@ -7,11 +7,14 @@
 #include <fstream>
 
 #include "asset/ResourceManager.hpp"
+#include "asset/data/ShaderData.hpp"
 #include "editor/Editor.hpp"
 #include "editor/RenderManager.hpp"
+#include "editor/events/ExportEvents.hpp"
 #include "editor/events/GraphEvents.hpp"
 #include "editor/events/OperationEvents.hpp"
 #include "editor/events/ScriptEvents.hpp"
+#include "editor/events/ShaderEvents.hpp"
 #include "plugin/PluginManager.hpp"
 #include "script/ScriptContext.hpp"
 #include "script/ScriptEngine.hpp"
@@ -231,6 +234,212 @@ neurus.assets.mark_export(first, "public_tint")
 	EXPECT_FALSE(engine.RunStringChecked("neurus.assets.append_shader('Neurus:missing_shader')", &context));
 	EXPECT_NE(engine.LastRunMessage().find("unavailable"), std::string::npos) << engine.LastRunMessage();
 	EXPECT_EQ(editor.GetResourceManager().Size(), before + 2);
+	// The append belongs to the same run as its edit. An exception must not
+	// leave a history entry that replays an edit against a removed shader UID.
+	int editedAppendUid = 0;
+	fs::path failedAppendSource;
+	bool observedFileBackedStage = false;
+	editor.GetEventQueue().Subscribe<editor::event::ShaderCodeSetRequested>([&](const auto& event) {
+		if (event.code.find("// discarded append edit") == std::string::npos) return;
+		editedAppendUid = event.shaderUid;
+		if (const auto shader = editor.GetResourceManager().Get<ShaderData>(event.shaderUid))
+		{
+			const auto& path = shader->GetStage(ShaderType::COMPUTE).path;
+			observedFileBackedStage = !path.empty();
+			if (observedFileBackedStage) failedAppendSource = path.Resolve();
+		}
+	});
+	const auto beforeFailedAppend = editor.GetResourceManager().Size();
+	const auto historyBeforeFailedAppend = editor.GetHistory().undo.size();
+	EXPECT_FALSE(engine.RunStringChecked(R"PY(
+discarded = neurus.assets.append_shader("Neurus:tint_shader")
+discarded_uid = discarded.uid
+discarded.compute.code += "\n// discarded append edit"
+raise RuntimeError("discard appended shader and dependent edit")
+)PY", &context));
+	EXPECT_NE(engine.LastRunMessage().find("discard appended shader and dependent edit"), std::string::npos)
+		<< engine.LastRunMessage();
+	const auto failedAppendUidText = engine.EvalStringChecked("discarded_uid", &context);
+	ASSERT_TRUE(failedAppendUidText.has_value()) << engine.LastRunMessage();
+	const int failedAppendUid = std::stoi(*failedAppendUidText);
+	EXPECT_GT(failedAppendUid, 0);
+	EXPECT_EQ(editedAppendUid, failedAppendUid);
+	EXPECT_FALSE(editor.GetResourceManager().Contains(failedAppendUid));
+	EXPECT_EQ(editor.GetResourceManager().Size(), beforeFailedAppend);
+	EXPECT_EQ(editor.GetHistory().undo.size(), historyBeforeFailedAppend);
+	EXPECT_TRUE(fs::exists(package / "res/shaders/common.glsl"));
+	EXPECT_TRUE(fs::exists(package / "res/shaders/tint.comp.glsl"));
+	if (observedFileBackedStage)
+	{
+		ASSERT_FALSE(failedAppendSource.empty());
+		const auto relativeToProvider = failedAppendSource.lexically_relative(package);
+		const bool providerSource = !relativeToProvider.empty() && !relativeToProvider.is_absolute() &&
+			*relativeToProvider.begin() != "..";
+		if (providerSource)
+			EXPECT_TRUE(fs::exists(failedAppendSource)) << failedAppendSource.string();
+		else
+			EXPECT_FALSE(fs::exists(failedAppendSource)) << failedAppendSource.string();
+	}
+
+	// Reference is opt-in: neither lookup nor a failed write may silently copy
+	// the external shader into the editable local pool.
+	ASSERT_TRUE(engine.RunStringChecked(R"PY(
+referenced = neurus.assets.reference("Neurus:tint_shader")
+assert isinstance(referenced, neurus.shader.Shader)
+reference_uid = referenced.uid
+reference_code = referenced.compute.code
+assert "ApplyTint" in reference_code
+assert neurus.data.shaders[reference_uid].uid == reference_uid
+)PY", &context)) << engine.LastRunMessage();
+	const auto referencedCount = editor.GetResourceManager().Size();
+	const auto referencedHistory = editor.GetHistory().undo.size();
+	EXPECT_FALSE(engine.RunStringChecked("referenced.compute.code = reference_code + '\\n// forbidden'", &context));
+	EXPECT_NE(engine.LastRunMessage().find("read-only"), std::string::npos) << engine.LastRunMessage();
+	EXPECT_EQ(editor.GetResourceManager().Size(), referencedCount);
+	EXPECT_EQ(editor.GetHistory().undo.size(), referencedHistory);
+	ASSERT_TRUE(engine.RunStringChecked(R"PY(
+assert referenced.uid == reference_uid and referenced.compute.code == reference_code
+assert neurus.data.shaders[reference_uid].compute.code == reference_code
+)PY", &context)) << engine.LastRunMessage();
+
+	ASSERT_TRUE(engine.RunStringChecked(R"PY(
+local = neurus.assets.make_local(referenced)
+assert isinstance(local, neurus.shader.Shader)
+assert local.uid == reference_uid == referenced.uid
+local.compute.code = reference_code + "\n// localized"
+assert referenced.compute.code == local.compute.code
+assert neurus.data.shaders[reference_uid].compute.code.endswith("// localized")
+)PY", &context)) << engine.LastRunMessage();
+	ASSERT_TRUE(engine.RunStringChecked(R"PY(
+pending = neurus.assets.reference("Neurus:tint_shader")
+pending_uid = pending.uid
+pending_code = pending.compute.code
+)PY", &context)) << engine.LastRunMessage();
+	const auto beforeRollback = editor.GetResourceManager().Size();
+	const auto historyBeforeRollback = editor.GetHistory().undo.size();
+	const auto pendingUidText = engine.EvalStringChecked("pending_uid", &context);
+	ASSERT_TRUE(pendingUidText.has_value()) << engine.LastRunMessage();
+	const int pendingUid = std::stoi(*pendingUidText);
+	EXPECT_EQ(editor.GetResourceManager().ExternalId(pendingUid), "Neurus:tint_shader");
+	EXPECT_FALSE(engine.RunStringChecked(R"PY(
+neurus.assets.make_local(pending)
+neurus.assets.make_local(pending)
+)PY", &context));
+	EXPECT_NE(engine.LastRunMessage().find("Asset is not an external reference"), std::string::npos)
+		<< engine.LastRunMessage();
+	EXPECT_EQ(editor.GetResourceManager().Size(), beforeRollback);
+	EXPECT_EQ(editor.GetHistory().undo.size(), historyBeforeRollback);
+	EXPECT_EQ(editor.GetResourceManager().ExternalId(pendingUid), "Neurus:tint_shader");
+	ASSERT_TRUE(engine.RunStringChecked(R"PY(
+assert pending.uid == pending_uid and pending.compute.code == pending_code
+assert local.uid == reference_uid and local.compute.code.endswith("// localized")
+)PY", &context)) << engine.LastRunMessage();
+	EXPECT_FALSE(engine.RunStringChecked("pending.compute.code = pending_code + '\\n// still forbidden'", &context));
+	EXPECT_NE(engine.LastRunMessage().find("read-only"), std::string::npos) << engine.LastRunMessage();
+	const auto compensatedOnlyHistory = editor.GetHistory().undo.size();
+	EXPECT_FALSE(engine.RunStringChecked(R"PY(
+neurus.assets.make_local(pending)
+pending.compute.code = pending_code + "\n// compensated-only draft"
+raise RuntimeError("discard compensated-only edits")
+)PY", &context));
+	EXPECT_NE(engine.LastRunMessage().find("discard compensated-only edits"), std::string::npos)
+		<< engine.LastRunMessage();
+	EXPECT_EQ(editor.GetHistory().undo.size(), compensatedOnlyHistory);
+	EXPECT_EQ(editor.GetResourceManager().ExternalId(pendingUid), "Neurus:tint_shader");
+	ASSERT_TRUE(engine.RunStringChecked("assert pending.compute.code == pending_code", &context))
+		<< engine.LastRunMessage();
+
+	// An unrelated ordinary local draft survives a Python exception. The draft
+	// made possible only by same-scope localization must be compensated with it.
+	const auto historyBeforeException = editor.GetHistory().undo.size();
+	EXPECT_FALSE(engine.RunStringChecked(R"PY(
+local.compute.code += "\n// unrelated draft before exception"
+neurus.assets.make_local(pending)
+pending.compute.code = pending_code + "\n// local draft before exception"
+raise RuntimeError("failed after local shader edit")
+)PY", &context));
+	EXPECT_NE(engine.LastRunMessage().find("failed after local shader edit"), std::string::npos)
+		<< engine.LastRunMessage();
+	// The retained history entry contains only the unrelated ordinary draft.
+	EXPECT_EQ(editor.GetHistory().undo.size(), historyBeforeException + 1);
+	EXPECT_EQ(editor.GetResourceManager().ExternalId(pendingUid), "Neurus:tint_shader");
+	ASSERT_TRUE(engine.RunStringChecked(R"PY(
+assert pending.uid == pending_uid
+assert pending.compute.code == pending_code
+assert neurus.data.shaders[pending_uid].compute.code == pending_code
+assert local.compute.code.endswith("// unrelated draft before exception")
+)PY", &context)) << engine.LastRunMessage();
+	EXPECT_FALSE(engine.RunStringChecked("pending.compute.code = pending_code + '\\n// unauthorized after exception'", &context));
+	EXPECT_NE(engine.LastRunMessage().find("read-only"), std::string::npos) << engine.LastRunMessage();
+	editor.GetOperations().Undo();
+	EXPECT_EQ(editor.GetResourceManager().ExternalId(pendingUid), "Neurus:tint_shader");
+	ASSERT_TRUE(engine.RunStringChecked(R"PY(
+assert pending.uid == pending_uid and pending.compute.code == pending_code
+assert neurus.data.shaders[pending_uid].compute.code == pending_code
+assert local.compute.code.endswith("// localized")
+)PY", &context)) << engine.LastRunMessage();
+	EXPECT_FALSE(engine.RunStringChecked("pending.compute.code = pending_code + '\\n// unauthorized after undo'", &context));
+	EXPECT_NE(engine.LastRunMessage().find("read-only"), std::string::npos) << engine.LastRunMessage();
+	editor.GetOperations().Redo();
+	EXPECT_EQ(editor.GetResourceManager().ExternalId(pendingUid), "Neurus:tint_shader");
+	ASSERT_TRUE(engine.RunStringChecked(R"PY(
+assert pending.compute.code == pending_code
+assert local.compute.code.endswith("// unrelated draft before exception")
+)PY", &context)) << engine.LastRunMessage();
+	EXPECT_FALSE(engine.RunStringChecked("pending.compute.code = pending_code + '\\n// unauthorized after redo'", &context));
+	EXPECT_NE(engine.LastRunMessage().find("read-only"), std::string::npos) << engine.LastRunMessage();
+	// A structural edit after Make Local is also dependent on localization:
+	// neither its compiled IR nor a history entry may survive the exception.
+	const auto beforeStructuralFailure = editor.GetResourceManager().Size();
+	const auto historyBeforeStructuralFailure = editor.GetHistory().undo.size();
+	ASSERT_TRUE(engine.RunStringChecked("assert not any(f.name == 'discardedProbe' for f in pending.compute.parsed.functions)", &context))
+		<< engine.LastRunMessage();
+	EXPECT_FALSE(engine.RunStringChecked(R"PY(
+neurus.assets.make_local(pending)
+draft = pending.compute.parsed
+draft.functions.append(neurus.shader.Function(name="discardedProbe", return_type="float", body="return 1.0;"))
+pending.compute.parsed = draft
+raise RuntimeError("discard localized structural edit")
+)PY", &context));
+	EXPECT_NE(engine.LastRunMessage().find("discard localized structural edit"), std::string::npos)
+		<< engine.LastRunMessage();
+	EXPECT_EQ(editor.GetResourceManager().Size(), beforeStructuralFailure);
+	EXPECT_EQ(editor.GetHistory().undo.size(), historyBeforeStructuralFailure);
+	EXPECT_EQ(editor.GetResourceManager().ExternalId(pendingUid), "Neurus:tint_shader");
+	const auto restoredUid = engine.EvalStringChecked("pending.uid", &context);
+	EXPECT_TRUE(restoredUid.has_value()) << engine.LastRunMessage();
+	if (restoredUid)
+		EXPECT_EQ(*restoredUid, std::to_string(pendingUid)) << "Shader proxy UID changed during rollback";
+	const auto restoredCode = engine.EvalStringChecked("pending.compute.code", &context);
+	const auto providerCode = engine.EvalStringChecked("pending_code", &context);
+	EXPECT_TRUE(restoredCode.has_value()) << engine.LastRunMessage();
+	EXPECT_TRUE(providerCode.has_value()) << engine.LastRunMessage();
+	if (restoredCode && providerCode)
+		EXPECT_EQ(*restoredCode, *providerCode)
+			<< "Structural rollback must restore the exact authored source (repr): provider="
+			<< *providerCode << "; restored=" << *restoredCode;
+	EXPECT_TRUE(engine.RunStringChecked("assert not any(f.name == 'discardedProbe' for f in pending.compute.parsed.functions)", &context))
+		<< "Shader IR retained the reverted function after structural rollback: " << engine.LastRunMessage();
+	EXPECT_FALSE(engine.RunStringChecked("pending.compute.parsed = neurus.shader.ShaderStruct()", &context));
+	EXPECT_NE(engine.LastRunMessage().find("read-only"), std::string::npos) << engine.LastRunMessage();
+
+	const auto beforeSuccess = editor.GetHistory().undo.size();
+	ASSERT_TRUE(engine.RunStringChecked(R"PY(
+neurus.assets.make_local(pending)
+pending.compute.code = pending_code + "\n// successful localized draft"
+)PY", &context)) << engine.LastRunMessage();
+	EXPECT_EQ(editor.GetHistory().undo.size(), beforeSuccess + 1);
+	EXPECT_TRUE(editor.GetResourceManager().ExternalId(pendingUid).empty());
+	ASSERT_TRUE(engine.RunStringChecked("assert pending.compute.code.endswith('// successful localized draft')", &context))
+		<< engine.LastRunMessage();
+	editor.GetOperations().Undo();
+	EXPECT_EQ(editor.GetResourceManager().ExternalId(pendingUid), "Neurus:tint_shader");
+	ASSERT_TRUE(engine.RunStringChecked("assert pending.compute.code == pending_code", &context))
+		<< engine.LastRunMessage();
+	editor.GetOperations().Redo();
+	EXPECT_TRUE(editor.GetResourceManager().ExternalId(pendingUid).empty());
+	ASSERT_TRUE(engine.RunStringChecked("assert pending.compute.code.endswith('// successful localized draft')", &context))
+		<< engine.LastRunMessage();
 }
 
 TEST_F(ScriptGraphTest, BypassAndRestoreUsesSocketViewsAndOneUndoEntry)

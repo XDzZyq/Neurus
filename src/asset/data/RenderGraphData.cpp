@@ -746,6 +746,12 @@ void RenderGraphData::AddSnapshotMember(int uid, const RenderGraphNodeData& defi
 }
 
 
+void RenderGraphData::RemapMemberUids(const std::unordered_map<int, int>& remap) noexcept
+{
+	for (int& uid : m_nodeUids)
+		if (const auto found = remap.find(uid); found != remap.end()) uid = found->second;
+}
+
 void RenderGraphData::RefreshMember(int uid)
 {
 	const auto* node = FindNodeUid(uid);

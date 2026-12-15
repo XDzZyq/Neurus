@@ -152,6 +152,96 @@ TEST(OperationLifecycle, ReplayPublicationFailureCompensatesWithoutRecording)
 	EXPECT_EQ(operations.GetUndoStack().size(), 1u);
 }
 
+TEST(OperationLifecycle, FailedInverseDoesNotRecordPartiallyCompensatedRollbackAsUndoableHistory)
+{
+	struct Changed { int uid; int value; };
+	class AtomicEdit final : public RollbackOperation
+	{
+	public:
+		AtomicEdit(int uid, int before, int after, bool failInverse = false)
+			: uid(uid), before(before), after(after), failInverse(failInverse) {}
+		void Apply(OperationContext& ctx) override
+		{
+			if (failInverse) throw std::runtime_error("deliberate inverse failure");
+			ctx.events.Emit(Changed{uid, after});
+		}
+		std::unique_ptr<Operation> Inverse() const override
+		{
+			return std::make_unique<AtomicEdit>(uid, after, before, after == 1 && uid == 1);
+		}
+		std::string Label() const override { return "Atomic edit " + std::to_string(uid); }
+	private:
+		int uid, before, after;
+		bool failInverse;
+	};
+	EventQueue events;
+	OperationManager operations(events);
+	int first = 0, second = 0, firstInverses = 0, secondInverses = 0;
+	events.Subscribe<Changed>([&](const Changed& change) {
+		(change.uid == 1 ? first : second) = change.value;
+		if (change.value == 0) ++(change.uid == 1 ? firstInverses : secondInverses);
+	});
+	operations.BeginScriptScope("Failed atomic pair");
+	events.Emit(Changed{1, 1});
+	operations.Submit(std::make_unique<AtomicEdit>(1, 0, 1));
+	events.Emit(Changed{2, 2});
+	operations.Submit(std::make_unique<AtomicEdit>(2, 0, 2));
+	const auto error = operations.EndScriptScope(false);
+	EXPECT_NE(error.find("deliberate inverse failure"), std::string::npos) << error;
+	EXPECT_EQ(first, 1);
+	EXPECT_EQ(second, 0);
+	EXPECT_EQ(firstInverses, 0);
+	EXPECT_EQ(secondInverses, 1);
+	EXPECT_TRUE(operations.GetUndoStack().empty()) << "Partial compensation must not be published as replayable history";
+	operations.Undo();
+	EXPECT_EQ(firstInverses, 0);
+	EXPECT_EQ(secondInverses, 1) << "A second undo must not compensate the successful inverse twice";
+}
+
+TEST(OperationLifecycle, FailedInverseAfterAnotherAtomicRollbackDoesNotRecordMisleadingHistory)
+{
+	struct Changed { int uid; int value; };
+	class AtomicEdit final : public RollbackOperation
+	{
+	public:
+		AtomicEdit(int uid, int before, int after, bool fail)
+			: uid(uid), before(before), after(after), fail(fail) {}
+		void Apply(OperationContext& ctx) override
+		{
+			if (fail) throw std::runtime_error("second inverse failed");
+			ctx.events.Emit(Changed{uid, after});
+		}
+		std::unique_ptr<Operation> Inverse() const override
+		{
+			return std::make_unique<AtomicEdit>(uid, after, before, uid == 2 && after == 2);
+		}
+		std::string Label() const override { return "Atomic edit " + std::to_string(uid); }
+	private:
+		int uid, before, after;
+		bool fail;
+	};
+	EventQueue events;
+	OperationManager operations(events);
+	int first = 1, second = 2, firstInverses = 0, secondInverses = 0;
+	events.Subscribe<Changed>([&](const Changed& e) {
+		(e.uid == 1 ? first : second) = e.value;
+		if (e.value == 0) ++(e.uid == 1 ? firstInverses : secondInverses);
+	});
+	operations.BeginScriptScope("Partially compensated pair");
+	operations.Submit(std::make_unique<AtomicEdit>(2, 0, 2, false));
+	operations.Submit(std::make_unique<AtomicEdit>(1, 0, 1, false));
+	const auto error = operations.EndScriptScope(false);
+	EXPECT_NE(error.find("second inverse failed"), std::string::npos) << error;
+	EXPECT_EQ(first, 0);
+	EXPECT_EQ(second, 2);
+	EXPECT_EQ(firstInverses, 1);
+	EXPECT_EQ(secondInverses, 0);
+	EXPECT_FALSE(operations.CanUndo()) << "Already-compensated first edit must not be replayed as an undo entry";
+	operations.Undo();
+	EXPECT_EQ(firstInverses, 1);
+	EXPECT_EQ(secondInverses, 0);
+}
+
 class OperationManagerTest : public ::testing::Test
 {
 protected:

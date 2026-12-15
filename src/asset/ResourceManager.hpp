@@ -51,6 +51,7 @@ namespace cereal { class JSONOutputArchive; class JSONInputArchive; }
 namespace neurus
 {
 struct DeferredAssetRecord;
+struct ResourceImportSource;
 class RenderGraphData;
 class RenderGraphNodeData;
 
@@ -161,6 +162,45 @@ public:
 	                      std::function<bool(UID&)> populate = {},
 	                      std::function<bool(UID&, const IResourceResolver&)> exportSnapshot = {},
 	                      std::shared_ptr<DeferredAssetRecord> backing = {});
+
+	/// External identity is independent of deferred and live cache state.
+	using ExternalResolver = std::function<std::shared_ptr<UID>(int, std::type_index, const std::string&)>;
+	static bool IsQualifiedExternalId(const std::string& qualifiedId);
+	void RegisterExternal(int id, std::type_index type, std::string qualifiedId);
+	void SetExternalResolver(ExternalResolver resolver);
+	/// Bound-session import result: an unpooled root and its destination-owned children.
+	struct ExternalClosure
+	{
+		std::shared_ptr<UID> root;
+		std::vector<int> dependencies;
+	};
+	using ExternalClosureResolver = std::function<ExternalClosure(ResourceManager&, int,
+		std::type_index, const std::string&)>;
+	void SetExternalClosureResolver(ExternalClosureResolver resolver);
+	std::string ExternalId(int id) const;
+	/// Mark a freshly imported, destination-owned closure as one reference.
+	/// createdUids includes rootUid; dependents remain registered but are not saved
+	/// while the root retains its external identity.
+	void MarkReferenceClosure(int rootUid, const std::string& externalId,
+		const std::vector<int>& createdUids);
+	std::vector<int> ReferenceClosureUids(int rootUid) const;
+	/// Move a materialized reference's private dependencies onto historical UIDs.
+	/// Object pointers and the root membership remain unchanged.
+	void RekeyReferenceClosure(int rootUid, const std::vector<int>& historicalUids,
+		const std::vector<int>& currentUids = {});
+	/// Assign archived labels as one closure-aware batch, moving only transient
+	/// reference labels out of the way; authored local names keep priority.
+	void RestoreReferenceNames(int rootUid, const std::vector<std::pair<int, std::string>>& labels);
+	/// Drop a materialized external closure and restore its deferred record.
+	void ResetReferenceToDeferred(int rootUid);
+	bool IsTransientDependency(int uid) const;
+	bool IsReadOnly(int id) const;
+	/// Change persistence identity of a live pooled object without replacing it.
+	/// An empty ID makes it local; nonempty IDs must be qualified and unexported.
+	void SetExternalIdentity(int id, const std::string& qualifiedId);
+	/// Optional pinned-document canonicalizer for import traversal (not persistence).
+	void SetImportSourceLookup(std::function<ResourceImportSource(int)> lookup);
+	ResourceImportSource ImportSource(int id) const;
 
 	/// Registry name of a live or deferred resource, or an empty string for an unnamed UID.
 	std::string RegisteredName(int id) const;
@@ -342,6 +382,24 @@ private:
 	/// Logical-const Get materializes a deferred resource on the main thread.
 	mutable std::unordered_map<int, DeferredResource> res_deferred;
 	mutable std::unordered_map<int, std::shared_ptr<UID>> res_live;
+	mutable std::unordered_map<int, std::string> res_external;
+	ExternalResolver res_externalResolver;
+	ExternalClosureResolver res_externalClosureResolver;
+	std::function<ResourceImportSource(int)> res_importSourceLookup;
+	struct LocalizedClosure
+	{
+		std::string external;
+		std::shared_ptr<UID> previous;
+		std::vector<int> dependencies;
+	};
+	std::unordered_map<int, LocalizedClosure> res_localizedClosures;
+	struct ReferenceClosure
+	{
+		std::string external;
+		std::vector<int> dependencies;
+	};
+	std::unordered_map<int, ReferenceClosure> res_referenceClosures;
+	std::unordered_map<int, int> res_referenceDependents;
 	std::shared_ptr<const int> res_guardIdentity = std::make_shared<const int>(0);
 	mutable std::vector<std::weak_ptr<ExportGuard>> res_exportGuards;
 	bool IsExported(int id) const;

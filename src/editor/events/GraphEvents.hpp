@@ -203,6 +203,7 @@ struct AddRenderGraphNodeRecord
 	bool selected = false;
 	bool active = false;
 	std::string* error = nullptr;
+	std::vector<int> createdUids; ///< Entire import closure owned by this addition.
 };
 struct RemoveRenderGraphNode
 {

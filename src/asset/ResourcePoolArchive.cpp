@@ -30,6 +30,17 @@ public:
 	{
 		for (const int id : ids)
 		{
+			if (!source.ExternalId(id).empty())
+			{
+				// Metadata-only snapshots need the exact type and UID of an
+				// external dependency, never its provider body. Keep the stand-in
+				// entirely inside this isolated lookup.
+				const auto* type = ResourceTypeRegistration::Find(source.RegisteredTypeName(id));
+				if (!type)
+					throw cereal::Exception("Unknown external resource type for UID " + std::to_string(id));
+				m_temporary.RegisterDeferred(id, type->type, type->Create);
+				continue;
+			}
 			const auto record = source.ArchivedRecord(id);
 			if (!record) continue;
 			const auto entry = Json::parse(*record);
@@ -47,6 +58,8 @@ public:
 
 	std::shared_ptr<UID> Get(int id) const override
 	{
+		if (!m_source.ExternalId(id).empty())
+			return m_temporary.Get(id);
 		if (auto live = m_source.GetLive(id)) return live;
 		if (auto snapshot = m_temporary.Get(id)) return snapshot;
 		if (m_source.Contains(id))
@@ -121,6 +134,8 @@ void ResourceManager::save(cereal::JSONOutputArchive& ar) const
 		// the first. Retain metadata in the snapshot pool for the write pass.
 		for (const int id : ids)
 		{
+			if (IsReadOnly(id) && ExternalId(id).empty()) continue;
+			if (!ExternalId(id).empty()) continue;
 			const bool deferred = static_cast<bool>(ArchivedRecord(id));
 			auto resource = GetLive(id);
 			if (deferred)
@@ -140,6 +155,15 @@ void ResourceManager::save(cereal::JSONOutputArchive& ar) const
 	ar.makeArray();
 	for (const int id : ids)
 	{
+		if (IsReadOnly(id) && ExternalId(id).empty()) continue;
+		if (const auto external = ExternalId(id); !external.empty())
+		{
+			ar.startNode();
+			ar(cereal::make_nvp("key", id), cereal::make_nvp("type", RegisteredTypeName(id)),
+				cereal::make_nvp("external", external));
+			ar.finishNode();
+			continue;
+		}
 		if (const auto record = ArchivedRecord(id))
 		{
 			// Export metadata into a separate record so the lazy loader can adopt

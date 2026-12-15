@@ -63,6 +63,7 @@ public:
 		return std::make_unique<AppendShaderExportOp>(m_uid, m_type, m_name, m_archive, !m_present);
 	}
 	std::string Label() const override { return "Append Shader Export"; }
+	std::vector<int> RollbackDependentUids() const override { return m_present ? std::vector<int>{m_uid} : std::vector<int>{}; }
 	template<class Archive> void serialize(Archive& ar)
 	{
 		ar(CEREAL_NVP(m_uid), CEREAL_NVP(m_present), CEREAL_NVP(m_type),
@@ -73,6 +74,83 @@ private:
 	bool m_present = true;
 	std::string m_type, m_name;
 	ShaderExportArchive m_archive;
+};
+
+class ReferenceAssetOp final : public RollbackOperation
+{
+public:
+	ReferenceAssetOp() = default;
+	ReferenceAssetOp(std::string id, ReferenceArchive archive, bool present = true)
+		: m_present(present), m_id(std::move(id)), m_archive(std::move(archive)) {}
+	void Apply(OperationContext& ctx) override
+	{
+		ctx.events.Emit(editor::event::ReferenceMembershipSetRequested{m_present, m_id, m_archive});
+	}
+	std::unique_ptr<Operation> Inverse() const override
+	{
+		return std::make_unique<ReferenceAssetOp>(m_id, m_archive, !m_present);
+	}
+	std::string Label() const override { return "Reference Asset"; }
+	std::vector<int> RollbackDependentUids() const override
+	{
+		return m_present ? m_archive.uids : std::vector<int>{};
+	}
+	template<class Archive> void serialize(Archive& ar)
+	{
+		ar(CEREAL_NVP(m_present), CEREAL_NVP(m_id), CEREAL_NVP(m_archive));
+	}
+private:
+	bool m_present = true;
+	std::string m_id;
+	ReferenceArchive m_archive;
+};
+
+class SetExternalIdentityOp final : public RollbackOperation
+{
+public:
+	SetExternalIdentityOp() = default;
+	SetExternalIdentityOp(int uid, std::string before, std::string after, ReferenceArchive archive = {},
+	                      bool firstDemand = false, bool restoreDeferred = false)
+		: m_uid(uid), m_before(std::move(before)), m_after(std::move(after)),
+		  m_archive(std::move(archive)), m_firstDemand(firstDemand),
+		  m_restoreDeferred(restoreDeferred) {}
+	const std::vector<int>& ClosureUids() const { return m_archive.uids; }
+	std::optional<int> RollbackDependentUid() const override
+	{
+		return !m_before.empty() && m_after.empty() ? std::optional<int>{m_uid} : std::nullopt;
+	}
+	std::vector<int> RollbackDependentUids() const override
+	{
+		if (!RollbackDependentUid()) return {};
+		auto uids = m_archive.uids;
+		uids.push_back(m_uid);
+		return uids;
+	}
+	void Apply(OperationContext& ctx) override
+	{
+		ctx.events.Emit(editor::event::ExternalIdentitySetRequested{
+			m_uid, m_before.empty() ? m_after : m_before, m_archive, m_after.empty(), m_restoreDeferred});
+	}
+	std::unique_ptr<Operation> Inverse() const override
+	{
+		return std::make_unique<SetExternalIdentityOp>(m_uid, m_after, m_before, m_archive);
+	}
+	std::unique_ptr<Operation> Compensation() const override
+	{
+		return std::make_unique<SetExternalIdentityOp>(m_uid, m_after, m_before,
+			m_archive, false, m_firstDemand);
+	}
+	std::string Label() const override { return "Make Local"; }
+	template<class Archive> void serialize(Archive& ar)
+	{
+		ar(CEREAL_NVP(m_uid), CEREAL_NVP(m_before), CEREAL_NVP(m_after), CEREAL_NVP(m_archive));
+	}
+private:
+	int m_uid = 0;
+	std::string m_before, m_after;
+	ReferenceArchive m_archive;
+	bool m_firstDemand = false; // Only the original operation can compensate first demand.
+	bool m_restoreDeferred = false; // Transient compensation state, never serialized.
 };
 
 } // namespace neurus

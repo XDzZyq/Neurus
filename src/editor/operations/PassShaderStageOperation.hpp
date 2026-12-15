@@ -25,6 +25,7 @@ public:
 	explicit SetPassShaderStageOp(std::shared_ptr<ShaderStageTransition> value) : m_value(std::move(value)) {}
 
 	bool IsNoOp() const override { return m_value->noOp; }
+	std::optional<int> MutatedResourceUid() const override { return m_value->uid; }
 	void Apply(OperationContext& ctx) override
 	{
 		if (!IsNoOp())

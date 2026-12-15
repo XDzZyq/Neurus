@@ -180,7 +180,7 @@ def index_libraries(plugin: dict, contents: dict[str, bytes], provider: str) -> 
         resources = project.get("m_resources")
         if not isinstance(resources, dict) or not isinstance(resources.get("resources_"), list):
             fail("invalid_library", f"Missing resource records in {source}")
-        records: dict[int, str] = {}
+        records: dict[int, tuple[str, bool]] = {}
         for record in resources["resources_"]:
             if (not isinstance(record, dict) or type(record.get("key")) is not int
                     or not 0 < record["key"] < MAX_UID or not isinstance(record.get("type"), str)
@@ -188,9 +188,18 @@ def index_libraries(plugin: dict, contents: dict[str, bytes], provider: str) -> 
                 fail("invalid_library", f"Invalid resource metadata in {source}")
             if record["type"] not in REGISTERED_TYPES:
                 fail("invalid_library", f"Unknown resource type {record['type']} in {source}")
-            if not isinstance(record.get("data"), dict):
-                fail("invalid_library", f"Invalid resource payload shape for UID {record['key']} in {source}")
-            records[record["key"]] = record["type"]
+            if ("data" in record) == ("external" in record) or len(record) != 3:
+                fail("invalid_library", f"Resource UID {record['key']} in {source} needs exactly one data or external field")
+            if "data" in record:
+                if not isinstance(record["data"], dict):
+                    fail("invalid_library", f"Invalid resource payload shape for UID {record['key']} in {source}")
+            else:
+                external = record["external"]
+                if (not isinstance(external, str) or external.count(":") != 1
+                        or not PROVIDER_IDENTIFIER.fullmatch(external.split(":", 1)[0])
+                        or not EXPORT_IDENTIFIER.fullmatch(external.split(":", 1)[1])):
+                    fail("invalid_library", f"Invalid external ID {external!r} for UID {record['key']} in {source}")
+            records[record["key"]] = record["type"], "external" in record
         next_uid = resources.get("next_uid")
         if (type(next_uid) is not int or not max(records, default=0) < next_uid <= MAX_UID):
             fail("invalid_library", f"Invalid resource pool next_uid in {source}")
@@ -208,8 +217,10 @@ def index_libraries(plugin: dict, contents: dict[str, bytes], provider: str) -> 
                 fail("invalid_library", f"Invalid export {identifier} in {source}")
             if resource_type not in REGISTERED_TYPES:
                 fail("invalid_library", f"Export {identifier} has unregistered type {resource_type} in {source}")
-            if records.get(uid) != resource_type:
+            if uid not in records or records[uid][0] != resource_type:
                 fail("invalid_library", f"Export {identifier} has missing target or wrong type in {source}")
+            if records[uid][1]:
+                fail("invalid_library", f"Export {identifier} must target a local resource in {source}")
             previous = seen_ids.get(identifier.casefold())
             if previous is not None:
                 fail("duplicate_export", f"Export {identifier} in {source} conflicts with {previous}")

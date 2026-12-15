@@ -11,6 +11,8 @@
 #include "editor/events/EventBus.hpp"
 #include "editor/events/OperationEvents.hpp"
 #include <algorithm>
+#include <iterator>
+#include <utility>
 
 namespace neurus {
 namespace {
@@ -192,7 +194,8 @@ void OperationManager::Clear()
 	           << op_scriptOps.size() << " buffered script op(s)");
 	if (op_phase == Phase::Script)
 	{
-		RollbackRequests();
+		const auto error = RollbackRequests();
+		if (!error.empty()) NEURUS_ERR("[OperationManager] Clear: " << error);
 		op_phase = Phase::Idle;
 	}
 	op_undo.clear();
@@ -224,36 +227,93 @@ void OperationManager::BeginScriptScope(std::string name)
 	NEURUS_LOG("[OperationManager] BeginScriptScope: buffering edits into one undo step");
 }
 
-void OperationManager::RollbackRequests()
+std::string OperationManager::RollbackRequests()
 {
 	op_phase = Phase::Idle;
+	std::string errors;
 	Compensate(op_bus, [&] {
+		// Flatten composite descriptors into their original chronological order.
+		// An atomic owner claims mutations to any UID in its resource closure.
+		std::vector<Operation*> operations;
+		auto flatten = [&](auto&& self, Operation& op) -> void {
+			if (auto* composite = dynamic_cast<CompositeOp*>(&op))
+			{
+				for (const auto& child : composite->Children()) self(self, *child);
+				return;
+			}
+			operations.push_back(&op);
+		};
+		for (const auto& op : op_scriptOps) flatten(flatten, *op);
+		std::vector<bool> discard(operations.size(), false);
+		std::vector<int> ownedUids;
+		for (size_t i = 0; i < operations.size(); ++i)
+		{
+			auto& op = *operations[i];
+			const auto mutations = op.MutatedResourceUids();
+			discard[i] = op.OnFailure() == Operation::FailurePolicy::Rollback ||
+				std::any_of(mutations.begin(), mutations.end(), [&](int uid) {
+					return std::find(ownedUids.begin(), ownedUids.end(), uid) != ownedUids.end();
+				});
+			if (discard[i])
+			{
+				const auto uids = op.RollbackDependentUids();
+				ownedUids.insert(ownedUids.end(), uids.begin(), uids.end());
+			}
+		}
 		auto restore = [&](Operation& op, bool inverse) {
 			try
 			{
-				if (inverse) Apply(*op.Inverse());
+				if (inverse) Apply(*op.Compensation());
 				else Apply(op);
+				return true;
 			}
 			catch (const std::exception& failure)
 			{
-				NEURUS_ERR("[OperationManager] Rollback of '" << op.Label() << "' failed: " << failure.what());
+				if (!errors.empty()) errors += "; ";
+				errors += "Rollback of '" + op.Label() + "' failed: " + failure.what();
+				NEURUS_ERR("[OperationManager] " << errors);
 			}
 			catch (...)
 			{
-				NEURUS_ERR("[OperationManager] Rollback of '" << op.Label() << "' threw a non-standard exception");
+				if (!errors.empty()) errors += "; ";
+				errors += "Rollback of '" + op.Label() + "' threw a non-standard exception";
+				NEURUS_ERR("[OperationManager] " << errors);
 			}
+			return false;
 		};
-		for (auto it = op_scriptOps.rbegin(); it != op_scriptOps.rend(); ++it)
+		// Undo dependent changes before removing their owner. A failed inverse
+		// remains live but cannot safely become a partially replayable history step.
+		for (size_t i = operations.size(); i-- > 0;)
 		{
-			if ((*it)->OnFailure() != Operation::FailurePolicy::Rollback) continue;
-			restore(**it, true);
-			it->reset();
+			if (discard[i]) restore(*operations[i], true);
 		}
+		if (errors.empty())
+		{
+			for (size_t i = 0; i < operations.size(); ++i)
+			{
+				if (!discard[i] && operations[i]->OnFailure() == Operation::FailurePolicy::Reapply)
+					restore(*operations[i], false);
+				if (!errors.empty()) break;
+			}
+		}
+		// Rebuild surviving composites without replaying their mutations. Even
+		// if compensation failed, discard every atomic descriptor: successful
+		// inverses must not be undone twice, and failed ones cannot be replayed.
+		size_t index = 0;
+		auto filter = [&](auto&& self, std::unique_ptr<Operation>& op) -> void {
+			if (auto* composite = dynamic_cast<CompositeOp*>(op.get()))
+			{
+				auto& children = composite->MutableChildren();
+				for (auto& child : children) self(self, child);
+				std::erase(children, nullptr);
+				if (children.empty()) op.reset();
+			}
+			else if (discard[index++]) op.reset();
+		};
+		for (auto& op : op_scriptOps) filter(filter, op);
 		std::erase(op_scriptOps, nullptr);
-		for (const auto& operation : op_scriptOps)
-			if (operation->OnFailure() == Operation::FailurePolicy::Reapply)
-				restore(*operation, false);
 	});
+	return errors;
 }
 
 void OperationManager::RejectScope(const std::string& error)
@@ -289,7 +349,14 @@ std::string OperationManager::EndScriptScope(bool success)
 		}
 	}
 	if (!success || !error.empty())
-		RollbackRequests();
+	{
+		const auto rollbackError = RollbackRequests();
+		if (!rollbackError.empty())
+		{
+			if (!error.empty()) error += "; ";
+			error += rollbackError;
+		}
+	}
 	else
 		op_bus.Emit(editor::event::OperationCommitFinished{});
 

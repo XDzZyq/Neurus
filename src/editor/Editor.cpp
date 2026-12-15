@@ -218,6 +218,8 @@ Editor::Editor(render::RenderRequestSink* renderer, std::shared_ptr<const BuiltI
 	ed_ctx.exportComponent = [this](project::ExportState& state) {
 		return project::ExportComponent(*ed_resources, state);
 	};
+	ed_ctx.isReadOnly = [this](int uid) { return ed_resources->IsReadOnly(uid); };
+	ed_ctx.isTransientDependency = [this](int uid) { return ed_resources->IsTransientDependency(uid); };
 	ed_graphEdits = std::make_unique<GraphEditController>(ed_ctx);
 }
 
@@ -343,6 +345,12 @@ void Editor::Initialize()
 	});
 	ed_eventBus.Subscribe<editor::intent::AppendShaderExport>([this](const auto& e) {
 		OnAppendShaderExport(e);
+	});
+	ed_eventBus.Subscribe<editor::intent::ReferenceAsset>([this](const auto& e) {
+		OnReferenceAsset(e);
+	});
+	ed_eventBus.Subscribe<editor::intent::MakeLocal>([this](const auto& e) {
+		OnMakeLocal(e);
 	});
 	ed_eventBus.Subscribe<editor::intent::ApplyGraphDocumentTemplate>([this](const auto& e) {
 		OnApplyGraphDocumentTemplate(e);
@@ -945,6 +953,10 @@ void Editor::NewScene()
 
 		ed_scene = std::make_unique<Scene>();
 		ed_resources->Clear();
+		ed_pinnedResources.reset();
+		ed_pinnedExportTypes.clear();
+		ed_pinnedCatalogGeneration = 0;
+		BindPinnedResources();
 		ed_exports.entries.clear();
 		ed_renderManager->ResetConfig();
 
@@ -1098,6 +1110,10 @@ void Editor::BeginLoad()
 
 	ed_scene = std::make_unique<Scene>();
 	ed_resources->Clear(); // Pool is restored from the project file next.
+	ed_pinnedResources.reset();
+	ed_pinnedExportTypes.clear();
+	ed_pinnedCatalogGeneration = 0;
+	BindPinnedResources();
 	ed_exports.entries.clear();
 	ed_renderManager->ResetConfig();
 	ed_renderManager->ResetGraph(false);

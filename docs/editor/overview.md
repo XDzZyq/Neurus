@@ -354,6 +354,19 @@ with deactivation handing it back at the pose it was left at, and the resize pat
 `Editor::FinishLoad()` restores the resource pool before the scene is usable:
 `ResourceComponent` wires the per-object data references as the pool loads, and
 each `RenderShader` re-parses and recompiles inside its own `serialize`.
+`BeginLoad()` and `NewScene()` reset the pinned provider session. Typed external
+records remain deferred until requested; the session resolves them against the
+bound provider snapshot rather than a later catalog refresh.
+
+### Referenced graph definitions
+
+Referenced nodes have two distinct edit domains: graph-local membership,
+position, width and aliases remain editable, while the pooled definition and
+its resolution-only shader are read-only until Make Local. Output-tag, socket
+and shader-definition edits are rejected while referenced. A resolution-only
+shader cannot be assigned to an unrelated local pass. Append creates a separate
+editable copy; explicit Reference retains the provider identity on the root.
+See [Operations](operations.md#operation-model) for replay and localization.
 
 ## Graph shader publication
 

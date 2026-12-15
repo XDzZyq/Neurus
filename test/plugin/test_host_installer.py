@@ -193,6 +193,74 @@ class PackageTests(unittest.TestCase):
             self.assertIn("neurus::NotRegistered", str(error.exception))
             self.assertIn("assets/first.neurus.json", str(error.exception))
 
+    def test_library_indexes_local_export_with_unresolved_typed_external_dependency(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            package = self.make_package(Path(temporary), LIBRARY_MANIFEST)
+            first, _ = self.make_library_documents(package)
+            document = json.loads(first.read_text(encoding="utf-8"))
+            document["project"]["m_resources"]["resources_"].append(
+                {"key": 4, "type": "neurus::ImageData", "external": "other_provider:noise"})
+            document["project"]["m_resources"]["next_uid"] = 5
+            first.write_text(json.dumps(document), encoding="utf-8")
+            files, digest = helper.package_files(package)
+            normalized = helper.normalized_manifest(files, digest)
+            self.assertEqual([item["id"] for item in normalized["exports"][:3]],
+                             ["test_tools:warm", "test_tools:tint_node", "test_tools:preview"])
+            self.assertNotIn("test_tools:noise", [item["id"] for item in normalized["exports"]])
+
+    def test_library_rejects_invalid_external_records_and_external_export_root(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            package = self.make_package(Path(temporary), LIBRARY_MANIFEST)
+            first, _ = self.make_library_documents(package)
+            original = json.loads(first.read_text(encoding="utf-8"))
+            base = {"key": 4, "type": "neurus::ImageData", "external": "other_provider:noise"}
+            variants = {
+                "body and external": ({**base, "data": {}}, False),
+                "neither body nor external": ({"key": 4, "type": "neurus::ImageData"}, False),
+                "empty provider": ({**base, "external": ":noise"}, False),
+                "empty asset": ({**base, "external": "other_provider:"}, False),
+                "multiple separators": ({**base, "external": "other_provider:noise:more"}, False),
+                "invalid provider": ({**base, "external": "bad-provider:noise"}, False),
+                "invalid asset": ({**base, "external": "other_provider:bad-id"}, False),
+                "non-string external": ({**base, "external": 42}, False),
+                "export external root": (base, True),
+            }
+            for description, (record, export_root) in variants.items():
+                with self.subTest(description=description):
+                    document = json.loads(json.dumps(original))
+                    document["project"]["m_resources"]["resources_"].append(record)
+                    document["project"]["m_resources"]["next_uid"] = 5
+                    if export_root:
+                        document["project"]["proj_exports"]["exports"].append(
+                            {"id": "external_root", "uid": 4, "type": "neurus::ImageData"})
+                    first.write_text(json.dumps(document), encoding="utf-8")
+                    files, digest = helper.package_files(package)
+                    with self.assertRaises(helper.PluginError) as error:
+                        helper.normalized_manifest(files, digest)
+                    self.assertIn("assets/first.neurus.json", str(error.exception))
+
+    def test_library_rejects_stray_fields_in_local_and_external_resource_records(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            package = self.make_package(Path(temporary), LIBRARY_MANIFEST)
+            first, _ = self.make_library_documents(package)
+            original = json.loads(first.read_text(encoding="utf-8"))
+            for kind in ("data", "external"):
+                with self.subTest(kind=kind):
+                    document = json.loads(json.dumps(original))
+                    if kind == "data":
+                        document["project"]["m_resources"]["resources_"][0]["unexpected"] = "stray"
+                    else:
+                        document["project"]["m_resources"]["resources_"].append(
+                            {"key": 4, "type": "neurus::ImageData",
+                             "external": "other_provider:noise", "unexpected": "stray"})
+                        document["project"]["m_resources"]["next_uid"] = 5
+                    first.write_text(json.dumps(document), encoding="utf-8")
+                    files, digest = helper.package_files(package)
+                    with self.assertRaises(helper.PluginError) as error:
+                        helper.normalized_manifest(files, digest)
+                    self.assertEqual(error.exception.code, "invalid_library")
+                    self.assertIn("assets/first.neurus.json", str(error.exception))
+
     def test_library_resource_uid_and_allocator_boundary(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             package = self.make_package(Path(temporary), LIBRARY_MANIFEST)

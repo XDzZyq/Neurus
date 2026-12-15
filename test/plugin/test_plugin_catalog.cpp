@@ -8,6 +8,8 @@
 #include <fstream>
 #include <stdexcept>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace
 {
@@ -226,6 +228,97 @@ TEST(PluginCatalogTest, RejectsUnknownUnexportedResourceType)
 	EXPECT_FALSE(snapshot.plugins.front().activeEnabled);
 	EXPECT_NE(snapshot.plugins.front().diagnostic.find("neurus::NotRegistered"), std::string::npos)
 		<< snapshot.plugins.front().diagnostic;
+}
+
+TEST(PluginCatalogTest, IndexesLocalExportWithUnresolvedTypedExternalDependency)
+{
+	CatalogFiles files;
+	const auto source = files.package / "assets/first.neurus.json";
+	auto document = Json::parse(std::ifstream(source));
+	document["project"]["m_resources"]["resources_"].push_back(
+		{{"key", 4}, {"type", "neurus::ImageData"}, {"external", "other_provider:noise"}});
+	document["project"]["m_resources"]["next_uid"] = 5;
+	CatalogFiles::Write(source, document.dump());
+	const auto snapshot = files.Manager().Snapshot();
+	ASSERT_EQ(snapshot.plugins.size(), 1u);
+	ASSERT_TRUE(snapshot.plugins.front().activeEnabled) << snapshot.plugins.front().diagnostic;
+	EXPECT_EQ(snapshot.plugins.front().exports.size(), 4u);
+	ASSERT_FALSE(snapshot.plugins.front().libraries.empty());
+	ASSERT_TRUE(snapshot.plugins.front().libraries[0].document);
+	EXPECT_EQ(snapshot.plugins.front().libraries[0].document->at("project")
+		.at("m_resources").at("resources_").at(3).at("external"), "other_provider:noise");
+}
+
+TEST(PluginCatalogTest, RejectsInvalidExternalRecordsAndExternalExportRoot)
+{
+	CatalogFiles files;
+	const auto source = files.package / "assets/first.neurus.json";
+	const auto original = Json::parse(std::ifstream(source));
+	const auto originalManifest = files.manifest;
+	const Json base = {{"key", 4}, {"type", "neurus::ImageData"},
+	                   {"external", "other_provider:noise"}};
+	for (const auto& [record, exportRoot] : std::vector<std::pair<Json, bool>>{
+		{Json{{"key", 4}, {"type", "neurus::ImageData"},
+		      {"external", "other_provider:noise"}, {"data", Json::object()}}, false},
+		{Json{{"key", 4}, {"type", "neurus::ImageData"}}, false},
+		{Json{{"key", 4}, {"type", "neurus::ImageData"}, {"external", ":noise"}}, false},
+		{Json{{"key", 4}, {"type", "neurus::ImageData"}, {"external", "other_provider:"}}, false},
+		{Json{{"key", 4}, {"type", "neurus::ImageData"}, {"external", "other_provider:noise:more"}}, false},
+		{Json{{"key", 4}, {"type", "neurus::ImageData"}, {"external", "bad-provider:noise"}}, false},
+		{Json{{"key", 4}, {"type", "neurus::ImageData"}, {"external", "other_provider:bad-id"}}, false},
+		{Json{{"key", 4}, {"type", "neurus::ImageData"}, {"external", 42}}, false},
+		{base, true},
+	})
+	{
+		SCOPED_TRACE(record.dump());
+		files.manifest = originalManifest;
+		auto document = original;
+		document["project"]["m_resources"]["resources_"].push_back(record);
+		document["project"]["m_resources"]["next_uid"] = 5;
+		if (exportRoot)
+		{
+			document["project"]["proj_exports"]["exports"].push_back(
+				{{"id", "external_root"}, {"uid", 4}, {"type", "neurus::ImageData"}});
+			files.manifest["exports"].push_back(
+				{{"id", "test_tools:external_root"}, {"uid", 4},
+				 {"type", "neurus::ImageData"}, {"source", "assets/first.neurus.json"}});
+		}
+		CatalogFiles::Write(source, document.dump());
+		files.Publish();
+		const auto snapshot = files.Manager().Snapshot();
+		ASSERT_EQ(snapshot.plugins.size(), 1u);
+		EXPECT_FALSE(snapshot.plugins.front().activeEnabled) << record.dump();
+		EXPECT_NE(snapshot.plugins.front().diagnostic.find("assets/first.neurus.json"),
+		           std::string::npos) << snapshot.plugins.front().diagnostic;
+	}
+}
+
+TEST(PluginCatalogTest, RejectsStrayFieldsInLocalAndExternalResourceRecords)
+{
+	CatalogFiles files;
+	const auto source = files.package / "assets/first.neurus.json";
+	const auto original = Json::parse(std::ifstream(source));
+	for (const bool external : {false, true})
+	{
+		SCOPED_TRACE(external ? "external record" : "local data record");
+		auto document = original;
+		if (external)
+		{
+			document["project"]["m_resources"]["resources_"].push_back(
+				{{"key", 4}, {"type", "neurus::ImageData"},
+				 {"external", "other_provider:noise"}, {"unexpected", "stray"}});
+			document["project"]["m_resources"]["next_uid"] = 5;
+		}
+		else
+			document["project"]["m_resources"]["resources_"][0]["unexpected"] = "stray";
+		CatalogFiles::Write(source, document.dump());
+		files.Publish();
+		const auto snapshot = files.Manager().Snapshot();
+		ASSERT_EQ(snapshot.plugins.size(), 1u);
+		EXPECT_FALSE(snapshot.plugins.front().activeEnabled) << snapshot.plugins.front().diagnostic;
+		EXPECT_NE(snapshot.plugins.front().diagnostic.find("assets/first.neurus.json"),
+		           std::string::npos) << snapshot.plugins.front().diagnostic;
+	}
 }
 
 TEST(PluginCatalogTest, EnforcesResourceUidAndAllocatorBoundary)

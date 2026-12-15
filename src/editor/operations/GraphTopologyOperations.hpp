@@ -62,6 +62,7 @@ public:
 		return std::make_unique<SetGraphAliasOp>(m_uid, m_item, m_after, m_before, m_nodeUid);
 	}
 	std::string Label() const override { return "Rename Graph Display Label"; }
+	std::vector<int> MutatedResourceUids() const override { return {m_uid, m_nodeUid}; }
 	template<class Archive> void serialize(Archive& ar)
 	{
 		ar(CEREAL_NVP(m_uid), CEREAL_NVP(m_item), CEREAL_NVP(m_before), CEREAL_NVP(m_after), CEREAL_NVP(m_nodeUid));
@@ -88,6 +89,7 @@ public:
 		return std::make_unique<SetGraphNodePositionOp>(m_uid, m_node, m_x, m_y, m_oldX, m_oldY, m_nodeUid);
 	}
 	std::string Label() const override { return "Move Graph Node"; }
+	std::vector<int> MutatedResourceUids() const override { return {m_uid, m_nodeUid}; }
 	template<class Archive> void serialize(Archive& ar)
 	{
 		ar(CEREAL_NVP(m_uid), CEREAL_NVP(m_node), CEREAL_NVP(m_oldX), CEREAL_NVP(m_oldY),
@@ -116,6 +118,7 @@ public:
 		return std::make_unique<SetGraphNodeWidthOp>(m_uid, m_node, m_width, m_x, m_oldWidth, m_oldX, m_nodeUid);
 	}
 	std::string Label() const override { return "Resize Graph Node"; }
+	std::vector<int> MutatedResourceUids() const override { return {m_uid, m_nodeUid}; }
 	template<class Archive> void serialize(Archive& ar)
 	{
 		ar(CEREAL_NVP(m_uid), CEREAL_NVP(m_node), CEREAL_NVP(m_oldWidth),
@@ -133,9 +136,10 @@ class GraphNodeOp : public RollbackOperation
 {
 public:
 	GraphNodeOp() = default;
-	GraphNodeOp(int uid, project::RenderGraphNodeRecord node, size_t index, bool present, bool selected = false, bool active = false)
+	GraphNodeOp(int uid, project::RenderGraphNodeRecord node, size_t index, bool present,
+	            bool selected = false, bool active = false, std::vector<int> createdUids = {})
 		: m_uid(uid), m_node(std::move(node)), m_index(index), m_present(present),
-		  m_selected(selected), m_active(active) {}
+		  m_selected(selected), m_active(active), m_createdUids(std::move(createdUids)) {}
 
 	void Apply(OperationContext& ctx) override
 	{
@@ -143,13 +147,20 @@ public:
 	}
 	std::unique_ptr<Operation> Inverse() const override
 	{
-		return std::make_unique<GraphNodeOp>(m_uid, m_node, m_index, !m_present, m_selected, m_active);
+		return std::make_unique<GraphNodeOp>(m_uid, m_node, m_index, !m_present,
+			m_selected, m_active, m_createdUids);
 	}
 	std::string Label() const override { return m_present ? "Add Graph Node" : "Remove Graph Node"; }
+	std::vector<int> MutatedResourceUids() const override { return {m_uid, m_node.uid}; }
+	std::vector<int> RollbackDependentUids() const override
+	{
+		if (!m_present) return {};
+		return m_createdUids.empty() ? std::vector<int>{m_node.uid} : m_createdUids;
+	}
 	template<class Archive> void serialize(Archive& ar)
 	{
 		ar(CEREAL_NVP(m_uid), CEREAL_NVP(m_node), CEREAL_NVP(m_index), CEREAL_NVP(m_present),
-		   CEREAL_NVP(m_selected), CEREAL_NVP(m_active));
+		   CEREAL_NVP(m_selected), CEREAL_NVP(m_active), CEREAL_NVP(m_createdUids));
 	}
 
 private:
@@ -158,6 +169,7 @@ private:
 	size_t m_index = 0;
 	bool m_present = true;
 	bool m_selected = false, m_active = false;
+	std::vector<int> m_createdUids;
 };
 
 /// Prunes an obsolete shader socket only after its last wire has been removed.
@@ -177,6 +189,7 @@ public:
 		return std::make_unique<GraphSocketOp>(m_uid, m_node, m_port, m_index, !m_present, m_nodeUid);
 	}
 	std::string Label() const override { return m_present ? "Restore Graph Socket" : "Remove Graph Socket"; }
+	std::vector<int> MutatedResourceUids() const override { return {m_uid, m_nodeUid}; }
 	template<class Archive> void serialize(Archive& ar)
 	{
 		ar(CEREAL_NVP(m_uid), CEREAL_NVP(m_node), CEREAL_NVP(m_port), CEREAL_NVP(m_index), CEREAL_NVP(m_present),
@@ -205,6 +218,7 @@ public:
 		return std::make_unique<RenameGraphNodeOp>(m_uid, m_after, m_before, m_nodeUid);
 	}
 	std::string Label() const override { return "Rename Graph Node"; }
+	std::vector<int> MutatedResourceUids() const override { return {m_uid, m_nodeUid}; }
 	template<class Archive> void serialize(Archive& ar)
 	{
 		ar(CEREAL_NVP(m_uid), CEREAL_NVP(m_before), CEREAL_NVP(m_after), CEREAL_NVP(m_nodeUid));
@@ -241,6 +255,7 @@ public:
 			m_sourceUid, m_destinationUid);
 	}
 	std::string Label() const override { return m_linked ? "Link Graph Socket" : "Unlink Graph Socket"; }
+	std::vector<int> MutatedResourceUids() const override { return {m_uid, m_sourceUid, m_destinationUid}; }
 	template<class Archive> void serialize(Archive& ar)
 	{
 		ar(CEREAL_NVP(m_uid), cereal::make_nvp("from", m_source.node), cereal::make_nvp("fromPort", m_source.port),
@@ -269,6 +284,7 @@ public:
 		return std::make_unique<SetGraphOutputTagOp>(m_uid, m_output, m_after, m_before, m_nodeUid);
 	}
 	std::string Label() const override { return "Set Graph Output Tag"; }
+	std::vector<int> MutatedResourceUids() const override { return {m_uid, m_nodeUid}; }
 	template<class Archive> void serialize(Archive& ar)
 	{
 		ar(CEREAL_NVP(m_uid), cereal::make_nvp("node", m_output.node), cereal::make_nvp("port", m_output.port),
@@ -314,6 +330,7 @@ public:
 		return std::make_unique<SetGraphShaderOp>(m_uid, m_node, m_after, m_before, m_afterSockets, m_beforeSockets, m_nodeUid);
 	}
 	std::string Label() const override { return "Set Graph Node Shader"; }
+	std::vector<int> MutatedResourceUids() const override { return {m_uid, m_nodeUid, m_before, m_after}; }
 	template<class Archive> void serialize(Archive& ar)
 	{
 		ar(CEREAL_NVP(m_uid), CEREAL_NVP(m_node), CEREAL_NVP(m_before), CEREAL_NVP(m_after));

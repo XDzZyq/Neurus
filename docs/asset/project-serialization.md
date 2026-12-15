@@ -85,9 +85,11 @@ Project save walks the registry's UIDs. For a live entry it writes the object's 
 
 ### Copying resources between pools
 
-`ImportResources(destination, source, rootUid)` returns the copied root UID and a
-source-to-destination UID map. It uses registered resource serializers to copy
-the dependency closure, preserving shared references within that call. Each call
+`ImportResources(destination, source, rootUid)` returns the copied root UID, a
+source-to-destination UID map and `createdUids` for every destination-owned member.
+It uses registered resource serializers to copy the dependency closure, preserving
+shared references within that call. Pinned plugin imports canonicalize external
+aliases by their defining document and local UID, not the consumer's alias UID. Each call
 allocates fresh destination identities and unique names. Deferred source objects
 may materialize through normal loading; existing destination objects are unchanged.
 Missing dependencies encountered during copying, dependency cycles and unusable
@@ -123,6 +125,25 @@ payloads directly.
 Editor tracks imported resources in the current operation scope and cleans them
 up after graph rollback if that scope fails; committed resources remain available
 for undo and redo.
+
+### Typed external records and ownership
+
+An explicit Reference saves an ordinary typed pool record such as
+`{"key": 102, "type": "neurus::RenderGraphNodeData", "external": "Neurus:tint"}`
+instead of a local `data` body. `ResourceRef<T>` fields still carry the project's
+integer UID. On demand, the pinned session checks the declared type and resolves
+the qualified ID against its immutable provider-document snapshot; it keeps the
+source asset store alive for deferred reads. New scenes and project loads establish
+new sessions. A catalog refresh cannot silently change the provider generation
+used by an open project; a scene started before installation can bind on first use.
+
+Reference imports an owned, UID-remapped dependency closure. While the root has
+its external identity, its resolution-only members are read-only and omitted from
+the local resource records. Make Local keeps the root and member UIDs but clears
+that identity, making the owned bodies editable and serializable. Undo restores
+reference-only persistence; redo restores the local bodies. Save As carries
+reachable owned files and dependencies rather than depending on provider files
+after localization. See [Editor Operations](../editor/operations.md).
 
 ## Optional config and render graph
 

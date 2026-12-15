@@ -110,6 +110,11 @@ For plugin libraries, the package root is a containment boundary, not the
 lookup base. A shader path `shaders/tint.comp.glsl` in
 `assets/library.neurus.json` resolves to `assets/shaders/tint.comp.glsl`.
 Rooted paths and canonical escapes, including through symlinks, are rejected.
+Explicit references use the session-pinned provider document and retain its
+asset store for deferred reads. Append copies source files and discovered
+dependencies into independently owned project assets; Make Local likewise
+persists the referenced closure as project-owned data. See
+[Project Serialization](project-serialization.md#typed-external-records-and-ownership).
 
 Each shader include resolves relative to the including file under the same
 policy. After successful expansion, the loader explicitly records each bound

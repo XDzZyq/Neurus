@@ -63,6 +63,9 @@ void ExportComponent::BindProtection()
 
 std::string ExportComponent::TypeOf(int uid) const
 {
+	if (m_resources->IsReadOnly(uid))
+		throw std::invalid_argument("External resource UID " + std::to_string(uid) +
+			" cannot be a local export root");
 	const auto type = m_resources->RegisteredTypeName(uid);
 	if (type.empty())
 		throw std::invalid_argument("Missing or unregistered export target UID " + std::to_string(uid));
@@ -163,6 +166,9 @@ void ExportComponent::LoadJson(const std::string& object)
 			if (!ResourceTypeRegistration::Find(type))
 				throw std::runtime_error("Export " + id + " has unknown type " + type);
 			const std::string actual = m_resources->RegisteredTypeName(uid);
+			if (!m_resources->ExternalId(uid).empty())
+				throw std::runtime_error("Export " + id + " cannot target external UID " +
+					std::to_string(uid));
 			if (actual.empty())
 				throw std::runtime_error("Export " + id + " missing target UID " + std::to_string(uid));
 			if (actual != type)

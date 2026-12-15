@@ -76,6 +76,10 @@ struct ControllerContext
 	std::function<project::ExportState&()> exports;
 	/// Editor binds its pool to the export validator without exposing pool writes.
 	std::function<project::ExportComponent(project::ExportState&)> exportComponent;
+	/// Editor-owned protection for reference roots and their dependencies.
+	std::function<bool(int)> isReadOnly;
+	/// Whether a resource is a resolution-only member of a referenced closure.
+	std::function<bool(int)> isTransientDependency;
 };
 
 } // namespace neurus

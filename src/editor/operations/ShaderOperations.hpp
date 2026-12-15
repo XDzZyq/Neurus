@@ -32,6 +32,7 @@ public:
 		, m_before(std::move(beforeCode))
 		, m_after(std::move(afterCode))
 	{}
+	std::optional<int> MutatedResourceUid() const override { return m_shaderUid; }
 
 	void Apply(OperationContext& ctx) override
 	{
@@ -65,8 +66,8 @@ private:
 /**
  * @brief Undoable replace of one shader unit's parsed IR (shader-keyed).
  *
- * Carries the whole ShaderStruct before and after. Replays by dispatching
- * editor::event::ShaderUnitStructSetRequested, and inverts by swapping the endpoints.
+ * Carries the parsed IR and authored source together: regenerating from an
+ * inverse IR would otherwise replace the original formatting or retain a draft.
  */
 class SetShaderUnitStructOp : public Operation
 {
@@ -74,22 +75,25 @@ public:
 	SetShaderUnitStructOp() = default;
 
 	SetShaderUnitStructOp(int shaderUid, int stage, ShaderStruct before,
-	                      ShaderStruct after)
+	                      ShaderStruct after, std::string beforeSource, std::string afterSource)
 		: m_shaderUid(shaderUid)
 		, m_stage(stage)
 		, m_before(std::move(before))
 		, m_after(std::move(after))
+		, m_beforeSource(std::move(beforeSource))
+		, m_afterSource(std::move(afterSource))
 	{}
+	std::optional<int> MutatedResourceUid() const override { return m_shaderUid; }
 
 	void Apply(OperationContext& ctx) override
 	{
-		ctx.events.Emit(editor::event::ShaderUnitStructSetRequested{ m_shaderUid, m_stage, m_after });
+		ctx.events.Emit(editor::event::ShaderUnitStructSetRequested{ m_shaderUid, m_stage, m_after, m_afterSource });
 	}
 
 	std::unique_ptr<Operation> Inverse() const override
 	{
 		return std::make_unique<SetShaderUnitStructOp>(
-			m_shaderUid, m_stage, m_after, m_before);
+			m_shaderUid, m_stage, m_after, m_before, m_afterSource, m_beforeSource);
 	}
 
 	std::string Label() const override { return "Edit Shader Unit IR"; }
@@ -100,7 +104,9 @@ public:
 		ar(cereal::make_nvp("shaderUid", m_shaderUid),
 		   cereal::make_nvp("stage", m_stage),
 		   cereal::make_nvp("before", m_before),
-		   cereal::make_nvp("after", m_after));
+		   cereal::make_nvp("after", m_after),
+		   cereal::make_nvp("beforeSource", m_beforeSource),
+		   cereal::make_nvp("afterSource", m_afterSource));
 	}
 
 private:
@@ -108,6 +114,7 @@ private:
 	int          m_stage = 0;
 	ShaderStruct m_before;
 	ShaderStruct m_after;
+	std::string  m_beforeSource, m_afterSource;
 };
 
 /**

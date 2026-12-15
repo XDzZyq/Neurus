@@ -286,8 +286,16 @@ bool EditPassStage(const neurus::ControllerContext& ctx, int uid, int stage, neu
 }
 
 neurus::ShaderUnit* FindUnit(const neurus::ControllerContext& ctx, int uid, int stage,
-                            std::string* error = nullptr)
+                             std::string* error = nullptr)
 {
+	if (ctx.isReadOnly && ctx.isReadOnly(uid))
+	{
+		const std::string message = "External shader is read-only; Make Local before editing UID " +
+			std::to_string(uid);
+		ctx.events.Emit(neurus::editor::event::OperationRejected{message});
+		if (error) *error = message;
+		return nullptr;
+	}
 	const auto type = static_cast<neurus::ShaderType>(stage);
 	auto* shader = ResolveShaderData(ctx, uid);
 	auto* unit = shader ? shader->FindStage(type) : nullptr;
@@ -370,6 +378,14 @@ void OnUnitCompile(const neurus::editor::intent::CompileShaderUnit& e,
 {
 	if (e.result)
 		*e.result = {};
+	if (ctx.isReadOnly && ctx.isReadOnly(e.shaderUid))
+	{
+		const std::string message = "External shader is read-only; Make Local before editing UID " +
+			std::to_string(e.shaderUid);
+		ctx.events.Emit(neurus::editor::event::OperationRejected{message});
+		if (e.result) e.result->error = message;
+		return;
+	}
 	neurus::ShaderData* shader = ResolveShaderData(ctx, e.shaderUid);
 	neurus::ShaderUnit* unit =
 		shader ? shader->FindStage(static_cast<neurus::ShaderType>(e.stage)) : nullptr;
@@ -613,6 +629,12 @@ std::vector<std::unique_ptr<Operation>> LoopZoneOperations(
 
 void compileEditorShader(const ControllerContext& ctx, int shaderUid, ShaderType stage, bool fromStructure)
 {
+	if (ctx.isReadOnly && ctx.isReadOnly(shaderUid))
+	{
+		ctx.events.Emit(editor::event::OperationRejected{
+			"External shader is read-only; Make Local before editing UID " + std::to_string(shaderUid)});
+		return;
+	}
 	auto shader = ctx.resources.Get<ShaderData>(shaderUid);
 	auto* unit = shader ? shader->FindStage(stage) : nullptr;
 	if (!unit)
@@ -633,6 +655,9 @@ void compileEditorShader(const ControllerContext& ctx, int shaderUid, ShaderType
 
 ShaderData& RequireShader(const ControllerContext& ctx, int uid, ShaderType stage)
 {
+	if (ctx.isReadOnly && ctx.isReadOnly(uid))
+		throw std::invalid_argument("External shader is read-only; Make Local before editing UID " +
+			std::to_string(uid));
 	const auto shader = ctx.resources.Get<ShaderData>(uid);
 	if (!shader || !shader->HasStage(stage))
 		throw std::invalid_argument("Missing shader stage for UID " + std::to_string(uid));
@@ -1003,6 +1028,12 @@ void ShaderController::Init(ControllerContext& ctx)
 		if (IsEditing(e.shaderUid, e.stage)) FinishEditing(ctx);
 	});
 	ctx.events.Subscribe<editor::event::ShaderCodeSetRequested>([this, ctx](const auto& e) {
+		if (ctx.isReadOnly && ctx.isReadOnly(e.shaderUid))
+		{
+			ctx.events.Emit(editor::event::OperationRejected{
+				"External shader is read-only; Make Local before editing UID " + std::to_string(e.shaderUid)});
+			return;
+		}
 		if (auto* unit = FindUnit(ctx, e.shaderUid, static_cast<int>(e.stage)))
 		{
 			if (!IsEditing(e.shaderUid, e.stage))
@@ -1106,6 +1137,12 @@ void ShaderController::Init(ControllerContext& ctx)
 		[ctx](const auto& e) { SetShaderGraphPresence(ctx, e); });
 	ctx.events.Subscribe<editor::event::ShaderGraphCreateRequested>([this, ctx](const auto& e) {
 		FinishEditing(ctx);
+		if (ctx.isReadOnly && ctx.isReadOnly(e.shaderUid))
+		{
+			ctx.events.Emit(editor::event::OperationRejected{
+				"External shader is read-only; Make Local before editing UID " + std::to_string(e.shaderUid)});
+			return;
+		}
 		auto* shader = ResolveShaderData(ctx, e.shaderUid);
 		if (!shader)
 			return;
@@ -1475,6 +1512,8 @@ void ShaderController::Init(ControllerContext& ctx)
 			auto* unit = FindUnit(ctx, e.shaderUid, e.stage);
 			if (!unit) return;
 			const auto before = unit->parsed;
+			const auto beforeSource = unit->code;
+			const bool standalone = !ctx.render || !ctx.render->ReferencesShader(e.shaderUid);
 			applyUnitEdit(ctx, e.shaderUid, e.stage, PassShaderEditSource::Structure, [&](auto& live) {
 				if (live.parsed.Main != e.parsed.Main || live.parsed.func_list != e.parsed.func_list)
 				{
@@ -1486,8 +1525,15 @@ void ShaderController::Init(ControllerContext& ctx)
 				if (live.parsed.ast.tree.empty())
 					live.parsed.ast = std::move(previousAst);
 			});
+			// Forward edits may regenerate source; undo/redo instead restores the
+			// authored source and IR captured together by the original operation.
+			if (standalone)
+			{
+				if (e.source) unit->code = *e.source;
+				unit->parsed = e.parsed;
+			}
 			ctx.ops.Submit(std::make_unique<SetShaderUnitStructOp>(
-				e.shaderUid, e.stage, before, unit->parsed));
+				e.shaderUid, e.stage, before, unit->parsed, beforeSource, unit->code));
 		});
 
 	ctx.events.Subscribe<editor::event::PassShaderDraftCompileRequested>(

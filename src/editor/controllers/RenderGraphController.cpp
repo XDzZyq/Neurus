@@ -29,6 +29,12 @@ void SubscribeGraphEdit(ControllerContext& ctx, Edit edit)
 	ctx.events.Subscribe<Event>([&ctx, edit](const Event& request) {
 		try
 		{
+			if constexpr (!std::is_same_v<Event, editor::intent::CreateRenderGraph>)
+			{
+				const auto& active = ctx.render->GraphData();
+				if (active && ctx.isReadOnly && ctx.isReadOnly(active.id()))
+					throw std::invalid_argument("External render graph is read-only; Make Local before editing topology");
+			}
 			edit(request);
 		}
 		catch (const std::exception& failure)
@@ -57,6 +63,12 @@ RenderGraphData& Document(const ControllerContext& ctx, int uid)
 	if (graph.GetObjectID() != uid)
 		throw std::invalid_argument("Graph history refers to a different active document");
 	return graph;
+}
+
+void RequireEditableGraph(const ControllerContext& ctx, const RenderGraphData& graph)
+{
+	if (ctx.isReadOnly && ctx.isReadOnly(graph.GetObjectID()))
+		throw std::invalid_argument("External render graph is read-only; Make Local before editing it");
 }
 
 NodeType& FindNode(const RenderGraphData& graph, const std::string& name)
@@ -93,6 +105,7 @@ void CheckPosition(float x, float y)
 void MoveNode(const ControllerContext& ctx, const editor::event::GraphNodePositionSetRequested& change)
 {
 	auto& graph = Document(ctx, change.graphUid);
+	RequireEditableGraph(ctx, graph);
 	auto& node = IdentifiedNode(graph, change.node, change.nodeUid);
 	CheckPosition(change.x, change.y);
 	if (node.data.x == change.x && node.data.y == change.y)
@@ -109,6 +122,7 @@ void MoveNode(const ControllerContext& ctx, const editor::event::GraphNodePositi
 void ResizeNode(const ControllerContext& ctx, const editor::event::GraphNodeWidthSetRequested& change)
 {
 	auto& graph = Document(ctx, change.graphUid);
+	RequireEditableGraph(ctx, graph);
 	auto& node = IdentifiedNode(graph, change.node, change.nodeUid);
 	CheckPosition(change.x, node.data.y);
 	if (!std::isfinite(change.width) || change.width < 80.0f || change.width > 1200.0f)
@@ -150,6 +164,7 @@ auto& Input(const RenderGraphData& graph, const GraphEndpoint& endpoint)
 void SetAlias(const ControllerContext& ctx, const editor::event::GraphAliasSetRequested& change)
 {
 	auto& graph = Document(ctx, change.graphUid);
+	RequireEditableGraph(ctx, graph);
 	auto& node = IdentifiedNode(graph, change.item.node, change.nodeUid);
 	std::string before = node.data.alias;
 	std::map<std::string, std::string>* aliases = nullptr;
@@ -248,6 +263,8 @@ void ChangeSocketMembership(const ControllerContext& ctx, const editor::event::G
 {
 	auto& graph = Document(ctx, e.graphUid);
 	auto& node = IdentifiedNode(graph, e.node, e.nodeUid);
+	if (ctx.isReadOnly && ctx.isReadOnly(graph.NodeUid(node)))
+		throw std::invalid_argument("External node definition is read-only; Make Local before changing its sockets");
 	const auto change = [&](auto& sockets) {
 		using Pointer = typename std::remove_reference_t<decltype(sockets)>::value_type;
 		using Socket = typename Pointer::element_type;
@@ -286,6 +303,7 @@ void PruneObsoleteSocket(const ControllerContext& ctx, const GraphEndpoint& endp
 	const auto& graph = Document(ctx);
 	const auto& node = FindNode(graph, endpoint.node);
 	if (node.data.Kind() != "CustomComputePass") return;
+	if (ctx.isReadOnly && ctx.isReadOnly(graph.NodeUid(node))) return;
 	const auto ports = EffectivePassPorts(node.data, ctx.render->Defaults().Ports());
 	if (!ports.problems.empty()) return;
 	const auto prune = [&](const auto& sockets) {
@@ -441,6 +459,10 @@ void ChangeNodeShader(const ControllerContext& ctx, const editor::event::GraphNo
 {
 	auto& graph = Document(ctx, e.graphUid);
 	auto& node = IdentifiedNode(graph, e.node, e.nodeUid);
+	if (ctx.isReadOnly && ctx.isReadOnly(graph.NodeUid(node)))
+		throw std::invalid_argument("External node definition is read-only; Make Local before changing its shader");
+	if (e.shaderUid && ctx.isTransientDependency && ctx.isTransientDependency(e.shaderUid))
+		throw std::invalid_argument("Resolution-only shader cannot be assigned to a local pass");
 	if (!node.data.Pass())
 		throw std::invalid_argument("Data source nodes do not accept shaders");
 	auto data = node.data;
@@ -527,6 +549,8 @@ void RenderGraphController::Init(ControllerContext& ctx)
 		auto& graph = Document(ctx, e.graphUid);
 		auto endpoint = CurrentEndpoint(graph, e.output, e.nodeUid);
 		auto& output = Output(graph, endpoint);
+		if (ctx.isReadOnly && ctx.isReadOnly(graph.NodeUid(*output.owner)))
+			throw std::invalid_argument("External node definition is read-only; Make Local before changing its tag");
 		output.data.tag = e.tag;
 		graph.SyncMember(*output.owner);
 		ctx.events.Emit(editor::event::GraphDocumentChanged{});
@@ -604,13 +628,16 @@ void RenderGraphController::Init(ControllerContext& ctx)
 		ctx.events.Emit(editor::event::GraphNodeMembershipSetRequested{
 			graph.GetObjectID(), e.node, index, true, e.selected, e.active});
 		ctx.ops.Submit(std::make_unique<GraphNodeOp>(graph.GetObjectID(), e.node, index, true,
-		                                            e.selected, e.active));
+		                                            e.selected, e.active, e.createdUids));
 	});
 	SubscribeGraphEdit<editor::intent::DuplicateRenderGraphNode>(ctx, [&ctx](const auto& e) {
 		auto& graph = Document(ctx);
 		const auto& source = FindNode(graph, e.node);
 		const auto sourceDefinition = ctx.resources.Get<RenderGraphNodeData>(graph.NodeUid(source));
 		if (!sourceDefinition) throw std::invalid_argument("Missing source node definition");
+		if (!e.deepCopyShader && sourceDefinition->Pass() && sourceDefinition->Pass()->shader &&
+			ctx.isTransientDependency && ctx.isTransientDependency(sourceDefinition->Pass()->shader.id()))
+			throw std::invalid_argument("Resolution-only shader cannot be shared with a local node copy");
 		std::string name = e.name;
 		if (name.empty())
 		{
@@ -716,6 +743,9 @@ void RenderGraphController::Init(ControllerContext& ctx)
 			throw std::invalid_argument("Unknown pooled shader UID " + std::to_string(*e.uid));
 		if (node.data.Pass()->shader.get() == shader.get())
 			return;
+		if (e.uid && ctx.isTransientDependency && ctx.isTransientDependency(*e.uid) &&
+			(!ctx.isReadOnly || !ctx.isReadOnly(graph.NodeUid(node))))
+			throw std::invalid_argument("Resolution-only shader cannot be assigned to a local pass");
 		const int before = node.data.Pass()->shader.id();
 		const int after = e.uid.value_or(0);
 		const auto beforeSockets = ShaderSockets(node);

@@ -159,6 +159,13 @@ bool RegisteredType(const std::string& type)
 	return std::binary_search(pluginResourceTypes.begin(), pluginResourceTypes.end(), type);
 }
 
+bool SafeExternalId(const std::string& id)
+{
+	const auto separator = id.find(':');
+	return separator != std::string::npos && id.find(':', separator + 1) == std::string::npos &&
+	       SafeNamespace(id.substr(0, separator)) && SafeExportId(id.substr(separator + 1));
+}
+
 std::string SafeLibrarySource(const Json& item)
 {
 	if (!item.is_object() || !item.contains("source") || !item.at("source").is_string())
@@ -288,20 +295,28 @@ void VerifyLibraryIndex(PluginDescriptor& descriptor)
 		    !project.at("m_resources").contains("resources_") ||
 		    !project.at("m_resources").at("resources_").is_array())
 			throw std::runtime_error("Invalid resources in " + source);
-		std::map<int, std::string> records;
+		struct RecordMetadata { std::string type; bool external = false; };
+		std::map<int, RecordMetadata> records;
 		for (const auto& record : project.at("m_resources").at("resources_"))
 		{
 			if (!record.is_object() || !record.contains("key") || !record.at("key").is_number_integer() ||
-			    !record.contains("type") || !record.at("type").is_string() ||
-			    !record.contains("data") || !record.at("data").is_object())
+			    !record.contains("type") || !record.at("type").is_string())
 				throw std::runtime_error("Invalid resource metadata in " + source);
+			const bool hasData = record.contains("data");
+			const bool hasExternal = record.contains("external");
+			if (hasData == hasExternal || record.size() != 3 ||
+			    (hasData && !record.at("data").is_object()) ||
+			    (hasExternal && (!record.at("external").is_string() ||
+			                     !SafeExternalId(record.at("external").get<std::string>()))))
+				throw std::runtime_error("Invalid local body or external ID in resource record in " + source);
 			const auto& keyField = record.at("key");
 			if (keyField.is_number_unsigned() && keyField.get<std::uint64_t>() >
 			    static_cast<std::uint64_t>(std::numeric_limits<int>::max()))
 				throw std::runtime_error("Invalid resource UID in " + source);
 			const auto key = keyField.get<std::int64_t>();
 			if (key <= 0 || key >= std::numeric_limits<int>::max() ||
-			    !records.emplace(static_cast<int>(key), record.at("type").get<std::string>()).second)
+			    !records.emplace(static_cast<int>(key),
+			                     RecordMetadata{record.at("type").get<std::string>(), hasExternal}).second)
 				throw std::runtime_error("Invalid resource UID in " + source);
 			const auto& type = record.at("type").get_ref<const std::string&>();
 			if (!RegisteredType(type))
@@ -354,7 +369,9 @@ void VerifyLibraryIndex(PluginDescriptor& descriptor)
 			if (uid <= 0 || uid >= std::numeric_limits<int>::max() || found == indexed.end() ||
 			    found->second->id != descriptor.nameSpace + ":" + id ||
 			    found->second->uid != uid || found->second->type != type ||
-			    records.find(static_cast<int>(uid)) == records.end() || records.at(static_cast<int>(uid)) != type)
+			    records.find(static_cast<int>(uid)) == records.end() ||
+			    records.at(static_cast<int>(uid)).type != type ||
+			    records.at(static_cast<int>(uid)).external)
 				throw std::runtime_error("Stale or mismatched export " + id + " in " + source);
 		}
 		library.document = std::make_shared<const Document>(std::move(document));

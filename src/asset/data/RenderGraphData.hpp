@@ -21,6 +21,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 #include <variant>
 
@@ -130,6 +131,8 @@ public:
 	int RegisterNode(ResourceManager& resources, NodeType& node);
 	/// Rebuild a graph-local projection after changing a pooled definition.
 	void RefreshMember(int uid);
+	/// Update the private graph projection after a pooled definition changes UID.
+	void RemapMemberUids(const std::unordered_map<int, int>& remap) noexcept;
 	/// Reserve explicit local identity when constructing an unpooled graph projection.
 	int AssignLocalUid(NodeType& node);
 	/// Attach a restored graph-local identity without claiming a pooled node.
