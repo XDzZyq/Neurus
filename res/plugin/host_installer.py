@@ -1140,7 +1140,10 @@ def schedule(store: Path, action: str, namespace: str, source: str) -> dict:
                         fail("already_queued", f"Provider installation is already queued: {provider}")
         if manifest is not None:
             check_queued_providers(data, store, manifest, action)
-        job = Path(tempfile.mkdtemp(prefix=f"job-{time.time_ns():020d}-", dir=pending))
+        latest = max((int(job.name[4:24]) for job in pending.glob("job-*")
+                      if re.match(r"job-\d{20}-", job.name)), default=0)
+        timestamp = max(time.time_ns(), latest + 1)
+        job = Path(tempfile.mkdtemp(prefix=f"job-{timestamp:020d}-", dir=pending))
         try:
             if files:
                 package = job / "package"

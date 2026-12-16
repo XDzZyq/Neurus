@@ -332,16 +332,19 @@ TEST(PluginLifecycleTest, RegistryRejectsMalformedStandaloneProviderVersions)
 TEST(PluginLifecycleTest, UnicodeLibrarySourceAndLeaseUseIsolatedStore)
 {
 	CatalogFiles files;
-	const fs::path relative = fs::path("assets") / "色彩" / "例.neurus.json";
+	const fs::path relative = fs::path("assets") / fs::path(u8"色彩") /
+	                          fs::path(u8"例.neurus.json");
+	const auto utf8Source = relative.generic_u8string();
+	const std::string sourceName(utf8Source.begin(), utf8Source.end());
 	const auto source = files.package / relative;
 	fs::create_directories(source.parent_path());
 	Json document = Json::parse(std::ifstream(files.package / "assets/first.neurus.json"));
 	document["project"]["proj_exports"]["exports"] = Json::array({
 		{{"id", "unicode"}, {"uid", 2}, {"type", "neurus::RenderGraphNodeData"}}});
 	CatalogFiles::Write(source, document.dump());
-	files.manifest["libraries"].push_back({{"source", relative.generic_string()}});
+	files.manifest["libraries"].push_back({{"source", sourceName}});
 	files.manifest["exports"].push_back({{"id", "test_tools:unicode"}, {"uid", 2},
-		{"type", "neurus::RenderGraphNodeData"}, {"source", relative.generic_string()}});
+		{"type", "neurus::RenderGraphNodeData"}, {"source", sourceName}});
 	files.Publish();
 	auto manager = files.Manager();
 	const auto snapshot = manager.Snapshot();

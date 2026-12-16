@@ -93,6 +93,13 @@ std::string ReadBytes(const fs::path& path)
 	return {std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
 }
 
+void WriteBytes(const fs::path& path, const std::string& bytes)
+{
+	std::ofstream output(path, std::ios::binary);
+	output.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+	if (!output) throw std::runtime_error("Cannot write fixture asset: " + path.string());
+}
+
 struct TypedLibrary
 {
 	int shaderUid = 0;
@@ -108,11 +115,11 @@ struct TypedLibrary
 		if (nestedIncludes)
 		{
 			fs::create_directories(directory / "shaders/nested");
-			std::ofstream(directory / "shaders/outer.glsl") << "#include \"nested/inner.glsl\"\n";
-			std::ofstream(directory / "shaders/nested/inner.glsl") << "const uint nestedValue = 1u;\n";
+			WriteBytes(directory / "shaders/outer.glsl", "#include \"nested/inner.glsl\"\n");
+			WriteBytes(directory / "shaders/nested/inner.glsl", "const uint nestedValue = 1u;\n");
 		}
 		const auto source = directory / "shaders/custom.comp.glsl";
-		std::ofstream(source) << shaderBytes;
+		WriteBytes(source, shaderBytes);
 		ResourceManager resources;
 		const auto path = source.generic_u8string();
 		const auto shader = resources.Load<ComputeShader>("Exported shader",
@@ -470,15 +477,10 @@ TEST(ProjectExportsTest, TwoLibrariesShareOneTypedIdSpace)
 	const auto first = files.root / "first.neurus.json";
 	const auto second = files.root / "second.neurus.json";
 	int shaderUid = 0, nodeUid = 0, graphUid = 0;
+	const std::string shaderSource = "#version 450\nlayout(local_size_x=1) in; void main() {}\n";
 	{
 		ASSERT_TRUE(fs::create_directory(files.root / "shaders"));
-		const std::string shaderSource =
-			"#version 450\nlayout(local_size_x=1) in; void main() {}\n";
-		{
-			std::ofstream shaderFile(files.root / "shaders/tint.comp.glsl");
-			shaderFile << shaderSource;
-			ASSERT_TRUE(shaderFile);
-		}
+		WriteBytes(files.root / "shaders/tint.comp.glsl", shaderSource);
 		ResourceManager resources;
 		// The constructor accepts a string rather than an AssetPath. Supply an
 		// absolute source; Save relocates it into document-relative managed storage.
@@ -533,10 +535,8 @@ TEST(ProjectExportsTest, TwoLibrariesShareOneTypedIdSpace)
 		EXPECT_FALSE(relative.empty());
 		EXPECT_EQ(relative.find("first.neurus.json.assets/"), 0u);
 		const auto resolved = AssetStore::Open(first.parent_path()).Bind(relative).Resolve();
-		std::ifstream source(resolved);
-		ASSERT_TRUE(source) << resolved;
-		EXPECT_EQ(std::string(std::istreambuf_iterator<char>(source), std::istreambuf_iterator<char>()),
-		          "#version 450\nlayout(local_size_x=1) in; void main() {}\n");
+		ASSERT_TRUE(fs::is_regular_file(resolved)) << resolved;
+		EXPECT_EQ(ReadBytes(resolved), shaderSource);
 		break;
 	}
 	EXPECT_TRUE(foundShader) << "saved project must retain the exported shader record";

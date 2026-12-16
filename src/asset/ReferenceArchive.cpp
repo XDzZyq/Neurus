@@ -409,7 +409,9 @@ std::vector<int> matchedClosure(const ReferenceArchive& current, const Reference
 						const auto mapped = fileMap.find(utf8(relative));
 						if (mapped == fileMap.end())
 							throw std::invalid_argument("Reference body uses an unowned asset");
-						value = utf8(savedPool.store.Root() / Utf8AssetPath(mapped->second));
+						// Match the resolved native path written by ResourceOutputArchive, not the generic file key.
+						const auto resolved = savedPool.store.Bind(mapped->second).Resolve().u8string();
+						value = std::string(resolved.begin(), resolved.end());
 					}
 				}
 			}

@@ -617,7 +617,8 @@ void CheckSavedMeshes(const fs::path& document, std::initializer_list<int> prese
 	ResourceManager reopened;
 	project::Project reader;
 	reader.Register<project::ResourceComponent>(reopened);
-	ASSERT_NO_THROW(reader.Load(document.string()));
+	const auto utf8 = document.u8string();
+	ASSERT_NO_THROW(reader.Load(std::string(utf8.begin(), utf8.end())));
 	for (int uid : present)
 	{
 		const auto mesh = reopened.Get<MeshData>(uid);
@@ -956,21 +957,23 @@ TEST(ProjectSaveTest, DeferredPackageAliasParentCollisionRejectsRelocation)
 		GTEST_SKIP() << error.message();
 	ASSERT_FALSE(error) << error.message();
 
-	const std::string local = "const uint localValue = 3u;\n";
-	const std::string shared = "const uint sharedValue = 7u;\n";
-	const std::string body = "layout(local_size_x=1) in; void main() { uint sum = localValue + sharedValue; }\n";
+	const std::string local = "#ifndef LOCAL_VALUE\n#define LOCAL_VALUE 3u\n#endif\n";
+	const std::string shared = "#ifndef SHARED_VALUE\n#define SHARED_VALUE 7u\n#endif\n";
+	const std::string body = "#ifndef SHARED_VALUE\n#define SHARED_VALUE 0u\n#endif\n"
+		"layout(local_size_x=1) in; void main() { uint sum = LOCAL_VALUE + SHARED_VALUE; }\n";
 	WriteSaveFailureBytes(package / "shaders/common.glsl", local);
 	WriteSaveFailureBytes(package / "shared/common.glsl", shared);
 	WriteSaveFailureBytes(package / "shaders/main.glsl",
 		"#version 450\n#include \"common.glsl\"\n#include \"alias/../common.glsl\"\n" + body);
-	// The filesystem follows the link before '..', unlike lexical normalization.
+	// Some filesystems follow the link before '..'; others normalize lexically first.
 	const auto direct = package / "shaders/common.glsl";
 	const auto viaAlias = package / "shaders/alias/../common.glsl";
 	ASSERT_EQ(viaAlias.lexically_normal(), direct);
-	ASSERT_FALSE(fs::equivalent(direct, viaAlias));
-	ASSERT_TRUE(fs::equivalent(viaAlias, package / "shared/common.glsl"));
+	const bool sameInclude = fs::equivalent(direct, viaAlias);
+	if (!sameInclude)
+		ASSERT_TRUE(fs::equivalent(viaAlias, package / "shared/common.glsl"));
 	ASSERT_EQ(ReadSaveFailureBytes(direct), local);
-	ASSERT_EQ(ReadSaveFailureBytes(viaAlias), shared);
+	ASSERT_EQ(ReadSaveFailureBytes(viaAlias), sameInclude ? local : shared);
 
 	ResourceManager seed;
 	const int id = seed.Load<ComputeShader>("AliasParent", "shaders/main.glsl")->GetObjectID();
@@ -986,6 +989,29 @@ TEST(ProjectSaveTest, DeferredPackageAliasParentCollisionRejectsRelocation)
 	const auto backing = resources.ArchivedRecord(id);
 	ASSERT_TRUE(backing);
 	ASSERT_FALSE(resources.GetLive(id));
+	if (sameInclude)
+	{
+		ASSERT_NO_THROW(writer.Save(target.string()));
+		ASSERT_TRUE(resources.ArchivedRecord(id));
+		EXPECT_FALSE(resources.GetLive(id));
+		fs::remove_all(package);
+		const auto relocated = directory.path / "relocated";
+		fs::rename(destination, relocated);
+		CheckRelocatedInclude(relocated, id, "m_compPath", "common.glsl", local);
+		CheckRelocatedInclude(relocated, id, "m_compPath", "alias/../common.glsl", local);
+		ResourceManager reopened;
+		project::Project reader;
+		reader.Register<project::ResourceComponent>(reopened);
+		reader.Load((relocated / "B.json").string());
+		ASSERT_TRUE(reopened.ArchivedRecord(id));
+		ASSERT_FALSE(reopened.GetLive(id));
+		const auto shader = reopened.Get<ComputeShader>(id);
+		ASSERT_TRUE(shader);
+		EXPECT_EQ(shader->GetStage(ShaderType::COMPUTE).code,
+			"#version 450\n" + local + local + body);
+		EXPECT_FALSE(shader->GetStage(ShaderType::COMPUTE).spv.empty());
+		return;
+	}
 	try
 	{
 		writer.Save(target.string());

@@ -850,11 +850,20 @@ id = "run"
             store = root / "store"
             environment = root / "env"
             helper.install(store, environment, package)
-            for version in ("1.1.0", "1.2.0"):
-                (package / "pyproject.toml").write_text(
-                    MANIFEST.replace('version = "1.0.0"', f'version = "{version}"'),
-                    encoding="utf-8")
-                helper.schedule(store, "update", "test_tools", str(package))
+            suffixes = iter(("z", "a"))
+
+            def reversed_job_suffix(*, prefix, dir):
+                job = Path(dir) / (prefix + next(suffixes))
+                job.mkdir()
+                return str(job)
+
+            with patch.object(helper.time, "time_ns", return_value=1), \
+                 patch.object(helper.tempfile, "mkdtemp", side_effect=reversed_job_suffix):
+                for version in ("1.1.0", "1.2.0"):
+                    (package / "pyproject.toml").write_text(
+                        MANIFEST.replace('version = "1.0.0"', f'version = "{version}"'),
+                        encoding="utf-8")
+                    helper.schedule(store, "update", "test_tools", str(package))
             with patch.object(helper, "validate_for_lifecycle", side_effect=self.pretend_validation):
                 self.assertTrue(helper.apply_pending(store, environment, root / "cli")["ok"])
             self.assertEqual(helper.registry(store)["plugins"]["test_tools"]["manifest"]["version"],
