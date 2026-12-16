@@ -47,6 +47,7 @@ isolation; this page indexes every document in the set.
 ## Scripting
 
 - [Overview](script/overview.md) - the embedded CPython runtime, the read-only `neurus` module, and the Script Console
+- [Plugins](script/plugins.md) - packages, scripts, commands, render templates and lifecycle validation
 
 ## Commands
 

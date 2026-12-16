@@ -66,6 +66,7 @@ void InstallSceneViews(pybind11::module_& scene, const ScriptView* view);
 
 void RegisterGraphBindings(pybind11::module_& render);
 void InstallGraphProxy(pybind11::module_& render, const ScriptView* view);
+void InstallAssetBindings(pybind11::module_& assets, const ScriptView* view);
 
 void RegisterConfigBindings(pybind11::module_& render);
 void InstallConfigProxies(pybind11::module_& render, const ScriptView* view);

@@ -994,12 +994,13 @@ void DeferredRenderer::recordFrame(const vk::raii::CommandBuffer& cmdBuf, uint32
 		const auto& order = r_mainGraph.CompiledOrder();
 		for (size_t i = 0; i < order.size(); ++i)
 		{
-			if (auto* candidate = dynamic_cast<NeuralPass*>(order[i]->data.pass))
-			{
-				neuralIndex = i;
-				neural = candidate;
-				break;
-			}
+			if (const auto* pass = order[i]->data.Pass())
+				if (auto* candidate = dynamic_cast<NeuralPass*>(pass->pass))
+				{
+					neuralIndex = i;
+					neural = candidate;
+					break;
+				}
 		}
 	}
 	std::array<std::uint8_t, 16> cudaUuid{};

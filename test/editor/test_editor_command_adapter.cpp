@@ -265,19 +265,73 @@ TEST_F(EditorCommandAdapterTest, ObjectAddCreatesNamedCameraAsOneUndoEntry)
 	EXPECT_EQ(m_editor->GetOperations().GetUndoStack().size(), before + 1);
 }
 
-TEST_F(EditorCommandAdapterTest, UnsupportedLightCreationCommandsIdentifyIssue60)
+TEST_F(EditorCommandAdapterTest, LightCreationAndDuplicationAreUndoableForEveryLightType)
 {
-	const auto* light = FirstOfType(ObjectID::GOType::GO_LIGHT);
-	ASSERT_NE(light, nullptr);
-	for (const CommandRequest& request : {
-	         CommandRequest{kObjectAdd, {{"type", "point-light"}}},
-	         CommandRequest{kObjectDuplicate, {{"uid", light->GetObjectID()}}} })
+	for (const std::string type : {"point", "sun", "spot", "area"})
 	{
-		SCOPED_TRACE(request.name);
-		const auto result = m_adapter->Execute(request);
+		SCOPED_TRACE(type);
+		const auto before = m_editor->GetOperations().GetUndoStack().size();
+		const auto count = m_editor->GetScene().light_list.size();
+		const auto result = m_adapter->Execute({kObjectAdd,
+			{{"type", type + "-light"}, {"name", type + " source"}, {"position", {1.0f, 2.0f, 3.0f}},
+			 {"rotation", {15.0f, 25.0f, 35.0f}}, {"scale", {2.0f, 3.0f, 4.0f}},
+			 {"power", 7.0f}, {"color", {0.2f, 0.4f, 0.6f}}, {"radius", 0.3f},
+			 {"cutoff", 0.95f}, {"outer_cutoff", 0.85f}, {"shadow", false},
+			 {"viewport_visible", false}, {"render_visible", true}}});
+		ASSERT_TRUE(result.ok) << result.message;
+		EXPECT_EQ(result.details["object"]["light_type"], type);
+		EXPECT_EQ(m_editor->GetOperations().GetUndoStack().size(), before + 1);
+		const int uid = result.details["object"]["uid"];
+		ASSERT_TRUE(m_adapter->Execute({kHistoryUndo, {}}).ok);
+		EXPECT_EQ(m_editor->GetScene().GetObjectID(uid), nullptr);
+		EXPECT_EQ(m_editor->GetScene().light_list.size(), count);
+		ASSERT_TRUE(m_adapter->Execute({kHistoryRedo, {}}).ok);
+		ASSERT_NE(m_editor->GetScene().GetObjectID(uid), nullptr);
+
+		if (type == "area")
+			ASSERT_TRUE(m_adapter->Execute({kObjectSet, {{"uid", uid}, {"ratio", 2.5f}}}).ok);
+		const auto* source = dynamic_cast<Light*>(m_editor->GetScene().GetObjectID(uid));
+		ASSERT_NE(source, nullptr);
+		const auto beforeDuplicate = m_editor->GetOperations().GetUndoStack().size();
+		const auto copied = m_adapter->Execute({kObjectDuplicate, {{"uid", uid}, {"rename", type + " copy"}}});
+		ASSERT_TRUE(copied.ok) << copied.message;
+		EXPECT_EQ(m_editor->GetOperations().GetUndoStack().size(), beforeDuplicate + 1);
+		const int copyUid = copied.details["object"]["uid"];
+		ASSERT_NE(copyUid, uid);
+		const auto* copy = dynamic_cast<Light*>(m_editor->GetScene().GetObjectID(copyUid));
+		ASSERT_NE(copy, nullptr);
+		EXPECT_EQ(copy->light_type, source->light_type);
+		EXPECT_EQ(copy->light_power, source->light_power);
+		EXPECT_EQ(copy->light_color, source->light_color);
+		EXPECT_EQ(copy->GetPosition(), source->GetPosition());
+		EXPECT_EQ(copy->GetRotation(), source->GetRotation());
+		EXPECT_EQ(copy->GetScale(), source->GetScale());
+		EXPECT_EQ(copy->light_radius, source->light_radius);
+		EXPECT_EQ(copy->spot_cutoff, source->spot_cutoff);
+		EXPECT_EQ(copy->spot_outer_cutoff, source->spot_outer_cutoff);
+		EXPECT_EQ(copy->area_ratio, source->area_ratio);
+		EXPECT_FALSE(copy->use_shadow);
+		EXPECT_FALSE(copy->is_viewport);
+		EXPECT_TRUE(copy->is_rendered);
+		ASSERT_TRUE(m_adapter->Execute({kHistoryUndo, {}}).ok);
+		EXPECT_EQ(m_editor->GetScene().GetObjectID(copyUid), nullptr);
+		ASSERT_TRUE(m_adapter->Execute({kHistoryRedo, {}}).ok);
+		EXPECT_NE(m_editor->GetScene().GetObjectID(copyUid), nullptr);
+	}
+}
+
+TEST_F(EditorCommandAdapterTest, InvalidLightCreationPropertiesLeaveSceneUnchanged)
+{
+	const auto count = m_editor->GetScene().light_list.size();
+	const auto before = m_editor->GetOperations().GetUndoStack().size();
+	for (const Json& args : {Json{{"type", "point-light"}, {"fov", 45.0f}},
+	                         Json{{"type", "spot-light"}, {"ratio", 2.0f}}})
+	{
+		const auto result = m_adapter->Execute({kObjectAdd, args});
 		EXPECT_FALSE(result.ok);
 		EXPECT_EQ(result.code, CommandErrorCode::InvalidArgument);
-		EXPECT_NE(result.message.find("issue #60"), std::string::npos);
+		EXPECT_EQ(m_editor->GetScene().light_list.size(), count);
+		EXPECT_EQ(m_editor->GetOperations().GetUndoStack().size(), before);
 	}
 }
 
@@ -289,10 +343,20 @@ TEST_F(EditorCommandAdapterTest, ObjectDuplicateCopiesMeshAndCamera)
 	ASSERT_NE(camera, nullptr);
 
 	mesh->SetPosition(glm::vec3(4.0f, 5.0f, 6.0f));
+	mesh->is_viewport = false;
+	mesh->is_rendered = false;
+	camera->is_viewport = false;
+	camera->is_rendered = false;
 	const std::size_t meshCount = m_editor->GetScene().mesh_list.size();
 	const auto meshCopy = m_adapter->Execute(
 		{kObjectDuplicate, {{"uid", mesh->GetObjectID()}, {"rename", "Mesh Copy"}}});
 	ASSERT_TRUE(meshCopy.ok) << meshCopy.message;
+	const int meshCopyUid = meshCopy.details["object"]["uid"];
+	ASSERT_NE(meshCopyUid, mesh->GetObjectID());
+	const auto* copiedMesh = m_editor->GetScene().GetObjectID(meshCopyUid);
+	ASSERT_NE(copiedMesh, nullptr);
+	EXPECT_FALSE(copiedMesh->is_viewport);
+	EXPECT_FALSE(copiedMesh->is_rendered);
 	EXPECT_EQ(meshCopy.details["object"]["name"], "Mesh Copy");
 	EXPECT_EQ(meshCopy.details["object"]["position"][0], 4.0f);
 	EXPECT_EQ(m_editor->GetScene().mesh_list.size(), meshCount + 1);
@@ -301,6 +365,13 @@ TEST_F(EditorCommandAdapterTest, ObjectDuplicateCopiesMeshAndCamera)
 	const auto cameraCopy = m_adapter->Execute(
 		{kObjectDuplicate, {{"uid", camera->GetObjectID()}}});
 	ASSERT_TRUE(cameraCopy.ok) << cameraCopy.message;
+	const int cameraCopyUid = cameraCopy.details["object"]["uid"];
+	ASSERT_NE(cameraCopyUid, camera->GetObjectID());
+	ASSERT_NE(cameraCopyUid, meshCopyUid);
+	const auto* copiedCamera = m_editor->GetScene().GetObjectID(cameraCopyUid);
+	ASSERT_NE(copiedCamera, nullptr);
+	EXPECT_FALSE(copiedCamera->is_viewport);
+	EXPECT_FALSE(copiedCamera->is_rendered);
 	EXPECT_EQ(cameraCopy.details["object"]["type"], "camera");
 	EXPECT_EQ(cameraCopy.details["object"]["name"], std::string("Camera Copy"));
 	EXPECT_EQ(m_editor->GetScene().cam_list.size(), cameraCount + 1);
@@ -324,8 +395,8 @@ TEST_F(EditorCommandAdapterTest, GraphStatusReportsBuiltInWithoutCreatingProject
 	const auto& graph = result.details.at("graph");
 	EXPECT_EQ(graph.at("source"), "builtin");
 	EXPECT_TRUE(graph.at("uid").is_null());
-	EXPECT_EQ(graph.at("node_count"), 7);
-	EXPECT_EQ(graph.at("edge_count"), 17);
+	EXPECT_EQ(graph.at("node_count"), 8);
+	EXPECT_EQ(graph.at("edge_count"), 18);
 	EXPECT_EQ(graph.at("outputs").at("color").at("node"), "fxaa");
 	EXPECT_EQ(graph.at("outputs").at("object_id").at("port"), "gObjectID");
 	EXPECT_TRUE(graph.at("diagnostics").empty());

@@ -4,3 +4,8 @@
 !.slim/worktrees/
 !.slim/worktrees/**
 # END oh-my-opencode-slim worktrees
+
+!.slim/deepwork/
+!.slim/deepwork/**
+!.agents/worktrees/
+!.agents/worktrees/**

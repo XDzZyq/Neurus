@@ -201,6 +201,13 @@ the **rule** that prevents it. Design detail behind these lives in
 
 ## Process and environment
 
+- **Asset path tests pass locally but fail on Windows CI.** Compare native
+  `std::filesystem::path` components directly; `.string()` uses the system code
+  page and can throw on Unicode names. Use UTF-8 explicitly for stored strings
+  and diagnostics. When checking file identity, use `std::filesystem::equivalent`
+  so short Windows aliases and canonical paths compare correctly. Include a
+  supplementary Unicode character in path regressions to catch locale dependence.
+
 - **"Access denied" / file-in-use when launching `Neurus.exe` or a test.** Two
   agents built or ran at once. Rule: only the master builds, and only one agent
   runs `ctest` or a Neurus session at a time; subagents compile-check only and

@@ -155,7 +155,7 @@ See [Models](models.md) for `LogModel`, `LogFilterProxy` and `LogDelegate`.
 
 `PreferencesDialog` (`src/ui/panels/PreferencesDialog.hpp`) is opened from **File -> Preferences...** (`Ctrl+,`). It is a pure UI widget:
 
-- **Common**, **Scripting**, **Neural** and **Style** tabs separate everyday settings, script policy/preload controls, neural execution and appearance editing. All four apply edits live.
+- **Common**, **Scripting**, **Neural**, **Style** and **Plugins** tabs separate everyday settings, script policy/preload controls, neural execution, appearance editing and installed-plugin management. All five apply edits live.
 - It is seeded with plain values (language code, target FPS, appearance, `ScriptPreferencesUi`, preferences-file path) and never touches the app-layer `Preferences` type - the Application is its sole manager.
 - It emits `languageChangeRequested(QString)` / `targetFpsChangeRequested(int)` / `scriptPreferencesChanged()`, routed through `UIEvents` so the Application applies the change and persists `~/.neurus/preferences.json`. The script values cover the host sandbox policy and the startup preload list.
 - Neural offers Automatic, CPU and CUDA. Opening Preferences queries the selected Vulkan device and the embedded Python runtime. CUDA is disabled in the selector when interop is unavailable; a saved CUDA choice from another machine remains visible and runs on CPU there. Switching backends restarts scene sampling on the render thread.
@@ -171,6 +171,23 @@ See [Models](models.md) for `LogModel`, `LogFilterProxy` and `LogDelegate`.
   Editing an inactive palette does not switch themes.
 - The palette reset clears overrides for the currently edited scheme only.
   Reset to Defaults clears both schemes along with the other preferences.
+- The Plugins page shows name, provider and version in pooled rows inside an
+  inset, internally scrolling list. Each row has a reserved, disabled Update
+  control, Open Configuration, an enable switch and Uninstall. State, restart
+  requirements and diagnostics appear in tooltips. Install ZIP and Install
+  Folder sit below the list on the left, with Validate All and Sync All on the
+  right. Plugin operations disable
+  conflicting controls while running and write errors to the log. Open
+  Configuration opens the saved `config.jsonc` in the user's associated editor;
+  the page does not rewrite its comments.
+- The render-graph editor's **Shift+A** menu lists enabled providers' typed
+  project exports: **Plugins → Provider** inserts exported node resources;
+  **Apply Render Graph → Provider** applies exported graph resources. Labels
+  come from stable provider-qualified export IDs, not compact pass/graph
+  template declarations. Menu selection carries the catalog generation and
+  graph target; stale selections fail without a partial edit. Catalog listing
+  uses metadata and does not construct shaders or GPU resources. See
+  [Plugins](../script/plugins.md).
 - It connects to `I18n::languageChanged()` so it retranslates while open.
 - The language combo's **row 0 is "System default"**, carrying `"auto"` as item data - `I18n::supportedLanguages()` lists catalogs only, so without that row the shipped default would be unreachable from the UI. It is the only row `Retranslate()` touches; the rest name their own language.
 - "Reset to Defaults" resets to `"auto"`, 60 FPS, empty script roots/modules/preload, network/subprocess/ctypes off, a 30 s wall clock and no memory limit - the shipped defaults, not the currently detected system code.

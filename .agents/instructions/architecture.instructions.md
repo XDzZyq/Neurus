@@ -23,7 +23,42 @@ the contracts below. Only Editor and its controllers mutate the scene.
   events through `ScriptDispatch`; never calls Editor methods, never reaches
   project save or snapshot capture, never includes Renderer or UI headers.
 - **Asset** (`src/asset/`): Vulkan-free CPU-side asset loading (`MeshData`,
-  `ImageData`, `PixelFormat`).
+  `ImageData`, `PixelFormat`), shared resource serialization and resource-pool copy
+  imports. Contextual AssetPath references and shared input/output archives handle
+  file resolution and export. ResourceManager is a type-erased pool and does not
+  own AssetStore. Register ResourceComponent and, for libraries, ExportComponent
+  with Project. Load pinned documents through Project::Load(document, parsed)
+  without reopening the file. Deferred factories retain their own loading context.
+- **Plugin** (`src/plugin/`): Application-owned package lifecycle and immutable
+  contribution catalogs; no Qt, Vulkan, Editor or CPython linkage. UI consumes
+  descriptor snapshots. Application injects the catalog owner into Editor and
+  forwards template UI intents through `ConnectUIEvent`. UI and Script use the
+  same Editor intents. Editor validates catalog generations and resolves declared
+  contribution sources. Plugin graphs use normal Project/ResourceComponent and
+  RenderGraphRecord deserialization in an isolated source pool; free ImportResources
+  copies the selected graph and dependencies with a fresh UID map for each call.
+  Shared references stay shared within one import; separate imports are independent.
+  Normal shader loading expands source/includes; generic asset copying owns referenced
+  files and persists their dependency graph. No resource type has package-specific
+  preparation hooks. Editor
+  applies imported node records through controllers and fine-grained operations.
+  Plugin lifecycle code never mutates documents or uploads GPU resources.
+  All plugins share the configured `lib/.venv`; dependency writes and embedded
+  runtime leases use the same environment lock. Explicit deferred requests apply
+   before Python starts; discovery never installs dependencies.
+  The installer normalizes provider version ranges in
+  `[tool.neurus.plugin.dependencies]`, separate from Python distribution
+  `[project].dependencies`. Validate direct external-record and namespaced Python
+  import declarations, then resolve the proposed enabled-provider graph before
+  publication; disable/uninstall must not strand enabled consumers. Catalog
+  descriptors expose provider dependencies and activate dependency-first. An
+  inactive, unhealthy or restart-pending provider makes its consumers inactive.
+  Full lifecycle validation stages a separate catalog and uses the same plugin
+  test command for child `unit` and embedded `host` modes. Keep immutable pinned
+  provider documents and asset stores alive for open sessions across updates;
+  a new session can bind the new revision. Python environment writes respect
+  runtime leases, and partial changes mark repair-required rather than
+  publishing a healthy catalog.
 - **Scene** (`src/scene/`): Vulkan-free logical objects (Camera, Light, Mesh,
   Transform, overlays).
 
@@ -84,6 +119,11 @@ Explicit compilation replaces SPIR-V and publishes only on success. The current 
 structure drives graph ports, validation and metadata even when compilation fails; do not
 cache a separate compiled structure. Structure edits refresh the graph view immediately,
 reconciling compatible socket names and showing unsupported interfaces as diagnostics.
+Built-in passes keep their fixed catalog socket roles and descriptor contracts,
+including Geometry.camera; only custom compute passes define additional sockets.
+Check proposed links against local CPU producer/consumer and scene-output
+contracts before mutating the graph or submitting history. Leave incomplete graph
+drafts editable, and do not compile shaders just to inspect sockets or links.
 Code, semantic Structure and Shader Graph edits share one pooled shader and history.
 Code history records source text; the controller reparses its passive AST and graph
 projection on replay. Graph history records addressed nodes, sockets, links and
@@ -124,6 +164,11 @@ See [layer responsibilities](../../docs/architecture/layers.md) and
 
 ## Controllers and undo
 
+- `OperationManager` is a generic history engine. It must not depend on render
+  graphs, shaders, scene models or concrete domain operations, nor inspect their
+  fields to decide compilation, publication or rollback. Domain coordination
+  belongs to explicitly owned Editor components observing mutation facts and
+  generic operation lifecycle events. Operations remain replay records.
 - A controller handles a typed event, makes the live CPU edit, and submits a
   reversible description through `ControllerContext::ops` (`IOperationSink`).
   Only the operation system may call `Operation::Apply`. Only
@@ -146,6 +191,13 @@ See [layer responsibilities](../../docs/architecture/layers.md) and
   and [operations](../../docs/editor/operations.md#overview).
 
 ## GPU uploads
+
+Shader reflection reports generic resources, interfaces and memory layouts; it
+must not include render-graph types or enforce graph-specific resource policy.
+RenderGraph owns the interpretation of those facts as ports and supported
+bindings. Graph nodes distinguish executable `PassNode` payloads from `DataNode`
+resource sources. Only pass nodes own shader selections; data sources such as
+Camera must not inherit the renderer's `Pass` interface.
 
 Before implementing an upload, trace the current Mesh or RenderGraph path from
 CPU preparation through the typed request to its renderer consumer. Use Mesh

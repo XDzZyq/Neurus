@@ -13,6 +13,7 @@
 
 #include <memory>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 #include "glm/glm.hpp"
@@ -20,6 +21,7 @@
 #include "editor/controllers/ObjectController.hpp"
 #include "editor/controllers/SceneController.hpp"
 #include "editor/events/EventBus.hpp"
+#include "editor/events/OperationEvents.hpp"
 #include "editor/events/SceneEvents.hpp"
 #include "editor/Input.hpp"
 #include "asset/ResourceManager.hpp"
@@ -45,7 +47,200 @@ namespace {
  */
 constexpr int kScriptUid = 9001;
 
+struct ValueChanged
+{
+	int value;
+	Operation::FailurePolicy policy;
+};
+
+/// A domain-free absolute transition for lifecycle and compensation tests.
+class ValueOperation : public Operation
+{
+public:
+	ValueOperation(int before, int after, FailurePolicy policy)
+		: m_before(before), m_after(after), m_policy(policy) {}
+	void Apply(OperationContext& ctx) override { ctx.events.Emit(ValueChanged{m_after, m_policy}); }
+	std::unique_ptr<Operation> Inverse() const override
+	{
+		return std::make_unique<ValueOperation>(m_after, m_before, m_policy);
+	}
+	FailurePolicy OnFailure() const override { return m_policy; }
+	std::string Label() const override { return "Change Value"; }
+private:
+	int m_before, m_after;
+	FailurePolicy m_policy;
+};
+
 } // anonymous namespace
+
+TEST(OperationLifecycle, RejectedStandaloneMutationCompensatesUnderReplayGuard)
+{
+	EventQueue events;
+	OperationManager operations(events);
+	int value = 0;
+	bool reject = true;
+	std::vector<std::string> boundaries;
+	events.Subscribe<ValueChanged>([&](const auto& e) {
+		const int before = std::exchange(value, e.value);
+		operations.Submit(std::make_unique<ValueOperation>(before, value, e.policy));
+	});
+	events.Subscribe<editor::event::OperationCommitRequested>([&](const auto&) {
+		boundaries.push_back("prepare");
+		if (reject) throw std::invalid_argument("invalid domain state");
+	});
+	events.Subscribe<editor::event::OperationRollbackStarted>([&](const auto&) { boundaries.push_back("rollback"); });
+	events.Subscribe<editor::event::OperationRollbackFinished>([&](const auto&) { boundaries.push_back("restored"); });
+	EXPECT_THROW(events.Emit(ValueChanged{7, Operation::FailurePolicy::Rollback}), std::invalid_argument);
+	EXPECT_EQ(value, 0);
+	EXPECT_FALSE(operations.CanUndo());
+	EXPECT_EQ(boundaries, (std::vector<std::string>{"prepare", "rollback", "restored"}));
+	reject = false;
+	events.Emit(ValueChanged{9, Operation::FailurePolicy::Retain});
+	EXPECT_EQ(operations.GetUndoStack().size(), 1u);
+	operations.Undo();
+	EXPECT_EQ(value, 0);
+}
+
+TEST(OperationLifecycle, RejectedGroupCompensatesAtomicChangesAndRestoresRetainedValues)
+{
+	EventQueue events;
+	OperationManager operations(events);
+	int value = 0;
+	bool reject = true;
+	events.Subscribe<ValueChanged>([&](const auto& e) {
+		const int before = std::exchange(value, e.value);
+		operations.Submit(std::make_unique<ValueOperation>(before, value, e.policy));
+	});
+	events.Subscribe<editor::event::OperationCommitRequested>([&](const auto& e) {
+		if (e.grouped && reject) throw std::invalid_argument("group rejected");
+	});
+	operations.BeginScriptScope("Retained draft");
+	events.Emit(ValueChanged{1, Operation::FailurePolicy::Reapply});
+	events.Emit(ValueChanged{2, Operation::FailurePolicy::Rollback});
+	events.Emit(ValueChanged{3, Operation::FailurePolicy::Reapply});
+	EXPECT_EQ(operations.EndScriptScope(), "group rejected");
+	EXPECT_EQ(value, 3);
+	ASSERT_EQ(operations.GetUndoStack().size(), 1u);
+	reject = false;
+	operations.Undo();
+	EXPECT_EQ(value, 0);
+	operations.Redo();
+	EXPECT_EQ(value, 3);
+}
+
+TEST(OperationLifecycle, ReplayPublicationFailureCompensatesWithoutRecording)
+{
+	EventQueue events;
+	OperationManager operations(events);
+	int value = 0;
+	int compensation = 0;
+	events.Subscribe<ValueChanged>([&](const auto& e) {
+		const int before = std::exchange(value, e.value);
+		operations.Submit(std::make_unique<ValueOperation>(before, value, e.policy));
+	});
+	events.Subscribe<editor::event::OperationCommitRequested>([](const auto& e) {
+		if (e.historyReplay) throw std::invalid_argument("publication rejected");
+	});
+	events.Subscribe<editor::event::OperationRollbackFinished>([&](const auto&) { ++compensation; });
+	events.Emit(ValueChanged{4, Operation::FailurePolicy::Rollback});
+	operations.Undo();
+	EXPECT_EQ(value, 4);
+	EXPECT_EQ(compensation, 1);
+	EXPECT_FALSE(operations.CanUndo());
+	EXPECT_FALSE(operations.CanRedo());
+	events.Emit(ValueChanged{5, Operation::FailurePolicy::Retain});
+	EXPECT_EQ(operations.GetUndoStack().size(), 1u);
+}
+
+TEST(OperationLifecycle, FailedInverseDoesNotRecordPartiallyCompensatedRollbackAsUndoableHistory)
+{
+	struct Changed { int uid; int value; };
+	class AtomicEdit final : public RollbackOperation
+	{
+	public:
+		AtomicEdit(int uid, int before, int after, bool failInverse = false)
+			: uid(uid), before(before), after(after), failInverse(failInverse) {}
+		void Apply(OperationContext& ctx) override
+		{
+			if (failInverse) throw std::runtime_error("deliberate inverse failure");
+			ctx.events.Emit(Changed{uid, after});
+		}
+		std::unique_ptr<Operation> Inverse() const override
+		{
+			return std::make_unique<AtomicEdit>(uid, after, before, after == 1 && uid == 1);
+		}
+		std::string Label() const override { return "Atomic edit " + std::to_string(uid); }
+	private:
+		int uid, before, after;
+		bool failInverse;
+	};
+	EventQueue events;
+	OperationManager operations(events);
+	int first = 0, second = 0, firstInverses = 0, secondInverses = 0;
+	events.Subscribe<Changed>([&](const Changed& change) {
+		(change.uid == 1 ? first : second) = change.value;
+		if (change.value == 0) ++(change.uid == 1 ? firstInverses : secondInverses);
+	});
+	operations.BeginScriptScope("Failed atomic pair");
+	events.Emit(Changed{1, 1});
+	operations.Submit(std::make_unique<AtomicEdit>(1, 0, 1));
+	events.Emit(Changed{2, 2});
+	operations.Submit(std::make_unique<AtomicEdit>(2, 0, 2));
+	const auto error = operations.EndScriptScope(false);
+	EXPECT_NE(error.find("deliberate inverse failure"), std::string::npos) << error;
+	EXPECT_EQ(first, 1);
+	EXPECT_EQ(second, 0);
+	EXPECT_EQ(firstInverses, 0);
+	EXPECT_EQ(secondInverses, 1);
+	EXPECT_TRUE(operations.GetUndoStack().empty()) << "Partial compensation must not be published as replayable history";
+	operations.Undo();
+	EXPECT_EQ(firstInverses, 0);
+	EXPECT_EQ(secondInverses, 1) << "A second undo must not compensate the successful inverse twice";
+}
+
+TEST(OperationLifecycle, FailedInverseAfterAnotherAtomicRollbackDoesNotRecordMisleadingHistory)
+{
+	struct Changed { int uid; int value; };
+	class AtomicEdit final : public RollbackOperation
+	{
+	public:
+		AtomicEdit(int uid, int before, int after, bool fail)
+			: uid(uid), before(before), after(after), fail(fail) {}
+		void Apply(OperationContext& ctx) override
+		{
+			if (fail) throw std::runtime_error("second inverse failed");
+			ctx.events.Emit(Changed{uid, after});
+		}
+		std::unique_ptr<Operation> Inverse() const override
+		{
+			return std::make_unique<AtomicEdit>(uid, after, before, uid == 2 && after == 2);
+		}
+		std::string Label() const override { return "Atomic edit " + std::to_string(uid); }
+	private:
+		int uid, before, after;
+		bool fail;
+	};
+	EventQueue events;
+	OperationManager operations(events);
+	int first = 1, second = 2, firstInverses = 0, secondInverses = 0;
+	events.Subscribe<Changed>([&](const Changed& e) {
+		(e.uid == 1 ? first : second) = e.value;
+		if (e.value == 0) ++(e.uid == 1 ? firstInverses : secondInverses);
+	});
+	operations.BeginScriptScope("Partially compensated pair");
+	operations.Submit(std::make_unique<AtomicEdit>(2, 0, 2, false));
+	operations.Submit(std::make_unique<AtomicEdit>(1, 0, 1, false));
+	const auto error = operations.EndScriptScope(false);
+	EXPECT_NE(error.find("second inverse failed"), std::string::npos) << error;
+	EXPECT_EQ(first, 0);
+	EXPECT_EQ(second, 2);
+	EXPECT_EQ(firstInverses, 1);
+	EXPECT_EQ(secondInverses, 0);
+	EXPECT_FALSE(operations.CanUndo()) << "Already-compensated first edit must not be replayed as an undo entry";
+	operations.Undo();
+	EXPECT_EQ(firstInverses, 1);
+	EXPECT_EQ(secondInverses, 0);
+}
 
 class OperationManagerTest : public ::testing::Test
 {
@@ -314,6 +509,47 @@ public:
 	std::string Label() const override { return "Throwing"; }
 };
 
+/** A safe, atomic refusal can be retried without changing either stack. */
+class RefusingOp : public Operation
+{
+public:
+	explicit RefusingOp(bool& blocked) : m_blocked(blocked) {}
+	void Apply(OperationContext&) override
+	{
+		if (m_blocked) throw ReplayRefused("resource still in use");
+	}
+	std::unique_ptr<Operation> Inverse() const override
+	{
+		return std::make_unique<RefusingOp>(m_blocked);
+	}
+	std::string Label() const override { return "Refusing"; }
+private:
+	bool& m_blocked;
+};
+
+/** Counts mutations and can reject compensation independently of replay. */
+class CompositeStepOp : public Operation
+{
+public:
+	CompositeStepOp(int& value, bool& blockCompensation, bool inverse = false)
+		: m_value(value), m_blockCompensation(blockCompensation), m_inverse(inverse) {}
+	void Apply(OperationContext&) override
+	{
+		if (!m_inverse && m_blockCompensation)
+			throw ReplayRefused("compensation refused");
+		m_value += m_inverse ? -1 : 1;
+	}
+	std::unique_ptr<Operation> Inverse() const override
+	{
+		return std::make_unique<CompositeStepOp>(m_value, m_blockCompensation, !m_inverse);
+	}
+	std::string Label() const override { return "Composite step"; }
+private:
+	int& m_value;
+	bool& m_blockCompensation;
+	bool m_inverse;
+};
+
 } // anonymous namespace
 
 TEST_F(OperationManagerTest, ExceptionDuringUndo_DoesNotKillRecording)
@@ -352,6 +588,78 @@ TEST_F(OperationManagerTest, ExceptionDuringRedo_DoesNotPushToUndo)
 	m_operations.Redo();
 	EXPECT_FALSE(m_operations.CanRedo());
 	EXPECT_FALSE(m_operations.CanUndo());
+}
+
+TEST_F(OperationManagerTest, AtomicPreMutationRefusalRetainsUndoAndRedoForRetry)
+{
+	bool blocked = true;
+	m_operations.Submit(std::make_unique<RefusingOp>(blocked));
+	const auto undoBefore = m_operations.GetHistoryView();
+	m_operations.Undo();
+	EXPECT_EQ(m_operations.GetHistoryView().undo, undoBefore.undo);
+	EXPECT_EQ(m_operations.GetHistoryView().redo, undoBefore.redo);
+	EXPECT_EQ(m_operations.GetHistoryView().revision, undoBefore.revision);
+	blocked = false;
+	m_operations.Undo();
+	ASSERT_FALSE(m_operations.CanUndo());
+	ASSERT_TRUE(m_operations.CanRedo());
+	blocked = true;
+	const auto redoBefore = m_operations.GetHistoryView();
+	m_operations.Redo();
+	EXPECT_EQ(m_operations.GetHistoryView().undo, redoBefore.undo);
+	EXPECT_EQ(m_operations.GetHistoryView().redo, redoBefore.redo);
+	EXPECT_EQ(m_operations.GetHistoryView().revision, redoBefore.revision);
+	blocked = false;
+	m_operations.Redo();
+	EXPECT_TRUE(m_operations.CanUndo());
+	EXPECT_FALSE(m_operations.CanRedo());
+}
+
+TEST_F(OperationManagerTest, CompositeFirstChildRefusalRetainsHistoryForRetry)
+{
+	bool blocked = true;
+	std::vector<std::unique_ptr<Operation>> children;
+	children.push_back(std::make_unique<RefusingOp>(blocked));
+	m_operations.Submit(std::make_unique<CompositeOp>(std::move(children)));
+	const auto before = m_operations.GetHistoryView();
+	m_operations.Undo();
+	EXPECT_EQ(m_operations.GetHistoryView().undo, before.undo);
+	EXPECT_EQ(m_operations.GetHistoryView().redo, before.redo);
+	EXPECT_EQ(m_operations.GetHistoryView().revision, before.revision);
+	blocked = false;
+	m_operations.Undo();
+	EXPECT_FALSE(m_operations.CanUndo());
+	EXPECT_TRUE(m_operations.CanRedo());
+}
+
+TEST_F(OperationManagerTest, CompositeRefusalAfterPriorMutationDropsBrokenItem)
+{
+	bool blocked = true;
+	bool blockCompensation = false;
+	int value = 1; // Forward composite has already applied its first mutation.
+	std::vector<std::unique_ptr<Operation>> children;
+	children.push_back(std::make_unique<RefusingOp>(blocked));
+	children.push_back(std::make_unique<CompositeStepOp>(value, blockCompensation));
+	m_operations.Submit(std::make_unique<CompositeOp>(std::move(children)));
+	m_operations.Undo(); // Inverse step mutates; next child refuses; step compensates.
+	EXPECT_EQ(value, 1);
+	EXPECT_FALSE(m_operations.CanUndo());
+	EXPECT_FALSE(m_operations.CanRedo());
+}
+
+TEST_F(OperationManagerTest, CompositeCompensationRefusalDropsBrokenItem)
+{
+	bool blocked = true;
+	bool blockCompensation = true;
+	int value = 1;
+	std::vector<std::unique_ptr<Operation>> children;
+	children.push_back(std::make_unique<RefusingOp>(blocked));
+	children.push_back(std::make_unique<CompositeStepOp>(value, blockCompensation));
+	m_operations.Submit(std::make_unique<CompositeOp>(std::move(children)));
+	EXPECT_NO_THROW(m_operations.Undo()); // A failed compensation is not a safe refusal.
+	EXPECT_EQ(value, 0); // The step's inverse ran, but restoring it was refused.
+	EXPECT_FALSE(m_operations.CanUndo());
+	EXPECT_FALSE(m_operations.CanRedo());
 }
 
 // --- Script scope: one run, one undo step -----------------------------------

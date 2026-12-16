@@ -8,10 +8,14 @@
 #include <cereal/types/polymorphic.hpp>
 #include <nlohmann/json_fwd.hpp>
 #include "core/UID.hpp"
+#include "asset/data/AssetPath.hpp"
 
 #include <cereal/archives/json.hpp>
 #include <functional>
+#include <initializer_list>
+#include <vector>
 #include <memory>
+#include <map>
 #include <string>
 #include <string_view>
 #include <typeindex>
@@ -29,6 +33,9 @@ struct ResourceTypeRegistration
 {
 	using PayloadCheck = std::function<bool(const nlohmann::ordered_json&)>;
 	using ObjectCheck = std::function<bool(const UID&)>;
+	using ReferenceFields = std::function<std::vector<int>(const nlohmann::ordered_json&)>;
+	using AssetFields = std::map<std::string, std::string>;
+	using AssetSources = std::map<std::string, AssetPath>;
 
 	std::type_index type;
 	std::string name;
@@ -42,6 +49,11 @@ struct ResourceTypeRegistration
 	std::function<void(cereal::JSONInputArchive&, UID&)> ReadBody;
 	PayloadCheck ValidPayload;
 	ObjectCheck Usable;
+	/// Enumerates persistent UID references in a serialized resource body.
+	ReferenceFields References;
+	/// Stable field keys (including shader stage keys), not enumeration positions.
+	std::function<AssetFields(const nlohmann::ordered_json&)> StoredAssets;
+	std::function<AssetSources(const UID&)> SourceAssets;
 
 	static const ResourceTypeRegistration* Find(std::string_view archive_name);
 	static const ResourceTypeRegistration* Find(std::type_index type);
@@ -54,9 +66,13 @@ struct ResourceTypeRegistration
 
 	template<class T>
 	ResourceTypeRegistration(std::type_identity<T>, std::string archive_name, int depth,
-	                         PayloadCheck valid = {}, ObjectCheck check = {})
+	                         PayloadCheck valid = {}, ObjectCheck check = {},
+	                         std::string serializedNameField = "m_name", ReferenceFields references = {},
+	                         std::function<AssetFields(const nlohmann::ordered_json&)> storedAssets = {},
+	                         std::function<AssetSources(const UID&)> sourceAssets = {})
 		: type(typeid(T)), name(std::move(archive_name)), name_depth(depth),
-		  ValidPayload(std::move(valid)), Usable(std::move(check))
+		  ValidPayload(std::move(valid)), Usable(std::move(check)), References(std::move(references)),
+		  StoredAssets(std::move(storedAssets)), SourceAssets(std::move(sourceAssets))
 	{
 		Create = []() -> std::shared_ptr<UID> { return std::make_shared<T>(); };
 		WriteBody = [](cereal::JSONOutputArchive& ar, const UID& object) {
@@ -73,7 +89,7 @@ struct ResourceTypeRegistration
 		}
 		else if constexpr (requires(T object) { object.SetName(object.GetName()); })
 		{
-			name_field = "m_name";
+			name_field = std::move(serializedNameField);
 			WriteName = [](UID& uid, const std::string& name) { static_cast<T&>(uid).SetName(name); };
 			ReadName = [](const UID& uid) { return static_cast<const T&>(uid).GetName(); };
 		}

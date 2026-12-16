@@ -1,6 +1,6 @@
 # Render Graph
 
-The deferred pipeline is a document the Editor owns and the renderer uploads onto a runtime DAG. A node is a pass instance, its sockets are the ports its shader declares, and an output socket carries the resource tag the renderer plans its image from. The uploader maps the document onto the GPU graph through a `GraphMorphism`, so a node or edge the renderer cannot reproduce is reported instead of silently dropped.
+The deferred pipeline is a document the Editor owns and the renderer uploads onto a runtime DAG. A node is a rendering pass or a resource source such as Camera. Its sockets declare the resources it consumes and produces; output tags describe image allocation or a logical dependency. The uploader maps the document onto the GPU graph through a `GraphMorphism`, so a node or edge the renderer cannot reproduce is reported instead of silently dropped.
 
 ## The document
 
@@ -10,15 +10,20 @@ normal loading rules. Present malformed display metadata is rejected.
 
 The CPU document, `RenderGraphData`, derives from `UID` and `Graph<CPUPort, CPUNode>`. The editor keeps the authored graph in the resource pool. The built-in default and published snapshots use the same type and stay outside the pool.
 
-- a node payload, `CPUNode`, holds the pass kind, a `PassShaderRef` and the graph-editor position and width. `Graph::Node::name` is the document id. Hover over either card side and drag to change its width; the layout edit is undoable and does not compile the graph.
+- a standalone, pooled `RenderGraphNodeData : UID` owns its **resource name**, either a `PassNode` (pass kind and shader selection) or a `DataNode` (resource-source kind), and the declared input/output sockets (including output tags). Only pass nodes can select or create shaders. Definitions can exist outside a graph.
+- an ordered membership in `RenderGraphData` refers to a node definition by UID. The graph owns a **separate graph-local name**, position, width, display/socket aliases, connections, scene outputs and ordered selection. Its editable `CPUNode` projection combines definition payload with graph-local presentation. `Graph::Node::name` is the graph-local script ID: renaming it does not rename the pooled resource. Hover over either card side and drag to change its width; the layout edit is undoable and does not compile the graph.
 - a socket payload, `CPUPort`, mirrors one shader port (name, direction, GLSL type, binding, location), and an output additionally carries a `GraphOutputTag`;
-- an edge is an ordinary `Graph` connection, so there is no string reference between nodes. The saved form keys each edge by node name and port.
+- an edge is an ordinary `Graph` connection in memory. Version 4 saves edge endpoints as `(node UID, port name)`, not graph-local node names.
 
 `GraphOutputTag` (`src/asset/data/render_graph/GraphOutputTag.hpp`) is the closed set described in [Resources](#resources).
 
-`RenderManager` holds a nullable `ResourceRef<RenderGraphData>` selecting the active graph. Without an authored graph, the effective topology comes from `BuiltInRenderData`. Reading the graph leaves the pointer null. Calling `neurus.render.graph.create()` copies the built-in topology into the pool and selects it. Its nodes initially use built-in shaders.
+`RenderManager` holds a nullable `ResourceRef<RenderGraphData>` selecting the active graph. Without an authored graph, the effective topology comes from `BuiltInRenderData`. Reading the graph leaves the pointer null. Calling `neurus.render.graph.create()` copies the built-in topology into the pool and selects it. Rendering passes initially use built-in shaders; the Camera source has no shader.
 
-The pool stores each authored graph's nodes, input and output sockets, output tags, edges and selected scene outputs in its `topology` record. `GraphComponent` saves the active UID in `proj_render_graph`, omitting that key when the pointer is null. `RenderGraphData` restores the saved sockets and connections, resolves shader UIDs through the pool, and reports missing shaders or discrepancies between saved sockets and shader declarations. A shader diagnostic preserves the saved topology. `GraphComponent` selects the graph by UID. The editor prepares it for rendering at the end of loading. See [Project Serialization](../asset/project-serialization.md#optional-config-and-render-graph).
+The pool stores authored node definitions separately from graph resources. A graph's version 4 `topology` record contains ordered `nodes` entries with `uid`, graph-local `name`, layout and aliases; `edges` with node UIDs and port names; `outputs` with node UID and port; and `selectedNodes` (ordered UIDs) plus `activeNode` (UID, or zero). Selection order is independent of membership order. `GraphComponent` saves the active graph UID in `proj_render_graph`, omitting that key when the pointer is null. Restoring a graph resolves each member definition through the pool, rejects missing or duplicate node UIDs and multiple graph ownership, reconstructs sockets and connections and reports discrepancies between saved node sockets and shader declarations. A shader diagnostic preserves the saved topology. `GraphComponent` selects the graph by UID. The editor prepares it for rendering at the end of loading. See [Project Serialization](../asset/project-serialization.md#optional-config-and-render-graph).
+
+On graph restoration or import, node UID remapping also covers **both** endpoints of every edge, every scene-output node, ordered selection and active node. Graph-local names remain useful to scripts and the editor but are not the persisted edge identity. One mutable pooled node definition can belong to at most one graph; mounting it again requires a distinct node UID. Node membership and connected edges are undoable, and replay retains the node definition needed to restore a removed member. Addressed graph history resolves mounted nodes by UID, so a graph-local rename does not redirect a later position, alias, connection or shader replay to another node. Graph-selection history stores ordered node UIDs and an active UID separately from membership order. A graph snapshot owns independent copies of its definitions instead of sharing mutable pooled node state.
+
+The Editor has a typed `DuplicateRenderGraphNode` intent: it creates a new independent node definition and an unconnected membership, copying sockets and presentation but not incident connections. By default the pass keeps a reference to the same pooled shader, so edits to that shader can affect both nodes. With `deepCopyShader`, an assigned shader is copied to a new pooled resource instead; a pass using only a built-in recipe still has no project shader to copy. This intent is an Editor contract, not a claim that a Duplicate action is exposed in the current graph UI or Python API.
 
 `RenderManager::ResetConfig()` clears the stored config pointer. `ResetGraph()`
 clears the stored graph pointer while preserving config. New-scene creation calls
@@ -27,7 +32,7 @@ per-field defaults; an absent config stays null. `FinishLoad()` publishes the se
 uses the built-in graph when there is no selection. Read-only queries and rendering never materialize
 project defaults. Explicit edits create stored data, and undo can restore absence.
 
-Explicit project shaders remain pooled, and live nodes own references to them. Publication builds an owned, unpooled clone and records each node's selection as a plain `render::PublishedShader {uid, version}` value in `render::CompileRenderGraphRequest::shaders`, then clears every clone node's shader reference so no pooled `ResourceRef` reaches the render thread. The project selection keeps its original UID. CPU preparation deduplicates selected shaders by UID and posts owned `render::MakeUploadShaderRequest` payloads before graph compilation. The renderer resolves the published UIDs against the GPU cache and rejects a selection whose resident version, type or stage set fell behind the upload. Null shader selections follow built-in recipes through CPU preparation, upload and caching. Rendering never calls back into the Editor or changes which project values are serialized.
+Explicit project shaders remain pooled, and live nodes own references to them. Publication builds an owned, unpooled graph clone with independently owned node definitions and records each node's shader selection as a plain `render::PublishedShader {uid, version}` value in `render::CompileRenderGraphRequest::shaders`, then clears every clone node's shader reference so no pooled `ResourceRef` reaches the render thread. The project selection keeps its original UID. CPU preparation deduplicates selected shaders by UID and posts owned `render::MakeUploadShaderRequest` payloads before graph compilation. The renderer resolves the published UIDs against the GPU cache and rejects a selection whose resident version, type or stage set fell behind the upload. Null shader selections follow built-in recipes through CPU preparation, upload and caching. Rendering never calls back into the Editor or changes which project values are serialized.
 
 The editor checks the pass contract - port roles, descriptor and push-constant interface - when assigning a shader and when publishing a graph, and it owns that CPU validation: the document `ValidateCPUGraph` run and the per-node `ValidatePassShader` calls happen before any request is posted. For specialized built-in passes, if the selected shader is missing or incompatible during publication, the editor reconciles socket names with built-in port roles on the snapshot and validates the result before upload. The renderer repeats only the GPU-resident checks the CPU cannot see: the uploaded shader must match the published version, type and stage set.
 
@@ -37,7 +42,8 @@ The editor checks the pass contract - port roles, descriptor and push-constant i
 
 - graphics: a fragment stage's `layout(location = N) out` entries become output ports;
 - bound `sampler*` uniforms become input ports and bound `image*` uniforms become output ports;
-- UBOs, SSBOs, plain uniforms and non-image arrays are not ports;
+- Geometry and custom compute `CameraUBO` declarations become typed input ports named by their instance, or by the block name when it has no instance;
+- other UBOs, SSBOs, plain uniforms and non-image arrays are not ports;
 - vertex attributes and inter-stage varyings are never ports.
 
 `PassKinds` (`src/asset/data/render_graph/PassKinds.hpp`) supplies ports without shader bindings, such as G-Buffer depth and logical shadow dependencies, and the external inputs, currently the two IBL cubemaps. The built-in catalog merges ports across a kind's shader recipes and adds its declared ports. `ShaderGPU` carries only the uploaded GPU stages and their reflection metadata; port contracts live on the CPU side and are never read from the render thread.
@@ -52,12 +58,18 @@ The renderer uploads the document through `GraphUploader` (`src/render/render_gr
 
 1. Shader uploads populate the GPU cache before graph compilation.
 2. The uploader rejects a published clone that still carries a CPU shader reference, then runs the GPU-only guard: every published `{uid, version}` must name a resident upload of the same version, type and stage set as the pass's built-in shader. The CPU port, descriptor and push-constant contracts were checked before publication.
-3. The morphism policy uses `PassFactory` to obtain a pass instance from the selected shader UID or the built-in recipe. It returns a pass body for each node and a runtime port for each socket. The morphism adds those payloads to the graph and connects the mapped sockets.
+3. The morphism policy maps pass nodes through `PassFactory`, using the selected shader UID or built-in recipe, and maps data nodes to resource providers. Data nodes do not instantiate a `Pass`. The morphism adds each node payload and runtime socket to the graph and connects the mapped sockets.
 4. The morphism checks that the mapping is total and preserves edge endpoints. `RenderGraph::Compile()` caches the execution order and binding plan.
 
-A failure leaves the previous graph drawing and is reported through `LastGraphReport()`. The renderer tracks a compile key made from the published topology hash and shader cache generation. An upload under the same shader UID refreshes the graph even without a new document, but a changed version needs a matching republished request: the guard rejects a document whose published version no longer matches the resident upload. The public scene outputs select the live subgraph. Connecting Compose directly to scene color bypasses FXAA. Reconnecting the FXAA output restores it. Both edits retain all seven default nodes and their internal connections.
+A failure leaves the previous graph drawing and is reported through `LastGraphReport()`. The renderer tracks a compile key made from the published topology hash and shader cache generation. An upload under the same shader UID refreshes the graph even without a new document, but a changed version needs a matching republished request: the guard rejects a document whose published version no longer matches the resident upload. The public scene outputs select the live subgraph. Connecting Compose directly to scene color bypasses FXAA. Reconnecting the FXAA output restores it. Both edits retain all eight default nodes and their internal connections.
 
 ## The runtime graph
+
+Pass nodes own executable GPU work. Data nodes expose renderer-owned resources
+through typed sockets and take part in dependency validation and binding, but
+do not dispatch work or create pass profiling entries. Camera is a data source
+for the active frame's uniform buffer. Additional resource-source kinds belong
+in the data-node catalog and provider path, not in the pass factory.
 
 ### Custom compute nodes
 
@@ -80,7 +92,8 @@ and pass interfaces. Its sockets come from its shader's own declarations rather
 than matching a specialized built-in pass's fixed roles. Supported descriptors
 are set-0 `sampler2D` inputs and `writeonly image2D` outputs with `rgba16f` or
 `rgba8` format qualifiers. Images use render extent and a single layer. Output
-tags must match their shader formats and use `storage_sampled`. Buffers, push
+tags must match their shader formats and use `storage_sampled`. The optional
+`CameraUBO` input connected to a Camera node below is also supported. Other buffers, push
 constants, descriptor arrays, storage-image reads and other image dimensions
 are unsupported and produce diagnostics. Existing specialized passes retain
 their own interfaces.
@@ -118,12 +131,20 @@ or clearing its shader records the shader reference and socket declarations, so
 undo restores even an invalid draft without requiring it to compile. New shader
 assignments still require validation. Script groups require a valid final graph.
 
-When source code introduces a new required input on an active node, first bypass
-that node by selecting its upstream producer for scene color. Compile the new
-interface while the node is inactive, wire its new inputs, then reconnect its
-output. This keeps explicit shader compilation and final graph validation
-transactional. A script can group these changes into one valid final graph and
-one undo entry.
+Assigning source code refreshes parseable CPU socket declarations immediately;
+it does not replace the compiled shader. To add a required input on an active
+node, assign the source, wire the new input, then explicitly compile, all in one
+script. No bypass is required. Incomplete source remains editable, with the last
+parseable sockets available until corrected. History replays source and sockets
+together, while compilation owns the artifact it replaces.
+
+`graph.publish()` returns diagnostics for the current document and uncompiled
+source drafts. An empty result requests publication at the successful script
+boundary. It never publishes a partial document before the script finishes, and
+a subsequent script exception cancels the request. A rejected request leaves
+the CPU source/socket draft available for repair and the last valid GPU graph
+drawing. Existing automatic publication for valid topology and compile changes
+also occurs at that boundary; source-only drafts can remain incomplete.
 
 `RenderGraph` is `Graph<PassPort, PassBody>` (`src/render/render_graph/RenderGraph.hpp`):
 
@@ -149,6 +170,105 @@ flowchart LR
 The mapping policy copies each authored `CPUPort` into a runtime `RenderGraph::PassPort`. Runtime sockets keep the authored names for edges and resource keys. Their payload keeps the canonical pass names used for descriptor binding. The policy callbacks receive a source node or socket and return a mapped payload. `GraphMorphism::Map(source)` creates target elements with those payloads and copies their source labels. It tracks correspondence by object identity and connects the mapped sockets. Each edge maps directly to the target graph's connection. The input socket owns the connection record, so its address survives graph moves. Rebuild the correspondence after rewiring or removing mapped sockets. The mapper retains only its construction policy. The uploader calls `mapping.images.Validate(source)` while both graphs are alive to check that every source element has an image and each connection joins the mapped sockets. It then moves the validated target into the runtime graph. The upload plans one cache resource per tagged output, keyed by `ResourceKey(node, port)`.
 
 `OverlayEngine` keeps a second `RenderGraph` for the selection outline, copy, debug and gizmo passes. It runs after the scene graph and consumes the selected scene color, depth and object-ID resources. Picking uses the same object-ID selection.
+
+## Camera-dependent custom effects
+
+A custom compute shader may declare one camera uniform at any unused binding
+in descriptor set 0. Its block name, member names, order and binary layout must
+match this declaration (the instance name may differ):
+
+```glsl
+layout(std140, set = 0, binding = 7) uniform CameraUBO
+{
+    mat4 viewProj;
+    mat4 view;
+} camera;
+```
+
+The **Camera** resource node exposes the frame's active camera as a `camera`
+output of type `CameraUBO`. The declaration above adds a `camera` input to the
+custom pass, named after the block instance. Connect the output to that input
+to bind the uniform at the declared binding:
+
+```python
+g.connect(g.nodes["camera"].outputs["camera"], effect.inputs["camera"])
+shader.compute.compile()
+assert not g.publish()
+```
+
+The built-in graph includes a Camera node connected to `geometry.camera`.
+Built-in passes retain their fixed catalog sockets and descriptor interfaces;
+adding a camera or other resource socket to another built-in pass shader is
+rejected. Only custom compute passes define additional shader-owned sockets.
+Use **Shift+A → Camera** or `g.add("Camera", id="another_camera")` to create a
+source. Camera nodes have no shader or GPU dispatch; each exposes the active
+frame camera. An active pass with a disconnected camera input cannot publish,
+and camera buffers cannot connect to image sockets or scene outputs. An invalid
+link is rejected at the edit call before changing an occupied input or adding
+history; a temporary disconnect remains editable. The graph
+writes the buffer descriptor only for a valid connection. No script upload is
+needed. The buffer contains the current frame's `projection * view` and `view`,
+including camera movement and viewport aspect changes. Matrices
+are column-major float32, at byte offsets 0 and 64. Arrays, row-major matrices,
+different offsets and other uniform blocks are rejected before publication.
+
+Saved node **definitions** store either a `pass` kind with an optional shader or a
+`data` kind without a shader. Camera definitions store `data: "Camera"`. A node
+with both payloads, or a data node with a shader, is rejected. Version 4 graph
+members reference those definitions by UID; graphs must already contain their
+Camera memberships, sockets and explicit connections. Loading restores the
+recorded topology without adding nodes, sockets or edges and preserves
+disconnected drafts.
+
+## G-buffer and screen coordinates
+
+The standard geometry pass writes these channels:
+
+| Output | Meaning |
+|---|---|
+| `gPosition` | World XYZ, W = 1 on geometry; cleared background has W = 0. |
+| `gNormal` | Normalized view-space XYZ, W = 0. View space is right-handed, with -Z forward and +Z toward the camera. |
+| `gAlbedo` | Base color and alpha; sRGB attachment reads are decoded to linear values by sampling. Default is white. |
+| `gMetallicRoughness` | R = metallic, G = roughness; default `(0, 0.5)`. |
+| `gObjectID` | Unsigned object identifier used for picking. |
+| `gEmissionColor` / `gEmissionStrength` | Linear emission color and scalar strength. Defaults are zero. |
+| `depth` | Vulkan depth in `[0, 1]`. |
+
+Camera FOV is **vertical**, in degrees. The engine projection already flips Y
+for Vulkan, so project world positions to top-left-origin texture UV with:
+
+```glsl
+vec4 clip = camera.viewProj * vec4(worldPosition, 1.0);
+vec3 ndc = clip.xyz / clip.w;
+vec2 uv = ndc.xy * 0.5 + 0.5;
+```
+
+Check `clip.w > 0` and the UV/depth bounds before sampling. Do not apply another
+Y flip to this matrix. The formula `uv.y = 0.5 - 0.5 * ndc.y` applies when starting
+from an **unflipped** projection instead. Convert view-space normals to world
+space with `transpose(mat3(camera.view))` when comparing them to world positions.
+The [camera script API](../script/overview.md) exposes the same view and projection.
+
+## Sampling and snapshot timing
+
+`sampling_count` is the number of scene frames accumulated after a restart
+(minimum 1, default 64). Scene, camera and render-setting changes restart that
+sequence. The renderer stops scene sampling at the budget; overlay redraws do
+not add samples. `sample_pf` is a retained configuration field and currently
+does not change the renderer's sample count or dispatch work.
+
+`snapshot capture` waits for the image file to be written, but does not wait for
+the accumulation budget to finish or guarantee a new scene frame after the last
+command. It captures the renderer's current output. The GUI output size follows
+the viewport, including resize, and the final image includes enabled overlays.
+Disable `debug_draw` and clear selection when an overlay-free capture is wanted.
+For probes immediately after an edit, allow scene frames to render before
+capturing; a successful capture alone is not a convergence signal.
+
+The current `RenderConfig` shadow-bias default is `0.02`; saved projects may
+override it. `history.can_undo` describes the operation stack, while session
+`dirty` records unsaved document or UI-layout changes. Emptying undo history
+does not establish a saved baseline; saving the project does.
 
 ## Resources
 
@@ -210,18 +330,18 @@ Neurus. Metal has no GPU sharing backend yet and uses CPU staging.
 
 A pass no longer hand-writes its set layout. Renderer reflection reads the metadata copied by the shader upload request and merges binding numbers, descriptor kinds, stage masks and array counts into Vulkan bindings, including `PARTIALLY_BOUND` for the light SSBOs. Push-constant ranges derive from the same uploaded metadata. Values stay pass-owned; every current push constant is per-mesh, per-light, per-frame or per-selection. Scene pass constructors consume cached GPU shader modules and own their pipelines; graph mapping never reads mutable CPU shader IR or bytecode.
 
-The graph writes the descriptors. Compilation turns the node's connected input sockets and storage-image output sockets into `GraphImageBinding`s; `WritePassBindings` resolves each one through `PassResources`, then adds the pass's buffers (`CollectGraphBuffers`) and external images (`CollectGraphExternalImages`). A pass reads its images by port name from `PassFrame::resources`, never by `AttachmentName`.
+The graph writes the descriptors. Compilation turns image input sockets and storage-image output sockets into `GraphImageBinding`s and camera edges into buffer bindings. At execution, each camera binding resolves the connected Camera source's active-frame buffer and uses the consumer's declared binding number. `WritePassBindings` also adds pass-owned buffers (`CollectGraphBuffers`) and external images (`CollectGraphExternalImages`). A pass reads its images by port name from `PassFrame::resources`, never by `AttachmentName`.
 
 Two exceptions are explicit:
 
 - `ShadowIntensityPass` allocates one set per shadow-casting light and writes it inside the light loop. The topology sees one output port; `SelfManagedBindings()` keeps the graph away from bindings 0, 1 and 2.
-- `GeometryPass` builds per-mesh pipelines from user shaders with their own layouts; the graph still writes its camera UBO.
+- `GeometryPass` builds per-mesh pipelines from user shaders with their own layouts; the graph writes its connected camera UBO.
 
 Barriers remain pass-owned: a pass transitions the resources it is about to use and leaves its outputs in its own write state. Graph-owned barriers are out of scope.
 
 ## Ownership boundary
 
-- The Editor owns the project pool and the nullable active graph and config pointers. `RenderManager` posts `render::MakeCompileRenderGraphRequest` - an owned clone whose node shader references are replaced by a `{uid, version}` map - or a null request for the built-in. A document that fails CPU validation posts nothing, so the previous graph keeps drawing.
+- The Editor owns the project pool, independent node definitions and nullable active graph and config pointers. `RenderManager` posts `render::MakeCompileRenderGraphRequest` - an owned graph clone with independent definition copies whose node shader references are replaced by a `{uid, version}` map - or a null request for the built-in. A document that fails CPU validation posts nothing, so the previous graph keeps drawing.
 - Renderer: owns `PassFactory`, the uploader, the runtime `RenderGraph`, the compiled binding plan and every GPU resource. It never calls back into the Editor and never reads the Editor's pool.
 - Overlay: still uses `AttachmentName` and `PassIO`; it is not part of the document yet.
 - `RenderConfig` is copied into every published frame and supplies per-frame pass parameters; it no longer decides the graph topology, and the graph document never lives in `RenderConfig` or `RenderFrameSnapshot`.
@@ -243,7 +363,7 @@ invalidates project-specific caches because another file may reuse shader UIDs.
 - `test/render/test_render_cache_resources.cpp` - tag-planned images, logical resources, legacy aliases.
 - `test/render/test_graph_uploader.cpp` - null resolves the cached default, repeated null requests do not invalidate it, explicit empty graphs remain distinct, a published request survives the source pool and document, and unknown passes and unuploaded or version-mismatched shaders have named failures; stale sockets are rejected by the CPU validator.
 - `test/render/test_render_graph.cpp`, `test_pass_factory.cpp`, `test_pass_bindings.cpp` - port sockets, factory, binding plan.
-- `test/render/test_render_graph_pipeline.cpp` - the first frame without a project document uses the cached built-in seven-pass pipeline; explicit documents remain renderable, edited topology is followed, and a bad upload keeps the last good graph.
+- `test/render/test_render_graph_pipeline.cpp` - the first frame without a project document uses the cached graph of seven rendering passes and a Camera resource source; explicit documents remain renderable, edited topology is followed, and a bad upload keeps the last good graph.
 - `test/render/test_pass_*` - direct pass tests now use `RecordPass`, which writes the same graph-owned bindings production writes.
 - `test/asset/test_graph_component.cpp`, `test/editor/test_editor_render_graph.cpp` - persistence, plain published shader identity, topology publication, invalid documents posting nothing, and upload-before-map ordering.
 

@@ -112,7 +112,7 @@ TEST(RenderGraphTest, AddPassDeclaresSockets)
 	ASSERT_NE(node, nullptr);
 	EXPECT_EQ(node->InputCount(),  2u);
 	EXPECT_EQ(node->OutputCount(), 1u);
-	EXPECT_EQ(node->data.pass, static_cast<Pass*>(&p));
+	EXPECT_EQ(node->data.Pass()->pass, static_cast<Pass*>(&p));
 }
 
 TEST(RenderGraphTest, AddPassRejectsUploadedShaderPassWithoutPorts)

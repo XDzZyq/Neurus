@@ -223,11 +223,9 @@ PassStats GeometryPass::Record(vk::CommandBuffer cmdBuf, const PassFrame& frame)
 		return stats;
 	}
 
-	// The graph writes the camera UBO into set 0 before this call. Bailing out
-	// when no frame has published a camera keeps a draw from reading an
-	// unwritten buffer.
-	const CameraGPU& camera = frame.cache.GetCameraGPU();
-	if (!camera.IsValid())
+	// The graph resolves the connected Camera output and writes its descriptor.
+	const auto* camera = frame.resources.InputBuffer("camera");
+	if (!camera || !camera->buffer)
 	{
 		return stats;
 	}
@@ -441,18 +439,6 @@ PassIO GeometryPass::GetIO() const
 std::vector<const ShaderGPU*> GeometryPass::GetShaders() const
 {
 	return {p_shader.get()};
-}
-
-void GeometryPass::CollectGraphBuffers(RenderCache& cache, uint32_t frameIndex,
-                                        std::vector<GraphBufferBinding>& out) const
-{
-	(void)frameIndex;
-	const CameraGPU& camera = cache.GetCameraGPU();
-	if (camera.IsValid())
-	{
-		out.push_back({0, camera.GetDescriptorInfo(),
-		               vk::DescriptorType::eUniformBuffer});
-	}
 }
 
 } // namespace neurus

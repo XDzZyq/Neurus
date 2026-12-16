@@ -165,11 +165,16 @@ Only `Floatable` is locked, so dragging a panel to a different *dock position* s
 |------|-------|
 | **File** | New, Open..., Save, Save As..., Preferences... (`Ctrl+,`), Exit |
 | **View** | Restore Default Layout, Full Screen (`F11`) |
-| **Edit** | Undo, Redo, Add (Mesh... / Camera / Light > Point, Sun, Spot) |
+| **Edit** | Scripts (Provider > Script), Undo, Redo, Add (Mesh... / Camera / Light > Point, Sun, Spot) |
 | **Tools** | Take Screenshot (`F12`), Screenshot All Passes (`Ctrl+F12`) - written under `<exe dir>/screenshots` |
 | **Help** | About Neurus |
 
-Each menu action is registered as an `(QAction*, key)` pair so `RetranslateAll()` can re-text it on a language change.
+Menus live under `src/ui/menu/` and share the `UIMenu : QMenu` base, analogous
+to `UIPanel`. UIManager registers menus in a `std::vector<QMenu*>` and refreshes
+and retranslates them through the common contract. Qt parent ownership manages
+their lifetime. Each menu owns its actions and translation keys; the Scripts and
+Undo/Redo menus also own their snapshot state and populate their entries on demand.
+Plugin requests use `UIEvents`, as other menu actions do.
 
 ## Panel system
 

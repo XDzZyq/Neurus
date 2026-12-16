@@ -26,6 +26,22 @@ layers, including the dedicated CPU Shader module. Shared renderer request/frame
 values belong in `src/render_api/`, linked through `neurus_render_api`. This executable complements the full suite and does
 not replace GPU or reference-image verification.
 
+CPU cases with the same suite and layer/severity labels share one CTest process.
+The grouped command uses an exact positive GoogleTest filter listing every case;
+it does not use a suite wildcard. Renderer and RenderAPI cases, and disabled
+cases, remain individual CTest entries. CTest's `-R` and `-L` select whole
+registrations: a CPU case name generally no longer matches `ctest -R CaseName`.
+To run one CPU case directly, use the executable's GoogleTest filter instead:
+
+```bash
+(cd build && ./Debug/neurus_cpu_test --gtest_filter='PresetTest.MoveNodeIntoGraph')
+ctest --test-dir build -C Debug -R '^Neurus\.CPU\.PresetTest\.'
+```
+
+Adjust the executable path to the active build tree and platform (including
+`.exe` on Windows). For CPU suite selection use `ctest -R '^Neurus\.CPU\.'`;
+layer/severity labels still select registrations without mixing label groups.
+
 After change detection, CI starts the layer-boundary checks, translation checks,
 Windows/macOS build matrix and headless Linux build in parallel. The two Python
 jobs use a plain checkout. The required `ci-gate` checks all four results.
@@ -143,8 +159,10 @@ duplicating it in the local test file.
 
 `CameraGPU` and `DebugCache` belong to `RenderCache`, and the **frame driver**
 (`DeferredRenderer::recordFrame()`) writes them once per frame *before* any pass
-records. `GeometryPass` and `DebugPass` only bind them, and both return early
-from `Record()` while `RenderCache::GetCameraGPU().IsValid()` is false. The
+records. The scene graph resolves the connected Camera source into Geometry's
+camera input and writes its descriptor; standalone pass tests supply that input
+through the shared test helper. `DebugPass` binds the camera directly in the
+overlay graph. Both passes skip drawing when their camera resource is absent. The
 other passes read what is being rendered from `ctx.Frame()` - the owned
 `RenderFrameSnapshot` the Editor published - so a pass sees a camera only when
 the frame carries one (`ctx.Frame().HasCamera()`).
@@ -478,7 +496,7 @@ make check
 # Run a specific test by name pattern
 make check FILTER="-R DeferredShading"
 
-# Run a specific test case
+# Run a specific individually registered renderer test case
 make check FILTER="-R DeferredShadingTest.GbufferAttachments"
 
 # Run the CPU boundary executable's cases

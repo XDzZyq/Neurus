@@ -44,6 +44,7 @@
 #include "scene/Light.hpp"
 
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -67,6 +68,27 @@ using namespace neurus;
 class RenderRequestExecutorTest : public VulkanTestShared
 {
 protected:
+	std::vector<PointLightStruct> ReadPointLights()
+	{
+		const auto* lighting = m_cache->GetLightingCache();
+		const auto count = lighting->GetPointLightCount();
+		const vk::DeviceSize bytes = count * sizeof(PointLightStruct);
+		vk::raii::Buffer staging(*m_device,
+			vk::BufferCreateInfo({}, bytes, vk::BufferUsageFlagBits::eTransferDst));
+		const auto requirements = staging.getMemoryRequirements();
+		const auto memoryType = FindMemoryType(PhysicalDevice(), requirements.memoryTypeBits,
+			vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent);
+		vk::raii::DeviceMemory memory(*m_device, vk::MemoryAllocateInfo(requirements.size, memoryType));
+		staging.bindMemory(*memory, 0);
+		auto& cmd = BeginCmd();
+		cmd.copyBuffer(lighting->GetPointLightSSBO()->buffer(), *staging, vk::BufferCopy(0, 0, bytes));
+		EndSubmitWait(cmd);
+		std::vector<PointLightStruct> lights(count);
+		std::memcpy(lights.data(), memory.mapMemory(0, bytes), static_cast<size_t>(bytes));
+		memory.unmapMemory();
+		return lights;
+	}
+
 	void SetUp() override
 	{
 		VulkanTestShared::SetUp();
@@ -492,6 +514,79 @@ TEST_F(RenderRequestExecutorTest, ShadowLayerOverflow_ExtraLightGetsNoLayer)
 	EXPECT_FALSE(m_cache->GetShadowIntensityLayer(5, lookupExtent).has_value());
 	EXPECT_FALSE(m_cache->GetShadowIntensityLayerIndex(5).has_value())
 		<< "A lookup for an overflow light must not allocate a layer";
+}
+
+TEST_F(RenderRequestExecutorTest, ShadowLayers_ExistingCastersKeepSlotsAndReleasedSlotsAreReused)
+{
+	if (!m_hasVulkan) GTEST_SKIP() << "No Vulkan-capable GPU found.";
+
+	render::UpdateLightingRequest rebuild;
+	rebuild.lights.emplace(10, LightSnapshot{.type = LightType::POINTLIGHT});
+	rebuild.lights.emplace(20, LightSnapshot{.type = LightType::SPOTLIGHT});
+	rebuild.lights.emplace(30, LightSnapshot{.type = LightType::AREALIGHT});
+	rebuild.lights.emplace(40, LightSnapshot{.type = LightType::SUNLIGHT});
+	m_executor->Execute(rebuild);
+
+	// Even a lower-UID point light cannot take an existing sun's slot.
+	rebuild.lights.emplace(1, LightSnapshot{.type = LightType::POINTLIGHT});
+	m_executor->Execute(rebuild);
+	for (int uid = 10; uid <= 40; uid += 10)
+		EXPECT_EQ(m_cache->GetShadowIntensityLayerIndex(uid), static_cast<uint32_t>(uid / 10 - 1));
+	EXPECT_FALSE(m_cache->GetShadowIntensityLayerIndex(1));
+	ASSERT_EQ(ReadPointLights().size(), 2u);
+	EXPECT_EQ(ReadPointLights()[0].shadowMapIndex, -1);
+
+	// Release a non-terminal slot: the pending point gets it, others never shift.
+	rebuild.lights.at(20).useShadow = false;
+	m_executor->Execute(rebuild);
+	EXPECT_FALSE(m_cache->GetShadowIntensityLayer(20, {256, 256}));
+	EXPECT_EQ(m_cache->GetShadowIntensityLayerIndex(1), 1u);
+	EXPECT_EQ(m_cache->GetShadowIntensityLayerIndex(10), 0u);
+	EXPECT_EQ(m_cache->GetShadowIntensityLayerIndex(30), 2u);
+	EXPECT_EQ(m_cache->GetShadowIntensityLayerIndex(40), 3u);
+	EXPECT_EQ(ReadPointLights()[0].shadowMapIndex, 1);
+
+	// Re-enabling a caster is a new claim, not an eviction. Removing the current
+	// owner frees exactly its slot, including when assignments have holes.
+	rebuild.lights.at(20).useShadow = true;
+	m_executor->Execute(rebuild);
+	EXPECT_FALSE(m_cache->GetShadowIntensityLayerIndex(20));
+	rebuild.lights.erase(30);
+	m_executor->Execute(rebuild);
+	EXPECT_EQ(m_cache->GetShadowIntensityLayerIndex(20), 2u);
+	EXPECT_EQ(m_cache->GetShadowIntensityLayerIndex(40), 3u);
+}
+
+TEST_F(RenderRequestExecutorTest, ShadowLayers_NonCastersAndHiddenLightsNeverConsumeSlots)
+{
+	if (!m_hasVulkan) GTEST_SKIP() << "No Vulkan-capable GPU found.";
+
+	render::UpdateLightingRequest rebuild;
+	rebuild.lights.emplace(1, LightSnapshot{.type = LightType::POINTLIGHT, .useShadow = false});
+	rebuild.lights.emplace(2, LightSnapshot{.type = LightType::POINTLIGHT, .visibleInViewport = false});
+	rebuild.lights.emplace(3, LightSnapshot{.type = LightType::POINTLIGHT, .rendered = false});
+	for (int uid = 4; uid <= 7; ++uid)
+		rebuild.lights.emplace(uid, LightSnapshot{.type = LightType::POINTLIGHT});
+	m_executor->Execute(rebuild);
+	for (int uid = 1; uid <= 3; ++uid)
+		EXPECT_FALSE(m_cache->GetShadowIntensityLayer(uid, {256, 256}));
+	const auto lights = ReadPointLights();
+	ASSERT_EQ(lights.size(), 5u);
+	EXPECT_EQ(lights[0].shadowMapIndex, -1);
+	for (int uid = 4; uid <= 7; ++uid)
+	{
+		EXPECT_EQ(m_cache->GetShadowIntensityLayerIndex(uid), static_cast<uint32_t>(uid - 4));
+		EXPECT_EQ(lights[uid - 3].shadowMapIndex, uid - 4);
+	}
+
+	// Free capacity must not cause a lookup to allocate to the non-caster.
+	rebuild.lights.erase(4);
+	rebuild.lights.erase(5);
+	m_executor->Execute(rebuild);
+	EXPECT_FALSE(m_cache->GetShadowIntensityLayer(1, {256, 256}));
+	m_executor->Execute(render::UpdateLightRequest{.uid = 1,
+		.light = LightSnapshot{.type = LightType::POINTLIGHT, .useShadow = false}});
+	EXPECT_EQ(ReadPointLights()[0].shadowMapIndex, -1);
 }
 
 // ===========================================================================

@@ -127,7 +127,7 @@ version and unknown fields are ignored. `id` is echoed by the server. The first
 command must be `session.hello`; a wrong token, a non-loopback peer or an
 unsupported version is rejected before any command reaches the executor.
 
-Timeouts: connect 3 s, handshake 3 s, command 10 s, `script` commands 300 s,
+Timeouts: connect 3 s, handshake 3 s, command 10 s, `script` and `plugin` invocations 300 s,
 `close --save` 60 s, and a 5 s idle read on the server. The longer `script`
 default absorbs a first cold import of a heavy package; preload is the primary
 fix and `--timeout` stays authoritative.
@@ -140,6 +140,8 @@ fix and `--timeout` stays authoritative.
 - Logging in is a handshake, not an argument on every request.
 - `session.close` and `script.run` are marked sensitive. Later commands can opt
   in the same way.
+- `plugin.invoke` and `plugin.test` are sensitive; the host resolves their
+  installed contributions before Python is called.
 - No raw pointers or memory addresses cross the protocol.
 
 ## CLI reference
@@ -165,7 +167,7 @@ neurus object set --name NAME|--uid N [--rename NAME] [--position X,Y,Z]
                    [--material true|false] [--intensity I]
                    [--environment-rotation DEG]
 neurus object load -f PATH [--name NAME]
-neurus object add --type camera [--name NAME] [--position X,Y,Z]
+neurus object add --type camera|point-light|sun-light|spot-light|area-light [--name NAME] [--position X,Y,Z]
                    [--target X,Y,Z] [--fov DEG] [--active true|false]
 neurus object duplicate --name NAME|--uid N [--rename NAME] [--type TYPE]
 neurus object delete --name NAME|--uid N|--uids N,N,... [--type TYPE]
@@ -185,6 +187,10 @@ neurus script run --code "PYTHON" | --file FILE
 neurus script eval "EXPRESSION"
 neurus script info
 neurus script console [--tail N]
+neurus plugin NAMESPACE COMMAND [--session NAME] [--timeout SECS] -- [ARGS...]
+neurus plugin NAMESPACE test [--session NAME]
+neurus plugins install PATH|list|info NAMESPACE|enable NAMESPACE|disable NAMESPACE
+neurus plugins update NAMESPACE PATH|uninstall NAMESPACE|sync|validate PATH
 neurus script clear
 neurus snapshot capture --path PATH [--all]
 neurus --format human|json
@@ -194,6 +200,13 @@ neurus --format human|json
 document command accepts `--session`, so several agents can target different
 sessions from different terminals. Every `script` subcommand accepts
 `--timeout SECS` (default 300, see the timeout note above).
+
+With `--format json` or `--format=json`, argument parsing failures also return
+the `ok: false` / `error` JSON envelope on stdout, with code `INVALID_ARGUMENT`
+and process exit code 2. This includes invalid enum values, numeric conversion,
+missing required arguments and unknown options, even when `--format` follows
+the invalid argument. A global format takes precedence over a local format.
+Human diagnostics and successful `--help` / `--version` output stay unchanged.
 
 - `open` allocates a name when none is given, claims it, spawns the application
   detached with `--session` and optional `--project`, then polls
@@ -232,8 +245,10 @@ sessions from different terminals. Every `script` subcommand accepts
 - `object` reads and writes scene objects. The root form with a property flag
   is the read shorthand; `get` accepts the same target and property flags and
   prints the same subset, or the whole object when none is given. `set`, `add`,
-  `duplicate`, `load` and `delete` are explicit. `add` currently creates cameras
-  only; adding and duplicating lights stay disabled until issue #60 is fixed.
+  `duplicate`, `load` and `delete` are explicit. `add` creates cameras or point,
+  sun, spot and area lights; `duplicate` copies meshes, cameras and lights.
+  Lights beyond the four-layer shadow budget still illuminate the scene but
+  cast no shadow; existing eligible casters retain their layers.
   Transform and property writes go through the same typed events as the panels,
   so they are undoable and visible to the next frame. A multi-property `set`, an
   `add` with properties, and a `duplicate` are each one undo entry.
@@ -274,6 +289,53 @@ Exit codes:
 | 5 | Command rejected (dirty project, save/script failure, object lookup) |
 | 6 | Application missing or exited during startup |
 | 7 | A sandbox policy refused an operation during a script run |
+
+### Installed plugins
+
+`neurus plugins` manages packages without a document session. `install` and
+`update` accept a folder or ZIP; `validate PATH --static-only` checks a package
+without installing dependencies. Management commands accept `--format json`.
+`sync` repairs the shared `lib/.venv` dependency set. Environment changes may
+require the running application to close before they can be applied. Plugin
+manifests declare Neurus providers in `[tool.neurus.plugin.dependencies]`
+(`common = ">=1.2,<2"`) separately from Python distributions in
+`[project].dependencies`. Install, update and enable check transitive provider
+constraints on the proposed enabled catalog; disabling or uninstalling a
+required provider reports its enabled dependents. Python requirements are solved
+together for enabled plugins. Failed resolution leaves the previous catalog;
+partial environment writes mark it repair-required until `plugins sync` succeeds.
+`plugins list` and `plugins info NAMESPACE` inspect the local registry by
+default; pass `--session NAME` to query a running host's current catalog. The
+catalog includes provider-qualified, typed exports indexed from declared
+ordinary `.neurus.json` libraries; listing them does not load shader/image
+resources or import plugin Python. This is metadata discovery, not a separate
+CLI command for appending a resource.
+The catalog orders dependencies before consumers and reports inactive-provider
+diagnostics even if its generation has not changed. A running interpreter may
+need a restart after loaded plugin Python changes; an open project retains its
+pinned provider files. Full `plugins validate` stages a separate package store
+and host session. When Python requirements exist it provisions a disposable
+copy of the configured venv and passes it to the staged host via
+`NEURUS_PLUGIN_VALIDATION_ENV`; the shared environment changes only during
+publication, under normal session and runtime-lease gates. It runs the declared
+`unit` (child interpreter) or `host`
+(embedded interpreter) suite through `plugin NAMESPACE test` just like a direct
+test command. It does not disable/uninstall a provider needed by staged enabled
+consumers during lifecycle probes.
+
+`neurus plugin NAMESPACE COMMAND --session NAME -- [ARGS...]` invokes one
+declared Python command in a running session, not a library export. The `--` separates host options from
+plugin arguments; every following token reaches the callable unchanged. Use
+`script:ID` in place of `COMMAND` to invoke a declared menu script under the
+external host policy. `neurus plugin NAMESPACE test --session NAME` runs the
+plugin's declared unittest suite. The plugin family defaults to a 300-second
+client timeout. A client timeout does not cancel a call already running in the
+application, so do not automatically retry a mutating command.
+
+The fixed wire names are `plugin.invoke` (`namespace`, `command`, `kind`,
+`argv`), `plugin.list`, `plugin.info` and `plugin.test`. The application resolves
+these against the installed catalog on its main thread. A wire request cannot
+name a Python file or arbitrary entry point.
 
 ## Error codes
 
@@ -319,8 +381,8 @@ runs:
 - `object.get` - full object record by name or UID.
 - `object.set` - rename, transform, visibility and type-specific properties.
 - `object.load` - load an OBJ mesh and add it to the scene.
-- `object.add` - create a camera (lights are disabled until issue #60 is fixed).
-- `object.duplicate` - copy a mesh or camera.
+- `object.add` - create a camera, point light, sun light, spot light or area light.
+- `object.duplicate` - copy a mesh, camera or light.
 - `object.delete` - remove one or more objects from the scene.
 - `render.graph.status` - effective graph source, UID, counts, scene outputs and validation diagnostics.
 - `render.get` - pipeline, anti-aliasing, AO, shadow, SSR and quality settings.

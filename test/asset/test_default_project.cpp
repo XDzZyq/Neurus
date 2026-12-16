@@ -110,7 +110,7 @@ TEST(DefaultProject, LoadsExpectedSceneAndResources)
 	// The Environment wraps the pooled ImageData; the path lives in the
 	// data layer (ImageData::GetPath), not on the scene object.
 	ASSERT_NE(env->GetEquirectData(), nullptr);
-	EXPECT_EQ(env->GetEquirectData()->GetPath(), "res/tex/hdr/room.hdr");
+	EXPECT_EQ(env->GetEquirectData()->GetPath(), "tex/hdr/room.hdr");
 	EXPECT_TRUE(env->GetEquirectData()->IsValid());
 
 	EXPECT_EQ(resources.NextId(), 125);

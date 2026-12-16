@@ -2,6 +2,7 @@
 
 #include <cstdlib>
 #include <cstdint>
+#include <limits>
 #include <process.h>
 #include <string>
 #include <system_error>
@@ -27,6 +28,36 @@ bool IsFile(const std::filesystem::path& path)
 {
 	std::error_code error;
 	return std::filesystem::is_regular_file(path, error);
+}
+
+std::wstring WidenUtf8(const std::string& value)
+{
+	if (value.empty()) return {};
+	if (value.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()))
+		return {};
+	const int length = static_cast<int>(value.size());
+	const int size = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+	                                    value.data(), length, nullptr, 0);
+	if (size <= 0) return {};
+	std::wstring wide(static_cast<std::size_t>(size), L'\0');
+	if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, value.data(), length,
+	                        wide.data(), size) != size) return {};
+	return wide;
+}
+
+std::string NarrowUtf8(const std::wstring& value)
+{
+	if (value.empty()) return {};
+	if (value.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()))
+		return {};
+	const int length = static_cast<int>(value.size());
+	const int size = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS,
+	                                    value.data(), length, nullptr, 0, nullptr, nullptr);
+	if (size <= 0) return {};
+	std::string utf8(static_cast<std::size_t>(size), '\0');
+	if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, value.data(), length,
+	                        utf8.data(), size, nullptr, nullptr) != size) return {};
+	return utf8;
 }
 
 std::wstring QuoteArgument(const std::wstring& argument)
@@ -75,8 +106,15 @@ std::optional<std::filesystem::path> ResolveAppExecutable(
 {
 	if (overridePath && IsFile(*overridePath))
 		return *overridePath;
-	if (!envValue.empty() && IsFile(envValue))
-		return std::filesystem::path(envValue);
+	if (!envValue.empty())
+	{
+		const auto wideValue = WidenUtf8(envValue);
+		if (!wideValue.empty())
+		{
+			const auto candidate = std::filesystem::path(wideValue);
+			if (IsFile(candidate)) return candidate;
+		}
+	}
 
 	const std::filesystem::path base = cliPath.empty()
 		? std::filesystem::current_path()
@@ -114,7 +152,7 @@ std::optional<int> SpawnDetached(const std::filesystem::path& app,
 	for (const auto& argument : arguments)
 	{
 		commandLine.push_back(L' ');
-		commandLine += QuoteArgument(std::wstring(argument.begin(), argument.end()));
+		commandLine += QuoteArgument(WidenUtf8(argument));
 	}
 
 	SECURITY_ATTRIBUTES attributes{};
@@ -219,11 +257,13 @@ bool IsProcessAlive(int pid)
 
 std::string EnvironmentValue(const char* name)
 {
-	char* value = nullptr;
+	const std::wstring wideName = WidenUtf8(name);
+	if (wideName.empty()) return {};
+	wchar_t* value = nullptr;
 	size_t length = 0;
-	if (_dupenv_s(&value, &length, name) == 0 && value)
+	if (_wdupenv_s(&value, &length, wideName.c_str()) == 0 && value)
 	{
-		std::string result(value);
+		std::string result = NarrowUtf8(value);
 		std::free(value);
 		return result;
 	}
@@ -233,7 +273,11 @@ std::string EnvironmentValue(const char* name)
 
 bool SetEnvironmentValue(const char* name, const char* value)
 {
-	return _putenv_s(name, value == nullptr ? "" : value) == 0;
+	const std::wstring wideName = WidenUtf8(name);
+	if (wideName.empty()) return false;
+	const std::wstring wideValue = value == nullptr ? L"" : WidenUtf8(value);
+	if (value != nullptr && *value != '\0' && wideValue.empty()) return false;
+	return _wputenv_s(wideName.c_str(), wideValue.c_str()) == 0;
 }
 
 std::vector<std::string> CommandLineArguments(int argc, char* argv[])

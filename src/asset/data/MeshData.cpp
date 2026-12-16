@@ -19,8 +19,8 @@ namespace neurus {
 // Construction / content reload
 // ---------------------------------------------------------------------------
 
-MeshData::MeshData(const std::string& path)
-	: m_path(path)
+MeshData::MeshData(AssetPath path)
+	: m_path(std::move(path))
 {
 	ReloadContent();
 }
@@ -30,7 +30,8 @@ void MeshData::ReloadContent()
 	if (m_path.empty())
 		return;
 
-	const std::string resolved = ResolveAssetPath(m_path);
+	const auto utf8 = m_path.Resolve().u8string();
+	const std::string resolved(utf8.begin(), utf8.end());
 	me_meshData = {};
 	try
 	{
@@ -336,10 +337,10 @@ void MeshData::ComputeCenter()
 bool MeshData::LoadObj(const std::string& path)
 {
 	NEURUS_TIMER("mesh load '" + path + "'");
-	std::ifstream file(path);
+	std::ifstream file(Utf8AssetPath(path));
 	if (!file.is_open())
 	{
-		NEURUS_ERR("MeshData::LoadObj failed to open: " << path);
+		NEURUS_ERR("MeshData::LoadObj failed to open: " << m_path.Description() << " at " << path);
 		return false;
 	}
 

@@ -94,6 +94,7 @@ command::CommandResult Application::Execute(const command::CommandRequest& reque
 		return command::CommandResult::Failure(command::CommandErrorCode::Internal,
 		                                      "The editor is not available.");
 	}
+	if (request.name.starts_with("plugin.")) return app_core->ExecutePluginCommand(request, *app_editor);
 	return app_core->ExecuteScript(request, *app_editor);
 }
 

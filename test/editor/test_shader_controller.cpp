@@ -14,6 +14,7 @@
 #include <cereal/types/polymorphic.hpp>
 
 #include "editor/controllers/ShaderController.hpp"
+#include "editor/controllers/GraphEditController.hpp"
 #include "editor/operations/ShaderEditOperations.hpp"
 #include "editor/events/EventBus.hpp"
 #include "editor/events/ShaderEvents.hpp"
@@ -22,7 +23,14 @@
 #include "editor/operations/registrations/OperationRegistration.hpp"
 #include "editor/operations/ShaderOperations.hpp"
 #include "asset/ResourceManager.hpp"
+#include "asset/components/GraphComponent.hpp"
+#include "asset/components/ResourceComponent.hpp"
+#include "asset/data/RenderGraphNodeData.hpp"
+#include "editor/Editor.hpp"
+#include "editor/RenderManager.hpp"
+#include "editor/events/GraphEvents.hpp"
 #include "core/RenderConfig.hpp"
+#include "core/Log.hpp"
 #include "shader/RenderShader.hpp"
 #include "shader/ComputeShader.hpp"
 #include "asset/data/ShaderData.hpp"
@@ -110,9 +118,76 @@ protected:
 	ControllerContext m_ctx{ m_eventBus, m_resources, m_operations,
 	                         [this]() { return &m_scene; },
 	                         [this]() { return &m_config; } };
+	GraphEditController m_graphEdits{m_ctx};
 	ShaderController m_controller;
 	std::shared_ptr<Mesh> m_mesh;
 };
+
+TEST(ShaderControllerGraphPorts, UnaliasedCustomInputSurvivesImmediateSaveAndReplay)
+{
+	Editor editor(nullptr);
+	editor.Initialize();
+	editor.NewScene();
+	auto& events = editor.GetEventQueue();
+	events.Emit(editor::intent::CreateRenderGraph{});
+	events.Emit(editor::intent::AddRenderGraphNode{"CustomComputePass", "probe", nullptr});
+	int shaderUid = -1;
+	events.Emit(editor::intent::CreateRenderGraphShader{"probe", &shaderUid});
+	const auto shader = editor.GetResourceManager().Get<ShaderData>(shaderUid);
+	ASSERT_TRUE(shader);
+	auto graph = editor.GetRenderManager().GraphData();
+	ASSERT_TRUE(graph);
+	const auto* node = graph->FindNode("probe");
+	ASSERT_NE(node, nullptr);
+	const int nodeUid = graph->NodeUid(*node);
+	ASSERT_GT(nodeUid, 0);
+	const auto definition = editor.GetResourceManager().Get<RenderGraphNodeData>(nodeUid);
+	ASSERT_TRUE(definition);
+	const auto original = shader->GetStage(ShaderType::COMPUTE).code;
+	const auto marker = original.find("void main");
+	ASSERT_NE(marker, std::string::npos);
+	auto edited = original;
+	edited.insert(marker, "layout(binding = 2) uniform sampler2D extraInput;\n");
+	const auto history = editor.GetHistory().undo.size();
+	std::string error;
+	events.Emit(editor::intent::SetShaderUnitCode{
+		shaderUid, static_cast<int>(ShaderType::COMPUTE), edited, &error});
+	ASSERT_TRUE(error.empty()) << error;
+	ASSERT_NE(graph->FindNode("probe")->FindInput("extraInput"), nullptr);
+	const auto hasDefinitionInput = [&] {
+		return std::ranges::any_of(definition->inputs, [](const CPUPort& port) {
+			return port.name == "extraInput";
+		});
+	};
+	EXPECT_TRUE(hasDefinitionInput()) << "Live custom socket was not synchronized to its pooled node definition";
+
+	// Persist immediately: no unrelated graph operation may repair the definition.
+	std::ostringstream saved;
+	{
+		cereal::JSONOutputArchive archive(saved);
+		project::ResourceComponent(editor.GetResourceManager()).Save(archive);
+		project::GraphComponent(graph, editor.GetResourceManager(), editor.GetRenderManager().Problems()).Save(archive);
+	}
+	Editor reopened(nullptr);
+	reopened.Initialize();
+	reopened.BeginLoad();
+	project::ResourceComponent(reopened.GetResourceManager()).LoadJson(saved.str());
+	project::GraphComponent(reopened.GetRenderManager().GraphData(), reopened.GetResourceManager(),
+	                        reopened.GetRenderManager().Problems()).LoadJson(saved.str());
+	reopened.FinishLoad();
+	ASSERT_TRUE(reopened.GetRenderManager().GraphData());
+	const auto* restored = reopened.GetRenderGraph().FindNode("probe");
+	ASSERT_NE(restored, nullptr);
+	EXPECT_NE(restored->FindInput("extraInput"), nullptr);
+
+	EXPECT_EQ(editor.GetHistory().undo.size(), history + 1);
+	editor.GetOperations().Undo();
+	EXPECT_EQ(graph->FindNode("probe")->FindInput("extraInput"), nullptr);
+	EXPECT_FALSE(hasDefinitionInput());
+	editor.GetOperations().Redo();
+	EXPECT_NE(graph->FindNode("probe")->FindInput("extraInput"), nullptr);
+	EXPECT_TRUE(hasDefinitionInput());
+}
 
 // --- Code-edit gesture ------------------------------------------------------
 
@@ -753,10 +828,27 @@ TEST_F(ShaderControllerTest, UnitCompilePublishesOnlySuccessfulCode)
 		const char* code = valid ? "#version 450\nvoid main() { gl_Position = vec4(0.0); }\n" : "this is not glsl";
 		m_eventBus.Emit(editor::intent::SetShaderUnitCode{ShaderUid(), kVertex, code});
 		ShaderCompileResult result;
+		auto& logs = LogBuffer::instance();
+		const auto beforeCompile = logs.HeadSeq();
 		m_eventBus.Emit(editor::intent::CompileShaderUnit{ShaderUid(), kVertex, 0, &result});
 		EXPECT_EQ(result.ok, valid) << result.error;
 		EXPECT_EQ(result.error.empty(), valid);
 		EXPECT_EQ(published, valid ? 1 : 0);
+		EXPECT_EQ(LiveVertexUnit().compileError, result.error);
+		int failures = 0;
+		for (auto seq = beforeCompile + 1; seq <= logs.HeadSeq(); ++seq)
+		{
+			LogEntry entry;
+			if (!logs.BySeq(seq, entry)
+			    || entry.message.find("[ShaderController] Shader compile failed:") == std::string::npos)
+				continue;
+			++failures;
+			EXPECT_EQ(entry.level, LogLevel::Error);
+			EXPECT_NE(entry.message.find("shader=" + std::to_string(ShaderUid())), std::string::npos);
+			EXPECT_NE(entry.message.find("stage=" + ShaderData::TypeToString(kStage)), std::string::npos);
+			EXPECT_NE(entry.message.find(result.error), std::string::npos);
+		}
+		EXPECT_EQ(failures, valid ? 0 : 1);
 	}
 	EXPECT_FALSE(LiveVertexUnit().spv.empty());
 }
@@ -785,12 +877,12 @@ TEST_F(ShaderControllerTest, ComputeShaderUnitCompileNotifiesGraphConsumers)
 	EXPECT_FALSE(compute->GetStage(ShaderType::COMPUTE).spv.empty());
 }
 
-TEST(PassShaderEditing, MaterializedShaderBackedPassesPreserveInterfaces)
+TEST(PassShaderEditing, MaterializedPrimaryShadersPreserveShaderPassInterfaces)
 {
 	BuiltInRenderData catalog;
 	for (const auto& pass : kPassKinds)
 	{
-		if (pass.shaders.empty()) continue;
+		if (pass.shaders.empty()) continue; // Camera is a resource source, not a shader pass.
 		SCOPED_TRACE(std::string(pass.name));
 		const auto builtIn = catalog.ShaderFor(pass.shaders.front().name);
 		const auto editable = catalog.CreatePassShader(pass.name, "editable");

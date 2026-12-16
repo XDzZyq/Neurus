@@ -17,6 +17,7 @@
 
 #include <glm/glm.hpp>
 #include <vulkan/vulkan_raii.hpp>
+#include <cstddef>
 
 namespace neurus {
 
@@ -34,6 +35,8 @@ struct CameraUBOData
 };
 
 static_assert(sizeof(CameraUBOData) == 128, "must match the GLSL CameraUBO block");
+static_assert(offsetof(CameraUBOData, viewProj) == 0);
+static_assert(offsetof(CameraUBOData, view) == 64);
 
 /**
  * @brief Owns the shared camera UBO and the matrices currently in it.

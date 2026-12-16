@@ -28,8 +28,11 @@
 #include <gtest/gtest.h>
 
 #include <QAction>
+#include <QEvent>
 #include <QKeySequence>
 #include <QString>
+
+#include <DockManager.h>
 
 #include <memory>
 #include <string>
@@ -75,6 +78,39 @@ protected:
 };
 
 } // namespace
+
+TEST_F(LayoutRestoreTest, ApplyingIdenticalLayoutDoesNotHideOrRestoreDocks)
+{
+	auto* docks = m_win->findChild<ads::CDockManager*>();
+	ASSERT_NE(docks, nullptr);
+	int restoreSignals = 0;
+	QObject::connect(docks, &ads::CDockManager::restoringState, m_win.get(),
+	                 [&restoreSignals] { ++restoreSignals; });
+	class HideCounter : public QObject
+	{
+	public:
+		int hides = 0;
+		bool eventFilter(QObject*, QEvent* event) override
+		{
+			if (event->type() == QEvent::Hide) ++hides;
+			return false;
+		}
+	} counter;
+	docks->installEventFilter(&counter);
+
+	m_win->ApplyLayout(m_win->ExportLayout());
+	EXPECT_EQ(restoreSignals, 0);
+	EXPECT_EQ(counter.hides, 0);
+	docks->removeEventFilter(&counter);
+}
+
+TEST_F(LayoutRestoreTest, IdenticalFullScreenLayoutStillReturnsToWindowedMode)
+{
+	m_win->showFullScreen();
+	ASSERT_TRUE(m_win->isFullScreen());
+	m_win->ApplyLayout(m_win->ExportLayout());
+	EXPECT_FALSE(m_win->isFullScreen());
+}
 
 TEST_F(LayoutRestoreTest, FullScreenStateIsNotRestoredFromTheLayoutBlob)
 {

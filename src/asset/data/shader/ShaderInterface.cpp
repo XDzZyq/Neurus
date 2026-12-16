@@ -41,21 +41,6 @@ struct Type
 	std::vector<uint32_t> operands;
 };
 
-// Names and compiler-assigned type IDs can change between compilations. The
-// byte layout behind a descriptor or a push-constant pointer must still match.
-struct BufferLayout
-{
-	spv::Op type;
-	std::vector<uint32_t> operands;
-	std::vector<BufferLayout> members;
-	uint32_t arrayStride = 0;
-	uint32_t offset = 0;
-	uint32_t matrixStride = 0;
-	bool rowMajor = false;
-
-	bool operator==(const BufferLayout&) const = default;
-};
-
 using Binding = std::tuple<spv::StorageClass, uint32_t, uint32_t>;
 
 // A 64-bit scalar occupies two component slots. Keeping scalar type information
@@ -301,9 +286,9 @@ public:
 		return result;
 	}
 
-	std::map<Binding, BufferLayout> Resources() const
+	std::map<Binding, ShaderResourceLayout> Resources() const
 	{
-		std::map<Binding, BufferLayout> result;
+		std::map<Binding, ShaderResourceLayout> result;
 		for (const auto& [id, variable] : m_variables)
 		{
 			const auto [pointer, storage] = variable;
@@ -316,59 +301,21 @@ public:
 		return result;
 	}
 
-	std::string CustomComputeProblem(const ShaderStruct& shader) const
+	ShaderResourceInterface ResourceMetadata() const
 	{
-		if (!m_entry)
-			return "compiled shader has no compute entry point";
-		if (WorkgroupSize() != std::array<uint32_t, 3>{shader.local_size_x, shader.local_size_y, shader.local_size_z})
-			return "edited workgroup size does not match compiled shader; compile the shader first";
-		std::set<uint32_t> compiledBindings;
+		ShaderResourceInterface result;
+		result.hasEntryPoint = m_entry != 0;
+		result.workgroupSize = WorkgroupSize();
 		for (const auto& [id, variable] : m_variables)
 		{
 			const auto [pointer, storage] = variable;
 			const auto& decoration = Decorations(id);
 			if (!decoration.binding && storage != spv::StorageClass::PushConstant)
 				continue;
-			if (storage != spv::StorageClass::UniformConstant || decoration.descriptorSet != 0)
-				return "custom compute supports only image descriptors in set 0";
-			compiledBindings.insert(*decoration.binding);
-			const auto uniform = std::ranges::find_if(shader.uniform_list, [&](const S_Uniform& value) {
-				return value.binding >= 0 && static_cast<uint32_t>(value.binding) == *decoration.binding;
-			});
-			if (uniform == shader.uniform_list.end())
-				return "compiled descriptor has no matching shader port; compile the shader first";
-			const auto type = uniform->actualType.empty() ? ShaderStruct::ParseType(uniform->type) : uniform->actualType;
-			auto layout = Layout(m_types.at(pointer).operands.at(1));
-			const bool sampled = type == "sampler2D";
-			if (sampled)
-			{
-				if (layout.type != spv::Op::OpTypeSampledImage || layout.members.size() != 1)
-					return "compiled input is not a non-array sampler2D";
-				auto imageType = layout.members.front();
-				layout = std::move(imageType);
-			}
-			else if (type != "image2D" || !decoration.nonReadable || decoration.nonWritable)
-				return "compiled output must be a writeonly image2D";
-			const auto& image = layout.operands;
-			if (layout.type != spv::Op::OpTypeImage || image.size() < 6
-			    || image[0] != static_cast<uint32_t>(spv::Dim::Dim2D) || image[1] != 0
-			    || image[2] != 0 || image[3] != 0 || image[4] != (sampled ? 1u : 2u)
-			    || layout.members.size() != 1 || layout.members[0].type != spv::Op::OpTypeFloat
-			    || layout.members[0].operands != std::vector<uint32_t>{32})
-				return "compiled image does not match the custom 2D color image contract";
-			if (!sampled && uniform->imageFormat != "rgba16f" && uniform->imageFormat != "rgba8")
-				return "unsupported custom compute storage image format";
-			const auto format = sampled ? spv::ImageFormat::Unknown : uniform->imageFormat == "rgba16f"
-			                  ? spv::ImageFormat::Rgba16f : spv::ImageFormat::Rgba8;
-			if (image[5] != static_cast<uint32_t>(format))
-				return "edited image format does not match compiled shader; compile the shader first";
+			result.resources.push_back({storage, decoration.descriptorSet, decoration.binding,
+				decoration.nonReadable, decoration.nonWritable, Layout(m_types.at(pointer).operands.at(1))});
 		}
-		for (const auto& uniform : shader.uniform_list)
-		{
-			if (uniform.binding < 0 || !compiledBindings.contains(static_cast<uint32_t>(uniform.binding)))
-				return "shader port '" + uniform.name + "' has no matching compiled descriptor; compile the shader first";
-		}
-		return {};
+		return result;
 	}
 
 private:
@@ -427,10 +374,10 @@ private:
 		return it == m_decorations.end() ? empty : it->second;
 	}
 
-	BufferLayout Layout(uint32_t id) const
+	ShaderResourceLayout Layout(uint32_t id) const
 	{
 		const auto& [type, args] = m_types.at(id);
-		BufferLayout layout{type, {}, {}};
+		ShaderResourceLayout layout{type, {}, {}};
 		layout.arrayStride = Decorations(id).arrayStride;
 		if (type == spv::Op::OpTypeStruct)
 		{
@@ -554,16 +501,12 @@ ShaderStruct ReflectBuiltInShaderInterface(std::span<const uint32_t> words, Shad
 	return StageInterface(words, model).BuiltInMetadata(model);
 }
 
-std::string CustomComputeShaderInterfaceProblem(const ShaderUnit& stage)
+ShaderResourceInterface ReflectShaderResources(std::span<const uint32_t> words, ShaderType stage)
 {
-	try
-	{
-		return StageInterface(stage.spv, spv::ExecutionModel::GLCompute).CustomComputeProblem(stage.parsed);
-	}
-	catch (const std::exception& failure)
-	{
-		return std::string("Cannot reflect custom compute interface: ") + failure.what();
-	}
+	const auto model = stage == ShaderType::COMPUTE ? spv::ExecutionModel::GLCompute :
+	                   stage == ShaderType::VERTEX ? spv::ExecutionModel::Vertex :
+	                   stage == ShaderType::GEOMETRY ? spv::ExecutionModel::Geometry : spv::ExecutionModel::Fragment;
+	return StageInterface(words, model).ResourceMetadata();
 }
 
 std::string PassShaderInterfaceProblem(const ShaderUnit& expected, const ShaderUnit& selected, ShaderType stage)
@@ -595,6 +538,17 @@ std::string PassShaderInterfaceProblem(const ShaderStruct& a, std::span<const ui
 	const StageInterface original(expectedSpv, model), edited(selectedSpv, model);
 	if (stage == ShaderType::COMPUTE && original.WorkgroupSize() != edited.WorkgroupSize())
 		return "compiled workgroup size differs from the pass dispatch";
+	// Resources() is keyed by storage/set/binding and can collapse two distinct
+	// declarations at one descriptor slot. Inspect the uncollapsed reflection first.
+	std::set<std::pair<uint32_t, uint32_t>> occupied;
+	for (const auto& resource : edited.ResourceMetadata().resources)
+	{
+		if (!resource.binding || resource.storage == spv::StorageClass::PushConstant)
+			continue;
+		const auto key = std::pair{resource.descriptorSet, *resource.binding};
+		if (!occupied.insert(key).second)
+			return "duplicate compiled descriptor binding " + std::to_string(*resource.binding);
+	}
 	const auto bindings = original.Resources();
 	for (const auto& [binding, layout] : edited.Resources())
 	{

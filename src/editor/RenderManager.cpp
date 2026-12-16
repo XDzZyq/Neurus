@@ -1,9 +1,11 @@
 #include "editor/RenderManager.hpp"
+#include "asset/components/ExportComponent.hpp"
 #include "editor/contexts/RenderGraphView.hpp"
 
 #include "shader/BuiltInRenderData.hpp"
 #include "shader/NeuralShader.hpp"
 #include "asset/data/ShaderData.hpp"
+#include "asset/data/RenderGraphNodeData.hpp"
 #include "asset/data/render_graph/CPUGraphValidation.hpp"
 #include "asset/data/render_graph/PortSource.hpp"
 #include "core/Log.hpp"
@@ -87,7 +89,7 @@ std::vector<CPUGraphDiagnostic> RenderManager::Diagnostics() const
 {
 	const auto& graph = Graph();
 	const bool hasUncompiled = std::ranges::any_of(graph.nodes, [](const auto& node) {
-		return node->data.shader && !node->data.shader->IsValid();
+		return node->data.Pass() && node->data.Pass()->shader && !node->data.Pass()->shader->IsValid();
 	});
 	if (!hasUncompiled)
 		return ValidateCPUGraph(graph, *m_renderDefaults);
@@ -95,11 +97,12 @@ std::vector<CPUGraphDiagnostic> RenderManager::Diagnostics() const
 	// Restoring an absent artifact selects the same built-in fallback as publication.
 	auto effective = graph.Clone();
 	for (const auto& node : effective->nodes)
-		if (node->data.pass != "CustomComputePass" && node->data.pass != "NeuralPass"
-		    && node->data.shader && !node->data.shader->IsValid())
+		if (node->data.Pass() && node->data.Kind() != "CustomComputePass"
+		    && node->data.Kind() != "NeuralPass"
+		    && node->data.Pass()->shader && !node->data.Pass()->shader->IsValid())
 		{
-			node->data.shader.reset();
-			if (const auto* ports = m_renderDefaults->Ports().FindPassPorts(node->data.pass))
+			node->data.Pass()->shader.reset();
+			if (const auto* ports = m_renderDefaults->Ports().FindPassPorts(node->data.Kind()))
 				ReconcilePassPorts(*effective, *node, *ports);
 		}
 	return ValidateCPUGraph(*effective, *m_renderDefaults);
@@ -112,6 +115,7 @@ std::shared_ptr<RenderGraphData> RenderManager::CreateGraph(bool publish)
 		auto graph = m_renderDefaults->Graph()->Clone();
 		auto pooled = std::shared_ptr<RenderGraphData>(std::move(graph));
 		m_resources.Register(pooled);
+		if (pooled->members.empty()) pooled->RegisterNodes(m_resources);
 		m_graph = pooled;
 		InvalidateGraphView();
 		m_problems.clear();
@@ -145,6 +149,7 @@ bool RenderManager::SetGraph(std::unique_ptr<RenderGraphData> graph)
 	{
 		auto pooled = std::shared_ptr<RenderGraphData>(std::move(graph));
 		m_resources.Register(pooled);
+		if (pooled->members.empty()) pooled->RegisterNodes(m_resources);
 		m_graph = std::move(pooled);
 	}
 	Publish();
@@ -157,10 +162,34 @@ void RenderManager::RegisterShader(const std::shared_ptr<ShaderData>& shader)
 	shader->SetName(m_resources.SetName(uid, shader->GetName()));
 }
 
+std::shared_ptr<RenderGraphNodeData> RenderManager::CreateNode(std::string name)
+{
+	return m_resources.Load<RenderGraphNodeData>(std::move(name));
+}
+
 void RenderManager::DiscardCreation(int uid)
 {
+	if (m_exports)
+		for (const auto& entry : m_exports->entries)
+			if (entry.uid == uid) return;
 	if (m_resources.Get<RenderGraphData>(uid))
 	{
+		// A failed graph creation owns its freshly registered default definitions.
+		// Remove the graph first so no definition is still claimed by its projection.
+		const auto graph = m_resources.Get<RenderGraphData>(uid);
+		std::vector<int> nodeUids;
+		for (const auto& node : graph->nodes) nodeUids.push_back(graph->NodeUid(*node));
+		if (m_graph && m_graph->GetObjectID() == uid) ResetGraph(false);
+		m_resources.Remove(uid);
+		for (int nodeUid : nodeUids) DiscardCreation(nodeUid);
+		return;
+	}
+	if (m_resources.Get<RenderGraphNodeData>(uid))
+	{
+		for (const int id : m_resources.RegisteredIds())
+			if (const auto graph = std::dynamic_pointer_cast<RenderGraphData>(m_resources.GetLive(id)); graph)
+				for (const auto& node : graph->nodes)
+					if (graph->NodeUid(*node) == uid) return;
 		m_resources.Remove(uid);
 		return;
 	}
@@ -171,12 +200,17 @@ void RenderManager::DiscardCreation(int uid)
 		if (const auto graph = std::dynamic_pointer_cast<RenderGraphData>(object))
 		{
 			for (const auto& node : graph->nodes)
-				if (node->data.shader && node->data.shader.id() == uid)
+				if (node->data.Pass() && node->data.Pass()->shader && node->data.Pass()->shader.id() == uid)
 					return;
 		}
 		else if (const auto mesh = std::dynamic_pointer_cast<Mesh>(object))
 		{
 			if (mesh->o_shader && mesh->o_shader.id() == uid)
+				return;
+		}
+		else if (const auto node = std::dynamic_pointer_cast<RenderGraphNodeData>(object))
+		{
+			if (node->Pass() && node->Pass()->shader && node->Pass()->shader.id() == uid)
 				return;
 		}
 	}
@@ -212,16 +246,17 @@ void RenderManager::Publish()
 
 	for (const auto& node : graph->nodes)
 	{
-		if (node->data.shader)
+		if (!node->data.Pass()) continue;
+		if (node->data.Pass()->shader)
 		{
 			try
 			{
-				ValidatePassShader(node->data.pass, *node->data.shader, *m_renderDefaults);
+				ValidatePassShader(node->data.Kind(), *node->data.Pass()->shader, *m_renderDefaults);
 				continue;
 			}
 			catch (const std::exception& error)
 			{
-				if (node->data.pass == "CustomComputePass" || node->data.pass == "NeuralPass")
+				if (node->data.Kind() == "CustomComputePass" || node->data.Kind() == "NeuralPass")
 				{
 					report(node->name + ": " + error.what());
 					// A failed custom effect must keep the last published graph,
@@ -229,10 +264,10 @@ void RenderManager::Publish()
 					return;
 				}
 				report(node->name + " uses its built-in shader: " + error.what());
-				node->data.shader.reset();
+				node->data.Pass()->shader.reset();
 			}
 		}
-		else if (node->data.pass == "NeuralPass")
+		else if (node->data.Kind() == "NeuralPass")
 		{
 			report(node->name + ": NeuralPass requires a NeuralShader");
 			return;
@@ -240,7 +275,7 @@ void RenderManager::Publish()
 
 		// Saved sockets may use custom shader names. Match built-in sockets
 		// by their binding or location so the clone keeps its connections.
-		if (const auto* builtin = ports.FindPassPorts(node->data.pass))
+		if (const auto* builtin = ports.FindPassPorts(node->data.Kind()))
 		{
 			try
 			{
@@ -272,9 +307,10 @@ void RenderManager::Publish()
 	std::unordered_map<std::string, render::PublishedNeuralShader> neuralShaders;
 	for (const auto& node : graph->nodes)
 	{
-		if (node->data.pass == "NeuralPass")
+		if (!node->data.Pass()) continue;
+		if (node->data.Kind() == "NeuralPass")
 		{
-			const auto* shader = dynamic_cast<const NeuralShader*>(node->data.shader.get());
+			const auto* shader = dynamic_cast<const NeuralShader*>(node->data.Pass()->shader.get());
 			if (!shader || !shader->IsValid())
 			{
 				report(node->name + ": NeuralPass requires compiled Python source");
@@ -284,7 +320,7 @@ void RenderManager::Publish()
 				shader->GetObjectID(), shader->GetVersion(), shader->GetCompiledCode()});
 			continue;
 		}
-		if (const auto& shader = node->data.shader;
+		if (const auto& shader = node->data.Pass()->shader;
 		    shader && uploaded.insert(shader->GetObjectID()).second)
 			m_sink->Post(render::MakeUploadShaderRequest(*shader));
 	}
@@ -299,7 +335,7 @@ bool RenderManager::ReferencesShader(const int uid) const
 		return false;
 	for (const auto& node : m_graph->nodes)
 	{
-		if (node->data.shader && node->data.shader.id() == uid)
+		if (node->data.Pass() && node->data.Pass()->shader && node->data.Pass()->shader.id() == uid)
 			return true;
 	}
 	return false;

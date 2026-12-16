@@ -30,13 +30,11 @@
 namespace neurus
 {
 
-/**
- * @brief Fetch/lookup plus the name registry over a UID-keyed object pool.
- */
-class IResourceLookup
+/// Archive references require only UID resolution, not a mutable name registry.
+class IResourceResolver
 {
 public:
-	virtual ~IResourceLookup() = default;
+	virtual ~IResourceResolver() = default;
 
 	/**
 	 * @brief Looks up a pooled resource by ID (base, untyped fetch).
@@ -44,6 +42,18 @@ public:
 	 * @return Shared pointer to the UID base, or nullptr if absent.
 	 */
 	virtual std::shared_ptr<UID> Get(int id) const = 0;
+	template<class T>
+	std::shared_ptr<T> Get(int id) const
+	{
+		return std::dynamic_pointer_cast<T>(Get(id));
+	}
+};
+
+/// Fetch/lookup plus the name registry over a UID-keyed object pool.
+class IResourceLookup : public IResourceResolver
+{
+public:
+	using IResourceResolver::Get;
 
 	/**
 	 * @brief True if a resource with the given ID is registered.
@@ -101,18 +111,6 @@ public:
 	virtual void ForEachOfType(
 		std::type_index type,
 		const std::function<void(const std::shared_ptr<UID>&)>& fn) const = 0;
-
-	/**
-	 * @brief Typed lookup: fetches by ID and casts to T.
-	 * @tparam T Requested type (may be a base like UID/ObjectID).
-	 * @param id Resource UID.
-	 * @return Typed shared_ptr, or nullptr if absent or of a different type.
-	 */
-	template<class T>
-	std::shared_ptr<T> Get(int id) const
-	{
-		return std::dynamic_pointer_cast<T>(Get(id));
-	}
 
 	/**
 	 * @brief Typed name lookup: resolves a name within T's type.

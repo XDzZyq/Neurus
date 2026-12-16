@@ -3,20 +3,22 @@
 #include "asset/data/render_graph/GraphEndpoint.hpp"
 #include "asset/data/render_graph/GraphOutputTag.hpp"
 #include "asset/data/render_graph/CPUPorts.hpp"
+#include "asset/data/shader/ShaderStage.hpp"
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
-#include <set>
 #include <string>
 #include <utility>
 #include <vector>
 
-namespace neurus::project { struct RenderGraphNodeRecord; }
+namespace neurus::project { struct RenderGraphNodeRecord; struct RenderGraphRecord; }
 
 namespace neurus {
 
 struct CPUGraphDiagnostic;
+struct GraphSelectionState;
 
 namespace editor::intent {
 
@@ -38,11 +40,33 @@ struct GraphDocumentTarget
 
 namespace editor::intent {
 
-/// Adds a custom compute node. A zero graph UID addresses the unmaterialized default.
+/// Adds a node of the requested kind. A zero graph UID addresses the unmaterialized default.
 struct AddGraphDocumentNode
 {
 	GraphDocumentTarget target;
 	float x, y;
+	std::string kind = "CustomComputePass";
+};
+
+/// Appends an installed typed node export into the captured document.
+struct AddGraphDocumentTemplate
+{
+	GraphDocumentTarget target;
+	std::string qualifiedId;
+	std::string id;
+	std::uint64_t catalogGeneration = 0;
+	float x = 0, y = 0;
+	std::string* createdId = nullptr;
+	std::string* error = nullptr;
+};
+
+/// Replaces the authored graph content while retaining its document identity.
+struct ApplyGraphDocumentTemplate
+{
+	GraphDocumentTarget target;
+	std::string qualifiedId;
+	std::uint64_t catalogGeneration = 0;
+	std::string* error = nullptr;
 };
 
 struct SelectGraphDocumentNode
@@ -54,6 +78,24 @@ struct SelectGraphDocumentNode
 } // namespace editor::intent
 
 namespace editor::event {
+
+/// Synchronous handoff of an imported template after its temporary graph has
+/// relinquished its definitions. The caller owns the imported closure and scope.
+struct GraphTemplateReplaceRequested
+{
+	const project::RenderGraphRecord& record;
+	const std::vector<int>& importedUids;
+	const GraphSelectionState& originalSelection;
+	std::string* error;
+};
+
+struct GraphTemplateSelectionCaptureRequested { GraphSelectionState& selection; };
+struct GraphTemplateNodeSelectionRequested
+{
+	int nodeUid;
+	const GraphSelectionState& originalSelection;
+	std::string* error;
+};
 
 struct GraphNodeSelectionRequested
 {
@@ -109,6 +151,7 @@ struct GraphAliasSetRequested
 	int graphUid;
 	GraphAliasTarget item;
 	std::string alias;
+	int nodeUid = 0;
 };
 
 } // namespace editor::event
@@ -127,26 +170,33 @@ struct SetGraphDocumentConnection
 
 namespace editor::event {
 
-/// Reply slots and edit payloads are borrowed for synchronous dispatch. A
-/// controller writes a failure to error when supplied and throws otherwise.
+/// Explicit compilation only. Reads and topology edits use the CPU sockets.
 struct GraphFlushRequested
 {
-	std::vector<CPUGraphDiagnostic>* diagnostics = nullptr;
+	int shaderUid = -1;
+	ShaderType stage{};
 	std::string* error = nullptr;
 };
 
-/// Validate the completed document and publish its changed resources once.
-struct GraphCommitRequested
-{
-	bool topologyChanged = false;
-	std::set<int> shaderUids;
-	/// Interactive topology edits can repair an incompatible custom shader draft.
-	bool allowCustomShaderDrafts = false;
-};
+/// A replacement source supersedes automatic structure compilation for this stage.
+struct ShaderSourceReplaced { int shaderUid; ShaderType stage; };
+
+/// Facts emitted only after successful document mutation, including replay.
+struct GraphDocumentChanged {};
+struct GraphResourceCreated { int uid; };
+struct ShaderArtifactChanged { int uid; bool portsChanged = false; };
 
 } // namespace editor::event
 
 namespace editor::intent {
+
+/// Validate compiled drafts and request publication at the successful scope boundary.
+/// Diagnostics are returned without rejecting the script, so it can repair the draft.
+struct PublishRenderGraph
+{
+	std::vector<CPUGraphDiagnostic>* diagnostics;
+	std::string* error = nullptr;
+};
 
 struct AddRenderGraphNode
 {
@@ -154,6 +204,25 @@ struct AddRenderGraphNode
 	std::string* createdId;
 	std::string* error = nullptr;
 	std::optional<std::pair<float, float>> position;
+};
+/// Copies an authored node into a new independent definition. The shader is
+/// shared unless deepCopyShader is requested; connections are not copied.
+struct DuplicateRenderGraphNode
+{
+	std::string node, name;
+	bool deepCopyShader = false;
+	std::string* createdId = nullptr;
+	std::string* error = nullptr;
+};
+/// Adds a saved node with its exact sockets, layout, aliases and shader identity.
+/// The record is borrowed for synchronous Editor dispatch only.
+struct AddRenderGraphNodeRecord
+{
+	const project::RenderGraphNodeRecord& node;
+	bool selected = false;
+	bool active = false;
+	std::string* error = nullptr;
+	std::vector<int> createdUids; ///< Entire import closure owned by this addition.
 };
 struct RemoveRenderGraphNode
 {
@@ -229,6 +298,7 @@ struct GraphNodePositionSetRequested
 	int graphUid;
 	std::string node;
 	float x, y;
+	int nodeUid = 0;
 };
 
 struct GraphNodeWidthSetRequested
@@ -236,6 +306,7 @@ struct GraphNodeWidthSetRequested
 	int graphUid;
 	std::string node;
 	float width, x;
+	int nodeUid = 0;
 };
 
 struct GraphNodeMembershipSetRequested
@@ -256,6 +327,7 @@ struct GraphSocketMembershipSetRequested
 	CPUPort port;
 	std::size_t index;
 	bool present;
+	int nodeUid = 0;
 };
 
 struct GraphNodeRenameRequested
@@ -263,6 +335,7 @@ struct GraphNodeRenameRequested
 	int graphUid;
 	const std::string& from;
 	const std::string& to;
+	int nodeUid = 0;
 };
 
 struct GraphProducerSetRequested
@@ -270,6 +343,7 @@ struct GraphProducerSetRequested
 	int graphUid;
 	const GraphEndpoint& destination;
 	std::optional<GraphEndpoint> before, after;
+	int destinationUid = 0, beforeUid = 0, afterUid = 0;
 };
 
 struct GraphOutputTagSetRequested
@@ -277,6 +351,7 @@ struct GraphOutputTagSetRequested
 	int graphUid;
 	const GraphEndpoint& output;
 	const std::optional<GraphOutputTag>& tag;
+	int nodeUid = 0;
 };
 
 // A shader assignment owns only the socket declarations it changes, not graph topology.
@@ -291,6 +366,7 @@ struct GraphNodeShaderSetRequested
 	const std::string& node;
 	int shaderUid;
 	const GraphShaderSockets* sockets = nullptr;
+	int nodeUid = 0;
 };
 
 } // namespace editor::event

@@ -352,9 +352,14 @@ directory.
 runs with its CWD at its own tree's *root* - where the POST_BUILD step copies
 `res/`. For `build/debug` the root and the binary are the same directory; for a
 multi-config tree the binary is one level down (`build/Debug/neurus_test` on
-CI), which is why CI runs `ctest` from `build/`. Launching the binary by hand
-from anywhere else makes `res/` unresolvable and can write reference images to a
-path outside the tree entirely.
+CI), which is why CI runs `ctest` from `build/`. Launching elsewhere can break
+CWD-relative test helpers and redirect reference images outside the tree.
+
+Project lookup does not use that CWD. When staging fixtures, preserve the
+layout relative to each JSON file or rebase its paths. Bundled projects need
+`obj/` and `tex/` beside the JSON; `test/asset/projects/` uses `../../../res/`.
+Stage plugin `passes/` and `render_graphs/` alongside `res/shaders/`, including
+the shader's `common.glsl` dependency.
 
 ## CI
 

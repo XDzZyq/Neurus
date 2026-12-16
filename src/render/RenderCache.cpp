@@ -8,6 +8,7 @@
 #include "render_graph/ResourceTag.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <stdexcept>
 #include <utility>
@@ -305,16 +306,15 @@ std::optional<uint32_t> RenderCache::GetShadowIntensityLayer(const int lightUID,
 		return it->second;
 	}
 
-	// Slow path: light not yet registered (e.g. test context or first frame).
-	// Lazily allocate the next available index.
-	const uint32_t layer = static_cast<uint32_t>(rc_uidToShadowLayer.size());
-	if (layer >= MAX_SHADOW_LAYERS)
-	{
-		// More shadow casters than layers is a normal user state: UpdateLighting
-		// leaves the extras at shadowMapIndex = -1, so the shader applies no
-		// shadow for them. The caller skips the light; no log per frame.
-		return std::nullopt;
-	}
+	// Only standalone pass contexts without a lighting upload may allocate here.
+	// Once SSBOs exist, absent means unshadowed even when there are free slots.
+	if (rc_hasLightingAssignments) return std::nullopt;
+	std::array<bool, MAX_SHADOW_LAYERS> occupied{};
+	for (const auto& [uid, layer] : rc_uidToShadowLayer)
+		occupied[layer] = true;
+	const auto free = std::find(occupied.begin(), occupied.end(), false);
+	if (free == occupied.end()) return std::nullopt;
+	const auto layer = static_cast<uint32_t>(free - occupied.begin());
 
 	rc_uidToShadowLayer[lightUID] = layer;
 	NEURUS_LOG("[RenderCache] Allocated shadow intensity layer " << layer
@@ -420,6 +420,7 @@ void RenderCache::Clean()
 	rc_environmentGPUs = std::make_shared<const EnvironmentTable>();
 	rc_lightGPUs.clear();
 	rc_uidToShadowLayer.clear();
+	rc_hasLightingAssignments = false;
 	rc_lightingCache.reset();
 	rc_pipelineCache.Clear();
 }
@@ -432,6 +433,7 @@ void RenderCache::RemoveSceneResources()
 	rc_environmentGPUs = std::make_shared<const EnvironmentTable>();
 	rc_lightGPUs.clear();
 	rc_uidToShadowLayer.clear();
+	rc_hasLightingAssignments = false;
 	rc_uidToSSBOIdx.clear();
 
 	// Project files may restore the same shader UID/version with different code.
@@ -575,13 +577,13 @@ namespace
 	};
 
 	LightPartition PartitionLights(
-		const std::unordered_map<int,
-			std::variant<PointLightStruct, SunLightStruct, AreaLightStruct, SpotLightStruct>>& lightDict)
+		const std::unordered_map<int, LightUpload>& lightDict)
 	{
 		LightPartition partition;
 
-		for (const auto& [uid, lightVariant] : lightDict)
+		for (const auto& [uid, upload] : lightDict)
 		{
+			const auto& lightVariant = upload.data;
 			if (const auto* point = std::get_if<PointLightStruct>(&lightVariant))
 			{
 				partition.points.push_back({uid, *point});
@@ -604,14 +606,13 @@ namespace
 	}
 } // namespace
 
-void RenderCache::UpdateLighting(const std::unordered_map<int,
-                                 std::variant<PointLightStruct, SunLightStruct, AreaLightStruct, SpotLightStruct>>& lightDict)
+void RenderCache::UpdateLighting(const std::unordered_map<int, LightUpload>& lightDict)
 {
 	assert(rc_lightingCache && "InitLightingCache must be called before UpdateLighting");
 
-	// --- Clear index maps ---
+	// SSBO order may change; shadow ownership survives while the caster is eligible.
 	rc_uidToSSBOIdx.clear();
-	rc_uidToShadowLayer.clear();
+	rc_hasLightingAssignments = true;
 
 	// --- Separate by kind; the SSBO order is UID-sorted for determinism ---
 	LightPartition partition = PartitionLights(lightDict);
@@ -657,27 +658,31 @@ void RenderCache::UpdateLighting(const std::unordered_map<int,
 		areaVec.push_back(areaEntries[i].second);
 	}
 
-	// --- Assign shadow map indices (shared pool: point, then spot, then sun, max MAX_SHADOW_LAYERS) ---
-	uint32_t shadowIdx = 0;
-	for (const auto& [uid, pl] : pointEntries)
+	// Keep existing casters in their layers. A new point light must not evict
+	// an existing sun or spot, and disabling shadows must release the slot.
+	std::erase_if(rc_uidToShadowLayer, [&](const auto& entry) {
+		const auto light = lightDict.find(entry.first);
+		return light == lightDict.end() || !light->second.castsShadow;
+	});
+	std::array<bool, MAX_SHADOW_LAYERS> occupied{};
+	for (const auto& [uid, layer] : rc_uidToShadowLayer)
+		occupied[layer] = true;
+	std::vector<int> pendingCasters;
+	size_t casterCount = 0;
+	for (const auto& [uid, upload] : lightDict)
 	{
-		if (shadowIdx >= MAX_SHADOW_LAYERS) break;
-		rc_uidToShadowLayer[uid] = shadowIdx++;
+		if (!upload.castsShadow) continue;
+		++casterCount;
+		if (!rc_uidToShadowLayer.contains(uid)) pendingCasters.push_back(uid);
 	}
-	for (const auto& [uid, sp] : spotEntries)
+	std::sort(pendingCasters.begin(), pendingCasters.end());
+	for (const int uid : pendingCasters)
 	{
-		if (shadowIdx >= MAX_SHADOW_LAYERS) break;
-		rc_uidToShadowLayer[uid] = shadowIdx++;
-	}
-	for (const auto& [uid, sp] : areaEntries)
-	{
-		if (shadowIdx >= MAX_SHADOW_LAYERS) break;
-		rc_uidToShadowLayer[uid] = shadowIdx++;
-	}
-	for (const auto& [uid, sl] : sunEntries)
-	{
-		if (shadowIdx >= MAX_SHADOW_LAYERS) break;
-		rc_uidToShadowLayer[uid] = shadowIdx++;
+		const auto free = std::find(occupied.begin(), occupied.end(), false);
+		if (free == occupied.end()) break;
+		const auto layer = static_cast<uint32_t>(free - occupied.begin());
+		rc_uidToShadowLayer[uid] = layer;
+		*free = true;
 	}
 
 	// --- Stamp shadowMapIndex on each struct ---
@@ -716,10 +721,9 @@ void RenderCache::UpdateLighting(const std::unordered_map<int,
 	rc_lightingCache->UpdateSpotLights(spotVec);
 	rc_lightingCache->UpdateAreaLights(areaVec);
 
-	const size_t lightCount = pointVec.size() + sunVec.size() + spotVec.size() + areaVec.size();
-	if (rc_uidToShadowLayer.size() < lightCount)
+	if (rc_uidToShadowLayer.size() < casterCount)
 	{
-		NEURUS_LOG("[RenderCache] " << (lightCount - rc_uidToShadowLayer.size())
+		NEURUS_LOG("[RenderCache] " << (casterCount - rc_uidToShadowLayer.size())
 		           << " light(s) got no shadow layer (MAX_SHADOW_LAYERS="
 		           << MAX_SHADOW_LAYERS << "), they cast no shadow");
 	}
@@ -730,9 +734,7 @@ void RenderCache::UpdateLighting(const std::unordered_map<int,
 	           << rc_uidToShadowLayer.size() << " shadow casters");
 }
 
-bool RenderCache::UpdateLightingReallocates(const std::unordered_map<int,
-                                            std::variant<PointLightStruct, SunLightStruct,
-                                                         AreaLightStruct, SpotLightStruct>>& lightDict) const
+bool RenderCache::UpdateLightingReallocates(const std::unordered_map<int, LightUpload>& lightDict) const
 {
 	// No lighting storage means the rebuild asserts; nothing can be replaced.
 	if (!rc_lightingCache)

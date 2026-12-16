@@ -105,13 +105,13 @@ relative to `neurus`; domain headers such as `SceneEvents.hpp` and
 | --- | --- | --- |
 | UI / CLI / Script to Editor | `editor::intent::<Action>` | `SetPosition`, `SelectObject`, `Undo`, `CompileShaderUnit` |
 | Editor to Renderer | `render::<Action>Request` | `UploadMeshRequest`, `UpdateLightRequest`, `ResetAccumulationRequest` |
-| Within Editor | `editor::event::<FactOrRequest>` | `SceneModified`, `LightingInvalidated`, `GraphCommitRequested`, `SelectionRestoreRequested` |
+| Within Editor | `editor::event::<FactOrRequest>` | `SceneModified`, `LightingInvalidated`, `GraphFlushRequested`, `SelectionRestoreRequested` |
 
 An edit intent names an action to apply, so `editor::intent::SetPosition` is
 handled before the position changes. Internal events distinguish completed facts
 (`SceneModified`, `ShaderCompiled`), invalidated state (`RenderInvalidated`,
 `LightDataInvalidated`) and work still to perform (`ShaderCodeSetRequested`,
-`GraphCommitRequested`). Renderer requests are owned values posted through
+`GraphFlushRequested`). Renderer requests are owned values posted through
 `render::RenderRequestSink::Post`; they never enter `EventQueue`.
 
 The namespaces describe the contract rather than an exclusive sender:

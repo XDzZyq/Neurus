@@ -6,6 +6,7 @@
 #include "RenderGraph.hpp"
 #include "render_api/RenderContext.hpp"
 #include "ResourceTag.hpp"
+#include "asset/data/render_graph/DataKinds.hpp"
 #include "render/passes/NeuralPass.hpp"
 
 #include <algorithm>
@@ -62,22 +63,22 @@ RenderGraph::NodeT* RenderGraph::AddPass(Pass* pass, const CPUPorts& ports,
 		throw std::runtime_error("RenderGraph::AddPass: pass must be non-null");
 
 	auto body = MakePassBody(*pass, std::move(externalInputs), std::move(id), ports.ports.empty());
-	auto nodeName = body.io.name.empty() ? std::string("Pass") : body.io.name;
+	auto nodeName = body.Pass()->io.name.empty() ? std::string("Pass") : body.Pass()->io.name;
 	auto* node = m_graph.AddNode(std::move(nodeName), std::move(body));
 	m_isCompiled = false;
 	m_compiled.clear();
 
-	if (node->data.legacyExternal)
+	if (node->data.Pass()->legacyExternal)
 	{
 		// Overlay passes still declare image I/O through PassIO. Their socket
 		// names are the attachment names and any unconnected input is external.
-		for (const auto& binding : node->data.io.reads)
+		for (const auto& binding : node->data.Pass()->io.reads)
 		{
 			auto* input = node->AddInput(AttachmentNameToString(binding.resource));
 			input->data = PassPort{input->name, PortDirection::Input, "",
 			                         binding.binding, 0};
 		}
-		for (const auto& binding : node->data.io.writes)
+		for (const auto& binding : node->data.Pass()->io.writes)
 		{
 			auto* output = node->AddOutput(AttachmentNameToString(binding.resource));
 			output->data = PassPort{output->name, PortDirection::Output, "",
@@ -104,16 +105,55 @@ RenderGraph::NodeT* RenderGraph::AddPass(Pass* pass, const CPUPorts& ports,
 	return node;
 }
 
-RenderGraph::PassBody RenderGraph::MakePassBody(Pass& pass, std::vector<std::string> externalInputs,
+RenderGraph::NodeBody RenderGraph::MakePassBody(Pass& pass, std::vector<std::string> externalInputs,
                                                 std::string id, bool legacyExternal)
 {
 	PassBody body;
 	body.pass = &pass;
 	body.io = pass.GetIO();
-	body.id = id.empty() ? (body.io.name.empty() ? "Pass" : body.io.name) : std::move(id);
+	if (id.empty()) id = body.io.name.empty() ? "Pass" : body.io.name;
 	body.externalInputs = std::move(externalInputs);
 	body.legacyExternal = legacyExternal;
-	return body;
+	return {std::move(id), std::move(body)};
+}
+
+std::string_view RenderGraph::DataBody::OutputType(std::string_view port) const
+{
+	const auto* info = FindDataKind(kind);
+	const auto* output = info ? info->ports.Find(port, PortDirection::Output) : nullptr;
+	return output ? std::string_view(output->type) : std::string_view{};
+}
+
+vk::DescriptorBufferInfo RenderGraph::DataBody::OutputBuffer(std::string_view port, const RenderCache& cache) const
+{
+	if (kind == "Camera" && port == "camera" && cache.GetCameraGPU().IsValid())
+		return cache.GetCameraGPU().GetDescriptorInfo();
+	return {};
+}
+
+RenderGraph::NodeBody RenderGraph::MakeDataBody(std::string kind, std::string id)
+{
+	if (!FindDataKind(kind)) throw std::invalid_argument("Unknown graph data kind: " + kind);
+	if (id.empty()) id = kind;
+	return {std::move(id), DataBody{std::move(kind)}};
+}
+
+RenderGraph::NodeT* RenderGraph::AddDataSource(std::string kind, std::string id)
+{
+	auto body = MakeDataBody(kind, std::move(id));
+	auto name = body.id;
+	auto* node = m_graph.AddNode(std::move(name), std::move(body));
+	for (const auto& port : FindDataKind(kind)->ports.Outputs())
+		node->AddOutput(port.name)->data = PassPort::FromCPUPort(port);
+	Reset();
+	return node;
+}
+
+size_t RenderGraph::PassCount() const
+{
+	if (m_isCompiled)
+		return std::ranges::count_if(m_compiled, [](const auto* node) { return node->data.Pass() != nullptr; });
+	return std::ranges::count_if(m_graph.nodes, [](const auto& node) { return node->data.Pass() != nullptr; });
 }
 
 void RenderGraph::Adopt(GraphT graph)
@@ -159,15 +199,28 @@ void RenderGraph::Compile(const std::set<std::string>* active)
 		std::erase_if(m_compiled, [&](const NodeT* node) { return !active->contains(node->name); });
 	for (auto* node : m_compiled)
 	{
-		if (node->data.legacyExternal)
+		if (!node->data.Pass()) continue;
+		if (node->data.Pass()->legacyExternal)
 			continue;
 
 		for (const auto& input : node->inputs)
 		{
+			if (input->data.type == "CameraUBO"
+			    || (input->IsConnected() && input->incoming.from->data.type == "CameraUBO"))
+			{
+				if (!input->IsConnected())
+					throw std::runtime_error("RenderGraph::Compile: camera input '" + node->name
+					                         + "." + input->name + "' must be connected");
+				const auto& producer = *input->incoming.from;
+				if (producer.data.type != input->data.type
+				    || (!producer.owner->data.Data() || producer.owner->data.Data()->OutputType(producer.data.name) != input->data.type))
+					throw std::runtime_error("RenderGraph::Compile: camera input '" + node->name
+					                         + "." + input->name + "' requires a Camera resource output");
+			}
 			if (input->IsConnected())
 				continue;
 
-			const auto& external = node->data.externalInputs;
+			const auto& external = node->data.Pass()->externalInputs;
 			if (std::find(external.begin(), external.end(), input->data.name) != external.end())
 				continue;
 
@@ -177,17 +230,24 @@ void RenderGraph::Compile(const std::set<std::string>* active)
 		}
 	}
 
-	// --- Binding plan: one image descriptor per connected input and per image output ---
+	// --- Binding plan: descriptors for connected inputs and image outputs ---
 	for (auto* node : m_compiled)
 	{
-		node->data.imageBindings.clear();
-		if (node->data.legacyExternal)
+		if (!node->data.Pass()) continue;
+		node->data.Pass()->imageBindings.clear();
+		node->data.Pass()->bufferBindings.clear();
+		if (node->data.Pass()->legacyExternal)
 			continue;
 
-		const auto selfManaged = node->data.pass->SelfManagedBindings();
+		const auto selfManaged = node->data.Pass()->pass->SelfManagedBindings();
 		const auto append = [&](const PassPort& port)
 		{
-			AppendImageBinding(node->data.imageBindings, port.name, port.direction, port.type,
+			if (port.direction == PortDirection::Input && port.type == "CameraUBO")
+			{
+				node->data.Pass()->bufferBindings.push_back({port.name, port.binding, vk::DescriptorType::eUniformBuffer});
+				return;
+			}
+			AppendImageBinding(node->data.Pass()->imageBindings, port.name, port.direction, port.type,
 			                   port.binding, selfManaged);
 		};
 		for (const auto& input : node->inputs)
@@ -233,16 +293,28 @@ void RenderGraph::ExecuteRange(vk::CommandBuffer cmd, RenderCache& cache,
 	for (size_t index = begin; index < end; ++index)
 	{
 		auto* node = m_compiled[index];
-		const std::string& name = node->data.io.name;
+		if (!node->data.Pass()) continue;
+		const std::string& name = node->data.Pass()->io.name;
 
-		// --- Resolve this node's images from the planned resource cache ---
+		// --- Resolve connected resource sources and planned images ---
 		const vk::Extent2D renderExtent{ctx.width, ctx.height};
 		PassResources resources;
 
 		for (const auto& input : node->inputs)
 		{
-			if (node->data.legacyExternal || !input->IsConnected())
+			if (node->data.Pass()->legacyExternal || !input->IsConnected())
 				continue;
+
+			if (input->data.type == "CameraUBO")
+			{
+				const auto& producer = *input->incoming.from;
+				const auto buffer = producer.owner->data.Data()->OutputBuffer(producer.data.name, cache);
+				if (!buffer.buffer)
+					throw std::runtime_error("RenderGraph::Execute: camera resource '"
+					                         + producer.owner->data.id + "." + producer.name + "' is unavailable");
+				resources.SetInputBuffer(input->data.name, buffer);
+				continue;
+			}
 
 			const std::string key =
 				ResourceKey(input->incoming.from->owner->data.id, input->incoming.from->name);
@@ -260,7 +332,7 @@ void RenderGraph::ExecuteRange(vk::CommandBuffer cmd, RenderCache& cache,
 
 		for (const auto& output : node->outputs)
 		{
-			if (node->data.legacyExternal)
+			if (node->data.Pass()->legacyExternal)
 				continue;
 
 			const std::string key = ResourceKey(node->data.id, output->name);
@@ -274,10 +346,10 @@ void RenderGraph::ExecuteRange(vk::CommandBuffer cmd, RenderCache& cache,
 			resources.SetOutput(output->data.name, &cache.GetResource(key, renderExtent));
 		}
 
-		if (!node->data.legacyExternal)
+		if (!node->data.Pass()->legacyExternal)
 		{
-			WritePassBindings(*node->data.pass, cache, ctx, resources,
-			                  node->data.imageBindings);
+			WritePassBindings(*node->data.Pass()->pass, cache, ctx, resources,
+			                  node->data.Pass()->imageBindings, node->data.Pass()->bufferBindings);
 		}
 
 		profiler.BeginPass(cmd, name);
@@ -285,12 +357,12 @@ void RenderGraph::ExecuteRange(vk::CommandBuffer cmd, RenderCache& cache,
 
 		const PassFrame frame{cache, ctx, std::move(resources), ctx.frameIndex};
 		const PassStats stats = [&]() -> PassStats {
-			if (auto* neural = dynamic_cast<NeuralPass*>(node->data.pass))
+			if (auto* neural = dynamic_cast<NeuralPass*>(node->data.Pass()->pass))
 			{
 				neural->RecordRead(cmd, frame);
 				return {};
 			}
-			return node->data.pass->Record(cmd, frame);
+			return node->data.Pass()->pass->Record(cmd, frame);
 		}();
 
 		const auto cpuEnd = std::chrono::steady_clock::now();

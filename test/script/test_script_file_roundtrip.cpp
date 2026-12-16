@@ -202,7 +202,9 @@ assert g.create().uid == g.uid
 	ASSERT_TRUE(graph);
 	const int uid = graph->GetObjectID();
 	EXPECT_EQ(resources.Get<RenderGraphData>(uid), graph);
-	EXPECT_EQ(resources.Size(), before + 1);
+	EXPECT_EQ(resources.Size(), before + 1 + graph->nodes.size());
+	for (const auto& node : graph->nodes)
+		EXPECT_TRUE(resources.Contains(graph->NodeUid(*node)));
 	EXPECT_TRUE(editor.IsDirty());
 	ASSERT_EQ(editor.GetHistory().undo.size(), 1u);
 
@@ -240,7 +242,7 @@ assert g.create().uid == g.uid
 	ASSERT_TRUE(graph);
 	EXPECT_EQ(graph->GetObjectID(), uid);
 	EXPECT_EQ(resources.Get<RenderGraphData>(uid), graph);
-	EXPECT_EQ(graph->nodes.size(), 7u);
+	EXPECT_EQ(graph->nodes.size(), 8u);
 	for (const auto& node : graph->nodes)
-		EXPECT_FALSE(node->data.shader);
+		EXPECT_TRUE(!node->data.Pass() || !node->data.Pass()->shader);
 }

@@ -1,4 +1,5 @@
 #pragma once
+#include "plugin/PluginCatalog.hpp"
 
 #include "ui/panels/UIPanel.hpp"
 #include "editor/events/GraphEvents.hpp"
@@ -28,6 +29,8 @@ public:
 signals:
 	void createRequested(const neurus::editor::intent::CreateGraphDocument& request);
 	void nodeAddRequested(const neurus::editor::intent::AddGraphDocumentNode& request);
+	void templateAddRequested(const neurus::editor::intent::AddGraphDocumentTemplate& request);
+	void templateApplyRequested(const neurus::editor::intent::ApplyGraphDocumentTemplate& request);
 	void nodeMoveRequested(const neurus::editor::intent::MoveGraphDocumentNode& request);
 	void nodeResizeRequested(const neurus::editor::intent::ResizeGraphDocumentNode& request);
 	void connectionRequested(const neurus::editor::intent::SetGraphDocumentConnection& request);
@@ -40,6 +43,7 @@ private:
 	std::optional<std::uint64_t> m_projectEpoch;
 	std::optional<int> m_graphUid;
 	std::uint64_t m_revision = 0;
+	plugin::CatalogSnapshot m_plugins;
 	bool m_retranslate = false;
 	RenderGraphCanvasModel* m_model;
 	NodeEditor* m_canvas;

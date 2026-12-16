@@ -402,20 +402,15 @@ PassStats ShadowIntensityPass::Record(vk::CommandBuffer cmdBuf, const PassFrame&
 		    ls.type != LightType::SPOTLIGHT &&
 		    ls.type != LightType::AREALIGHT) continue;
 
-		p_currentLightUID = uid;
-
-		{
-			LightGPU* lgpu = frame.cache.GetLightGPU(uid);
-			if (!lgpu || !lgpu->shadowDepthMap) continue;
-			auto& shadowCube = *lgpu->shadowDepthMap;
-			Barrier::Transition(cmdBuf, shadowCube, ImageState::DepthShaderRead);
-		}
-
+		LightGPU* lgpu = frame.cache.GetLightGPU(uid);
+		if (!lgpu || !lgpu->shadowDepthMap) continue;
 		// Lights past MAX_SHADOW_LAYERS have no layer (UpdateLighting stamps their
 		// shadowMapIndex = -1). Record nothing for them; lightIndex must not
 		// advance, so the next recorded light reuses the free descriptor slot.
 		const std::optional<uint32_t> layer = frame.cache.GetShadowIntensityLayer(uid, renderExtent);
 		if (!layer) continue;
+		p_currentLightUID = uid;
+		Barrier::Transition(cmdBuf, *lgpu->shadowDepthMap, ImageState::DepthShaderRead);
 
 		const uint32_t setIdx = frameIndex * kSetsPerFrameSlot + (lightIndex % kSetsPerFrameSlot);
 
@@ -473,19 +468,14 @@ PassStats ShadowIntensityPass::Record(vk::CommandBuffer cmdBuf, const PassFrame&
 		if (!ls.visibleInViewport || !ls.rendered) continue;
 		if (ls.type != LightType::SUNLIGHT) continue;
 
-		p_currentLightUID = uid;
-
-		{
-			LightGPU* slgpu = frame.cache.GetLightGPU(uid);
-			if (!slgpu || !slgpu->shadowDepthMap) continue;
-			auto& sunShadowMap = *slgpu->shadowDepthMap;
-			Barrier::Transition(cmdBuf, sunShadowMap, ImageState::DepthShaderRead);
-		}
-
+		LightGPU* slgpu = frame.cache.GetLightGPU(uid);
+		if (!slgpu || !slgpu->shadowDepthMap) continue;
 		// Same overflow rule as the point loop: a sun past MAX_SHADOW_LAYERS has
 		// no layer, so nothing is recorded and sunLightIndex stays put.
 		const std::optional<uint32_t> layer = frame.cache.GetShadowIntensityLayer(uid, renderExtent);
 		if (!layer) continue;
+		p_currentLightUID = uid;
+		Barrier::Transition(cmdBuf, *slgpu->shadowDepthMap, ImageState::DepthShaderRead);
 
 		const uint32_t setIdx = frameIndex * kSetsPerFrameSlot + (sunLightIndex % kSetsPerFrameSlot);
 

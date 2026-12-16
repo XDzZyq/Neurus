@@ -35,10 +35,23 @@
  */
 
 #include <gtest/gtest.h>
+#include <nlohmann/json.hpp>
+
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
 
 #include "asset/data/MeshData.hpp"
+#include "asset/Project.hpp"
+#include "asset/components/ExportComponent.hpp"
+#include "asset/components/ResourceComponent.hpp"
 #include "editor/Editor.hpp"
+#include "editor/events/ExportEvents.hpp"
+#include "editor/events/SceneEvents.hpp"
+#include "asset/ResourceType.hpp"
 #include "editor/viewport/EditorViewport.hpp"
+#include "plugin/PluginManager.hpp"
 #include "render_api/RenderFrameSnapshot.hpp"
 #include "scene/Camera.hpp"
 #include "scene/DebugLine.hpp"
@@ -50,6 +63,192 @@
 #include "script/ScriptContext.hpp"
 
 using namespace neurus;
+
+TEST(EditorSceneReference, FailedCameraLocalizationRestoresIdentityNameAndPoseButRetainsUnrelatedEdit)
+{
+	namespace fs = std::filesystem;
+	const auto root = fs::temp_directory_path() /
+		("neurus_camera_reference_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+	struct RemoveRoot { fs::path path; ~RemoveRoot() { std::error_code error; fs::remove_all(path, error); } } cleanup{root};
+	const auto package = root / "Neurus" / "versions" / "1.0" / std::string(64, 'a');
+	fs::create_directories(package / "assets");
+	const auto fixture = fs::path(__FILE__).parent_path().parent_path() / "asset/projects/with_editor.neurus.json";
+	nlohmann::ordered_json document;
+	{
+		std::ifstream input(fixture);
+		ASSERT_TRUE(input.is_open());
+		input >> document;
+	}
+	auto camera = document["project"]["m_resources"]["resources_"][0];
+	// The older project fixture's camera values are useful, but its cereal
+	// base-class envelope is not readable by the current resource archive.
+	// Serialize those values with the currently registered camera type.
+	const auto& source = camera["data"];
+	Camera authored;
+	authored.o_name = source["value0"]["o_name"].get<std::string>();
+	const auto& p = source["transform"]["m_position"];
+	authored.SetPosition({p["x"].get<float>(), p["y"].get<float>(), p["z"].get<float>()});
+	const auto& t = source["cam_tar"];
+	authored.SetTarPos({t["x"].get<float>(), t["y"].get<float>(), t["z"].get<float>()});
+	authored.ChangeCamPersp(source["cam_pers"].get<float>());
+	const auto* type = ResourceTypeRegistration::Find("neurus::Camera");
+	ASSERT_NE(type, nullptr);
+	std::ostringstream payload;
+	{
+		cereal::JSONOutputArchive archive(payload);
+		type->WriteBody(archive, authored);
+	}
+	camera["data"] = nlohmann::ordered_json::parse(payload.str())["data"];
+	document = {{"project", {{"m_resources", {{"next_uid", 114},
+		{"resources_", nlohmann::ordered_json::array({camera})}}}}}};
+	document["project"]["proj_exports"] = {{"exports", nlohmann::ordered_json::array({
+		{{"id", "public_camera"}, {"uid", 113}, {"type", "neurus::Camera"}}})}};
+	std::ofstream(package / "assets/camera.neurus.json") << document.dump();
+	const nlohmann::json manifest = {
+		{"name", "Neurus"}, {"namespace", "Neurus"}, {"version", "1.0"},
+		{"display_name", "Neurus"}, {"manifest_digest", std::string(64, 'a')},
+		{"python_root", "res/python"}, {"dependencies", nlohmann::json::array()},
+		{"contributions", nlohmann::json::array()},
+		{"libraries", nlohmann::json::array({{{"source", "assets/camera.neurus.json"}}})},
+		{"exports", nlohmann::json::array({{{"id", "Neurus:public_camera"}, {"uid", 113},
+			{"type", "neurus::Camera"}, {"source", "assets/camera.neurus.json"}}})}
+	};
+	std::ofstream(package / "manifest.json") << manifest.dump();
+	std::ofstream(root / "registry.json") << nlohmann::json{
+		{"schema_version", 1}, {"generation", 5},
+		{"plugins", {{"Neurus", {{"manifest", manifest}, {"generation", 5}, {"enabled", true}}}}}
+	}.dump();
+	plugin::PluginManager plugins({root, {}, {}, root / "environment", {}});
+	const auto catalog = plugins.Snapshot();
+	ASSERT_EQ(catalog.plugins.size(), 1u);
+	ASSERT_TRUE(catalog.plugins.front().activeEnabled) << catalog.plugins.front().diagnostic;
+	Editor editor(nullptr, {}, &plugins);
+	editor.Initialize();
+	editor.NewScene();
+	auto& events = editor.GetEventQueue();
+	auto& resources = editor.GetResourceManager();
+	auto& ops = editor.GetOperations();
+	int uid = 0;
+	std::string error;
+	events.Emit(editor::intent::ReferenceAsset{"Neurus:public_camera", &uid, &error, "neurus::Camera"});
+	ASSERT_TRUE(error.empty()) << error;
+	ASSERT_GT(uid, 0);
+	const auto referenced = resources.Get<Camera>(uid);
+	ASSERT_TRUE(referenced);
+	const auto name = referenced->o_name;
+	const auto position = referenced->GetPosition();
+	const auto target = referenced->cam_tar;
+	const auto fov = referenced->cam_pers;
+	const auto poolSize = resources.Size();
+	const auto history = ops.GetUndoStack().size();
+	const auto expectReadOnly = [&] {
+		EXPECT_THROW(events.Emit(editor::intent::RenameObject{uid, "forbidden"}), std::invalid_argument);
+		EXPECT_THROW(events.Emit(editor::intent::SetPosition{uid, 8.f, 3.f, 2.f}), std::invalid_argument);
+		EXPECT_THROW(events.Emit(editor::intent::SetCameraPose{uid, 8.f, 3.f, 2.f, 0.f, 0.f, 0.f}), std::invalid_argument);
+		EXPECT_THROW(events.Emit(editor::intent::SetCameraTarget{uid, 1.f, 2.f, 3.f}), std::invalid_argument);
+		EXPECT_THROW(events.Emit(editor::intent::SetCameraFov{uid, 35.f}), std::invalid_argument);
+		EXPECT_EQ(referenced->o_name, name);
+		EXPECT_EQ(referenced->GetPosition(), position);
+		EXPECT_EQ(referenced->cam_tar, target);
+		EXPECT_FLOAT_EQ(referenced->cam_pers, fov);
+		EXPECT_EQ(resources.ExternalId(uid), "Neurus:public_camera");
+	};
+		expectReadOnly();
+	EXPECT_EQ(ops.GetUndoStack().size(), history);
+	const auto unrelated = resources.Load<Camera>();
+	ASSERT_TRUE(unrelated);
+	const int unrelatedUid = unrelated->GetObjectID();
+	const auto unrelatedName = unrelated->o_name;
+	ops.BeginScriptScope("Failed camera localization");
+	events.Emit(editor::intent::RenameObject{unrelatedUid, "Unrelated Camera Draft"});
+	events.Emit(editor::intent::MakeLocal{uid, &error});
+	ASSERT_TRUE(error.empty()) << error;
+	events.Emit(editor::intent::RenameObject{uid, "Local Camera Draft"});
+	events.Emit(editor::intent::SetPosition{uid, 4.f, 5.f, 6.f});
+	EXPECT_NE(referenced->o_name, name);
+	EXPECT_NE(referenced->GetPosition(), position);
+	const auto failure = ops.EndScriptScope(false);
+	EXPECT_TRUE(failure.empty()) << failure;
+	EXPECT_EQ(resources.Size(), poolSize + 1);
+	EXPECT_EQ(ops.GetUndoStack().size(), history + 1) << "Only unrelated local draft should remain";
+	expectReadOnly();
+	EXPECT_EQ(unrelated->o_name, "Unrelated Camera Draft");
+	ops.Undo();
+	EXPECT_EQ(unrelated->o_name, unrelatedName);
+	expectReadOnly();
+}
+
+TEST(EditorSceneReference, ReferencedDebugLineRejectsPropertiesAndPositions)
+{
+	namespace fs = std::filesystem;
+	const auto root = fs::temp_directory_path() /
+		("neurus_debug_line_reference_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+	struct RemoveRoot { fs::path path; ~RemoveRoot() { std::error_code error; fs::remove_all(path, error); } } cleanup{root};
+	const auto package = root / "Neurus" / "versions" / "1.0" / std::string(64, 'a');
+	fs::create_directories(package / "assets");
+	ResourceManager source;
+	const auto line = source.Load<DebugLine>();
+	ASSERT_TRUE(line);
+	line->o_name = "Provider DebugLine";
+	line->SetWidth(2.f);
+	line->SetColor({0.2f, 0.4f, 0.6f, 1.f});
+	line->SetVertices({{0.f, 1.f, 2.f}, {3.f, 4.f, 5.f}});
+	const int sourceUid = line->GetObjectID();
+	const auto library = package / "assets/debug_line.neurus.json";
+	{
+		project::Project saved;
+		saved.Register<project::ResourceComponent>(source);
+		saved.Register<project::ExportComponent>(source).Mark(sourceUid, "public_line");
+		saved.Save(library.string());
+	}
+	const nlohmann::json manifest = {
+		{"name", "Neurus"}, {"namespace", "Neurus"}, {"version", "1.0"},
+		{"display_name", "Neurus"}, {"manifest_digest", std::string(64, 'a')},
+		{"python_root", "res/python"}, {"dependencies", nlohmann::json::array()},
+		{"contributions", nlohmann::json::array()},
+		{"libraries", nlohmann::json::array({{{"source", "assets/debug_line.neurus.json"}}})},
+		{"exports", nlohmann::json::array({{{"id", "Neurus:public_line"}, {"uid", sourceUid},
+			{"type", "neurus::DebugLine"}, {"source", "assets/debug_line.neurus.json"}}})}
+	};
+	std::ofstream(package / "manifest.json") << manifest.dump();
+	std::ofstream(root / "registry.json") << nlohmann::json{
+		{"schema_version", 1}, {"generation", 5},
+		{"plugins", {{"Neurus", {{"manifest", manifest}, {"generation", 5}, {"enabled", true}}}}}
+	}.dump();
+	plugin::PluginManager plugins({root, {}, {}, root / "environment", {}});
+	ASSERT_EQ(plugins.Snapshot().plugins.size(), 1u);
+	ASSERT_TRUE(plugins.Snapshot().plugins.front().activeEnabled)
+		<< plugins.Snapshot().plugins.front().diagnostic;
+	Editor editor(nullptr, {}, &plugins);
+	editor.Initialize();
+	editor.NewScene();
+	int uid = 0;
+	std::string error;
+	auto& events = editor.GetEventQueue();
+	events.Emit(editor::intent::ReferenceAsset{"Neurus:public_line", &uid, &error, "neurus::DebugLine"});
+	ASSERT_TRUE(error.empty()) << error;
+	ASSERT_GT(uid, 0);
+	const auto referenced = editor.GetResourceManager().Get<DebugLine>(uid);
+	ASSERT_TRUE(referenced);
+	const auto beforeWidth = referenced->GetWidth();
+	const auto beforeColor = referenced->GetColor();
+	const auto beforeVertices = referenced->GetVertices();
+	const auto beforeHistory = editor.GetOperations().GetUndoStack().size();
+	const auto beforePool = editor.GetResourceManager().Size();
+	EXPECT_THROW(events.Emit(editor::intent::SetDebugLineWidth{uid, beforeWidth + 3.f}), std::invalid_argument);
+	EXPECT_THROW(events.Emit(editor::intent::SetDebugColor{uid, 1.f, 0.f, 0.f, 1.f}), std::invalid_argument);
+	EXPECT_THROW(events.Emit(editor::intent::SetDebugPositions{uid, {9.f, 8.f, 7.f, 6.f, 5.f, 4.f}}),
+		std::invalid_argument);
+	EXPECT_FLOAT_EQ(referenced->GetWidth(), beforeWidth);
+	EXPECT_TRUE(glm::all(glm::equal(referenced->GetColor(), beforeColor)));
+	ASSERT_EQ(referenced->GetVertices().size(), beforeVertices.size());
+	for (std::size_t i = 0; i < beforeVertices.size(); ++i)
+		EXPECT_TRUE(glm::all(glm::equal(referenced->GetVertices()[i], beforeVertices[i])));
+	EXPECT_EQ(editor.GetResourceManager().ExternalId(uid), "Neurus:public_line");
+	EXPECT_TRUE(editor.GetResourceManager().IsReadOnly(uid));
+	EXPECT_EQ(editor.GetResourceManager().Size(), beforePool);
+	EXPECT_EQ(editor.GetOperations().GetUndoStack().size(), beforeHistory);
+}
 
 namespace
 {

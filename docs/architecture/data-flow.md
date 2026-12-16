@@ -57,7 +57,7 @@ The names distinguish three contracts; namespace prefixes below are relative to
 | --- | --- | --- |
 | UI / CLI / Script to Editor | `editor::intent::*` | `SetPosition`, `SelectObject`, `Undo` |
 | Editor to Renderer | `render::*Request` through `render::RenderRequestSink` | `UploadMeshRequest`, `ResetAccumulationRequest` |
-| Internal Editor communication | `editor::event::*` | `SceneModified`, `LightingInvalidated`, `GraphCommitRequested` |
+| Internal Editor communication | `editor::event::*` | `SceneModified`, `LightingInvalidated`, `GraphFlushRequested` |
 
 Public edit intents use imperative names. Internal completed facts use past
 tense, invalidations say what became stale, and requested work ends in

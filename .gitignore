@@ -94,6 +94,7 @@ screenshots/
 .omo/
 .ocx/
 .superpowers/
+notes/
 plans/
 specs/
 findings/
@@ -127,3 +128,5 @@ __pycache__/
 
 # Isolated feature checkouts
 /.agents/worktrees/
+
+.slim/deepwork/

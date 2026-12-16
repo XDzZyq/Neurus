@@ -6,9 +6,12 @@
 #include "asset/components/ResourceComponent.hpp"
 
 #include "core/Log.hpp"
+#include "core/ProjectMetadata.hpp"
 #include "asset/ResourceManager.hpp"
 #include "asset/ResourceInputArchive.hpp"
 #include "asset/ResourceType.hpp"
+#include "asset/PublishedAssetFields.hpp"
+#include "asset/PinnedResourceSession.hpp"
 
 // Force-link the polymorphic registration TUs (static libraries) so the pool's
 // UID-derived types are registered before serialization runs.
@@ -38,6 +41,8 @@ struct ResourceRecord
 	const ResourceTypeRegistration* type;
 	std::string name;
 	std::string payload;
+	std::string external;
+	ResourceTypeRegistration::AssetFields assets;
 };
 
 std::pair<int, ResourceRecord> readRecord(const Json& entry)
@@ -53,13 +58,26 @@ std::pair<int, ResourceRecord> readRecord(const Json& entry)
 	const auto* type = ResourceTypeRegistration::Find(type_name);
 	if (!type)
 		throw std::runtime_error("unknown resource type: " + type_name);
-	const auto& data = entry.at("data");
-	if (!data.is_object() || (type->ValidPayload && !type->ValidPayload(data)))
-		throw std::runtime_error("invalid pooled resource payload");
+	const bool hasData = entry.contains("data");
+	const bool hasExternal = entry.contains("external");
+	if (!metadata::ValidResourceBodyShape(entry.size(), hasData, hasExternal))
+		throw std::runtime_error("resource record requires exactly one data or external field");
+	if (hasData)
+	{
+		const auto& data = entry.at("data");
+		if (!data.is_object() || (type->ValidPayload && !type->ValidPayload(data)))
+			throw std::runtime_error("invalid pooled resource payload");
+	}
+	else if (!entry.at("external").is_string())
+		throw std::runtime_error("external resource ID must be a string");
+	else if (!ResourceManager::IsQualifiedExternalId(entry.at("external").get_ref<const std::string&>()))
+		throw std::runtime_error("invalid qualified external resource ID: " +
+			entry.at("external").get<std::string>());
 
 	std::string name;
-	if (!type->name_field.empty())
+	if (hasData && !type->name_field.empty())
 	{
+		const auto& data = entry.at("data");
 		const auto& fields = type->name_depth == 0 ? data : data.at("value0");
 		if (!fields.is_object())
 			throw std::runtime_error("invalid pooled name fields");
@@ -67,20 +85,26 @@ std::pair<int, ResourceRecord> readRecord(const Json& entry)
 			? fields.at(type->name_field).get<std::string>()
 			: type->DefaultName();
 	}
-	return {key.get<int>(), {type, std::move(name), entry.dump()}};
+	return {key.get<int>(), {type, std::move(name), entry.dump(),
+		hasExternal ? entry.at("external").get<std::string>() : std::string{},
+		hasData ? detail::StoredAssetFields(*type, entry.at("data"))
+			: ResourceTypeRegistration::AssetFields{}}};
 }
 
-void registerRecord(ResourceManager& pool, int id, ResourceRecord& record)
+void registerRecord(ResourceManager& pool, int id, ResourceRecord& record,
+	                AssetStore assetStore)
 {
-	auto payload = std::make_shared<const std::string>(std::move(record.payload));
-	auto populate = [&pool, id, payload, type = record.type](UID& resource)
+	auto backing = std::make_shared<DeferredAssetRecord>(DeferredAssetRecord{
+		std::make_shared<const std::string>(std::move(record.payload)), std::move(assetStore)});
+	auto restore = [&pool, id, backing, type = record.type]
+		(UID& resource, const IResourceResolver& lookup, bool metadataOnly)
 	{
 		try
 		{
-			std::istringstream stream(*payload);
-			ResourceInputArchive archive(stream, pool);
+			std::istringstream stream(*backing->payload);
+			ResourceInputArchive archive(stream, lookup, backing->store, metadataOnly);
 			type->ReadBody(archive, resource);
-			if (!IsUsableResource(resource))
+			if (!metadataOnly && !IsUsableResource(resource))
 			{
 				NEURUS_ERR("[ResourceComponent] UID " << id << " is not usable; dropping it from the project");
 				return false;
@@ -90,17 +114,22 @@ void registerRecord(ResourceManager& pool, int id, ResourceRecord& record)
 		}
 		catch (const std::exception& error)
 		{
+			if (dynamic_cast<const ExternalResolutionError*>(&error)) throw;
 			NEURUS_ERR("[ResourceComponent] Could not restore UID " << id << ": " << error.what());
 			return false;
 		}
 	};
-	pool.RegisterDeferred(id, record.type->type, record.type->Create, payload, std::move(populate));
+	auto populate = [restore, &pool](UID& resource) { return restore(resource, pool, false); };
+	auto snapshot = [restore](UID& resource, const IResourceResolver& lookup)
+		{ return restore(resource, lookup, true); };
+	pool.RegisterDeferred(id, record.type->type, record.type->Create, {},
+		std::move(populate), std::move(snapshot), std::move(backing));
 }
 
 } // namespace
 
-ResourceComponent::ResourceComponent(ResourceManager& resources)
-	: m_resources(resources)
+ResourceComponent::ResourceComponent(ResourceManager& resources, AssetStore assetStore)
+	: m_resources(resources), m_assetStore(std::move(assetStore))
 {
 }
 
@@ -110,6 +139,11 @@ void ResourceComponent::Save(cereal::JSONOutputArchive& ar) const
 }
 
 void ResourceComponent::LoadJson(const std::string& object)
+{
+	LoadJson(object, m_assetStore);
+}
+
+void ResourceComponent::LoadJson(const std::string& object, const AssetStore& store)
 {
 	// Parse before touching the pool: a corrupt file must fail the open rather
 	// than leave the document empty.
@@ -134,8 +168,12 @@ void ResourceComponent::LoadJson(const std::string& object)
 		}
 		catch (const std::exception& error)
 		{
+			std::string identity;
+			if (entry.is_object() && entry.contains("key") && entry.at("key").is_number_integer() &&
+			    entry.contains("type") && entry.at("type").is_string())
+				identity = " UID " + entry.at("key").dump() + " type " + entry.at("type").get<std::string>();
 			throw std::runtime_error(
-				"Unreadable resource record #" + std::to_string(index) + ": " + error.what());
+				"Unreadable resource record #" + std::to_string(index) + identity + ": " + error.what());
 		}
 		++index;
 	}
@@ -158,9 +196,13 @@ void ResourceComponent::LoadJson(const std::string& object)
 	// Claim names in ascending UID order without loading any of the objects.
 	for (auto& [id, record] : records)
 	{
-		registerRecord(m_resources, id, record);
-		if (!record.type->name_field.empty())
+		if (!record.external.empty())
+			m_resources.RegisterExternal(id, record.type->type, record.external);
+		else registerRecord(m_resources, id, record, store);
+		if (record.external.empty() && !record.type->name_field.empty())
 			m_resources.SetName(id, record.name);
+		if (!record.assets.empty())
+			m_resources.SeedPublishedAssets(id, record.type->name, store, record.assets);
 	}
 	m_resources.RaiseNextId(static_cast<int>(nextUid));
 }

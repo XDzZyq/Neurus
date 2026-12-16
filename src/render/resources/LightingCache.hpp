@@ -23,6 +23,7 @@
 #include <cstddef>
 #include "render/Texture.hpp"
 #include <vector>
+#include <variant>
 
 namespace neurus {
 
@@ -112,6 +113,13 @@ static_assert(offsetof(AreaLightStruct, colorR) == 48);
 static_assert(offsetof(AreaLightStruct, colorG) == 52);
 static_assert(offsetof(AreaLightStruct, colorB) == 56);
 static_assert(offsetof(AreaLightStruct, shadowMapIndex) == 60);
+
+/** @brief Renderer-side upload metadata; only data is copied into the light SSBO. */
+struct LightUpload
+{
+	std::variant<PointLightStruct, SunLightStruct, AreaLightStruct, SpotLightStruct> data;
+	bool castsShadow = false;
+};
 
 /**
  * @brief Push constants for the PBR lighting compute shader.

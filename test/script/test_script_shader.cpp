@@ -107,6 +107,7 @@ mesh.shader.create(fragment=compute)
 TEST_F(ScriptShader, CompileFailureRaisesTheFrontendMessage)
 {
 	const std::size_t before = neurus::LogBuffer::instance().ErrorCount();
+	const auto beforeSeq = neurus::LogBuffer::instance().HeadSeq();
 	Run(R"(
 import neurus
 mesh = neurus.scene.meshes["Ground"]
@@ -121,9 +122,19 @@ try:
 except RuntimeError as e:
     assert "bad" in str(e)
 )");
-	// AST generation rejects the malformed declaration before shaderc. The
-	// diagnostic reaches Python; a failed catch assertion would log an error.
-	EXPECT_EQ(neurus::LogBuffer::instance().ErrorCount(), before);
+	// The same frontend diagnostic reaches Python and the always-on error log.
+	EXPECT_EQ(neurus::LogBuffer::instance().ErrorCount(), before + 1);
+	bool found = false;
+	for (auto seq = beforeSeq + 1; seq <= neurus::LogBuffer::instance().HeadSeq(); ++seq)
+	{
+		neurus::LogEntry entry;
+		if (!neurus::LogBuffer::instance().BySeq(seq, entry) || entry.level != neurus::LogLevel::Error) continue;
+		EXPECT_NE(entry.message.find("Shader compile failed:"), std::string::npos);
+		EXPECT_NE(entry.message.find("stage=FRAGMENT"), std::string::npos);
+		EXPECT_NE(entry.message.find("bad"), std::string::npos);
+		found = true;
+	}
+	EXPECT_TRUE(found);
 }
 
 TEST_F(ScriptShader, CodeEditMarksProjectDirty)

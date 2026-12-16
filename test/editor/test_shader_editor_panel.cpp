@@ -27,6 +27,8 @@
 #include <QtNodes/internal/NodeGraphicsObject.hpp>
 
 #include "editor/Editor.hpp"
+#include "core/Log.hpp"
+#include "editor/controllers/GraphEditController.hpp"
 #include "editor/events/GraphEvents.hpp"
 #include "editor/events/OperationEvents.hpp"
 #include "asset/data/RenderGraphData.hpp"
@@ -142,6 +144,7 @@ protected:
     RenderConfig m_config;
     ControllerContext m_ctx{m_bus, m_resources, m_operations,
         [this]() { return &m_scene; }, [this]() { return &m_config; }};
+    GraphEditController m_graphEdits{m_ctx};
     ShaderController m_controller;
     std::shared_ptr<Mesh> m_mesh;
     UIContext m_uiContext;
@@ -363,7 +366,8 @@ TEST_F(ShaderEditorPanelTest, CompileShortcutUsesTheActiveShaderAndRequiresDirty
 	ASSERT_NE(mode, nullptr);
 	ASSERT_NE(code, nullptr);
 	m_panel.findChild<QToolButton*>("shaderCodeModeButton")->click();
-	m_panel.activateWindow();
+	QT_IGNORE_DEPRECATIONS(QApplication::setActiveWindow(&m_panel);)
+	ASSERT_EQ(QApplication::activeWindow(), &m_panel);
 	code->setFocus();
 	QApplication::processEvents();
 
@@ -504,6 +508,8 @@ TEST_F(ShaderEditorPanelTest, ShiftAAddsVectorMathThroughSharedHistory)
 	ASSERT_NE(modes, nullptr);
 	ASSERT_NE(canvas, nullptr);
 	modes->button(2)->click();
+	QT_IGNORE_DEPRECATIONS(QApplication::setActiveWindow(&m_panel);)
+	ASSERT_EQ(QApplication::activeWindow(), &m_panel);
 	canvas->viewport()->setFocus();
 	QApplication::processEvents();
 	const auto originalCount = VertexUnit().graph->nodes.size();
@@ -542,6 +548,8 @@ TEST_F(ShaderEditorPanelTest, ShaderAddMenuClosesWhenTargetChanges)
 	ASSERT_NE(modes, nullptr);
 	ASSERT_NE(canvas, nullptr);
 	modes->button(2)->click();
+	QT_IGNORE_DEPRECATIONS(QApplication::setActiveWindow(&m_panel);)
+	ASSERT_EQ(QApplication::activeWindow(), &m_panel);
 	canvas->viewport()->setFocus();
 	QApplication::processEvents();
 	QTest::keyClick(canvas->viewport(), Qt::Key_A, Qt::ShiftModifier);
@@ -1066,6 +1074,8 @@ TEST(ShaderEditorPanelViewTest, GraphShaderCreateDraftSwitchAndExplicitCompileUs
 	select("compose");
 	EXPECT_EQ(code->getCode(), "#version 450\nvoid main() { invalid; }");
 	ASSERT_TRUE(compile->isEnabled());
+	auto& logs = LogBuffer::instance();
+	const auto beforeCompile = logs.HeadSeq();
 	QTest::mouseClick(compile, Qt::LeftButton);
 	editor.Edit();
 	refresh();
@@ -1074,6 +1084,20 @@ TEST(ShaderEditorPanelViewTest, GraphShaderCreateDraftSwitchAndExplicitCompileUs
 	EXPECT_TRUE(compile->isEnabled());
 	EXPECT_EQ(shader->GetStage(ShaderType::COMPUTE).spv, originalSpv);
 	EXPECT_EQ(shader->GetStage(ShaderType::COMPUTE).code, "#version 450\nvoid main() { invalid; }");
+	int failures = 0;
+	for (auto seq = beforeCompile + 1; seq <= logs.HeadSeq(); ++seq)
+	{
+		LogEntry entry;
+		if (!logs.BySeq(seq, entry)
+		    || entry.message.find("[ShaderController] Shader compile failed:") == std::string::npos)
+			continue;
+		++failures;
+		EXPECT_EQ(entry.level, LogLevel::Error);
+		EXPECT_NE(entry.message.find("shader=" + std::to_string(target.shaderUid)), std::string::npos);
+		EXPECT_NE(entry.message.find("stage=" + ShaderData::TypeToString(ShaderType::COMPUTE)), std::string::npos);
+		EXPECT_NE(entry.message.find(shader->GetStage(ShaderType::COMPUTE).compileError), std::string::npos);
+	}
+	EXPECT_EQ(failures, 1);
 	std::string tinted = originalCode;
 	// Tint the final color read, not the earlier emission accumulation assignment.
 	const auto position = tinted.rfind("hdrSample.rgb");

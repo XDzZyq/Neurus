@@ -4,6 +4,7 @@
  */
 
 #include "script/ScriptSandbox.hpp"
+#include "script/PluginImports.hpp"
 
 #include <pybind11/stl.h>
 
@@ -55,6 +56,7 @@ class _Policy:
 _policy = None
 _saved_limits = None
 _original_import = builtins.__import__
+_importlib = __import__('importlib')
 
 _READ_EVENTS = frozenset(("os.listdir", "os.scandir", "os.chdir"))
 _WRITE_EVENTS = frozenset(("os.mkdir", "os.rmdir", "os.remove", "os.unlink",
@@ -170,6 +172,7 @@ class _BlockedModuleFinder:
         return None
 
 def _guarded_import(name, globals=None, locals=None, fromlist=(), level=0):
+    _plugin_imports['check_plugin_imports'](name, globals, fromlist, level)
     if level == 0:
         _check_blocked_import(name)
     return _original_import(name, globals, locals, fromlist, level)
@@ -313,6 +316,7 @@ if not getattr(sys, "_neurus_sandbox_hook_installed", False):
 
 sys.meta_path.insert(0, _BlockedModuleFinder())
 builtins.__import__ = _guarded_import
+_importlib.import_module = _plugin_imports['_guarded_import_module']
 
 _neurus_module._SandboxViolation = _SandboxViolation
 _neurus_module._SandboxImportViolation = _SandboxImportViolation
@@ -339,7 +343,11 @@ bool ScriptSandbox::Install()
 	{
 		pybind11::dict helper;
 		helper["_neurus_module"] = pybind11::module_::import("neurus");
+		pybind11::dict pluginImports;
+		pybind11::exec(script::kPluginImportSource, pluginImports, pluginImports);
+		helper["_plugin_imports"] = pluginImports;
 		pybind11::exec(kHelperSource, helper, helper);
+		pluginImports["_provider_violation"] = helper["_SandboxImportViolation"];
 		m_helper = helper;
 		m_violation = helper["_SandboxViolation"];
 		m_importViolation = helper["_SandboxImportViolation"];
@@ -393,6 +401,28 @@ void ScriptSandbox::ClearPolicy()
 	{
 		NEURUS_ERR("ScriptSandbox: clearing the policy failed: " << error.what());
 	}
+}
+
+void ScriptSandbox::SetPluginDependencies(
+	const std::vector<std::pair<std::string, std::vector<std::string>>>& edges,
+	const std::string& testOwner, const std::string& testRoot)
+{
+	if (!m_installed) return;
+	pybind11::object owner = testOwner.empty() ? pybind11::none() : pybind11::cast(testOwner);
+	pybind11::object root = testRoot.empty() ? pybind11::none() : pybind11::cast(testRoot);
+	m_helper["_plugin_imports"].cast<pybind11::dict>()["set_plugin_dependencies"](edges, owner, root);
+}
+
+void ScriptSandbox::ClearPluginDependencies()
+{
+	if (m_installed) m_helper["_plugin_imports"].cast<pybind11::dict>()["clear_plugin_dependencies"]();
+}
+
+pybind11::object ScriptSandbox::MountPluginPackage(const std::string& nameSpace,
+	const std::string& root, pybind11::object onMount)
+{
+	return m_helper["_plugin_imports"].cast<pybind11::dict>()["mount_plugin_package"](
+		nameSpace, root, onMount);
 }
 
 ScriptRunStatus ScriptSandbox::Classify(const pybind11::error_already_set& error) const

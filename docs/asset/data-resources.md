@@ -100,11 +100,47 @@ Helpers: `PixelByteSize(fmt)`, `ChannelCount(fmt)`, `IsSRGB(fmt)` (`RGBA8S`, `BG
 
 ## AssetPath (`asset/data/AssetPath.hpp`)
 
-Asset path resolution keeps project files portable:
+`AssetPath` retains the authored UTF-8 string and resolves it to a native
+`std::filesystem::path` for Unicode file I/O. Bound relative paths start at the
+declaring document's directory: `res/default.neurus.json` names `obj/sphere.obj`.
+There is no CWD or ancestor search. Only unbound paths use `ResolveAssetPath()`
+to map built-in `res/...` names to `NEURUS_RES_DIR`; other names pass through.
 
-- `ResolveAssetPath(path)` returns the first existing candidate: an absolute path passes through unchanged; a `res/...` path resolves against the compile-time `NEURUS_RES_DIR` (mirroring the renderer's `NEURUS_SHADER_DIR` convention); the fallback is working-directory-relative with a few up-walks (for tests). If none is found it returns the path unchanged, and the caller logs the failure and stays an identity shell.
-- `MakePortableAssetPath(path)` is the inverse for files inside the res directory: it returns `res/...` when the path lies under the res directory, otherwise the path unchanged.
-- Paths stored in project files stay relative (`res/obj/sphere.obj`), so `.neurus.json` files never contain absolute paths.
+For plugin libraries, the package root is a containment boundary, not the
+lookup base. A shader path `shaders/tint.comp.glsl` in
+`assets/library.neurus.json` resolves to `assets/shaders/tint.comp.glsl`.
+Rooted paths and canonical escapes, including through symlinks, are rejected.
+Explicit references use the session-pinned provider document and retain its
+asset store for deferred reads. Append copies source files and discovered
+dependencies into independently owned project assets; Make Local likewise
+persists the referenced closure as project-owned data. See
+[Project Serialization](project-serialization.md#typed-external-records-and-ownership).
+Cross-provider references in a plugin library require a direct declaration in
+`[tool.neurus.plugin.dependencies]` (for example `common = ">=1.2,<2"`). The
+Plugin layer validates this constraint graph on activation; Asset still resolves
+resource bodies lazily against the pinned provider snapshot and reports resource
+cycles separately. Python distributions belong in `[project].dependencies`, not
+in the asset reference or provider constraint table.
+
+Each shader include resolves relative to the including file under the same
+policy. After successful expansion, the loader explicitly records each bound
+parent-to-include edge with `AssetStore::RecordLoadedDependency()`.
+`Relative()` and `Resolve()` alone never register dependencies.
+
+## Project saves and managed assets
+
+An ordinary save reuses managed files and preserves authored paths. Save As
+copies managed files and recorded dependencies into independent storage,
+preserving relative shader includes. Saving again without reopening reuses
+that storage. An unreadable deferred record can be preserved in place, but
+Save As rejects it when the document identity changes because its dependencies
+cannot be relocated safely.
+
+The project writer stages the JSON beside the destination and checks the
+stream before replacing the document. Until replacement succeeds, newly
+created assets can be rolled back and live and deferred resources keep their
+previous backing. The application updates the project path and clears the
+dirty flag only after the save succeeds.
 
 ## Data flow
 

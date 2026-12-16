@@ -25,7 +25,7 @@ class PassFactoryTest : public VulkanTestShared
 {
 };
 
-TEST_F(PassFactoryTest, AllSevenKindsExist)
+TEST_F(PassFactoryTest, AllRegisteredKindsExist)
 {
 	if (!HasVulkan())
 		GTEST_SKIP() << "No Vulkan-capable GPU found.";
@@ -42,6 +42,7 @@ TEST_F(PassFactoryTest, AllSevenKindsExist)
 	EXPECT_NE(factory.Find("ComposePass"), nullptr);
 	EXPECT_NE(factory.Find("FXAAPass"), nullptr);
 	EXPECT_NE(factory.Find("CustomComputePass"), nullptr);
+	EXPECT_EQ(factory.Find("Camera"), nullptr); // Data sources are not executable passes.
 
 	EXPECT_EQ(factory.Find("NopePass"), nullptr);
 }
@@ -54,7 +55,8 @@ TEST(BuiltInRenderDataTest, PortsComeFromTheShaders)
 	const CPUPorts* geometry = catalog.FindPassPorts("GeometryPass");
 	ASSERT_NE(geometry, nullptr);
 	EXPECT_EQ(geometry->Outputs().size(), 8u);  // seven fragment outputs + depth
-	EXPECT_TRUE(geometry->Inputs().empty());
+	ASSERT_EQ(geometry->Inputs().size(), 1u);
+	EXPECT_EQ(geometry->Inputs()[0].type, "CameraUBO");
 	ASSERT_NE(geometry->Find("depth", PortDirection::Output), nullptr);
 
 	const CPUPorts* ssao = catalog.FindPassPorts("SSAOPass");

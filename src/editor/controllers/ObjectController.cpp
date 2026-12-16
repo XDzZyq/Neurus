@@ -12,6 +12,7 @@
 #include "core/Log.hpp"
 
 #include <string>
+#include <stdexcept>
 #include <vector>
 
 #include "editor/controllers/MutationNotify.hpp"
@@ -31,6 +32,12 @@
 
 namespace {
 
+void RequireEditable(const neurus::ControllerContext& ctx, int uid)
+{
+	if (ctx.isReadOnly && ctx.isReadOnly(uid))
+		throw std::invalid_argument("External object is read-only; Make Local before editing its properties");
+}
+
 // ---------------------------------------------------------------------------
 // Visibility
 // ---------------------------------------------------------------------------
@@ -39,6 +46,8 @@ void OnSetVisibility(const neurus::editor::intent::SetVisibility& e, const neuru
 {
 	auto obj = ctx.resources.Get<neurus::ObjectID>(e.objectUid);
 	if (!obj) return;
+	if (ctx.isReadOnly && ctx.isReadOnly(e.objectUid))
+		throw std::invalid_argument("External object is read-only; Make Local before editing its visibility");
 
 	const neurus::VisibilityState before{ obj->is_viewport, obj->is_rendered };
 	obj->SetVisible(e.viewportVisible, e.renderVisible);
@@ -58,6 +67,8 @@ void OnSetPosition(const neurus::editor::intent::SetPosition& e, const neurus::C
 {
 	auto obj = ctx.resources.Get<neurus::ObjectID>(e.objectUid);
 	if (!obj) return;
+	if (ctx.isReadOnly && ctx.isReadOnly(e.objectUid))
+		throw std::invalid_argument("External object is read-only; Make Local before editing its transform");
 	void* transformPtr = obj->GetTransform();
 	if (!transformPtr) return;
 	auto* transform = static_cast<neurus::Transform3D*>(transformPtr);
@@ -74,6 +85,8 @@ void OnSetRotation(const neurus::editor::intent::SetRotation& e, const neurus::C
 {
 	auto obj = ctx.resources.Get<neurus::ObjectID>(e.objectUid);
 	if (!obj) return;
+	if (ctx.isReadOnly && ctx.isReadOnly(e.objectUid))
+		throw std::invalid_argument("External object is read-only; Make Local before editing its transform");
 	void* transformPtr = obj->GetTransform();
 	if (!transformPtr) return;
 	auto* transform = static_cast<neurus::Transform3D*>(transformPtr);
@@ -90,6 +103,8 @@ void OnSetScale(const neurus::editor::intent::SetScale& e, const neurus::Control
 {
 	auto obj = ctx.resources.Get<neurus::ObjectID>(e.objectUid);
 	if (!obj) return;
+	if (ctx.isReadOnly && ctx.isReadOnly(e.objectUid))
+		throw std::invalid_argument("External object is read-only; Make Local before editing its transform");
 	void* transformPtr = obj->GetTransform();
 	if (!transformPtr) return;
 	auto* transform = static_cast<neurus::Transform3D*>(transformPtr);
@@ -103,10 +118,12 @@ void OnSetScale(const neurus::editor::intent::SetScale& e, const neurus::Control
 }
 
 void OnRenameObject(const neurus::editor::intent::RenameObject& e,
-                             const neurus::ControllerContext& ctx)
+                              const neurus::ControllerContext& ctx)
 {
 	auto obj = ctx.resources.Get<neurus::ObjectID>(e.objectUid);
 	if (!obj) return;
+	if (ctx.isReadOnly && ctx.isReadOnly(e.objectUid))
+		throw std::invalid_argument("External object is read-only; Make Local before renaming");
 
 	const std::string before = obj->o_name;
 	const std::string unique = ctx.resources.SetName(e.objectUid, e.name);
@@ -130,6 +147,8 @@ void OnSetCameraTarget(const neurus::editor::intent::SetCameraTarget& e, const n
 	// every property edit addressed to it.
 	auto cam = ctx.resources.Get<neurus::Camera>(e.objectUid);
 	if (!cam) return;
+	if (ctx.isReadOnly && ctx.isReadOnly(e.objectUid))
+		throw std::invalid_argument("External camera is read-only; Make Local before editing its properties");
 
 	const glm::vec3 pos = cam->GetPosition();
 	const glm::vec3 before = cam->cam_tar;
@@ -149,6 +168,8 @@ void OnSetCameraFov(const neurus::editor::intent::SetCameraFov& e, const neurus:
 	// Pool lookup, not the scene camera list - see OnSetCameraTarget().
 	auto cam = ctx.resources.Get<neurus::Camera>(e.objectUid);
 	if (!cam) return;
+	if (ctx.isReadOnly && ctx.isReadOnly(e.objectUid))
+		throw std::invalid_argument("External camera is read-only; Make Local before editing its properties");
 
 	const float before = cam->cam_pers;
 	cam->ChangeCamPersp(e.fov);
@@ -161,6 +182,8 @@ void OnSetCameraPose(const neurus::editor::intent::SetCameraPose& e, const neuru
 	// Pool lookup, not the scene camera list - see OnSetCameraTarget().
 	auto cam = ctx.resources.Get<neurus::Camera>(e.objectUid);
 	if (!cam) return;
+	if (ctx.isReadOnly && ctx.isReadOnly(e.objectUid))
+		throw std::invalid_argument("External camera is read-only; Make Local before editing its pose");
 
 	// One path for a live absolute-pose write (a script setting Camera.position)
 	// and the replay of CameraTransformOp: capture the before pose, apply the
@@ -183,6 +206,8 @@ void OnSetMeshShadow(const neurus::editor::intent::SetMeshShadow& e, const neuru
 {
 	auto mesh = ctx.resources.Get<neurus::Mesh>(e.objectUid);
 	if (!mesh) return;
+	if (ctx.isReadOnly && ctx.isReadOnly(e.objectUid))
+		throw std::invalid_argument("External mesh is read-only; Make Local before editing its properties");
 
 	const bool before = mesh->using_shadow;
 	mesh->EnableShadow(e.enabled);
@@ -194,6 +219,8 @@ void OnSetMeshMaterial(const neurus::editor::intent::SetMeshMaterial& e, const n
 {
 	auto mesh = ctx.resources.Get<neurus::Mesh>(e.objectUid);
 	if (!mesh) return;
+	if (ctx.isReadOnly && ctx.isReadOnly(e.objectUid))
+		throw std::invalid_argument("External mesh is read-only; Make Local before editing its properties");
 
 	const bool before = mesh->using_material;
 	mesh->EnableMaterial(e.enabled);
@@ -209,6 +236,8 @@ void OnSetLightPower(const neurus::editor::intent::SetLightPower& e, const neuru
 {
 	auto light = ctx.resources.Get<neurus::Light>(e.objectUid);
 	if (!light) return;
+	if (ctx.isReadOnly && ctx.isReadOnly(e.objectUid))
+		throw std::invalid_argument("External light is read-only; Make Local before editing its properties");
 
 	const float before = light->light_power;
 	light->SetPower(e.power);
@@ -220,6 +249,8 @@ void OnSetLightColor(const neurus::editor::intent::SetLightColor& e, const neuru
 {
 	auto light = ctx.resources.Get<neurus::Light>(e.objectUid);
 	if (!light) return;
+	if (ctx.isReadOnly && ctx.isReadOnly(e.objectUid))
+		throw std::invalid_argument("External light is read-only; Make Local before editing its properties");
 
 	const glm::vec3 before = light->light_color;
 	const glm::vec3 after(e.r, e.g, e.b);
@@ -232,6 +263,8 @@ void OnSetLightRadius(const neurus::editor::intent::SetLightRadius& e, const neu
 {
 	auto light = ctx.resources.Get<neurus::Light>(e.objectUid);
 	if (!light) return;
+	if (ctx.isReadOnly && ctx.isReadOnly(e.objectUid))
+		throw std::invalid_argument("External light is read-only; Make Local before editing its properties");
 
 	const float before = light->light_radius;
 	light->SetRadius(e.radius);
@@ -243,6 +276,8 @@ void OnSetLightShadow(const neurus::editor::intent::SetLightShadow& e, const neu
 {
 	auto light = ctx.resources.Get<neurus::Light>(e.objectUid);
 	if (!light) return;
+	if (ctx.isReadOnly && ctx.isReadOnly(e.objectUid))
+		throw std::invalid_argument("External light is read-only; Make Local before editing its properties");
 
 	const bool before = light->use_shadow;
 	light->SetShadow(e.enabled);
@@ -259,6 +294,8 @@ void OnSetLightCutoff(const neurus::editor::intent::SetLightCutoff& e, const neu
 {
 	auto light = ctx.resources.Get<neurus::Light>(e.objectUid);
 	if (!light) return;
+	if (ctx.isReadOnly && ctx.isReadOnly(e.objectUid))
+		throw std::invalid_argument("External light is read-only; Make Local before editing its properties");
 
 	const float before = light->spot_cutoff;
 	light->SetCutoff(e.cutoff);
@@ -270,6 +307,8 @@ void OnSetLightRatio(const neurus::editor::intent::SetLightRatio& e, const neuru
 {
 	auto light = ctx.resources.Get<neurus::Light>(e.objectUid);
 	if (!light || light->light_type != neurus::AREALIGHT) return;
+	if (ctx.isReadOnly && ctx.isReadOnly(e.objectUid))
+		throw std::invalid_argument("External light is read-only; Make Local before editing its properties");
 	if (!std::isfinite(e.ratio) || e.ratio <= 0.0f)
 	{
 		NEURUS_ERR("Area light ratio must be finite and positive");
@@ -285,6 +324,8 @@ void OnSetLightOuterCutoff(const neurus::editor::intent::SetLightOuterCutoff& e,
 {
 	auto light = ctx.resources.Get<neurus::Light>(e.objectUid);
 	if (!light) return;
+	if (ctx.isReadOnly && ctx.isReadOnly(e.objectUid))
+		throw std::invalid_argument("External light is read-only; Make Local before editing its properties");
 
 	const float before = light->spot_outer_cutoff;
 	light->SetOuterCutoff(e.outerCutoff);
@@ -301,6 +342,8 @@ void OnSetEnvironmentIntensity(const neurus::editor::intent::SetEnvironmentInten
 {
 	auto env = ctx.resources.Get<neurus::Environment>(e.objectUid);
 	if (!env) return;
+	if (ctx.isReadOnly && ctx.isReadOnly(e.objectUid))
+		throw std::invalid_argument("External environment is read-only; Make Local before editing its properties");
 
 	const float before = env->GetIntensity();
 	env->SetIntensity(e.intensity);
@@ -313,6 +356,8 @@ void OnSetEnvironmentRotation(const neurus::editor::intent::SetEnvironmentRotati
 {
 	auto env = ctx.resources.Get<neurus::Environment>(e.objectUid);
 	if (!env) return;
+	if (ctx.isReadOnly && ctx.isReadOnly(e.objectUid))
+		throw std::invalid_argument("External environment is read-only; Make Local before editing its properties");
 
 	const float before = env->GetRotation();
 	env->SetRotation(e.rotation);
@@ -359,6 +404,7 @@ bool ForDebugObject(const neurus::IResourceLookup& resources, int uid, Fn&& fn)
 
 void OnSetDebugColor(const neurus::editor::intent::SetDebugColor& e, const neurus::ControllerContext& ctx)
 {
+	RequireEditable(ctx, e.objectUid);
 	const glm::vec4 after(e.r, e.g, e.b, e.a);
 	const bool found = ForDebugObject(ctx.resources, e.objectUid, [&](auto& obj) {
 		const glm::vec4 before = obj.GetColor();
@@ -370,6 +416,7 @@ void OnSetDebugColor(const neurus::editor::intent::SetDebugColor& e, const neuru
 
 void OnSetDebugOpacity(const neurus::editor::intent::SetDebugOpacity& e, const neurus::ControllerContext& ctx)
 {
+	RequireEditable(ctx, e.objectUid);
 	const bool found = ForDebugObject(ctx.resources, e.objectUid, [&](auto& obj) {
 		const float before = obj.GetOpacity();
 		obj.SetOpacity(e.opacity);
@@ -380,6 +427,7 @@ void OnSetDebugOpacity(const neurus::editor::intent::SetDebugOpacity& e, const n
 
 void OnSetDebugXRay(const neurus::editor::intent::SetDebugXRay& e, const neurus::ControllerContext& ctx)
 {
+	RequireEditable(ctx, e.objectUid);
 	const bool found = ForDebugObject(ctx.resources, e.objectUid, [&](auto& obj) {
 		const bool before = obj.GetXRay();
 		obj.SetXRay(e.xray);
@@ -390,6 +438,7 @@ void OnSetDebugXRay(const neurus::editor::intent::SetDebugXRay& e, const neurus:
 
 void OnSetDebugLineWidth(const neurus::editor::intent::SetDebugLineWidth& e, const neurus::ControllerContext& ctx)
 {
+	RequireEditable(ctx, e.objectUid);
 	auto line = ctx.resources.Get<neurus::DebugLine>(e.objectUid);
 	if (!line) return;
 
@@ -401,6 +450,7 @@ void OnSetDebugLineWidth(const neurus::editor::intent::SetDebugLineWidth& e, con
 
 void OnSetDebugLineStipple(const neurus::editor::intent::SetDebugLineStipple& e, const neurus::ControllerContext& ctx)
 {
+	RequireEditable(ctx, e.objectUid);
 	auto line = ctx.resources.Get<neurus::DebugLine>(e.objectUid);
 	if (!line) return;
 
@@ -412,6 +462,7 @@ void OnSetDebugLineStipple(const neurus::editor::intent::SetDebugLineStipple& e,
 
 void OnSetDebugPointType(const neurus::editor::intent::SetDebugPointType& e, const neurus::ControllerContext& ctx)
 {
+	RequireEditable(ctx, e.objectUid);
 	auto points = ctx.resources.Get<neurus::DebugPoints>(e.objectUid);
 	if (!points) return;
 
@@ -423,6 +474,7 @@ void OnSetDebugPointType(const neurus::editor::intent::SetDebugPointType& e, con
 
 void OnSetDebugPointScale(const neurus::editor::intent::SetDebugPointScale& e, const neurus::ControllerContext& ctx)
 {
+	RequireEditable(ctx, e.objectUid);
 	auto points = ctx.resources.Get<neurus::DebugPoints>(e.objectUid);
 	if (!points) return;
 
@@ -433,8 +485,9 @@ void OnSetDebugPointScale(const neurus::editor::intent::SetDebugPointScale& e, c
 }
 
 void OnSetDebugProjectionMode(const neurus::editor::intent::SetDebugProjectionMode& e,
-                                  const neurus::ControllerContext& ctx)
+                                   const neurus::ControllerContext& ctx)
 {
+	RequireEditable(ctx, e.objectUid);
 	auto points = ctx.resources.Get<neurus::DebugPoints>(e.objectUid);
 	if (!points) return;
 
@@ -454,6 +507,7 @@ void OnSetDebugProjectionMode(const neurus::editor::intent::SetDebugProjectionMo
  */
 void OnSetDebugPositions(const neurus::editor::intent::SetDebugPositions& e, const neurus::ControllerContext& ctx)
 {
+	RequireEditable(ctx, e.objectUid);
 	std::vector<glm::vec3> after;
 	after.reserve(e.xyz.size() / 3);
 	for (size_t i = 0; i + 2 < e.xyz.size(); i += 3)

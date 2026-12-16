@@ -21,6 +21,7 @@
 #include "render/SharedQueue.hpp"
 #include "render/UploadManager.hpp"
 #include "render/passes/GeometryPass.hpp"
+#include "render/render_graph/RenderGraph.hpp"
 #include "asset/ResourceManager.hpp"
 #include "asset/data/render_graph/PortSource.hpp"
 #include "scene/Camera.hpp"
@@ -379,7 +380,21 @@ protected:
 		const neurus::CPUPorts& ports = declared ? *declared : noPorts;
 		const std::vector<neurus::GraphImageBinding> bindings =
 			neurus::test::BuildTestImageBindings(ports, pass);
-		neurus::WritePassBindings(pass, cache, ctx, resources, bindings);
+		// Standalone pass tests supply the Camera resource explicitly. Production
+		// only resolves this buffer through the node's actual incoming edge.
+		const neurus::RenderGraph::DataBody cameraSource{"Camera"};
+		const auto camera = cameraSource.OutputBuffer("camera", cache);
+		std::vector<neurus::GraphBufferPortBinding> bufferBindings;
+		if (camera.buffer)
+		{
+			for (const auto& port : ports.Inputs())
+			{
+				if (port.type != "CameraUBO") continue;
+				resources.SetInputBuffer(port.name, camera);
+				bufferBindings.push_back({port.name, port.binding, vk::DescriptorType::eUniformBuffer});
+			}
+		}
+		neurus::WritePassBindings(pass, cache, ctx, resources, bindings, bufferBindings);
 
 		const neurus::PassFrame frame{cache, ctx, std::move(resources), ctx.frameIndex};
 		return pass.Record(cmd, frame);

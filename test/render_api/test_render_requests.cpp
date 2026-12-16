@@ -1,6 +1,7 @@
 #include "asset/ResourceManager.hpp"
 #include "render_api/RenderRequests.hpp"
 #include "asset/data/RenderGraphData.hpp"
+#include "asset/data/RenderGraphNodeData.hpp"
 #include "asset/data/ShaderData.hpp"
 
 #include <gtest/gtest.h>
@@ -119,9 +120,9 @@ TEST(RenderRequestValues, CompiledGraphRequestStripsShaderReferencesAndKeepsIden
 	shader->BumpVersion();
 
 	RenderGraphData document;
-	auto* node = document.AddNode("compose", CPUNode{.pass = "ComposePass"});
+	auto* node = document.AddNode("compose", CPUNode{PassNode{"ComposePass"}});
 	ASSERT_NE(node, nullptr);
-	node->data.shader = shader;
+	node->data.Pass()->shader = shader;
 
 	const std::uint64_t originalHash = document.Hash();
 	const int uid = shader->GetObjectID();
@@ -131,7 +132,7 @@ TEST(RenderRequestValues, CompiledGraphRequestStripsShaderReferencesAndKeepsIden
 
 	ASSERT_TRUE(request.graph);
 	ASSERT_EQ(request.graph->nodes.size(), 1u);
-	EXPECT_FALSE(request.graph->nodes.front()->data.shader);
+	EXPECT_FALSE(request.graph->nodes.front()->data.Pass()->shader);
 	EXPECT_NE(request.graph->nodes.front().get(), document.nodes.front().get());
 	ASSERT_EQ(request.shaders.size(), 1u);
 	ASSERT_TRUE(request.shaders.contains("compose"));
@@ -139,11 +140,52 @@ TEST(RenderRequestValues, CompiledGraphRequestStripsShaderReferencesAndKeepsIden
 	EXPECT_EQ(request.shaders.at("compose").version, version);
 	EXPECT_EQ(request.hash, originalHash);
 	// The original document keeps its reference; only the clone was stripped.
-	EXPECT_TRUE(document.nodes.front()->data.shader);
+	EXPECT_TRUE(document.nodes.front()->data.Pass()->shader);
 
 	// Later source edits cannot reach the request clone.
 	shader->BumpVersion();
 	EXPECT_EQ(request.shaders.at("compose").version, version);
+}
+
+TEST(RenderRequestValues, CompiledGraphRequestReleasesDefinitionShadersEvenWhenProjectionIsEmpty)
+{
+	ResourceManager resources;
+	auto active = resources.Load<UploadTestShader>();
+	auto stale = resources.Load<UploadTestShader>();
+	active->BumpVersion();
+	RenderGraphData document;
+	auto* first = document.AddNode("active", CPUNode{PassNode{"ComposePass"}});
+	first->data.Pass()->shader = active;
+	const int firstUid = document.AssignLocalUid(*first);
+	document.SnapshotNode(*first);
+	auto* second = document.AddNode("stale", CPUNode{PassNode{"ComposePass"}});
+	second->data.Pass()->shader = stale;
+	const int secondUid = document.AssignLocalUid(*second);
+	document.SnapshotNode(*second);
+	second->data.Pass()->shader.reset(); // Definition still holds the old shader.
+	std::weak_ptr<const ShaderData> activeLife = active, staleLife = stale;
+	const auto request = render::MakeCompileRenderGraphRequest(document);
+	ASSERT_TRUE(request.graph);
+	ASSERT_EQ(request.shaders.size(), 1u);
+	EXPECT_EQ(request.shaders.at("active").uid, active->GetObjectID());
+	EXPECT_EQ(request.shaders.at("active").version, active->GetVersion());
+	for (const auto& node : request.graph->nodes)
+	{
+		EXPECT_FALSE(node->data.Pass()->shader);
+		const auto* definition = request.graph->Definition(request.graph->NodeUid(*node));
+		ASSERT_NE(definition, nullptr);
+		EXPECT_FALSE(definition->Pass()->shader);
+	}
+	EXPECT_NE(request.graph->Definition(firstUid), nullptr);
+	EXPECT_NE(request.graph->Definition(secondUid), nullptr);
+	document.nodes[0]->data.Pass()->shader.reset();
+	document.SnapshotNode(*document.nodes[0]);
+	document.SnapshotNode(*document.nodes[1]);
+	resources.Clear();
+	active.reset();
+	stale.reset();
+	EXPECT_TRUE(activeLife.expired());
+	EXPECT_TRUE(staleLife.expired());
 }
 
 } // namespace neurus

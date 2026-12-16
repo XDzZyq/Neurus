@@ -354,6 +354,19 @@ with deactivation handing it back at the pose it was left at, and the resize pat
 `Editor::FinishLoad()` restores the resource pool before the scene is usable:
 `ResourceComponent` wires the per-object data references as the pool loads, and
 each `RenderShader` re-parses and recompiles inside its own `serialize`.
+`BeginLoad()` and `NewScene()` reset the pinned provider session. Typed external
+records remain deferred until requested; the session resolves them against the
+bound provider snapshot rather than a later catalog refresh.
+
+### Referenced graph definitions
+
+Referenced nodes have two distinct edit domains: graph-local membership,
+position, width and aliases remain editable, while the pooled definition and
+its resolution-only shader are read-only until Make Local. Output-tag, socket
+and shader-definition edits are rejected while referenced. A resolution-only
+shader cannot be assigned to an unrelated local pass. Append creates a separate
+editable copy; explicit Reference retains the provider identity on the root.
+See [Operations](operations.md#operation-model) for replay and localization.
 
 ## Graph shader publication
 
@@ -361,8 +374,11 @@ Live graph nodes own pooled shaders through `PassShaderRef`;
 null selects a built-in recipe. Script and Editor edits still target the mutable
 pooled resource. `render::MakeUploadShaderRequest` copies compiled SPIR-V and required
 reflection/port metadata on the CPU before an upload request crosses the boundary.
-`RenderManager` holds the active pooled `RenderGraphData`. Publication validates this document and posts `render::MakeCompileRenderGraphRequest(graph)` after those uploads. The request carries an unpooled clone without
-shader references and a plain `{uid, version}` per node; the renderer resolves
+`RenderManager` holds the active pooled `RenderGraphData`, whose ordered members
+refer to separately pooled `RenderGraphNodeData` definitions. Publication validates
+this document and posts `render::MakeCompileRenderGraphRequest(graph)` after those
+uploads. The request carries an unpooled clone with independent copies of node
+definitions, without shader references and with a plain `{uid, version}` per node; the renderer resolves
 `ShaderGPU` in its cache and never reads CPU shader data. A document that fails
 validation posts nothing, so the previous graph keeps drawing.
 

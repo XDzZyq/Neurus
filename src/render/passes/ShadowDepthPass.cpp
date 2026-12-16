@@ -264,6 +264,7 @@ PassStats ShadowDepthPass::Record(vk::CommandBuffer cmdBuf, RenderCache& cache, 
 		if (ls.type != LightType::POINTLIGHT &&
 		    ls.type != LightType::SPOTLIGHT &&
 		    ls.type != LightType::AREALIGHT) continue;
+		if (!cache.GetShadowIntensityLayer(uid, {ctx.width, ctx.height})) continue;
 
 		const glm::vec3 lightPos = ls.type == LightType::AREALIGHT
 			? AreaShadowSamplePosition(ls, ctx.planeJitter) : ls.position;
@@ -418,6 +419,7 @@ PassStats ShadowDepthPass::Record(vk::CommandBuffer cmdBuf, RenderCache& cache, 
 			if (ls.type != LightType::SUNLIGHT) continue;
 			if (!ls.useShadow) continue;
 			if (!ls.visibleInViewport || !ls.rendered) continue;
+			if (!cache.GetShadowIntensityLayer(uid, {ctx.width, ctx.height})) continue;
 
 			const glm::vec3 sunDir = glm::normalize(ls.direction);
 			const glm::vec3 eye = center - sunDir * Light::sun_depth_range;

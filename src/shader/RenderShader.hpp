@@ -19,6 +19,7 @@
 #pragma once
 
 #include "asset/data/ShaderData.hpp"
+#include "asset/ResourceInputArchive.hpp"
 
 namespace neurus {
 
@@ -101,6 +102,17 @@ public:
 		   cereal::make_nvp("stages", sh_stages));
 		if constexpr (Archive::is_loading::value)
 		{
+			auto& vertex = sh_stages[ShaderType::VERTEX];
+			if (vertex.path.empty()) vertex.path = sh_vertPath;
+			auto& fragment = sh_stages[ShaderType::FRAGMENT];
+			if (fragment.path.empty()) fragment.path = sh_fragPath;
+			if (!ShouldLoadResourceContent(ar)) return;
+			for (const auto type : {ShaderType::VERTEX, ShaderType::FRAGMENT})
+			{
+				auto& unit = sh_stages[type];
+				if (!unit.graphAuthored && !unit.code.empty() && unit.code.find("#include") != std::string::npos)
+					unit.code = ExpandSourceIncludes(unit.path, unit.code);
+			}
 			const bool hasContent =
 				!sh_stages[ShaderType::VERTEX].code.empty() ||
 				!sh_stages[ShaderType::FRAGMENT].code.empty() ||
@@ -144,6 +156,9 @@ public:
 
 	/** @brief Returns the fragment shader file path. */
 	const std::string& GetFragPath() const;
+	/// Independently serialized source paths (may differ from their stage paths).
+	const AssetPath& VertexSourcePath() const { return sh_vertPath; }
+	const AssetPath& FragmentSourcePath() const { return sh_fragPath; }
 
 	/**
 	 * @brief Re-parses and re-generates a single shader stage (CPU-only).
@@ -154,8 +169,8 @@ public:
 	bool Recompile(ShaderType type);
 
 private:
-	std::string sh_vertPath; ///< Path to vertex shader source file
-	std::string sh_fragPath; ///< Path to fragment shader source file
+	AssetPath sh_vertPath; ///< Path to vertex shader source file
+	AssetPath sh_fragPath; ///< Path to fragment shader source file
 };
 
 } // namespace neurus

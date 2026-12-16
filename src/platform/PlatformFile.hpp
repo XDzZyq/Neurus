@@ -1,11 +1,15 @@
 #pragma once
 
+#include <cstdio>
 #include <filesystem>
 #include <string>
 #include <string_view>
 
 namespace neurus::platform
 {
+
+/// Opens a new binary file without replacing an existing entry. Caller closes it.
+std::FILE* OpenExclusiveOutput(const std::filesystem::path& path);
 
 /**
  * @brief Creates a file exclusively and writes @p contents.

@@ -1,12 +1,12 @@
 #pragma once
 
 #include "editor/events/GraphEvents.hpp"
-#include "editor/operations/GraphOperation.hpp"
+#include "editor/operations/Operation.hpp"
 
 namespace neurus {
 
 /** @brief Toggles membership of the default graph created by an explicit edit. */
-class CreateRenderGraphOp : public GraphOperation
+class CreateRenderGraphOp : public RollbackOperation
 {
 public:
 	CreateRenderGraphOp() = default;
@@ -27,9 +27,8 @@ public:
 		return inverse;
 	}
 
-	std::optional<int> CreatedResource() const override { return m_uid; }
-
 	std::string Label() const override { return "Create Render Graph"; }
+	std::vector<int> RollbackDependentUids() const override { return m_present ? std::vector<int>{m_uid} : std::vector<int>{}; }
 
 	template<class Archive>
 	void serialize(Archive& ar)

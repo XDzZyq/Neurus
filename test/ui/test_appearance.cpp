@@ -1,4 +1,5 @@
 #include "ui/UIManager.hpp"
+#include "ui/UIContext.hpp"
 #include "ui/items/StatusMessage.hpp"
 #include "ui/panels/Viewport.hpp"
 #include "ui/panels/LogPanel.hpp"
@@ -6,6 +7,7 @@
 #include "ui/events/UIEvents.hpp"
 #include "ui/utils/Theme.hpp"
 #include "ui/utils/I18n.hpp"
+#include "plugin/PluginCatalog.hpp"
 
 #include <gtest/gtest.h>
 #include <QApplication>
@@ -186,6 +188,23 @@ TEST_F(AppearanceTest, PreferencesStyleEditsReachExistingPanelsAndTabsRemainAcce
 	QApplication::processEvents();
 	auto* dialog = window.findChild<PreferencesDialog*>();
 	ASSERT_NE(dialog, nullptr);
+	plugin::CatalogSnapshot catalog;
+	catalog.generation = 1;
+	plugin::PluginDescriptor tint;
+	tint.nameSpace = "Neurus";
+	tint.displayName = "Tint";
+	tint.version = "0.1.0";
+	tint.desiredEnabled = true;
+	tint.activeEnabled = true;
+	catalog.plugins.push_back(tint);
+	plugin::PluginDescriptor disabled;
+	disabled.nameSpace = "example.provider.with.a.long.name";
+	disabled.displayName = "Long Plugin Name That Needs Clipping";
+	disabled.version = "2.0.0";
+	catalog.plugins.push_back(disabled);
+	UIContext pluginContext;
+	pluginContext.plugins = &catalog;
+	dialog->Refresh(pluginContext);
 	auto* tabs = dialog->findChild<QTabWidget*>("preferencesTabs");
 	auto* scheme = dialog->findChild<QComboBox*>("stylePaletteScheme");
 	auto* accent = dialog->findChild<QLineEdit*>("styleHex_active");

@@ -34,7 +34,6 @@
 namespace neurus {
 
 class EventQueue;
-struct CPUGraphDiagnostic;
 
 /**
  * @brief Owns the undo/redo history and drives synchronous replay.
@@ -68,8 +67,6 @@ public:
 	 */
 	void BeginScriptScope(std::string name = {}) override;
 	std::string EndScriptScope(bool success = true) override;
-	/// Compile drafts already recorded in the open group before a graph query.
-	void FlushGraphDrafts(std::vector<CPUGraphDiagnostic>* diagnostics = nullptr);
 	void RejectScope(const std::string& error);
 
 	/**
@@ -82,15 +79,20 @@ public:
 	 * @param label History label for the command; empty means "Command".
 	 */
 	void BeginCommandScope(std::string label = {});
+	/// True while a caller already owns the undo group (for example a script run).
+	bool HasOpenScope() const { return op_phase == Phase::Script; }
 
 	/// @brief Commits the buffered command edits as one composite entry.
 	std::string EndCommandScope(bool success = true);
 
 	// --- History control ---
+	/// Whether replay applied, was safely refused, or failed after an unknown
+	/// amount of mutation (the latter drops the broken history entry).
+	enum class ReplayResult { Applied, Refused, Failed };
 	/** @brief Undoes the most recent operation (no-op if none). */
-	void Undo();
+	ReplayResult Undo();
 	/** @brief Redoes the most recently undone operation (no-op if none). */
-	void Redo();
+	ReplayResult Redo();
 
 	bool CanUndo() const { return !op_undo.empty(); }
 	bool CanRedo() const { return !op_redo.empty(); }
@@ -135,15 +137,11 @@ private:
 	 */
 	static const char* PhaseName(Phase phase);
 
-	/**
-	 * @brief Emits an operation synchronously under the replay guard.
-	 * @return true if the operation applied, false only if Apply() threw and the
-	 *         op must be dropped.
-	 */
-	bool Replay(Operation& op);
-	void Apply(Operation& op, bool historyReplay);
+	/** @brief Emits an operation synchronously under the replay guard. */
+	ReplayResult Replay(Operation& op);
+	void Apply(Operation& op);
 	void Record(std::unique_ptr<Operation> op);
-	void RollbackGraphRequests();
+	std::string RollbackRequests();
 
 	/**
 	 * @brief Evicts the oldest undo entries so the stack stays within the depth.

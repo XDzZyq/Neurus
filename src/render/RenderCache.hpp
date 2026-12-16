@@ -257,12 +257,11 @@ public:
 	Image& GetShadowIntensityArray(vk::Extent2D extent);
 
 	/**
-	 * @brief Returns (or allocates) the layer index for a light's shadow intensity.
+	 * @brief Returns the layer index for a light's shadow intensity.
 	 *
-	 * On first call for a lightUID that UpdateLighting() has not seen, allocates
-	 * the next available layer (0, 1, 2…) so single-pass test contexts keep
-	 * working. The array must have been created first via
-	 * GetShadowIntensityArray().
+	 * Before the first UpdateLighting(), standalone pass contexts may lazily
+	 * allocate the lowest free layer. After a lighting upload, this is lookup-only:
+	 * non-casters and overflow lights must stay unshadowed even with free slots.
 	 *
 	 * A scene may hold more shadow-casting lights than there are layers. Lights
 	 * UpdateLighting() could not give a layer to (their SSBO @c shadowMapIndex is
@@ -272,7 +271,7 @@ public:
 	 * @param lightUID Unique identifier of the light (int).
 	 * @param extent   Image dimensions (must match GetShadowIntensityArray's extent).
 	 * @return Layer index (0 … MAX_SHADOW_LAYERS-1), or @c std::nullopt if the light
-	 *         has none and every layer is taken.
+	 *         has none.
 	 */
 	std::optional<uint32_t> GetShadowIntensityLayer(int lightUID, vk::Extent2D extent);
 
@@ -524,11 +523,11 @@ public:
 	 * and uploads to LightingCache.  Point and spot lights share the
 	 * cubemap shadow atlas.  Maintains internal uid→SSBO-index and
 	 * uid→shadow-index maps for later per-light updates.
+	 * Eligible casters retain their layers; new casters fill free slots by UID.
 	 *
-	 * @param lightDict  Map: light UID → variant<PointLightStruct, SunLightStruct, AreaLightStruct, SpotLightStruct>.
+	 * @param lightDict Visible light uploads with shadow eligibility outside the SSBO data.
 	 */
-	void UpdateLighting(const std::unordered_map<int,
-	                    std::variant<PointLightStruct, SunLightStruct, AreaLightStruct, SpotLightStruct>>& lightDict);
+	void UpdateLighting(const std::unordered_map<int, LightUpload>& lightDict);
 
 	/**
 	 * @brief True when UpdateLighting(lightDict) would replace an existing light SSBO.
@@ -542,11 +541,10 @@ public:
 	 * compares the per-kind counts against the live SSBO state, so it answers
 	 * for the same upload the full rebuild would perform.
 	 *
-	 * @param lightDict  Map: light UID to variant<PointLightStruct, SunLightStruct, AreaLightStruct, SpotLightStruct>.
+	 * @param lightDict Visible light uploads with shadow eligibility outside the SSBO data.
 	 * @return true if the rebuild would resize (and so free) at least one SSBO.
 	 */
-	bool UpdateLightingReallocates(const std::unordered_map<int,
-	                    std::variant<PointLightStruct, SunLightStruct, AreaLightStruct, SpotLightStruct>>& lightDict) const;
+	bool UpdateLightingReallocates(const std::unordered_map<int, LightUpload>& lightDict) const;
 
 	/**
 	 * @brief Updates a single light in the SSBO without rebuilding the array.
@@ -711,6 +709,7 @@ private:
 	// --- Light UID → SSBO index / shadow index maps (populated by UpdateLighting) ---
 	std::unordered_map<int, uint32_t> rc_uidToSSBOIdx;     ///< uid → SSBO element index
 	std::unordered_map<int, uint32_t> rc_uidToShadowLayer; ///< uid → shadow intensity layer
+	bool rc_hasLightingAssignments = false;
 
 };
 

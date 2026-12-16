@@ -11,6 +11,8 @@ class ShaderAstBackend
 {
 public:
 	static ShaderAST Parse(const std::string& source);
+	/// Only definite grammar failures, not unsupported constructs or projection errors.
+	static bool IsDefiniteSyntaxError(const std::string& diagnostic);
 	static std::string Generate(const ShaderAST& document);
 	static std::string Replace(const ShaderAST& document, const std::string& nodeId, const std::string& source);
 	static std::string Connect(const ShaderAST& document, const std::string& sourceNode, const std::string& targetNode, std::size_t input);

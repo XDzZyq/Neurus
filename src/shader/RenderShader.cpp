@@ -43,11 +43,13 @@ RenderShader::RenderShader(std::string name, ShaderUnit vert, ShaderUnit frag)
 
 void RenderShader::ReloadContent()
 {
-	if (sh_vertPath.empty() && sh_fragPath.empty())
+	if (sh_vertPath.empty() && sh_fragPath.empty()
+	    && sh_stages[ShaderType::VERTEX].path.empty()
+	    && sh_stages[ShaderType::FRAGMENT].path.empty())
 		return;   // identity shell (empty paths)
 
-	sh_stages[ShaderType::VERTEX].path   = sh_vertPath;
-	sh_stages[ShaderType::FRAGMENT].path = sh_fragPath;
+	if (sh_stages[ShaderType::VERTEX].path.empty()) sh_stages[ShaderType::VERTEX].path = sh_vertPath;
+	if (sh_stages[ShaderType::FRAGMENT].path.empty()) sh_stages[ShaderType::FRAGMENT].path = sh_fragPath;
 	ParseAndGenerate();
 }
 
@@ -153,10 +155,12 @@ bool RenderShader::ParseAndGenerate()
 	// -- Parse vertex --
 	{
 		auto& vertUnit = sh_stages[ShaderType::VERTEX];
-		vertUnit.parsed = ShaderParser::ParseShaderFile(vertUnit.path, ShaderType::VERTEX);
+		const auto source = ReadSource(vertUnit.path, &sh_errorMessage);
+		if (!source) return false;
+		vertUnit.parsed = ShaderParser::ParseShaderCode(*source, ShaderType::VERTEX);
 		if (vertUnit.parsed.IsEmpty())
 		{
-			sh_errorMessage = "Failed to parse vertex shader: " + vertUnit.path;
+			sh_errorMessage = "Failed to parse vertex shader: " + vertUnit.path.Path();
 			NEURUS_ERR("[RenderShader] " << sh_errorMessage);
 			return false;
 		}
@@ -168,10 +172,12 @@ bool RenderShader::ParseAndGenerate()
 	// -- Parse fragment --
 	{
 		auto& fragUnit = sh_stages[ShaderType::FRAGMENT];
-		fragUnit.parsed = ShaderParser::ParseShaderFile(fragUnit.path, ShaderType::FRAGMENT);
+		const auto source = ReadSource(fragUnit.path, &sh_errorMessage);
+		if (!source) return false;
+		fragUnit.parsed = ShaderParser::ParseShaderCode(*source, ShaderType::FRAGMENT);
 		if (fragUnit.parsed.IsEmpty())
 		{
-			sh_errorMessage = "Failed to parse fragment shader: " + fragUnit.path;
+			sh_errorMessage = "Failed to parse fragment shader: " + fragUnit.path.Path();
 			NEURUS_ERR("[RenderShader] " << sh_errorMessage);
 			return false;
 		}
@@ -188,8 +194,8 @@ bool RenderShader::ParseAndGenerate()
 // Path accessors
 // =========================================================================
 
-const std::string& RenderShader::GetVertPath() const { return sh_vertPath; }
-const std::string& RenderShader::GetFragPath() const { return sh_fragPath; }
+const std::string& RenderShader::GetVertPath() const { return sh_vertPath.Path(); }
+const std::string& RenderShader::GetFragPath() const { return sh_fragPath.Path(); }
 
 // =========================================================================
 // Recompile
@@ -204,10 +210,12 @@ bool RenderShader::Recompile(ShaderType type)
 	}
 
 	auto& unit = sh_stages[type];
-	unit.parsed = ShaderParser::ParseShaderFile(unit.path, type);
+	const auto source = ReadSource(unit.path, &sh_errorMessage);
+	if (!source) return false;
+	unit.parsed = ShaderParser::ParseShaderCode(*source, type);
 	if (unit.parsed.IsEmpty())
 	{
-		sh_errorMessage = "Failed to re-parse: " + unit.path;
+		sh_errorMessage = "Failed to re-parse: " + unit.path.Path();
 		NEURUS_ERR("[RenderShader] " << sh_errorMessage);
 		return false;
 	}

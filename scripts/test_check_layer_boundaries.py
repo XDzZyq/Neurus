@@ -38,6 +38,14 @@ class LayerBoundariesTest(unittest.TestCase):
         result, errors = self.check('#include "platform/NativeWindow.hpp"\n')
         self.assertEqual(result, 0, errors)
 
+    def test_plugin_lifecycle_is_cpu_only_and_independent_of_editor(self):
+        self.write("editor/Editor.hpp", "// concrete Editor\n")
+        for header in ['"editor/Editor.hpp"', '<QWidget>', '<vulkan/vulkan.hpp>']:
+            with self.subTest(header=header):
+                result, errors = self.check(f'#include {header}\n', "plugin")
+                self.assertEqual(result, 1)
+                self.assertIn("plugin must", errors)
+
     def test_ui_qt_includes_are_allowed(self):
         result, errors = self.check("#include <QWidget>\n")
         self.assertEqual(result, 0, errors)
@@ -104,6 +112,59 @@ class LayerBoundariesTest(unittest.TestCase):
         result, errors = self.check('#include "editor/Editor.hpp"\n', "render")
         self.assertEqual(result, 1)
         self.assertIn("render must not include editor internals", errors)
+
+    def test_shader_data_cannot_include_graph_policy(self):
+        self.write("asset/data/render_graph/CPUPorts.hpp", "// graph contracts\n")
+        for source in ["asset/data/shader/ShaderInterface.cpp", "asset/data/ShaderData.cpp"]:
+            for header in ["asset/data/render_graph/CPUPorts.hpp", "CPUPorts.hpp",
+                           "asset/data/RenderGraphData.hpp"]:
+                with self.subTest(source=source, header=header):
+                    self.write(source, f'#include "{header}"\n')
+                    result, errors = self.check("", "asset/data")
+                    self.assertEqual(result, 1)
+                    self.assertIn("shader reflection must not depend on render graph policy", errors)
+                    self.write(source, "")
+
+    def test_graph_policy_can_consume_shader_reflection(self):
+        result, errors = self.check('#include "asset/data/shader/ShaderInterface.hpp"\n',
+                                    "asset/data/render_graph")
+        self.assertEqual(result, 0, errors)
+
+    def test_history_manager_rejects_domain_dependencies(self):
+        self.write("editor/operations/GraphOperations.hpp", "// graph edit\n")
+        for header in ["editor/operations/GraphOperations.hpp", "GraphOperations.hpp",
+                       "editor/operations/ShaderEditOperations.hpp", "editor/events/GraphEvents.hpp",
+                        "editor/controllers/GraphEditController.hpp", "asset/data/RenderGraphData.hpp"]:
+            with self.subTest(header=header):
+                self.write("editor/operations/OperationManager.cpp", f'#include "{header}"\n')
+                result, errors = self.check("", "editor/operations")
+                self.assertEqual(result, 1)
+                self.assertIn("OperationManager must depend only on generic history and replay contracts", errors)
+
+    def test_history_manager_can_use_generic_lifecycle_and_record_contracts(self):
+        self.write("editor/operations/OperationManager.cpp",
+                   '#include "editor/operations/Operation.hpp"\n'
+                   '#include "editor/operations/ScriptOperations.hpp"\n'
+                   '#include "editor/events/OperationEvents.hpp"\n')
+        result, errors = self.check("", "editor/operations")
+        self.assertEqual(result, 0, errors)
+
+    def test_editor_wires_graph_controller_without_owning_graph_policy(self):
+        for policy in ["ValidateCPUGraph(graph, ports);", "ValidatePassShader(kind, shader, catalog);",
+                       "events.Emit(editor::event::GraphFlushRequested{});",
+                       "events.Subscribe<editor::event::OperationCommitRequested>(handler);",
+                       "GraphEditCoordinator coordinator;"]:
+            with self.subTest(policy=policy):
+                self.write("editor/Editor.cpp", f"void Wire() {{ {policy} }}\n")
+                result, errors = self.check("", "editor")
+                self.assertEqual(result, 1)
+                self.assertIn("graph edit policy belongs to GraphEditController", errors)
+
+        self.write("editor/Editor.cpp",
+                   '#include "editor/controllers/GraphEditController.hpp"\n'
+                   'void Wire() { ed_graphEdits = std::make_unique<GraphEditController>(ed_ctx); }\n')
+        result, errors = self.check("", "editor")
+        self.assertEqual(result, 0, errors)
 
     def test_ui_and_script_can_use_their_editor_contracts(self):
         self.write("editor/events/SceneEvents.hpp", "// event values\n")

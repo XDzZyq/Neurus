@@ -9,6 +9,7 @@
 #include "../Image.hpp"
 
 #include <algorithm>
+#include <stdexcept>
 
 namespace neurus {
 
@@ -34,7 +35,8 @@ void WritePassBindings(Pass& pass,
                        RenderCache& cache,
                        const RenderContext& ctx,
                        const PassResources& resources,
-                       const std::span<const GraphImageBinding> bindings)
+                       const std::span<const GraphImageBinding> bindings,
+                       const std::span<const GraphBufferPortBinding> bufferBindings)
 {
 	DescriptorSet* set = pass.GraphDescriptorSet(ctx.frameIndex);
 	if (!set)
@@ -59,6 +61,14 @@ void WritePassBindings(Pass& pass,
 		                vk::DescriptorImageInfo(bound, *image->ImageViewHandle(),
 		                                        binding.layout),
 		                binding.type);
+	}
+
+	for (const auto& binding : bufferBindings)
+	{
+		const auto* buffer = resources.InputBuffer(binding.port);
+		if (!buffer || !buffer->buffer)
+			throw std::runtime_error("Graph buffer input '" + binding.port + "' is unavailable");
+		set->WriteBuffer(binding.binding, *buffer, binding.type);
 	}
 
 	std::vector<GraphBufferBinding> buffers;
