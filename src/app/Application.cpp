@@ -13,6 +13,7 @@
 #include "neurus_bridge/Backend.hpp"
 
 #include "app/ApplicationCore.hpp"
+#include "neural/NeuralExecutor.hpp"
 #include "app/Preferences.hpp"
 #include "app/session/SessionServer.hpp"
 #include "core/Log.hpp"
@@ -256,7 +257,7 @@ int Application::Run()
 	InitEditor();
 	app_editorCommands = std::make_unique<EditorCommandAdapter>(*app_editor);
 	InitScripting();
-	app_renderer->SetNeuralExecutor(&app_core->Script());
+	app_renderer->SetNeuralExecutor(app_core->Neural().MakeHooks());
 	app_renderer->HandleNeuralBackend(bridge::ParseBackendPreference(app_core->Prefs().neuralBackend));
 
 	std::string projectPath;

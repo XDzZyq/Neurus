@@ -155,8 +155,7 @@ std::shared_ptr<Pass> PassFactory::Acquire(std::string_view kind, std::string_vi
 
 std::shared_ptr<Pass> PassFactory::AcquireNeural(std::string source)
 {
-	return std::make_shared<NeuralPass>(m_device, m_physicalDevice, std::move(source),
-	                                    m_externalMemoryHandleType);
+	return std::make_shared<NeuralPass>(std::move(source), m_externalMemoryHandleType);
 }
 
 GeometryPass* PassFactory::Geometry()

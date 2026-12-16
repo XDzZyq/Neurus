@@ -2,132 +2,215 @@
 
 #include "render/Barrier.hpp"
 #include "render/Image.hpp"
-#include "render/buffers/StagingBuffer.hpp"
-#include "render/buffers/InteropBuffer.hpp"
+#include "render/RenderCache.hpp"
 #include "core/Log.hpp"
 
+#include <cstddef>
 #include <cstring>
 #include <stdexcept>
 #include <utility>
 
 namespace neurus {
 
-NeuralPass::NeuralPass(const vk::raii::Device& device,
-                       const vk::raii::PhysicalDevice& physicalDevice,
-                       std::string source,
+NeuralPass::NeuralPass(std::string source,
                        vk::ExternalMemoryHandleTypeFlagBits externalMemoryHandleType)
-	: m_device(device), m_physicalDevice(physicalDevice), m_source(std::move(source)), m_externalMemoryHandleType(externalMemoryHandleType)
+	: m_source(std::move(source))
+	, m_externalMemoryHandleType(externalMemoryHandleType)
 {
 }
 
-NeuralPass::~NeuralPass() = default;
+void NeuralPass::UseExternalMemory(const bool enabled)
+{
+	if (m_useExternalMemory == enabled)
+		return;
+	m_useExternalMemory = enabled;
+	m_externalBuffersLogged = false;
+	m_externalExecutionLogged = false;
+}
 
 PassStats NeuralPass::Record(vk::CommandBuffer, const PassFrame&)
 {
 	throw std::logic_error("NeuralPass requires a split graph submission");
 }
 
+void NeuralPass::ClearPendingState()
+{
+	m_outputImage = nullptr;
+	m_pendingCache = nullptr;
+	m_inputBuffer = {};
+	m_outputBuffer = {};
+	m_pendingSize = 0;
+	m_outputReady = false;
+}
+
+void NeuralPass::Cancel()
+{
+	ClearPendingState();
+}
+
 void NeuralPass::RecordRead(vk::CommandBuffer cmd, const PassFrame& frame)
 {
-	Image* input = frame.resources.Input("image");
-	m_output = frame.resources.Output("outputImage");
-	if (!input || !m_output)
-		throw std::runtime_error("NeuralPass requires connected image and outputImage resources");
-	if (input->Format() != vk::Format::eR16G16B16A16Sfloat ||
-	    m_output->Format() != vk::Format::eR16G16B16A16Sfloat)
-		throw std::runtime_error("NeuralPass requires RGBA16F input and output");
-	if (input->Extent() != m_output->Extent())
-		throw std::runtime_error("NeuralPass requires matching input and output extents");
-	const auto extent = input->Extent();
-	if (extent.width != m_width || extent.height != m_height ||
-	    (m_useExternalMemory ? (!m_externalInput || !m_externalOutput) : (!m_readback || !m_upload)))
+	ClearPendingState();
+	try
 	{
+		Image* input = frame.resources.Input("image");
+		Image* output = frame.resources.Output("outputImage");
+		if (!input || !output)
+			throw std::runtime_error("NeuralPass requires connected image and outputImage resources");
+		if (input->Format() != vk::Format::eR16G16B16A16Sfloat ||
+		    output->Format() != vk::Format::eR16G16B16A16Sfloat)
+			throw std::runtime_error("NeuralPass requires RGBA16F input and output");
+		if (input->Extent() != output->Extent())
+			throw std::runtime_error("NeuralPass requires matching input and output extents");
+		if (m_useExternalMemory && m_externalMemoryHandleType == vk::ExternalMemoryHandleTypeFlagBits{})
+			throw std::runtime_error("NeuralPass external memory requires a handle type");
+
+		const vk::Extent2D extent = input->Extent();
+		const vk::DeviceSize size =
+			static_cast<vk::DeviceSize>(extent.width) * extent.height * 8;
+		if (size == 0)
+			throw std::runtime_error("NeuralPass requires a non-empty image extent");
+
 		m_width = extent.width;
 		m_height = extent.height;
-		const vk::DeviceSize size = static_cast<vk::DeviceSize>(m_width) * m_height * 8;
-		if (m_useExternalMemory)
+		m_pendingSize = size;
+
+		const bool hostVisible = !m_useExternalMemory;
+		const vk::ExternalMemoryHandleTypeFlagBits handleType =
+			m_useExternalMemory ? m_externalMemoryHandleType : vk::ExternalMemoryHandleTypeFlagBits{};
+		m_inputBuffer = frame.cache.AcquireExternalBuffer(
+			kInputKey, size, hostVisible, handleType, kInputKey);
+		m_outputBuffer = frame.cache.AcquireExternalBuffer(
+			kOutputKey, size, hostVisible, handleType, kOutputKey);
+		if (!m_inputBuffer || !m_outputBuffer ||
+		    m_inputBuffer.size != m_pendingSize || m_outputBuffer.size != m_pendingSize)
+			throw std::runtime_error("NeuralPass failed to acquire matching external buffers");
+
+		m_pendingCache = &frame.cache;
+		m_outputImage = output;
+		m_outputReady = false;
+
+		if (m_useExternalMemory && (!m_externalBuffersLogged || m_loggedExternalSize != size))
 		{
-			m_externalInput = std::make_unique<InteropBuffer>(m_device, m_physicalDevice, size,
-			    m_externalMemoryHandleType, "NeuralPass::ExternalInput");
-			m_externalOutput = std::make_unique<InteropBuffer>(m_device, m_physicalDevice, size,
-			    m_externalMemoryHandleType, "NeuralPass::ExternalOutput");
 			NEURUS_LOG("[NeuralPass] shared GPU buffers " << m_width << "x" << m_height);
+			m_loggedExternalSize = size;
+			m_externalBuffersLogged = true;
 		}
-		else
-		{
-			m_readback = std::make_unique<StagingBuffer>(m_device, m_physicalDevice, size,
-			    "NeuralPass::Readback", vk::BufferUsageFlagBits::eTransferDst);
-			m_upload = std::make_unique<StagingBuffer>(m_device, m_physicalDevice, size,
-			    "NeuralPass::Upload");
-		}
+
+		Barrier::Transition(cmd, *input, ImageState::TransferSrc);
+		Barrier::Transition(cmd, *m_inputBuffer.buffer, BufferState::TransferDst);
+		const vk::BufferImageCopy region({}, {}, {},
+			vk::ImageSubresourceLayers(vk::ImageAspectFlagBits::eColor, 0, 0, 1),
+			vk::Offset3D{}, vk::Extent3D(m_width, m_height, 1));
+		cmd.copyImageToBuffer(*input->ImageHandle(), vk::ImageLayout::eTransferSrcOptimal,
+		                      m_inputBuffer.buffer->buffer(), region);
+		// CPU reads the mapped host buffer after the timeline wait. Device
+		// external buffers stay TransferDst for the accelerator consumer.
+		if (!m_useExternalMemory)
+			Barrier::Transition(cmd, *m_inputBuffer.buffer, BufferState::HostRead);
 	}
-	m_outputReady = false;
-	Barrier::Transition(cmd, *input, ImageState::TransferSrc);
-	Buffer& readBuffer = m_useExternalMemory ? static_cast<Buffer&>(*m_externalInput) : static_cast<Buffer&>(*m_readback);
-	Barrier::Transition(cmd, readBuffer, BufferState::TransferDst);
-	vk::BufferImageCopy region({}, {}, {},
-	    vk::ImageSubresourceLayers(vk::ImageAspectFlagBits::eColor, 0, 0, 1),
-	    vk::Offset3D{}, vk::Extent3D(m_width, m_height, 1));
-	cmd.copyImageToBuffer(*input->ImageHandle(), vk::ImageLayout::eTransferSrcOptimal,
-	                      readBuffer.buffer(), region);
-	if (!m_useExternalMemory)
-		Barrier::Transition(cmd, readBuffer, BufferState::HostRead);
+	catch (...)
+	{
+		ClearPendingState();
+		throw;
+	}
 }
 
 bridge::ExternalMemoryView NeuralPass::InputView() const
 {
-	return m_externalInput->View();
+	if (!m_inputBuffer.buffer)
+		throw std::logic_error("NeuralPass input buffer has not been recorded");
+	return m_inputBuffer.view;
 }
 
 bridge::ExternalMemoryView NeuralPass::OutputView() const
 {
-	return m_externalOutput->View();
+	if (!m_outputBuffer.buffer)
+		throw std::logic_error("NeuralPass output buffer has not been recorded");
+	return m_outputBuffer.view;
 }
 
-void NeuralPass::StageExternalOutput()
+void NeuralPass::MarkOutputReady()
 {
+	if (!m_outputBuffer.buffer || !m_outputImage)
+		throw std::logic_error("NeuralPass has no recorded output buffer");
+	if (m_outputBuffer.hostVisible)
+	{
+		// An accelerator or the CPU pass-through wrote the mapped host memory;
+		// restore HostWrite so RecordWrite's TransferSrc barrier sources
+		// Host/HostWrite instead of the previous frame's TransferSrc.
+		m_outputBuffer.buffer->MarkHostWrite();
+	}
 	m_outputReady = true;
-	if (!m_externalExecutionLogged)
+	if (m_useExternalMemory && !m_externalExecutionLogged)
 	{
 		NEURUS_LOG("[NeuralPass] inference completed on shared GPU memory");
 		m_externalExecutionLogged = true;
 	}
 }
 
-std::vector<uint8_t> NeuralPass::ReadbackBytes()
+void NeuralPass::PassThroughInput()
 {
-	if (!m_readback)
-		throw std::logic_error("NeuralPass readback was not recorded");
-	std::vector<uint8_t> bytes(static_cast<size_t>(m_readback->size()));
-	void* mapped = m_readback->Map();
-	std::memcpy(bytes.data(), mapped, bytes.size());
-	m_readback->Unmap();
-	return bytes;
-}
+	try
+	{
+		if (!m_inputBuffer.buffer || !m_outputBuffer.buffer || !m_outputImage)
+			throw std::logic_error("NeuralPass pass-through requires recorded buffers");
+		if (!m_inputBuffer.hostVisible || !m_outputBuffer.hostVisible)
+			throw std::logic_error("NeuralPass pass-through requires host-visible buffers");
+		if (m_pendingSize == 0 ||
+		    m_inputBuffer.size != m_pendingSize ||
+		    m_outputBuffer.size != m_pendingSize)
+			throw std::runtime_error("NeuralPass pass-through buffer size mismatch");
 
-void NeuralPass::StageOutput(const std::vector<uint8_t>& bytes)
-{
-	if (!m_upload || bytes.size() != m_upload->size())
-		throw std::runtime_error("NeuralPass output byte count does not match RGBA16F extent");
-	m_upload->Upload(bytes.data(), bytes.size());
-	m_outputReady = true;
+		void* inputData = m_inputBuffer.buffer->Map();
+		void* outputData = m_outputBuffer.buffer->Map();
+		std::memcpy(outputData, inputData, static_cast<std::size_t>(m_pendingSize));
+		m_inputBuffer.buffer->Unmap();
+		m_outputBuffer.buffer->Unmap();
+		// MarkOutputReady() restores HostWrite on the host-visible output so the
+		// following TransferSrc barrier sources Host/HostWrite.
+		MarkOutputReady();
+	}
+	catch (...)
+	{
+		ClearPendingState();
+		throw;
+	}
 }
 
 void NeuralPass::RecordWrite(vk::CommandBuffer cmd)
 {
-	if (!m_outputReady || !m_output)
-		throw std::logic_error("NeuralPass has no staged output");
-	Buffer& uploadBuffer = m_useExternalMemory
-		? static_cast<Buffer&>(*m_externalOutput)
-		: static_cast<Buffer&>(*m_upload);
-	Barrier::Transition(cmd, uploadBuffer, BufferState::TransferSrc);
-	Barrier::Transition(cmd, *m_output, ImageState::TransferDst);
-	vk::BufferImageCopy region({}, {}, {},
-	    vk::ImageSubresourceLayers(vk::ImageAspectFlagBits::eColor, 0, 0, 1),
-	    vk::Offset3D{}, vk::Extent3D(m_width, m_height, 1));
-	cmd.copyBufferToImage(uploadBuffer.buffer(), *m_output->ImageHandle(),
-	                      vk::ImageLayout::eTransferDstOptimal, region);
-	m_outputReady = false;
+	try
+	{
+		if (!m_outputReady || !m_outputImage || !m_pendingCache || !m_outputBuffer.buffer)
+			throw std::logic_error("NeuralPass has no staged output");
+		if (!m_pendingCache->IsExternalBufferCurrent(kOutputKey, m_outputBuffer.generation))
+			throw std::runtime_error("NeuralPass output buffer changed between RecordRead and RecordWrite");
+
+		const RenderCache::ExternalBufferLease current =
+			m_pendingCache->FindExternalBuffer(kOutputKey);
+		if (!current ||
+		    current.generation != m_outputBuffer.generation ||
+		    current.buffer != m_outputBuffer.buffer ||
+		    current.size != m_pendingSize)
+			throw std::runtime_error("NeuralPass output buffer changed between RecordRead and RecordWrite");
+
+		// Host path: MarkOutputReady()/PassThroughInput() left HostWrite as the
+		// source state. Device path keeps the state tracked by prior frames.
+		Barrier::Transition(cmd, *current.buffer, BufferState::TransferSrc);
+		Barrier::Transition(cmd, *m_outputImage, ImageState::TransferDst);
+		const vk::BufferImageCopy region({}, {}, {},
+			vk::ImageSubresourceLayers(vk::ImageAspectFlagBits::eColor, 0, 0, 1),
+			vk::Offset3D{}, vk::Extent3D(m_width, m_height, 1));
+		cmd.copyBufferToImage(current.buffer->buffer(), *m_outputImage->ImageHandle(),
+		                      vk::ImageLayout::eTransferDstOptimal, region);
+		ClearPendingState();
+	}
+	catch (...)
+	{
+		ClearPendingState();
+		throw;
+	}
 }
 
 } // namespace neurus

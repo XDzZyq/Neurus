@@ -22,8 +22,10 @@ not invalidate saved graphs or undo history. See [Plugins](../script/plugins.md)
 ## Shared Render Contracts (`src/render_api/`)
 
 `neurus_render_api` contains owned frame snapshots, render requests and their
-write-only sink, context and profiling values, and CPU overlay payloads. It is
-Qt-free and Vulkan-free and depends only on CPU asset data, scene and core types.
+write-only sink, context and profiling values, CPU overlay payloads, and the
+renderer-owned neural execution callbacks (`NeuralPassExecutor` /
+`NeuralImageRequest`). It is Qt-free and Vulkan-free and depends only on CPU
+asset data, scene, core and the Bridge backend/memory value types.
 Editor and UI include these contracts without linking renderer implementation.
 Graph requests carry an immutable `RenderGraphData` with shared CPU shader
 references. Shader upload requests carry bytecode and metadata. The graph mapper
@@ -69,8 +71,27 @@ uses stable shader UIDs to resolve the uploaded GPU resources.
   `Environments()`)
 - Owns `LightingCache` (light SSBOs: point + sun) via
   `RenderCache::SetLightingCache()` / `GetLightingCache()`
+- Owns the keyed external-memory buffer pool in `RenderCache` (host-visible
+  mapped `CPUBuffer` or device-external `InteropBuffer`) used by `NeuralPass`;
+  `NeuralPass` owns no Vulkan allocations and receives backend resolution and
+  execution through the renderer-owned `NeuralPassExecutor` callbacks
 - Must NOT mutate application state
-- Must NOT depend on Editor or UI layers
+- Must NOT depend on Editor, Script, Neural or UI implementation layers
+
+## Neural Layer (`src/neural/`)
+
+- Neural image dispatch component (`NeuralExecutor`), owned by Application and
+  wired into the renderer through `render_api/NeuralPassExecutor.hpp`
+- Consumes the Script layer's generic `PythonRuntime` contract and Neurus-Bridge
+  stateless backend-selection/external-memory services; no Python headers,
+  interpreter ownership, or Bridge executor base class
+- Resolves the backend once per request (CPU fallback when CUDA is unavailable
+  or unsupported), invokes `neurus.render.neural.runtime` with tagged external
+  memory views through the generic Python runtime, and caches only the
+  model/`PassExecutor` per source/backend/device
+- Must remain Vulkan-free, Qt-free and independent of Renderer/Editor/UI
+  implementation headers; only the `render_api` neural callback contract and
+  `script/PythonRuntime.hpp` contract are visible to it
 
 ## Editor Layer (`src/editor/`)
 
@@ -125,6 +146,8 @@ uses stable shader UIDs to resolve the uploaded GPU resources.
 - Embedded CPython runtime (`ScriptEngine`), owned by the Application and run on
   the main thread. Its PIMPL body keeps Python and pybind11 headers out of every
   other layer
+- Exposes a generic, Python-free `PythonRuntime` call contract for other
+  components; it does not inherit or know about neural execution or Bridge
 - Owns the interpreter, the `neurus` module and its bindings, the scene and
   object proxies, and the Script Console ring buffer
 - Reads one `ScriptContext` per run: borrowed, non-owning `Scene`,

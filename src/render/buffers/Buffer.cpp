@@ -131,10 +131,12 @@ Buffer::Buffer(Buffer&& other) noexcept
 	, b_usageFlags(other.b_usageFlags)
 	, b_memoryProperties(other.b_memoryProperties)
 	, b_debugName(std::move(other.b_debugName))
+	, b_state(other.b_state)
 {
 	// Invalidate the moved-from object
 	other.b_size = 0;
 	other.b_allocationSize = 0;
+	other.b_state = BufferState::Undefined;
 }
 
 Buffer& Buffer::operator=(Buffer&& other) noexcept
@@ -150,10 +152,12 @@ Buffer& Buffer::operator=(Buffer&& other) noexcept
 		b_usageFlags = other.b_usageFlags;
 		b_memoryProperties = other.b_memoryProperties;
 		b_debugName = std::move(other.b_debugName);
+		b_state = other.b_state;
 
 		// Invalidate the moved-from object
 		other.b_size = 0;
 		other.b_allocationSize = 0;
+		other.b_state = BufferState::Undefined;
 	}
 
 	return *this;

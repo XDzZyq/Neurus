@@ -30,6 +30,7 @@ target_link_libraries(neurus_app_core PUBLIC
 	neurus_asset
 	neurus_scene
 	neurus_script
+	neurus_neural
 	neurus_bridge_vulkan
 	cereal
 )
@@ -90,5 +91,5 @@ if(NEURUS_BUILD_UI)
 	# Application.cpp references ScriptEngine (owned script console buffer), so
 	# the dependency is declared here rather than relying on the final
 	# executables to list neurus_script after neurus_app.
-	target_link_libraries(neurus_app PRIVATE neurus_script)
+	target_link_libraries(neurus_app PRIVATE neurus_script neurus_neural)
 endif()

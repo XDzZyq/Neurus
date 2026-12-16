@@ -15,6 +15,7 @@ class BuiltInRenderData;
 class Editor;
 struct Preferences;
 class ScriptEngine;
+namespace neural { class NeuralExecutor; }
 namespace plugin { class PluginManager; struct PluginPaths; }
 
 /**
@@ -54,6 +55,9 @@ public:
 
 	ScriptEngine& Script() { return *m_script; }
 	const ScriptEngine& Script() const { return *m_script; }
+
+	neural::NeuralExecutor& Neural() { return *m_neural; }
+	const neural::NeuralExecutor& Neural() const { return *m_neural; }
 
 	/**
 	 * @brief Wires the engine to @p editor and starts the interpreter.
@@ -133,6 +137,7 @@ private:
 	std::shared_ptr<const BuiltInRenderData> m_renderDefaults;
 	std::unique_ptr<Preferences> m_preferences;
 	std::unique_ptr<ScriptEngine> m_script;
+	std::unique_ptr<neural::NeuralExecutor> m_neural;
 	std::unique_ptr<plugin::PluginManager> m_plugins;
 	std::string m_projectPath;
 	std::string m_sessionName;

@@ -20,6 +20,7 @@
 #include "editor/Editor.hpp"
 #include "editor/PluginResources.hpp"
 #include "editor/RenderManager.hpp"
+#include "neural/NeuralExecutor.hpp"
 #include "script/ScriptConsole.hpp"
 #include "script/ScriptEngine.hpp"
 #include "script/ScriptPolicy.hpp"
@@ -232,11 +233,14 @@ ApplicationCore::ApplicationCore()
 	: m_renderDefaults(std::make_shared<const BuiltInRenderData>())
 	, m_preferences(std::make_unique<Preferences>())
 	, m_script(std::make_unique<ScriptEngine>())
+	, m_neural(std::make_unique<neural::NeuralExecutor>(m_script->Runtime()))
 {
 }
 
 ApplicationCore::~ApplicationCore()
 {
+	// The neural executor calls into the interpreter; drop it before shutdown.
+	m_neural.reset();
 	// Python globals may retain package files until interpreter shutdown.
 	m_script->Shutdown();
 	if (m_plugins != nullptr)

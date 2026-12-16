@@ -13,6 +13,7 @@
 #include "app/ApplicationCore.hpp"
 
 #include "app/Preferences.hpp"
+#include "neural/NeuralExecutor.hpp"
 #include "neurus_bridge/Backend.hpp"
 #include "app/session/SessionServer.hpp"
 #include "core/Log.hpp"
@@ -144,14 +145,14 @@ void Application::WireSignals()
 	QObject::connect(&uiEvents, &UIEvents::neuralBackendAvailabilityRequested,
 	                 app_mainWindow.get(), [this] {
 		bool available = false;
-		if (app_vkContext->externalMemoryEnabled() && app_core->Script().IsReady())
+		if (app_vkContext->externalMemoryEnabled())
 		{
 			const auto properties = app_vkContext->physicalDevice().getProperties2<
 				vk::PhysicalDeviceProperties2, vk::PhysicalDeviceIDProperties>();
 			const auto& deviceUuid = properties.get<vk::PhysicalDeviceIDProperties>().deviceUUID;
-			std::array<std::uint8_t, 16> uuid{};
+			bridge::DeviceUuid uuid{};
 			std::copy(deviceUuid.begin(), deviceUuid.end(), uuid.begin());
-			available = app_core->Script().SupportsBackend(
+			available = app_core->Neural().IsAvailable(
 				bridge::BackendPreference::Cuda, uuid);
 		}
 		app_mainWindow->SetCudaBackendAvailable(available);

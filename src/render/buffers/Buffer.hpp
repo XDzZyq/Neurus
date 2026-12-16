@@ -96,6 +96,16 @@ public:
 	/** @brief Returns the current logical buffer state (for barrier tracking). */
 	BufferState State() const { return b_state; }
 
+	/**
+	 * @brief Marks the buffer as host-written for barrier tracking.
+	 *
+	 * Call after writing directly into a mapped host-visible allocation outside
+	 * CPUBuffer::Write() - for example after an accelerator writes a shared
+	 * mapping or a CPU pass copies into it. The next barrier then sources
+	 * Host/HostWrite instead of the state a previous GPU frame left behind.
+	 */
+	void MarkHostWrite() { b_state = BufferState::HostWrite; }
+
 protected:
 	/**
 	 * @brief Default constructor for move operations (derived classes only).

@@ -199,22 +199,25 @@ shader.compile()
 ```
 
 The pass must declare `image` and `outputImage` as H x W x 4 `torch.float16`.
-Use `neural.create_shader()` if the node has no assigned shader. When
-Neurus-Bridge finds a matching accelerator backend for the current Vulkan
-device, the model and tensor buffers run there; other configurations use
-synchronous CPU staging. One active neural node is supported. See
+Use `neural.create_shader()` if the node has no assigned shader.
+`NeuralExecutor` (a separate component that consumes the Script layer's generic
+`PythonRuntime` contract) dispatches neural passes. Neurus-Bridge resolves the
+preference to a CPU or CUDA backend and maps both through the same
+external-memory API; CUDA runs on the matching accelerator when the current
+Vulkan device and Python environment share memory, and CPU uses a mapped host
+buffer. One active neural node is supported. See
 [Neural pass MVP](../render/render-graph.md#neural-pass-mvp) for the execution
 and synchronization path.
 Preferences -> Neural can force CPU or select CUDA; Automatic uses CUDA when
 available and otherwise uses CPU. CUDA is disabled in the selector when the
 current Vulkan device and Python environment cannot share memory.
 
-`Pass`, `TensorSpec`, and `PassExecutor` live in Neurus's
-`res/python/neurus/render/neural/`. Neurus-Bridge supplies the native DLPack
-storage connector, backend selection and the Vulkan external-memory export and
-accelerator import API. The `neural-python` CI job runs the pass contract
-tests in `test/script/test_neural_pass.py` with CPU PyTorch. A full MLP graph
-example is in `samples/neural/render_graph_mlp.py`.
+`Pass`, `TensorSpec`, `PassExecutor`, and the runtime helper live in Neurus's
+`res/python/neurus/render/neural/`. Neurus-Bridge supplies stateless backend
+selection, the native DLPack storage connector, and the Vulkan external-memory
+export and CPU/CUDA import API. The `neural-python` CI job runs the pass
+contract tests in `test/script/test_neural_pass.py` with CPU PyTorch. A full MLP
+graph example is in `samples/neural/render_graph_mlp.py`.
 
 `active_camera` and `selection` are **functions**, not properties: each call
 reads the live scene, so a value can never be captured and go stale.

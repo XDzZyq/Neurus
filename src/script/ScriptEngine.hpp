@@ -8,25 +8,25 @@
  * exposed through this interface, so the Script layer stays just another
  * consumer of `neurus_editor`/`neurus_core`/`neurus_scene`.
  *
- * @note Lifecycle and document scripting are main-thread only. Inference may
- *       run on the render thread. Construction does not initialize Python;
- *       call `Initialize()` explicitly.
+ * @note Lifecycle and document scripting are main-thread only. Generic calls
+ *       through @ref Runtime may run on the render thread. Construction does
+ *       not initialize Python; call `Initialize()` explicitly. The interpreter
+ *       mutex serializes these calls with script runs and shutdown; a
+ *       main-thread script must never block waiting on the render thread while
+ *       holding it.
  */
 
 #pragma once
 
-#include <cstdint>
-#include <array>
 #include <memory>
 #include <functional>
 #include <optional>
-#include <span>
 #include <string>
 #include <utility>
 #include <vector>
 #include <nlohmann/json.hpp>
 
-#include "neurus_bridge/NeuralExecution.hpp"
+#include "script/PythonRuntime.hpp"
 #include "script/ScriptConsole.hpp"
 #include "script/ScriptContext.hpp"
 #include "script/ScriptPolicy.hpp"
@@ -122,7 +122,7 @@ enum class ScriptRunStatus
 /**
  * @brief Owns the embedded CPython interpreter and executes Python code.
  */
-class ScriptEngine : public bridge::NeuralExecution
+class ScriptEngine
 {
 public:
 	using PluginPackageMounted = std::function<void(const std::string& nameSpace,
@@ -155,21 +155,19 @@ public:
 	bool Initialize(const std::string& envPath = {});
 
 	/// @brief Finalize the interpreter. Idempotent; safe from the destructor.
+	/// @note Must run on the initialization thread after every consumer of
+	///       @ref Runtime has stopped calling into Python.
 	void Shutdown();
 
-	/// Execute one tightly packed RGBA16F image through the authored NeuralPass.
-	/// The pass declares `image` and `outputImage` as H x W x 4 float16 tensors.
-	/// May be called on the render thread while the interpreter is alive.
-	std::vector<std::uint8_t> RunNeuralImage(
-		const std::string& source, std::span<const std::uint8_t> rgba16f,
-		std::uint32_t width, std::uint32_t height) override;
-	bool SupportsBackend(bridge::BackendPreference preference,
-		const std::array<std::uint8_t, 16>& uuid) override;
-	void RunNeuralImageExternal(const std::string& source,
-		const bridge::ExternalMemoryView& input, const bridge::ExternalMemoryView& output,
-		std::uint32_t width, std::uint32_t height,
-		bridge::BackendPreference preference,
-		const std::array<std::uint8_t, 16>& uuid) override;
+	/**
+	 * @brief Generic Python-free runtime contract for cross-layer calls.
+	 *
+	 * @ref script::PythonRuntime::Call acquires the interpreter mutex and GIL,
+	 * so a render-thread call cannot interleave with a main-thread script,
+	 * sandbox policy or stream redirect. A main-thread script must never block
+	 * waiting on the render thread while holding that mutex.
+	 */
+	script::PythonRuntime& Runtime();
 
 	/// @brief True between a successful `Initialize()` and `Shutdown()`.
 	bool IsReady() const;

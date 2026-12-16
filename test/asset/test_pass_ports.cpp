@@ -423,6 +423,9 @@ TEST(CPUPorts, OnlyCustomPassesAcceptAdditionalCameraInputs)
 	neurus::BuiltInRenderData defaults;
 	for (const auto& kind : neurus::kPassKinds)
 	{
+		// NeuralPass has no GLSL shader recipe; its source is Python.
+		if (kind.shaders.empty())
+			continue;
 		for (const auto stage : {neurus::ShaderType::VERTEX, neurus::ShaderType::FRAGMENT,
 		                         neurus::ShaderType::COMPUTE})
 		{

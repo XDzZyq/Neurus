@@ -7,6 +7,7 @@
 #include "app/session/SessionServer.hpp"
 
 #include "core/Log.hpp"
+#include "neural/NeuralExecutor.hpp"
 #include "editor/Editor.hpp"
 #include "editor/commands/EditorCommandAdapter.hpp"
 #include "platform/PlatformProcess.hpp"
@@ -180,7 +181,7 @@ int HeadlessApplication::Run()
 			preload = SplitPackageList(EnvironmentValue("NEURUS_SCRIPT_PRELOAD"));
 
 		app_core->InitializeScripting(*app_editor, preload);
-		app_renderer->SetNeuralExecutor(&app_core->Script());
+		app_renderer->SetNeuralExecutor(app_core->Neural().MakeHooks());
 		app_renderer->HandleNeuralBackend(bridge::ParseBackendPreference(app_core->Prefs().neuralBackend));
 
 		// --- Document ---

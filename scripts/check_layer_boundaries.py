@@ -20,6 +20,7 @@ FORBIDDEN_LAYERS = {
     "scene": {"shader", "editor", "render", "render_api", "ui"},
     "editor": {"render", "ui"},
     "script": {"render", "ui"},
+    "neural": {"app", "editor", "ui", "render"},
     "ui": {"render"},
     "render": {"editor", "ui"},
     "render_api": {"shader", "editor", "render", "ui"},
@@ -29,8 +30,10 @@ FORBIDDEN_LAYERS = {
     "platform": set(),
     "plugin": {"app", "editor", "ui", "render", "render_api", "script", "shader", "scene", "asset"},
 }
-GPU_FREE_LAYERS = {"core", "asset", "shader", "scene", "editor", "script", "render_api", "command", "ipc", "cli", "ui", "plugin"}
+GPU_FREE_LAYERS = {"core", "asset", "shader", "scene", "editor", "script", "neural", "render_api", "command", "ipc", "cli", "ui", "plugin"}
 QT_FREE_LAYERS = (GPU_FREE_LAYERS - {"ui"}) | {"render"}
+# Neural execution may consume the script interpreter only through this contract.
+NEURAL_SCRIPT_HEADERS = {"script/PythonRuntime.hpp"}
 # Editor owns these contracts. Expose a header only to the consumer that needs it.
 SHARED_EDITOR_HEADERS = {
     "editor/Input.hpp",
@@ -158,6 +161,9 @@ def main():
                 reason = "OperationManager must depend only on generic history and replay contracts"
             elif layer not in FORBIDDEN_LAYERS:
                 continue
+            elif (layer == "neural" and target == "script"
+                  and project_header.as_posix() not in NEURAL_SCRIPT_HEADERS):
+                reason = "neural must use the public Python runtime contract"
             elif target == "app" or target in FORBIDDEN_LAYERS[layer]:
                 reason = f"{layer} must not include {target} internals"
             elif (target == "editor" and layer in EDITOR_CONTRACTS

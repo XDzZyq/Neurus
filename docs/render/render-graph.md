@@ -299,39 +299,44 @@ request. The Shader Editor shows only Python code for this node.
 
 The renderer records upstream passes and an image-to-buffer copy, submits that
 command buffer with a timeline signal, then waits for the value on the host.
-`VulkanContext` asks Neurus-Bridge which backend (if any) can share memory with
-the selected physical device and enables the returned device extensions. The
-pass allocates a dedicated, device-local Vulkan buffer with the handle type
-chosen by Neurus-Bridge; Neurus-Bridge owns the exported native handle and its
-lifetime through `neurus::bridge::ExternalBuffer`, then imports the allocation
-into the selected accelerator and presents it to PyTorch through DLPack. The
-model and its input/output tensors run on that accelerator. The host waits for
-accelerator completion before the second Vulkan submission. Pixel data never
-crosses GPU-to-CPU memory on this path, but the host waits between submissions.
+`VulkanContext` asks Neurus-Bridge for the Vulkan interop plan and enables the
+returned device extensions. `NeuralPass` owns no GPU allocations: `RenderCache`
+provides a keyed external-memory buffer pool exposing either a host-visible
+`CPUBuffer` (mapped pointer, `ExternalMemoryKind::HostPointer`) or a
+device-local exportable `InteropBuffer` (`ExternalMemoryKind::OpaqueHandle`).
+Neurus-Bridge owns exported-handle lifetime through
+`neurus::bridge::ExternalBuffer`; its stateless backend service resolves the
+requested preference to a concrete CPU or CUDA selection and maps the tagged
+external memory into CPU or CUDA DLPack tensors. The host waits for accelerator
+completion before the second Vulkan submission. On CUDA, pixel data never
+crosses GPU-to-CPU memory, but the host waits between submissions; on CPU the
+same external-memory path uses the permanently mapped host buffer.
 
-The Neural page in Preferences stores `neural_backend`. Neurus passes that
-preference to Neurus-Bridge; the backend name, handle type, extensions and
-device transfer API are resolved by Bridge. CPU forces host staging. A backend
-is offered only when the selected Vulkan device and Python environment can share
-memory. A saved GPU choice on an unsupported device uses CPU and remains
-visible in Preferences. Changing the choice restarts scene sampling through a
-render-thread control.
+The Neural page in Preferences stores `neural_backend`. Neurus resolves that
+preference once per frame through the renderer-owned `NeuralPassExecutor`
+callbacks declared in `render_api/NeuralPassExecutor.hpp`; the Application
+wires them to the separate `NeuralExecutor` component. `NeuralExecutor` uses
+the Script layer's generic `PythonRuntime` to invoke
+`neurus.render.neural.runtime`, caches only the `PassExecutor`/model per
+source, backend and device, and runs `PassExecutor.execute_into` on imported
+input/output tensors. Per-call imported tensors synchronize before release.
+CUDA requires Vulkan external-memory support and a matching device UUID; CPU
+works without it. A saved GPU choice on an unsupported device uses CPU and
+remains visible in Preferences. Changing the choice restarts scene sampling
+through a render-thread control.
 
-Without shared GPU memory, Neurus-Bridge exports the CPU staging buffer through
-DLPack. Neurus's
-`neurus.render.neural.PassExecutor` calls the `torch.nn.Module` and validates
-the H x W x 4 `float16` result. A second command buffer copies the result into
-`outputImage`, runs
-downstream passes and overlays, and carries the normal frame fence and present
-signal. CPU execution errors are logged and the input image is passed through
-for that frame. GPU transfer errors stop the frame so unsynchronized GPU storage
-is not reused. One active neural node is supported in this MVP.
+The `PassExecutor` validates the H x W x 4 `float16` result. A second command
+buffer copies the result into `outputImage`, runs downstream passes and
+overlays, and carries the normal frame fence and present signal. CPU execution
+errors are logged and the input image is passed through for that frame. GPU
+transfer errors stop the frame so unsynchronized GPU storage is not reused. One
+active neural node is supported in this MVP.
 
 External Vulkan/accelerator timeline semaphore waits and signals are future work;
-the current timeline is waited on by the host. Neurus-Bridge owns Vulkan device
-planning, backend selection, handle export/lifetime and accelerator imports;
-pass contracts, image packing, Vulkan allocation and graph execution remain in
-Neurus. Metal has no GPU sharing backend yet and uses CPU staging.
+the current timeline is waited on by the host. Neurus-Bridge provides stateless
+backend selection/import services and handle lifetime; pass contracts, image
+packing, Vulkan allocation, graph execution and neural dispatch remain in
+Neurus. Metal has no GPU sharing backend yet and uses CPU host mapping.
 
 A pass no longer hand-writes its set layout. Renderer reflection reads the metadata copied by the shader upload request and merges binding numbers, descriptor kinds, stage masks and array counts into Vulkan bindings, including `PARTIALLY_BOUND` for the light SSBOs. Push-constant ranges derive from the same uploaded metadata. Values stay pass-owned; every current push constant is per-mesh, per-light, per-frame or per-selection. Scene pass constructors consume cached GPU shader modules and own their pipelines; graph mapping never reads mutable CPU shader IR or bytecode.
 

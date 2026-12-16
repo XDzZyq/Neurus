@@ -208,6 +208,21 @@ class LayerBoundariesTest(unittest.TestCase):
                 self.assertEqual(result, 1)
                 self.assertIn(f"{layer} must not include app internals", errors)
 
+    def test_neural_uses_script_runtime_contract_and_render_api_only(self):
+        self.write("script/PythonRuntime.hpp", "// runtime contract\n")
+        self.write("script/ScriptEngine.hpp", "// script internals\n")
+        self.write("render_api/NeuralPassExecutor.hpp", "// render contract\n")
+        self.write("render/RenderCache.hpp", "// render internals\n")
+        result, errors = self.check(
+            '#include "script/PythonRuntime.hpp"\n#include "render_api/NeuralPassExecutor.hpp"\n', "neural")
+        self.assertEqual(result, 0, errors)
+        result, errors = self.check('#include "script/ScriptEngine.hpp"\n', "neural")
+        self.assertEqual(result, 1)
+        self.assertIn("neural must use the public Python runtime contract", errors)
+        result, errors = self.check('#include "render/RenderCache.hpp"\n', "neural")
+        self.assertEqual(result, 1)
+        self.assertIn("neural must not include render internals", errors)
+
     def test_commented_include_is_ignored_and_lines_are_preserved(self):
         result, errors = self.check('// #include <QWidget>\n/* #include <vulkan/vulkan.hpp> */\n')
         self.assertEqual(result, 0, errors)

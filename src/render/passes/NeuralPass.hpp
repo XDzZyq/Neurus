@@ -3,58 +3,70 @@
 #include "Pass.hpp"
 #include "neurus_bridge/ExternalMemory.hpp"
 
-#include <memory>
+#include <cstdint>
 #include <string>
-#include <vector>
 
 namespace neurus {
 
-class Image;
-class StagingBuffer;
-class InteropBuffer;
-
-/// Python neural graph node with accelerator shared-memory export and CPU fallback.
-/// The renderer submits RecordRead, waits for completion, calls Python, then
-/// records RecordWrite before downstream passes.
+/// Python neural graph node exchanging RGBA16F images through RenderCache's
+/// external-memory buffer pool. The pass owns no GPU allocations. The renderer
+/// submits RecordRead, waits for completion, runs the selected backend on the
+/// pooled buffers, then records RecordWrite before downstream passes.
 class NeuralPass final : public Pass
 {
 public:
-	NeuralPass(const vk::raii::Device& device,
-	           const vk::raii::PhysicalDevice& physicalDevice,
-	           std::string source,
+	NeuralPass(std::string source,
 	           vk::ExternalMemoryHandleTypeFlagBits externalMemoryHandleType = {});
-	~NeuralPass() override;
+	~NeuralPass() override = default;
 
 	PassIO GetIO() const override { return {"NeuralPass", {}, {}}; }
 	PassStats Record(vk::CommandBuffer, const PassFrame&) override;
 	void RecordRead(vk::CommandBuffer cmd, const PassFrame& frame);
-	void UseExternalMemory(bool enabled) { m_useExternalMemory = enabled; }
+	void UseExternalMemory(bool enabled);
 	bool UsesExternalMemory() const { return m_useExternalMemory; }
 	bridge::ExternalMemoryView InputView() const;
 	bridge::ExternalMemoryView OutputView() const;
-	void StageExternalOutput();
-	std::vector<uint8_t> ReadbackBytes();
-	void StageOutput(const std::vector<uint8_t>& bytes);
+
+	/// @brief Marks the pooled output buffer as ready for RecordWrite.
+	///
+	/// Host-visible outputs are marked HostWrite here so the following
+	/// HostWrite -> TransferSrc barrier sources Host/HostWrite. Device-external
+	/// outputs keep their tracked state.
+	void MarkOutputReady();
+
+	/// @brief CPU fallback: copies the host-visible input buffer to the output
+	///        buffer, marks it HostWrite and marks the output ready.
+	void PassThroughInput();
+
 	void RecordWrite(vk::CommandBuffer cmd);
+
+	/// @brief Drops pending split-submission state after an aborted frame.
+	void Cancel();
+
 	const std::string& Source() const { return m_source; }
 	uint32_t Width() const { return m_width; }
 	uint32_t Height() const { return m_height; }
 
 private:
-	const vk::raii::Device& m_device;
-	const vk::raii::PhysicalDevice& m_physicalDevice;
+	static constexpr const char* kInputKey = "NeuralPass::Input";
+	static constexpr const char* kOutputKey = "NeuralPass::Output";
+
+	void ClearPendingState();
+
 	std::string m_source;
-	std::unique_ptr<StagingBuffer> m_readback;
-	std::unique_ptr<StagingBuffer> m_upload;
-	std::unique_ptr<InteropBuffer> m_externalInput;
-	std::unique_ptr<InteropBuffer> m_externalOutput;
-	Image* m_output = nullptr;
+	vk::ExternalMemoryHandleTypeFlagBits m_externalMemoryHandleType = {};
+	Image* m_outputImage = nullptr;
+	RenderCache* m_pendingCache = nullptr;
+	RenderCache::ExternalBufferLease m_inputBuffer;
+	RenderCache::ExternalBufferLease m_outputBuffer;
+	vk::DeviceSize m_pendingSize = 0;
 	uint32_t m_width = 0;
 	uint32_t m_height = 0;
-	vk::ExternalMemoryHandleTypeFlagBits m_externalMemoryHandleType = {};
 	bool m_outputReady = false;
 	bool m_useExternalMemory = false;
 	bool m_externalExecutionLogged = false;
+	bool m_externalBuffersLogged = false;
+	vk::DeviceSize m_loggedExternalSize = 0;
 };
 
 } // namespace neurus

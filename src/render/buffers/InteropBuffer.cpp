@@ -31,7 +31,9 @@ std::uint64_t InteropBuffer::ExportHandle() const
 
 bridge::ExternalMemoryView InteropBuffer::View() const
 {
-	return b_external->View();
+	bridge::ExternalMemoryView view = b_external->View();
+	view.kind = bridge::ExternalMemoryKind::OpaqueHandle;
+	return view;
 }
 
 void InteropBuffer::Upload(const void*, vk::DeviceSize)

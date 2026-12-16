@@ -16,13 +16,13 @@
 #include <Python.h>
 
 #include <algorithm>
-#include <array>
+#include <atomic>
+#include <cassert>
 #include <cctype>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <iterator>
-#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -30,7 +30,9 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <system_error>
+#include <thread>
 #include <vector>
 #include <utility>
 #include <functional>
@@ -64,7 +66,7 @@ void ForceLinkBindings();
 /**
  * @brief Out-of-line definition of the `ScriptEngine` PIMPL.
  */
-struct ScriptEngine::Impl
+struct ScriptEngine::Impl : script::PythonRuntime
 {
 	/**
 	 * @brief Initialize CPython in isolated mode against the base interpreter.
@@ -73,10 +75,12 @@ struct ScriptEngine::Impl
 	 */
 	bool Init(const std::string& envPath)
 	{
-		if (sc_ready)
+		std::lock_guard interpreterLock(sc_interpreterMutex);
+		if (sc_ready.load())
 		{
 			return true;
 		}
+		sc_initThread = std::this_thread::get_id();
 
 		auto statusText = [](const PyStatus& status) -> const char*
 		{
@@ -280,7 +284,7 @@ struct ScriptEngine::Impl
 			           "sandboxed runs will be refused");
 		}
 
-		sc_ready = true;
+		sc_ready.store(true);
 		// The renderer runs inference on its own thread. The initialization
 		// thread must relinquish the GIL before that thread can enter Python.
 		sc_mainThreadState = PyEval_SaveThread();
@@ -290,21 +294,19 @@ struct ScriptEngine::Impl
 	/// @brief Finalize CPython and pybind11's interpreter-local bindings exactly once.
 	void Shutdown()
 	{
-		std::lock_guard neuralLock(sc_neuralMutex);
-		if (!sc_ready)
+		// Shared with Call() and every main-thread entry point so no Python
+		// frame can be active when the interpreter is finalized. Must run on
+		// the initialization thread after all runtime callers have stopped.
+		std::lock_guard interpreterLock(sc_interpreterMutex);
+		if (!sc_ready.load())
 		{
 			return;
 		}
+		assert(sc_initThread == std::this_thread::get_id());
 
-		sc_ready = false;
-		// Finalization must run on the thread that initialized CPython, after
-		// the render thread has stopped calling RunNeuralImage().
+		sc_ready.store(false);
 		PyEval_RestoreThread(sc_mainThreadState);
 		sc_mainThreadState = nullptr;
-		sc_neuralExecutor = pybind11::object();
-		sc_neuralSource.clear();
-		sc_neuralBackend.clear();
-		sc_neuralDevice = -1;
 		// Drop the sandbox first: its helper dict holds Python objects and a
 		// watchdog thread, neither of which may outlive the interpreter.
 		if (sc_sandbox)
@@ -326,191 +328,61 @@ struct ScriptEngine::Impl
 		pybind11::finalize_interpreter();
 	}
 
-	std::vector<std::uint8_t> RunNeuralImage(
-		const std::string& source, std::span<const std::uint8_t> rgba16f,
-		std::uint32_t width, std::uint32_t height)
+	/**
+	 * @brief Call a Python function in a module with positional string args.
+	 *
+	 * Acquires the interpreter mutex and GIL, so render-thread calls cannot
+	 * interleave with main-thread runs, sandbox policy or stream redirection.
+	 * Throws std::runtime_error when the engine is not ready or Python fails.
+	 */
+	std::string Call(std::string_view module, std::string_view function,
+	                 std::span<const std::string> args) override
 	{
-		std::lock_guard neuralLock(sc_neuralMutex);
-		if (!sc_ready)
-			throw std::runtime_error("NeuralPass: Python is not initialized");
-		if (source.empty())
-			throw std::invalid_argument("NeuralPass: Python source is empty");
-		if (width == 0 || height == 0 ||
-		    static_cast<std::size_t>(width) > std::numeric_limits<std::size_t>::max() / 8 / height)
-			throw std::invalid_argument("NeuralPass: invalid image dimensions");
-		const std::size_t expectedBytes = static_cast<std::size_t>(width) * height * 8;
-		if (rgba16f.size() != expectedBytes)
-			throw std::invalid_argument("NeuralPass: input byte count does not match RGBA16F extent");
+		std::lock_guard interpreterLock(sc_interpreterMutex);
+		if (!sc_ready.load())
+			throw std::runtime_error("ScriptEngine: Python is not initialized");
+		if (module.empty() || function.empty())
+			throw std::invalid_argument("ScriptEngine: module and function must be named");
 
+		const std::string moduleName(module);
+		const std::string functionName(function);
 		pybind11::gil_scoped_acquire gil;
 		try
 		{
-			namespace py = pybind11;
-			if (!sc_neuralExecutor || sc_neuralSource != source || sc_neuralBackend != "cpu"
-			    || sc_neuralDevice != -1)
-			{
-				py::module_ neural = py::module_::import("neurus.render.neural");
-				py::dict globals;
-				globals["__name__"] = "__neurus_neural_pass__";
-				py::exec(source, globals, globals);
-				py::object model = globals["NeuralPass"]();
-				model.attr("eval")();
-				py::object executor = neural.attr("PassExecutor")(model);
-				sc_neuralExecutor = std::move(executor);
-				sc_neuralSource = source;
-				sc_neuralBackend = "cpu";
-				sc_neuralDevice = -1;
-			}
-
-			// Bridge storage is the DLPack producer consumed by PassExecutor.
-			// Bytearray owns one CPU staging copy for the duration of this call.
-			py::module_ torch = py::module_::import("torch");
-			py::object bridge = sc_neuralExecutor.attr("bridge");
-			py::object inputBuffer = bridge.attr("allocate")(
-				py::make_tuple(height, width, 4), "float16");
-			py::object inputTensor = torch.attr("from_dlpack")(inputBuffer);
-			py::bytearray inputBytes(reinterpret_cast<const char*>(rgba16f.data()), expectedBytes);
-			py::object byteTensor = torch.attr("frombuffer")(
-				inputBytes, py::arg("dtype") = torch.attr("uint8"));
-			inputTensor.attr("view")(torch.attr("uint8")).attr("reshape")(-1).attr("copy_")(byteTensor);
-
-			py::dict outputs = sc_neuralExecutor.attr("execute")(py::arg("image") = inputBuffer)
-				.cast<py::dict>();
-			if (outputs.size() != 1 || !outputs.contains("outputImage"))
-				throw std::runtime_error("NeuralPass: expected only the outputImage port");
-			py::object outputTensor = torch.attr("from_dlpack")(outputs["outputImage"]);
-			py::tuple outputShape = outputTensor.attr("shape").cast<py::tuple>();
-			if (outputShape.size() != 3 || outputShape[0].cast<std::uint32_t>() != height ||
-			    outputShape[1].cast<std::uint32_t>() != width ||
-			    outputShape[2].cast<std::uint32_t>() != 4 ||
-			    !outputTensor.attr("dtype").is(torch.attr("float16")))
-				throw std::runtime_error("NeuralPass: outputImage must be H x W x 4 float16");
-			// The bridge owns contiguous output storage while outputTensor lives.
-			// ctypes copies it into Python bytes without requiring NumPy.
-			py::module_ ctypes = py::module_::import("ctypes");
-			py::bytes outputBytes = ctypes.attr("string_at")(
-				outputTensor.attr("data_ptr")(), expectedBytes).cast<py::bytes>();
-			std::string bytes = static_cast<std::string>(outputBytes);
-			if (bytes.size() != expectedBytes)
-				throw std::runtime_error("NeuralPass: output byte count does not match RGBA16F extent");
-			return {bytes.begin(), bytes.end()};
+			pybind11::module_ pythonModule = pybind11::module_::import(moduleName.c_str());
+			pybind11::object callable = pythonModule.attr(functionName.c_str());
+			if (!PyCallable_Check(callable.ptr()))
+				throw std::runtime_error("ScriptEngine: Python attribute is not callable: " +
+				                         moduleName + "." + functionName);
+			pybind11::tuple callArgs(args.size());
+			for (std::size_t index = 0; index < args.size(); ++index)
+				callArgs[index] = pybind11::str(args[index]);
+			PyObject* rawResult = PyObject_CallObject(callable.ptr(), callArgs.ptr());
+			if (rawResult == nullptr)
+				throw pybind11::error_already_set();
+			pybind11::object result = pybind11::reinterpret_steal<pybind11::object>(rawResult);
+			if (result.is_none())
+				return {};
+			return pybind11::str(result).cast<std::string>();
 		}
 		catch (const pybind11::error_already_set& error)
 		{
-			throw std::runtime_error(std::string("NeuralPass: ") + error.what());
-		}
-	}
-
-	bool SupportsBackend(bridge::BackendPreference preference,
-		const std::array<std::uint8_t, 16>& uuid)
-	{
-		if (!sc_ready) return false;
-		std::lock_guard neuralLock(sc_neuralMutex);
-		pybind11::gil_scoped_acquire gil;
-		try
-		{
-			namespace py = pybind11;
-			if (preference == bridge::BackendPreference::Cpu) return false;
-			py::module_ bridge = py::module_::import("neurus_bridge");
-			py::object selection = bridge.attr("select_backend")(
-				py::str(bridge::BackendPreferenceName(preference)),
-				py::bytes(reinterpret_cast<const char*>(uuid.data()), uuid.size()));
-			if (selection.is_none()) return false;
-			const std::string backend = selection.attr("name").cast<std::string>();
-			if (backend == "cuda")
-			{
-				py::module_ torch = py::module_::import("torch");
-				if (!torch.attr("cuda").attr("is_available")().cast<bool>()) return false;
-			}
-			return true;
-		}
-		catch (const pybind11::error_already_set&)
-		{
-			return false;
-		}
-	}
-
-	void RunNeuralImageExternal(const std::string& source,
-		const bridge::ExternalMemoryView& input, const bridge::ExternalMemoryView& output,
-		std::uint32_t width, std::uint32_t height,
-		bridge::BackendPreference preference,
-		const std::array<std::uint8_t, 16>& uuid)
-	{
-		std::lock_guard neuralLock(sc_neuralMutex);
-		if (!sc_ready || source.empty() || !width || !height)
-			throw std::invalid_argument("NeuralPass external execution is not ready");
-		pybind11::gil_scoped_acquire gil;
-		try
-		{
-			namespace py = pybind11;
-			py::module_ bridge = py::module_::import("neurus_bridge");
-			py::object selection = bridge.attr("select_backend")(
-				py::str(bridge::BackendPreferenceName(preference)),
-				py::bytes(reinterpret_cast<const char*>(uuid.data()), uuid.size()));
-			if (selection.is_none())
-				throw std::runtime_error("Vulkan device has no matching external-memory backend");
-			const std::string backend = selection.attr("name").cast<std::string>();
-			const int deviceIndex = selection.attr("device_index").cast<int>();
-			py::module_ torch = py::module_::import("torch");
-			py::object device = torch.attr("device")(py::str(backend), deviceIndex);
-			if (!sc_neuralExecutor || sc_neuralSource != source || sc_neuralBackend != backend
-			    || sc_neuralDevice != deviceIndex)
-			{
-				py::module_ neural = py::module_::import("neurus.render.neural");
-				py::dict globals;
-				globals["__name__"] = "__neurus_neural_pass__";
-				py::exec(source, globals, globals);
-				py::object model = globals["NeuralPass"]();
-				model.attr("to")(device);
-				model.attr("eval")();
-				sc_neuralExecutor = neural.attr("PassExecutor")(model);
-				sc_neuralSource = source;
-				sc_neuralBackend = backend;
-				sc_neuralDevice = deviceIndex;
-			}
-			const py::tuple shape = py::make_tuple(height, width, 4);
-			py::object inputTensor = selection.attr("import_external_memory")(
-				py::int_(input.nativeHandle), py::int_(input.allocationSize), shape, "float16");
-			py::object outputTensor = selection.attr("import_external_memory")(
-				py::int_(output.nativeHandle), py::int_(output.allocationSize), shape, "float16");
-			try
-			{
-				py::dict outputPorts;
-				outputPorts["outputImage"] = outputTensor;
-				sc_neuralExecutor.attr("execute_into")(
-					py::arg("outputs") = outputPorts,
-					py::arg("image") = inputTensor);
-				selection.attr("synchronize")();
-			}
-			catch (...)
-			{
-				// Drain queued accelerator work before Vulkan reuses either allocation.
-				try
-				{
-					selection.attr("synchronize")();
-				}
-				catch (...)
-				{
-				}
-				throw;
-			}
-		}
-		catch (const pybind11::error_already_set& error)
-		{
-			throw std::runtime_error(std::string("NeuralPass external: ") + error.what());
+			throw std::runtime_error(std::string("ScriptEngine: Python call ") + moduleName + "." +
+			                         functionName + " failed: " + error.what());
 		}
 	}
 
 	/// @brief True between a successful `Init()` and `Shutdown()`.
-	bool IsReady() const
+	bool IsReady() const override
 	{
-		return sc_ready;
+		return sc_ready.load();
 	}
 
 	/// @return Python runtime version, or empty before initialization.
 	std::string PythonVersion() const
 	{
-		if (!sc_ready)
+		std::lock_guard interpreterLock(sc_interpreterMutex);
+		if (!sc_ready.load())
 			return {};
 		std::string version(Py_GetVersion());
 		const std::size_t newline = version.find('\n');
@@ -522,6 +394,7 @@ struct ScriptEngine::Impl
 	/// @return Managed environment path requested at initialization.
 	std::string EnvironmentPath() const
 	{
+		std::lock_guard interpreterLock(sc_interpreterMutex);
 		return sc_envPath;
 	}
 
@@ -531,7 +404,8 @@ struct ScriptEngine::Impl
 	 */
 	std::vector<ScriptPreloadResult> Preload(const std::vector<std::string>& packages)
 	{
-		if (!sc_ready)
+		std::lock_guard interpreterLock(sc_interpreterMutex);
+		if (!sc_ready.load())
 			throw std::runtime_error("ScriptEngine: preload before initialization");
 		pybind11::gil_scoped_acquire gil;
 		std::vector<ScriptPreloadResult> results;
@@ -553,7 +427,8 @@ struct ScriptEngine::Impl
 	/// @brief Report the modules resident in the interpreter, in load order.
 	std::vector<ScriptModuleInfo> LoadedModules()
 	{
-		if (!sc_ready)
+		std::lock_guard interpreterLock(sc_interpreterMutex);
+		if (!sc_ready.load())
 			return {};
 		pybind11::gil_scoped_acquire gil;
 		return sc_imports.LoadedModules();
@@ -562,7 +437,8 @@ struct ScriptEngine::Impl
 	/// @brief Replace the directories whose modules may be hot-reloaded.
 	void SetReloadRoots(const std::vector<std::string>& roots)
 	{
-		if (sc_ready)
+		std::lock_guard interpreterLock(sc_interpreterMutex);
+		if (sc_ready.load())
 		{
 			pybind11::gil_scoped_acquire gil;
 			sc_imports.SetReloadRoots(roots);
@@ -574,6 +450,7 @@ struct ScriptEngine::Impl
 	/// @return The normalized reload roots currently configured.
 	std::vector<std::string> ReloadRoots() const
 	{
+		std::lock_guard interpreterLock(sc_interpreterMutex);
 		return sc_imports.ReloadRoots();
 	}
 
@@ -588,7 +465,8 @@ struct ScriptEngine::Impl
 	                                             const ScriptContext* ctx,
 	                                             const ScriptPolicy* policy)
 	{
-		if (!sc_ready)
+		std::lock_guard interpreterLock(sc_interpreterMutex);
+		if (!sc_ready.load())
 		{
 			NEURUS_ERR("scripting not initialized");
 			RecordNotReady(policy);
@@ -682,7 +560,8 @@ struct ScriptEngine::Impl
 	bool RunStringChecked(const std::string& code, const ScriptContext* ctx,
 	                      const ScriptPolicy* policy)
 	{
-		if (!sc_ready)
+		std::lock_guard interpreterLock(sc_interpreterMutex);
+		if (!sc_ready.load())
 		{
 			NEURUS_ERR("scripting not initialized");
 			RecordNotReady(policy);
@@ -707,7 +586,8 @@ struct ScriptEngine::Impl
 	bool RunFileChecked(const std::string& path, const ScriptContext* ctx,
 	                    const ScriptPolicy* policy)
 	{
-		if (!sc_ready)
+		std::lock_guard interpreterLock(sc_interpreterMutex);
+		if (!sc_ready.load())
 		{
 			NEURUS_ERR("scripting not initialized");
 			RecordNotReady(policy);
@@ -748,8 +628,9 @@ struct ScriptEngine::Impl
 	ScriptEntryResult InvokeEntry(const ScriptEntryRequest& request,
 	                              const ScriptContext* ctx, const ScriptPolicy* policy)
 	{
+		std::lock_guard interpreterLock(sc_interpreterMutex);
 		ScriptEntryResult result;
-		if (!sc_ready)
+		if (!sc_ready.load())
 		{
 			RecordNotReady(policy);
 			return result;
@@ -828,8 +709,9 @@ struct ScriptEngine::Impl
 	ScriptEntryResult RunPluginTests(const ScriptTestRequest& request,
 	                               const ScriptContext* ctx, const ScriptPolicy* policy)
 	{
+		std::lock_guard interpreterLock(sc_interpreterMutex);
 		ScriptEntryResult outcome;
-		if (!sc_ready)
+		if (!sc_ready.load())
 		{
 			RecordNotReady(policy);
 			return outcome;
@@ -940,6 +822,11 @@ struct ScriptEngine::Impl
 		{
 			return;
 		}
+		std::lock_guard interpreterLock(sc_interpreterMutex);
+		if (sc_pending.empty())
+		{
+			return;
+		}
 
 		// Swap out so a script that submits another run cannot mutate this batch.
 		std::vector<PendingRun> batch;
@@ -962,18 +849,21 @@ struct ScriptEngine::Impl
 	/// @return Outcome of the most recent run.
 	ScriptRunStatus LastRunStatus() const
 	{
+		std::lock_guard interpreterLock(sc_interpreterMutex);
 		return sc_lastStatus;
 	}
 
 	/// @return Human-readable detail for the last run, empty on success.
 	std::string LastRunMessage() const
 	{
+		std::lock_guard interpreterLock(sc_interpreterMutex);
 		return sc_lastMessage;
 	}
 
 	/// @return The policy the last run executed under.
 	ScriptPolicy LastPolicy() const
 	{
+		std::lock_guard interpreterLock(sc_interpreterMutex);
 		return sc_lastPolicy;
 	}
 
@@ -1087,6 +977,7 @@ private:
 	               const ScriptPolicy* policy, const std::vector<std::string>& extraReloadRoots,
 	               bool allowSystemExit = false, bool* help = nullptr)
 	{
+		std::lock_guard interpreterLock(sc_interpreterMutex);
 		bool ok = false;
 		// Declared before the GIL scope so its destructor runs after the GIL is
 		// released, including when an unexpected exception skips the return.
@@ -1626,17 +1517,18 @@ private:
 		ScriptPolicy policy;            ///< Copied at submission time.
 	};
 
-	bool sc_ready = false;
-	std::mutex sc_neuralMutex;  ///< Serialize inference and interpreter shutdown.
+	std::atomic<bool> sc_ready{false};
+	/// Serializes interpreter entry (Call, main-thread runs) and shutdown.
+	/// Recursive because a script run may dispatch host callbacks that re-enter
+	/// the engine on the same thread. A main-thread script must never block
+	/// waiting on the render thread while holding this mutex.
+	mutable std::recursive_mutex sc_interpreterMutex;
+	std::thread::id sc_initThread;        ///< Initialization thread; Shutdown runs here.
 	PyThreadState* sc_mainThreadState = nullptr;  ///< Initialization thread state while the GIL is released.
 	std::string sc_envPath;              ///< Environment requested at initialization.
 	pybind11::module_ sc_neuru;           ///< Embedded module; views registered once.
 	ScriptEngine::PluginPackageMounted sc_pluginPackageMounted;
 	pybind11::object sc_pluginImports;    ///< Fallback created after interpreter startup.
-	pybind11::object sc_neuralExecutor;   ///< Cached PassExecutor for the current source.
-	std::string sc_neuralSource;
-	std::string sc_neuralBackend;
-	int sc_neuralDevice = -1;
 	ScriptImportRecorder sc_imports;      ///< Import recording, preload and hot reload.
 	ScriptConsoleBuffer sc_console;
 	ScriptDispatch sc_dispatch;          ///< Funnel for scripted mutations; attached by SetEventQueue().

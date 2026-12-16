@@ -5,10 +5,6 @@ add_library(neurus_render_passes STATIC
 	# archive so static linking never needs to revisit neurus_render.
 	../render_graph/ShaderReflection.hpp
 	../render_graph/ShaderReflection.cpp
-	# NeuralPass uses InteropBuffer; keep its definitions in this archive so
-	# static linking does not need to revisit neurus_render.
-	../buffers/InteropBuffer.hpp
-	../buffers/InteropBuffer.cpp
 	ComposePass.hpp
 	ComposePass.cpp
 	ComputePass.hpp

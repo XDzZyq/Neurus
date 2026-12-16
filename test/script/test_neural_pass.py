@@ -246,3 +246,88 @@ def test_declarations_are_validated_and_externally_readonly():
         model.input_specs["other"] = TensorSpec((1,))
     with pytest.raises(ValueError, match="dimension"):
         TensorSpec((-1,))
+
+
+from neurus.render.neural import runtime as neural_runtime
+
+_UUID_HEX = "00" * 16
+_SCALE_SOURCE = """
+import torch
+from neurus.render.neural import Pass
+
+class NeuralPass(Pass):
+    def __init__(self):
+        super().__init__()
+        self.def_input("image", shape=("H", "W", 4), dtype=torch.float16)
+        self.def_output("outputImage", like="image")
+
+    def forward(self, image):
+        return image * 2
+"""
+
+
+def _run_cpu_external(source, width=2, height=3):
+    source_tensor = torch.randn(height, width, 4, dtype=torch.float16)
+    output_tensor = torch.zeros_like(source_tensor)
+    size = source_tensor.numel() * 2
+    result = neural_runtime.run(
+        source, "cpu", "-1",
+        str(source_tensor.data_ptr()), "host", str(size),
+        str(output_tensor.data_ptr()), "host", str(size),
+        str(width), str(height), "cpu", _UUID_HEX)
+    assert result == ""
+    return source_tensor, output_tensor
+
+
+def test_runtime_cpu_external_execution_and_model_cache():
+    assert neural_runtime.select_backend("cpu", _UUID_HEX) == "cpu"
+    source, output = _run_cpu_external(_SCALE_SOURCE)
+    torch.testing.assert_close(output, source * 2)
+    source2, output2 = _run_cpu_external(_SCALE_SOURCE, width=1, height=2)
+    torch.testing.assert_close(output2, source2 * 2)
+
+    other_source = _SCALE_SOURCE.replace("image * 2", "image * 3")
+    source3, output3 = _run_cpu_external(other_source)
+    torch.testing.assert_close(output3, source3 * 3)
+
+
+def test_runtime_selection_and_argument_validation():
+    for preference in ["auto", "cpu", "cuda"]:
+        result = neural_runtime.select_backend(preference, _UUID_HEX)
+        assert result in {"", "cpu"} or result.startswith("cuda:")
+    with pytest.raises(ValueError, match="preference"):
+        neural_runtime.select_backend("metal", _UUID_HEX)
+    with pytest.raises(ValueError, match="UUID"):
+        neural_runtime.select_backend("cpu", "zz")
+    with pytest.raises(ValueError, match="16 bytes"):
+        neural_runtime.select_backend("cpu", "00")
+
+    source = torch.randn(1, 1, 4, dtype=torch.float16)
+    output = torch.zeros_like(source)
+    size = source.numel() * 2
+    base = [_SCALE_SOURCE, "cpu", "-1", str(source.data_ptr()), "host", str(size),
+            str(output.data_ptr()), "host", str(size), "1", "1", "cpu", _UUID_HEX]
+    mutation_cases = [
+        (0, "", "source"),
+        (1, "metal", "backend"),
+        (4, "opaque", "host-pointer"),
+        (7, "opaque", "host-pointer"),
+        (2, "-2", "device_index"),
+        (2, "bogus", "device_index"),
+        (5, "0", "input_size"),
+        (9, "0", "width"),
+        (12, "zz", "UUID"),
+    ]
+    for index, value, match in mutation_cases:
+        args = list(base)
+        args[index] = value
+        with pytest.raises(ValueError, match=match):
+            neural_runtime.run(*args)
+
+
+def test_runtime_propagates_forward_errors_and_recovers():
+    failing = _SCALE_SOURCE.replace("return image * 2", "raise RuntimeError('boom')")
+    with pytest.raises(RuntimeError, match="boom"):
+        _run_cpu_external(failing)
+    source, output = _run_cpu_external(_SCALE_SOURCE)
+    torch.testing.assert_close(output, source * 2)

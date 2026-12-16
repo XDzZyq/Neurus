@@ -33,7 +33,7 @@
 #include "GPUProfiler.hpp"
 #include "IFrameRenderer.hpp"
 #include "render_api/ProfilingData.hpp"
-#include "neurus_bridge/NeuralExecution.hpp"
+#include "render_api/NeuralPassExecutor.hpp"
 #include "neurus_bridge/VulkanInterop.hpp"
 #include "RenderCache.hpp"
 #include "TimelineSemaphore.hpp"
@@ -53,6 +53,7 @@
 #include <optional>
 #include <span>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace neurus {
@@ -313,8 +314,8 @@ public:
 	 */
 	void SetUploadManager(UploadManager* uploader);
 
-	/// @brief Borrowed Python inference service; supplied by ApplicationCore.
-	void SetNeuralExecutor(bridge::NeuralExecution* executor) { r_neuralExecutor = executor; }
+	/// @brief Renderer-owned neural execution callbacks; supplied by ApplicationCore.
+	void SetNeuralExecutor(render::NeuralPassExecutor executor) { r_neuralExecutor = std::move(executor); }
 	void HandleNeuralBackend(NeuralBackend backend) override;
 
 private:
@@ -378,7 +379,7 @@ private:
 	const vk::raii::Device& r_device;
 	const vk::raii::PhysicalDevice& r_physicalDevice;
 	SharedQueue* r_graphicsQueue = nullptr;
-	bridge::NeuralExecution* r_neuralExecutor = nullptr;
+	render::NeuralPassExecutor r_neuralExecutor;
 	bridge::VulkanInteropPlan r_vulkanInterop;
 	NeuralBackend r_neuralBackend = NeuralBackend::Automatic;
 	uint32_t r_queueFamilyIndex;

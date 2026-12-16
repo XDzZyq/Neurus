@@ -48,6 +48,9 @@ add_subdirectory(app)
 # Script Layer (embedded CPython + pybind11; depends on: editor, core, scene)
 add_subdirectory(script)
 
+# Neural execution layer (consumes the script runtime and Bridge services)
+add_subdirectory(neural)
+
 # Standalone command-line client (Qt-free, Vulkan-free)
 add_subdirectory(cli)
 
@@ -184,6 +187,7 @@ if(NEURUS_BUILD_HEADLESS)
 		neurus_core
 		Vulkan::Vulkan
 		neurus_script
+		neurus_neural
 	)
 
 	target_include_directories(neurus_headless PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})

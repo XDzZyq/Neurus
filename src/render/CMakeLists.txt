@@ -18,6 +18,7 @@ add_library(neurus_render STATIC
 	buffers/CPUBuffer.hpp
 	buffers/CPUBuffer.cpp
 	buffers/InteropBuffer.hpp
+	buffers/InteropBuffer.cpp
 	buffers/GPUBuffer.hpp
 	buffers/GPUBuffer.cpp
 	buffers/IndexBuffer.hpp

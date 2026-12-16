@@ -1,5 +1,7 @@
 #include "RenderCache.hpp"
 #include "UploadManager.hpp"
+#include "buffers/CPUBuffer.hpp"
+#include "buffers/InteropBuffer.hpp"
 #include "shader/BuiltInRenderData.hpp"
 
 #include "core/Log.hpp"
@@ -402,6 +404,120 @@ void RenderCache::UseMeshGPU(const int objectId, MeshGPU meshGPU)
 }
 
 // ---------------------------------------------------------------------------
+// External-memory buffer pool
+// ---------------------------------------------------------------------------
+
+RenderCache::ExternalBufferLease RenderCache::AcquireExternalBuffer(const std::string_view key,
+                                                                    const vk::DeviceSize size,
+                                                                    const bool hostVisible,
+                                                                    vk::ExternalMemoryHandleTypeFlagBits handleType,
+                                                                    const char* debugName)
+{
+	if (size == 0)
+		throw std::invalid_argument("RenderCache::AcquireExternalBuffer: size must be non-zero");
+	if (!hostVisible && handleType == vk::ExternalMemoryHandleTypeFlagBits{})
+		throw std::invalid_argument("RenderCache::AcquireExternalBuffer: device-external buffer requires a handle type");
+
+	// Host-visible entries have no export handle; ignore any handle type the
+	// caller passed so mode changes still key cleanly.
+	const vk::ExternalMemoryHandleTypeFlagBits effectiveHandleType =
+		hostVisible ? vk::ExternalMemoryHandleTypeFlagBits{} : handleType;
+
+	const std::string mapKey(key);
+	if (const auto existing = rc_externalBuffers.find(mapKey); existing != rc_externalBuffers.end())
+	{
+		const ExternalBufferEntry& entry = existing->second;
+		if (entry.size == size &&
+		    entry.hostVisible == hostVisible &&
+		    entry.handleType == effectiveHandleType)
+		{
+			return {entry.buffer.get(), entry.view, entry.size, entry.handleType,
+			        entry.hostVisible, entry.generation};
+		}
+	}
+
+	ExternalBufferEntry entry;
+	entry.size = size;
+	entry.hostVisible = hostVisible;
+	entry.handleType = effectiveHandleType;
+	entry.generation = ++rc_nextExternalBufferGeneration;
+
+	const std::string fallbackName = mapKey.empty() ? std::string("ExternalBuffer") : mapKey;
+	const char* effectiveDebugName = debugName ? debugName : fallbackName.c_str();
+
+	if (hostVisible)
+	{
+		auto buffer = std::make_unique<CPUBuffer>(
+			*rc_device, *rc_physicalDevice, size,
+			vk::BufferUsageFlagBits::eTransferSrc | vk::BufferUsageFlagBits::eTransferDst,
+			effectiveDebugName);
+		bridge::ExternalMemoryView view;
+		view.kind = bridge::ExternalMemoryKind::HostPointer;
+		view.nativeHandle = static_cast<std::uint64_t>(
+			reinterpret_cast<std::uintptr_t>(buffer->Data()));
+		view.allocationSize = static_cast<std::uint64_t>(size);
+		entry.view = view;
+		entry.buffer = std::move(buffer);
+	}
+	else
+	{
+		auto buffer = std::make_unique<InteropBuffer>(
+			*rc_device, *rc_physicalDevice, size, effectiveHandleType, effectiveDebugName);
+		entry.view = buffer->View();
+		entry.buffer = std::move(buffer);
+	}
+
+	const ExternalBufferLease lease{entry.buffer.get(), entry.view, entry.size, entry.handleType,
+	                                entry.hostVisible, entry.generation};
+	rc_externalBuffers.insert_or_assign(mapKey, std::move(entry));
+	NEURUS_LOG("[RenderCache] External buffer '" << mapKey << "' "
+	           << (hostVisible ? "host-visible" : "device-external")
+	           << " size=" << size << " generation=" << lease.generation);
+	return lease;
+}
+
+Buffer& RenderCache::GetExternalBuffer(const std::string_view key,
+                                      const vk::DeviceSize size,
+                                      const bool hostVisible,
+                                      const vk::ExternalMemoryHandleTypeFlagBits handleType,
+                                      const char* debugName)
+{
+	const ExternalBufferLease lease = AcquireExternalBuffer(key, size, hostVisible, handleType, debugName);
+	return *lease.buffer;
+}
+
+bridge::ExternalMemoryView RenderCache::ExternalBufferView(const std::string_view key) const
+{
+	const auto it = rc_externalBuffers.find(std::string(key));
+	if (it == rc_externalBuffers.end())
+		throw std::out_of_range("RenderCache::ExternalBufferView: unknown key: " + std::string(key));
+	return it->second.view;
+}
+
+std::uint64_t RenderCache::ExternalBufferGeneration(const std::string_view key) const
+{
+	const auto it = rc_externalBuffers.find(std::string(key));
+	return it == rc_externalBuffers.end() ? 0 : it->second.generation;
+}
+
+RenderCache::ExternalBufferLease RenderCache::FindExternalBuffer(const std::string_view key) const
+{
+	const auto it = rc_externalBuffers.find(std::string(key));
+	if (it == rc_externalBuffers.end())
+		return {};
+	const ExternalBufferEntry& entry = it->second;
+	return {entry.buffer.get(), entry.view, entry.size, entry.handleType,
+	        entry.hostVisible, entry.generation};
+}
+
+bool RenderCache::IsExternalBufferCurrent(const std::string_view key,
+                                          const std::uint64_t generation) const
+{
+	const auto it = rc_externalBuffers.find(std::string(key));
+	return it != rc_externalBuffers.end() && it->second.generation == generation;
+}
+
+// ---------------------------------------------------------------------------
 // Clean / CleanScreenSpace
 // ---------------------------------------------------------------------------
 
@@ -414,6 +530,10 @@ void RenderCache::Clean()
 	rc_shadowIntensityArray.reset();
 	rc_resources.clear();
 	rc_graphPlan = {};
+	// External-memory pool entries own vk::raii allocations and exported
+	// handles; the caller drained the device and synchronized accelerator
+	// consumers before calling Clean().
+	rc_externalBuffers.clear();
 	// Fresh empty tables rather than clears: a frame still holding the old one
 	// keeps drawing from it until its fence is seen signalled.
 	rc_meshGPUs = std::make_shared<const MeshTable>();
@@ -454,6 +574,10 @@ void RenderCache::CleanScreenSpace()
 	rc_attachments.clear();
 	rc_resources.clear();
 	rc_shadowIntensityArray.reset();
+	// Drop pooled external buffers so the next neural frame allocates at the
+	// new extent. Callers drain in-flight frames and accelerator consumers
+	// before clearing: entries own Vulkan allocations and exported handles.
+	rc_externalBuffers.clear();
 	// rc_uidTo*Index maps preserved — shadow indexing survives resize
 	// rc_meshGPUs preserved — mesh GPU buffers survive resize
 	// rc_environmentGPUs preserved — IBL cubemaps survive resize

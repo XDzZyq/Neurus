@@ -21,7 +21,16 @@ the contracts below. Only Editor and its controllers mutate the scene.
 - **Script** (`src/script/`): embedded CPython `neurus` module; reads the scene
   through a read-only `ScriptContext` and mutates only by emitting typed editor
   events through `ScriptDispatch`; never calls Editor methods, never reaches
-  project save or snapshot capture, never includes Renderer or UI headers.
+  project save or snapshot capture, never includes Renderer, Neural or UI
+  headers. It exposes a generic Python-free `PythonRuntime` call contract but
+  owns no neural execution.
+- **Neural** (`src/neural/`): neural image dispatch (`NeuralExecutor`), owned by
+  Application and wired into the Renderer through the renderer-owned
+  `render_api/NeuralPassExecutor.hpp` callbacks. It consumes the Script
+  `PythonRuntime` contract and Neurus-Bridge stateless backend-selection and
+  external-memory services; it owns no interpreter, no Python headers, and no
+  Bridge executor base class. Must remain Vulkan-free, Qt-free and independent
+  of Renderer/Editor/UI implementation headers.
 - **Asset** (`src/asset/`): Vulkan-free CPU-side asset loading (`MeshData`,
   `ImageData`, `PixelFormat`), shared resource serialization and resource-pool copy
   imports. Contextual AssetPath references and shared input/output archives handle
@@ -83,6 +92,7 @@ the contracts below. Only Editor and its controllers mutate the scene.
 | UI edits the document | Panel or `UIEvents` signal | Application connects it to `Editor::OnUIEvent`. Editor drains its queue during `Edit()`. |
 | Script reads or edits the document | Read through `ScriptContext`. Emit writes via `ScriptDispatch` and `IEventQueue`. | The Editor handler applies the event synchronously. |
 | UI displays document state | Application assembles a read-only `UIContext`. | Panels refresh from that view. |
+| Renderer executes a neural pass | `render_api/NeuralPassExecutor` callbacks supplied by Application wiring to `NeuralExecutor`. | `NeuralExecutor` selects the Bridge backend once and dispatches through the Script `PythonRuntime`. |
 | Renderer reads a frame | `Editor::BuildSnapshot` produces an owned `RenderFrameSnapshot`. Application publishes it to `RenderThread`. | Render passes read that snapshot through `RenderContext::Frame()`. |
 | Editor requests GPU work | Post an owned, typed `render::RenderRequest` through `render::RenderRequestSink`. | The render thread drains requests in posting order with the published frame. |
 | Window resize, surface replacement, picking or screenshot | Application posts the corresponding `RenderThread` control. | The render thread performs it. Application translates a completed pick into an editor event. |

@@ -35,26 +35,9 @@ void ScriptEngine::Shutdown()
 	sc_impl->Shutdown();
 }
 
-std::vector<std::uint8_t> ScriptEngine::RunNeuralImage(
-	const std::string& source, std::span<const std::uint8_t> rgba16f,
-	std::uint32_t width, std::uint32_t height)
+script::PythonRuntime& ScriptEngine::Runtime()
 {
-	return sc_impl->RunNeuralImage(source, rgba16f, width, height);
-}
-
-bool ScriptEngine::SupportsBackend(bridge::BackendPreference preference,
-	const std::array<std::uint8_t, 16>& uuid)
-{
-	return sc_impl->SupportsBackend(preference, uuid);
-}
-
-void ScriptEngine::RunNeuralImageExternal(const std::string& source,
-	const bridge::ExternalMemoryView& input, const bridge::ExternalMemoryView& output,
-	std::uint32_t width, std::uint32_t height,
-	bridge::BackendPreference preference,
-	const std::array<std::uint8_t, 16>& uuid)
-{
-	sc_impl->RunNeuralImageExternal(source, input, output, width, height, preference, uuid);
+	return *sc_impl;
 }
 
 bool ScriptEngine::IsReady() const

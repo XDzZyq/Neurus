@@ -1011,18 +1011,32 @@ void DeferredRenderer::recordFrame(const vk::raii::CommandBuffer& cmdBuf, uint32
 				}
 		}
 	}
-	std::array<std::uint8_t, 16> deviceUuid{};
-	bool useExternalMemory = false;
-	if (neural && r_neuralBackend != NeuralBackend::Cpu &&
-	    r_vulkanInterop.externalMemory && r_neuralExecutor)
+	bridge::DeviceUuid deviceUuid{};
+	bridge::BackendSelection neuralSelection{bridge::Backend::Cpu, -1, deviceUuid};
+	bool useCuda = false;
+	if (neural)
 	{
 		const auto properties = r_physicalDevice.getProperties2<
 			vk::PhysicalDeviceProperties2, vk::PhysicalDeviceIDProperties>();
 		const auto& rawUuid = properties.get<vk::PhysicalDeviceIDProperties>().deviceUUID;
 		std::copy(rawUuid.begin(), rawUuid.end(), deviceUuid.begin());
-		useExternalMemory = r_neuralExecutor->SupportsBackend(r_neuralBackend, deviceUuid);
+
+		// Resolve the backend once for the frame. CPU is always available even
+		// without Vulkan external-memory support; CUDA requires both a resolved
+		// CUDA selection and external-memory interop.
+		neuralSelection = {bridge::Backend::Cpu, -1, deviceUuid};
+		if (r_neuralExecutor.resolveBackend)
+		{
+			const bridge::BackendSelection resolved =
+				r_neuralExecutor.resolveBackend(r_neuralBackend, deviceUuid);
+			if (resolved.backend == bridge::Backend::Cuda && r_vulkanInterop.externalMemory)
+			{
+				neuralSelection = resolved;
+				useCuda = true;
+			}
+		}
+		neural->UseExternalMemory(useCuda);
 	}
-	if (neural) neural->UseExternalMemory(useExternalMemory);
 	const vk::raii::CommandBuffer& firstCmd = neural ? r_neuralCommandBuffers[imageIndex] : cmdBuf;
 	firstCmd.reset();
 	vk::CommandBufferBeginInfo beginInfo(vk::CommandBufferUsageFlagBits::eOneTimeSubmit);
@@ -1114,37 +1128,58 @@ void DeferredRenderer::recordFrame(const vk::raii::CommandBuffer& cmdBuf, uint32
 			                                1, &signal, &timelineInfo);
 			r_graphicsQueue->Submit(submitInfo);
 			if (!r_neuralTimeline.Wait(value, kFenceTimeoutNs))
+			{
+				neural->Cancel();
 				throw std::runtime_error("NeuralPass readback submission timed out");
+			}
 
-			if (neural->UsesExternalMemory())
+			render::NeuralImageRequest request;
+			try
+			{
+				request.source = neural->Source();
+				request.input = neural->InputView();
+				request.output = neural->OutputView();
+				request.width = neural->Width();
+				request.height = neural->Height();
+				request.selection = neuralSelection;
+				request.preference = r_neuralBackend;
+				request.deviceUuid = deviceUuid;
+			}
+			catch (...)
+			{
+				neural->Cancel();
+				throw;
+			}
+
+			if (useCuda)
 			{
 				try
 				{
-					r_neuralExecutor->RunNeuralImageExternal(neural->Source(),
-						neural->InputView(), neural->OutputView(),
-						neural->Width(), neural->Height(), r_neuralBackend, deviceUuid);
-					neural->StageExternalOutput();
+					if (!r_neuralExecutor.run)
+						throw std::runtime_error("NeuralPass has no neural executor");
+					r_neuralExecutor.run(request);
+					neural->MarkOutputReady();
 				}
 				catch (const std::exception& error)
 				{
 					NEURUS_ERR("[NeuralPass] external inference failed: " << error.what());
+					neural->Cancel();
 					throw;
 				}
 			}
 			else
 			{
-				auto input = neural->ReadbackBytes();
 				try
 				{
-					if (!r_neuralExecutor)
-						throw std::runtime_error("NeuralPass has no Python executor");
-					neural->StageOutput(r_neuralExecutor->RunNeuralImage(
-						neural->Source(), input, neural->Width(), neural->Height()));
+					if (!r_neuralExecutor.run)
+						throw std::runtime_error("NeuralPass has no neural executor");
+					r_neuralExecutor.run(request);
+					neural->MarkOutputReady();
 				}
 				catch (const std::exception& error)
 				{
 					NEURUS_ERR("[NeuralPass] Inference failed: " << error.what());
-					neural->StageOutput(input);
+					neural->PassThroughInput();
 				}
 			}
 
