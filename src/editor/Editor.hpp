@@ -338,7 +338,7 @@ private:
 	 * under it. Called by the two paths that replace the scene, before the pool
 	 * is cleared.
 	 */
-	void DropSceneGpuResources();
+	void DropSceneGPUResources();
 
 	/**
 	 * @brief Uploads the scene environment's IBL cubemaps if not already cached.
@@ -368,7 +368,7 @@ private:
 	PluginSource OpenPinnedExport(const std::string& qualifiedId,
 		const std::string& expectedType, std::uint64_t catalogGeneration);
 	void InitializeAssetMembership();
-	void OnSceneObjectGpuUpload(int objectUid);
+	void OnSceneObjectGPUUpload(int objectUid);
 
 	/**
 	 * @brief Script/command content-creation requests: create, then fill the reply.

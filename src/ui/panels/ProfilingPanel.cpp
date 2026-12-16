@@ -81,17 +81,17 @@ void ProfilingPanel::Refresh(const UIContext& ctx)
 		for (auto& row : m_rowPool)
 			row->setHidden(true);
 		m_hasProfile = false;
-		m_frameCpuMsEma = -1.0;
-		m_frameGpuMsEma = -1.0;
+		m_frameCPUMsEma = -1.0;
+		m_frameGPUMsEma = -1.0;
 		return;
 	}
 
 	const bool changed = !m_hasProfile ||
-		m_lastCpuMs != profile->cpuRecordMs ||
-		m_lastGpuMs != profile->gpuTotalMs ||
+		m_lastCPUMs != profile->cpuRecordMs ||
+		m_lastGPUMs != profile->gpuTotalMs ||
 		m_lastPassCount != profile->passCount;
-	m_lastCpuMs = profile->cpuRecordMs;
-	m_lastGpuMs = profile->gpuTotalMs;
+	m_lastCPUMs = profile->cpuRecordMs;
+	m_lastGPUMs = profile->gpuTotalMs;
 	m_lastPassCount = profile->passCount;
 	m_hasProfile = true;
 
@@ -134,10 +134,10 @@ void ProfilingPanel::Populate(const FrameProfile& profile)
 		for (auto& row : m_rowPool)
 			row->setHidden(true);
 		// Reset smoothing so timings reseed cleanly once data returns.
-		m_frameCpuMsEma = -1.0;
-		m_frameGpuMsEma = -1.0;
-		m_passCpuMsEma.clear();
-		m_passGpuMsEma.clear();
+		m_frameCPUMsEma = -1.0;
+		m_frameGPUMsEma = -1.0;
+		m_passCPUMsEma.clear();
+		m_passGPUMsEma.clear();
 		return;
 	}
 
@@ -147,10 +147,10 @@ void ProfilingPanel::Populate(const FrameProfile& profile)
 
 	// Reset EMA state when the pass set changes, so stale per-pass values do
 	// not bleed across a pipeline change. -1.0 marks a slot as not yet seeded.
-	if (m_passCpuMsEma.size() != profile.passes.size())
+	if (m_passCPUMsEma.size() != profile.passes.size())
 	{
-		m_passCpuMsEma.assign(profile.passes.size(), -1.0);
-		m_passGpuMsEma.assign(profile.passes.size(), -1.0);
+		m_passCPUMsEma.assign(profile.passes.size(), -1.0);
+		m_passGPUMsEma.assign(profile.passes.size(), -1.0);
 	}
 
 	// EMA step: a negative prev means "not yet seeded", so the first sample is
@@ -160,13 +160,13 @@ void ProfilingPanel::Populate(const FrameProfile& profile)
 		return prev < 0.0 ? sample : kEmaAlpha * sample + (1.0 - kEmaAlpha) * prev;
 	};
 
-	m_frameCpuMsEma = ema(m_frameCpuMsEma, profile.cpuRecordMs);
+	m_frameCPUMsEma = ema(m_frameCPUMsEma, profile.cpuRecordMs);
 	if (gpuShown)
-		m_frameGpuMsEma = ema(m_frameGpuMsEma, profile.gpuTotalMs);
+		m_frameGPUMsEma = ema(m_frameGPUMsEma, profile.gpuTotalMs);
 
 	// Frame totals row - dirty-checked columns; a sub-0.005ms EMA drift keeps
 	// the displayed string unchanged and skips the setText.
-	m_frameHead->setFrame(m_frameCpuMsEma, m_frameGpuMsEma, gpuShown,
+	m_frameHead->setFrame(m_frameCPUMsEma, m_frameGPUMsEma, gpuShown,
 	                      profile.drawCalls, profile.dispatches);
 
 	const bool resized = EnsureRowPool(profile.passes.size());
@@ -174,16 +174,16 @@ void ProfilingPanel::Populate(const FrameProfile& profile)
 	{
 		const auto& pass = profile.passes[i];
 
-		m_passCpuMsEma[i] = ema(m_passCpuMsEma[i], pass.cpuMs);
+		m_passCPUMsEma[i] = ema(m_passCPUMsEma[i], pass.cpuMs);
 		if (gpuShown)
-			m_passGpuMsEma[i] = ema(m_passGpuMsEma[i], pass.gpuMs);
+			m_passGPUMsEma[i] = ema(m_passGPUMsEma[i], pass.gpuMs);
 
 		// Reveal the row; needed when the pass count grows back after a shrink
 		// hid surplus rows.
 		m_rowPool[i]->setHidden(false);
 		// Per-column dirty checks inside setPass skip setText for stable columns
 		// and for values whose EMA drift rounds to the same displayed string.
-		m_rowPool[i]->setPass(pass.name, m_passCpuMsEma[i], m_passGpuMsEma[i],
+		m_rowPool[i]->setPass(pass.name, m_passCPUMsEma[i], m_passGPUMsEma[i],
 		                      gpuShown, pass.drawCalls, pass.dispatches);
 	}
 

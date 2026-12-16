@@ -37,10 +37,10 @@ public:
 	 * backend is unavailable. Never throws; failures are logged and yield CPU.
 	 */
 	bridge::BackendSelection ResolveBackend(bridge::BackendPreference preference,
-	                                        const bridge::DeviceUuid& deviceUuid);
+	                                        const bridge::DeviceUUID& deviceUUID);
 
 	/// @return True when @p preference can execute on the device; never throws.
-	bool IsAvailable(bridge::BackendPreference preference, const bridge::DeviceUuid& deviceUuid);
+	bool IsAvailable(bridge::BackendPreference preference, const bridge::DeviceUUID& deviceUUID);
 
 	/**
 	 * @brief Execute one external-memory neural image request.
@@ -59,7 +59,7 @@ private:
 	struct SelectionCache
 	{
 		bridge::BackendPreference preference = bridge::BackendPreference::Automatic;
-		bridge::DeviceUuid deviceUuid{};
+		bridge::DeviceUUID deviceUUID{};
 		bool runtimeReady = false;
 		bridge::BackendSelection selection{};
 	};
@@ -67,13 +67,13 @@ private:
 	/// Asks torch how many CUDA devices it can consume, once per runtime state.
 	/// This is the only Python-side capability probe: backend resolution itself
 	/// is performed by Neurus-Bridge's stateless service.
-	int TorchCudaDeviceCount();
+	int TorchCUDADeviceCount();
 
 	script::PythonRuntime& m_runtime;
 	mutable std::mutex m_cacheMutex;
 	std::optional<SelectionCache> m_cache;
-	bool m_torchCudaCountCached = false;
-	int m_torchCudaDeviceCount = 0;
+	bool m_torchCUDACountCached = false;
+	int m_torchCUDADeviceCount = 0;
 };
 
 }  // namespace neurus::neural

@@ -231,12 +231,12 @@ TEST_F(SceneControllerTest, SceneObjectAdd_Light_EnqueuesLightingRebuild)
 	EXPECT_EQ(m_scene.light_list.count(light->GetObjectID()), 0u);
 }
 
-// --- Scene-scoped GPU upload on demand (editor::event::SceneObjectGpuUploadRequested) ------
+// --- Scene-scoped GPU upload on demand (editor::event::SceneObjectGPUUploadRequested) ------
 
-TEST_F(SceneControllerTest, SceneAddRequestsUploadsOnlyForGpuBackedObjectTypes)
+TEST_F(SceneControllerTest, SceneAddRequestsUploadsOnlyForGPUBackedObjectTypes)
 {
 	int uploadedUid = 0;
-	m_eventBus.Subscribe<editor::event::SceneObjectGpuUploadRequested>([&](const auto& event) { uploadedUid = event.objectUid; });
+	m_eventBus.Subscribe<editor::event::SceneObjectGPUUploadRequested>([&](const auto& event) { uploadedUid = event.objectUid; });
 
 	const auto mesh = m_resources.Load<Mesh>(m_resources.Load<MeshData>());
 	const auto light = m_resources.Load<Light>(POINTLIGHT, 10.0f, glm::vec3(1.0f));

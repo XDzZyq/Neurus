@@ -322,7 +322,7 @@ upload loses the surface, so `Run()` uploads once after `show()`, while
 `OnProjectNew()` uploads immediately.
 
 Replacing a scene drops the outgoing scene's GPU resources first.
-`DropSceneGpuResources()` posts a `render::DropSceneResourcesRequest` and is called by
+`DropSceneGPUResources()` posts a `render::DropSceneResourcesRequest` and is called by
 `BeginLoad()` and `NewScene()`. The drain and the eviction happen renderer-side:
 the executor drains the in-flight frames first
 (`DeferredRenderer::DrainInFlightFrames` - the entries own `vk::raii` resources

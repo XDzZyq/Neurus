@@ -76,8 +76,8 @@ private:
 
 	// --- Change detection: repopulate only when a new profile arrived ---
 	bool     m_hasProfile   = false;
-	double   m_lastCpuMs    = 0.0;
-	double   m_lastGpuMs    = 0.0;
+	double   m_lastCPUMs    = 0.0;
+	double   m_lastGPUMs    = 0.0;
 	uint32_t m_lastPassCount = 0;
 
 	// --- EMA smoothing of displayed timings (noise reduction) ---
@@ -88,10 +88,10 @@ private:
 	// frames where GPU timings are actually ready.
 	static constexpr double kEmaAlpha = 0.1;
 
-	double              m_frameCpuMsEma = -1.0;
-	double              m_frameGpuMsEma = -1.0;
-	std::vector<double> m_passCpuMsEma; ///< Per-pass; -1.0 until first sample.
-	std::vector<double> m_passGpuMsEma; ///< Per-pass; -1.0 until first sample.
+	double              m_frameCPUMsEma = -1.0;
+	double              m_frameGPUMsEma = -1.0;
+	std::vector<double> m_passCPUMsEma; ///< Per-pass; -1.0 until first sample.
+	std::vector<double> m_passGPUMsEma; ///< Per-pass; -1.0 until first sample.
 };
 
 } // namespace neurus

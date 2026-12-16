@@ -31,7 +31,7 @@ inline bool operator==(const TestElement& a, const TestElement& b)
 // GPU test fixture
 // ===========================================================================
 
-class ArrayBufferGpuTest : public VulkanTestShared
+class ArrayBufferGPUTest : public VulkanTestShared
 {
 protected:
 	/**
@@ -79,7 +79,7 @@ protected:
 // Construction & initial state
 // ---------------------------------------------------------------------------
 
-TEST_F(ArrayBufferGpuTest, DefaultConstruction_ZeroSizeAndCapacity)
+TEST_F(ArrayBufferGPUTest, DefaultConstruction_ZeroSizeAndCapacity)
 {
 	if (!m_hasVulkan) GTEST_SKIP() << "No Vulkan-capable GPU found.";
 
@@ -99,7 +99,7 @@ TEST_F(ArrayBufferGpuTest, DefaultConstruction_ZeroSizeAndCapacity)
 // Resize
 // ---------------------------------------------------------------------------
 
-TEST_F(ArrayBufferGpuTest, Resize_FirstAlloc_CreatesBuffer)
+TEST_F(ArrayBufferGPUTest, Resize_FirstAlloc_CreatesBuffer)
 {
 	if (!m_hasVulkan) GTEST_SKIP() << "No Vulkan-capable GPU found.";
 
@@ -116,7 +116,7 @@ TEST_F(ArrayBufferGpuTest, Resize_FirstAlloc_CreatesBuffer)
 	EXPECT_NE(buf.buffer(), vk::Buffer{});
 }
 
-TEST_F(ArrayBufferGpuTest, Resize_Grow_PreservesData)
+TEST_F(ArrayBufferGPUTest, Resize_Grow_PreservesData)
 {
 	if (!m_hasVulkan) GTEST_SKIP() << "No Vulkan-capable GPU found.";
 
@@ -143,7 +143,7 @@ TEST_F(ArrayBufferGpuTest, Resize_Grow_PreservesData)
 	EXPECT_EQ(result[1], initial[1]);
 }
 
-TEST_F(ArrayBufferGpuTest, Resize_Shrink_TruncatesSize)
+TEST_F(ArrayBufferGPUTest, Resize_Shrink_TruncatesSize)
 {
 	if (!m_hasVulkan) GTEST_SKIP() << "No Vulkan-capable GPU found.";
 
@@ -169,7 +169,7 @@ TEST_F(ArrayBufferGpuTest, Resize_Shrink_TruncatesSize)
 	EXPECT_EQ(result[1], initial[1]);
 }
 
-TEST_F(ArrayBufferGpuTest, Resize_ToZero_ReleasesBuffer)
+TEST_F(ArrayBufferGPUTest, Resize_ToZero_ReleasesBuffer)
 {
 	if (!m_hasVulkan) GTEST_SKIP() << "No Vulkan-capable GPU found.";
 
@@ -187,7 +187,7 @@ TEST_F(ArrayBufferGpuTest, Resize_ToZero_ReleasesBuffer)
 	EXPECT_EQ(buf.gpuBuffer(), nullptr);
 }
 
-TEST_F(ArrayBufferGpuTest, Resize_SameCapacity_IsNoop)
+TEST_F(ArrayBufferGPUTest, Resize_SameCapacity_IsNoop)
 {
 	if (!m_hasVulkan) GTEST_SKIP() << "No Vulkan-capable GPU found.";
 
@@ -210,7 +210,7 @@ TEST_F(ArrayBufferGpuTest, Resize_SameCapacity_IsNoop)
 // Upload
 // ---------------------------------------------------------------------------
 
-TEST_F(ArrayBufferGpuTest, Upload_Initial_PopulatesData)
+TEST_F(ArrayBufferGPUTest, Upload_Initial_PopulatesData)
 {
 	if (!m_hasVulkan) GTEST_SKIP() << "No Vulkan-capable GPU found.";
 
@@ -232,7 +232,7 @@ TEST_F(ArrayBufferGpuTest, Upload_Initial_PopulatesData)
 	EXPECT_EQ(result[1], data[1]);
 }
 
-TEST_F(ArrayBufferGpuTest, Upload_ResizesAutomatically_WhenCapacityTooSmall)
+TEST_F(ArrayBufferGPUTest, Upload_ResizesAutomatically_WhenCapacityTooSmall)
 {
 	if (!m_hasVulkan) GTEST_SKIP() << "No Vulkan-capable GPU found.";
 
@@ -260,7 +260,7 @@ TEST_F(ArrayBufferGpuTest, Upload_ResizesAutomatically_WhenCapacityTooSmall)
 	EXPECT_EQ(result[2], data[2]);
 }
 
-TEST_F(ArrayBufferGpuTest, Upload_EmptyVector_SetsSizeToZero)
+TEST_F(ArrayBufferGPUTest, Upload_EmptyVector_SetsSizeToZero)
 {
 	if (!m_hasVulkan) GTEST_SKIP() << "No Vulkan-capable GPU found.";
 
@@ -282,7 +282,7 @@ TEST_F(ArrayBufferGpuTest, Upload_EmptyVector_SetsSizeToZero)
 // Update (single element)
 // ---------------------------------------------------------------------------
 
-TEST_F(ArrayBufferGpuTest, Update_SingleElement_ModifiesCorrectSlot)
+TEST_F(ArrayBufferGPUTest, Update_SingleElement_ModifiesCorrectSlot)
 {
 	if (!m_hasVulkan) GTEST_SKIP() << "No Vulkan-capable GPU found.";
 
@@ -307,7 +307,7 @@ TEST_F(ArrayBufferGpuTest, Update_SingleElement_ModifiesCorrectSlot)
 	EXPECT_EQ(result[2], data[2]);        // unchanged
 }
 
-TEST_F(ArrayBufferGpuTest, Update_AtZero_ModifiesFirstElement)
+TEST_F(ArrayBufferGPUTest, Update_AtZero_ModifiesFirstElement)
 {
 	if (!m_hasVulkan) GTEST_SKIP() << "No Vulkan-capable GPU found.";
 
@@ -329,7 +329,7 @@ TEST_F(ArrayBufferGpuTest, Update_AtZero_ModifiesFirstElement)
 	EXPECT_EQ(result[1], data[1]);
 }
 
-TEST_F(ArrayBufferGpuTest, Update_AtLastIndex_ModifiesLastElement)
+TEST_F(ArrayBufferGPUTest, Update_AtLastIndex_ModifiesLastElement)
 {
 	if (!m_hasVulkan) GTEST_SKIP() << "No Vulkan-capable GPU found.";
 
@@ -355,7 +355,7 @@ TEST_F(ArrayBufferGpuTest, Update_AtLastIndex_ModifiesLastElement)
 // Update — error cases (CPU-only)
 // ---------------------------------------------------------------------------
 
-TEST_F(ArrayBufferGpuTest, Update_BeforeAnyAllocation_Throws)
+TEST_F(ArrayBufferGPUTest, Update_BeforeAnyAllocation_Throws)
 {
 	if (!m_hasVulkan) GTEST_SKIP() << "No Vulkan-capable GPU found.";
 
@@ -367,7 +367,7 @@ TEST_F(ArrayBufferGpuTest, Update_BeforeAnyAllocation_Throws)
 	EXPECT_THROW(buf.Update(elem, 0), std::out_of_range);
 }
 
-TEST_F(ArrayBufferGpuTest, Update_OutOfBounds_Throws)
+TEST_F(ArrayBufferGPUTest, Update_OutOfBounds_Throws)
 {
 	if (!m_hasVulkan) GTEST_SKIP() << "No Vulkan-capable GPU found.";
 
@@ -388,7 +388,7 @@ TEST_F(ArrayBufferGpuTest, Update_OutOfBounds_Throws)
 // Move semantics
 // ---------------------------------------------------------------------------
 
-TEST_F(ArrayBufferGpuTest, MoveConstructor_TransfersOwnership)
+TEST_F(ArrayBufferGPUTest, MoveConstructor_TransfersOwnership)
 {
 	if (!m_hasVulkan) GTEST_SKIP() << "No Vulkan-capable GPU found.";
 
@@ -422,7 +422,7 @@ TEST_F(ArrayBufferGpuTest, MoveConstructor_TransfersOwnership)
 // Resize after Update — verify data survives
 // ---------------------------------------------------------------------------
 
-TEST_F(ArrayBufferGpuTest, ResizeAfterUpdate_PreservesUpdatedData)
+TEST_F(ArrayBufferGPUTest, ResizeAfterUpdate_PreservesUpdatedData)
 {
 	if (!m_hasVulkan) GTEST_SKIP() << "No Vulkan-capable GPU found.";
 

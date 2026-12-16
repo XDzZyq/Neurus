@@ -99,7 +99,7 @@ public:
 	 * @brief Reads back the slot about to be reused this frame.
 	 *
 	 * Must be called after that slot's fence has signaled (before BeginFrame).
-	 * Populates Sections() and FrameGpuMs() on success.
+	 * Populates Sections() and FrameGPUMs() on success.
 	 *
 	 * @return false when results are not ready (startup / skipped slot) so the
 	 *         caller keeps the previous profile.
@@ -110,7 +110,7 @@ public:
 	const std::vector<SectionTime>& Sections() const { return m_resolved; }
 
 	/** @brief Total GPU frame time (ms) from the last successful Resolve(). */
-	double FrameGpuMs() const { return m_resolvedFrameMs; }
+	double FrameGPUMs() const { return m_resolvedFrameMs; }
 
 private:
 	/** @brief One instrumented pass: its two query slots within the pool. */

@@ -26,7 +26,7 @@ struct NeuralImageRequest
 	std::uint32_t height = 0;
 	bridge::BackendSelection selection;
 	bridge::BackendPreference preference = bridge::BackendPreference::Automatic;
-	bridge::DeviceUuid deviceUuid{};
+	bridge::DeviceUUID deviceUUID{};
 };
 
 /**
@@ -38,8 +38,8 @@ struct NeuralImageRequest
  */
 struct NeuralPassExecutor
 {
-	std::function<bridge::BackendSelection(bridge::BackendPreference, const bridge::DeviceUuid&)> resolveBackend;
-	std::function<bool(bridge::BackendPreference, const bridge::DeviceUuid&)> isAvailable;
+	std::function<bridge::BackendSelection(bridge::BackendPreference, const bridge::DeviceUUID&)> resolveBackend;
+	std::function<bool(bridge::BackendPreference, const bridge::DeviceUUID&)> isAvailable;
 	std::function<void(const NeuralImageRequest&)> run;
 
 	explicit operator bool() const

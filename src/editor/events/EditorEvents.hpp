@@ -67,7 +67,7 @@ struct LightingInvalidated
  * on-demand upload (skip-if-cached). Light SSBO handling stays separate; this
  * covers the per-object resources: MeshGPU, LightGPU, EnvironmentGPU.
  */
-struct SceneObjectGpuUploadRequested
+struct SceneObjectGPUUploadRequested
 {
 	int objectUid = 0; ///< The object entering the scene (or light with shadow just enabled).
 };

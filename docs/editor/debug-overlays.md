@@ -165,7 +165,7 @@ behind the scenes). Three places must stay in step:
 |------|------|
 | `PostMeshUpload()` (Editor.cpp anon namespace) | the single post path, shared by `Mesh` and `DebugMesh`; residency is the renderer's fact, so it posts unconditionally |
 | `Editor::UploadSceneResources()` | `dMesh_list` loop, for objects present at project load |
-| `Editor::OnSceneObjectGpuUpload()` | `Get<DebugMesh>` branch, for on-demand upload of an object entering the scene |
+| `Editor::OnSceneObjectGPUUpload()` | `Get<DebugMesh>` branch, for on-demand upload of an object entering the scene |
 
 The debug mesh stores its geometry as a typed resource reference. Project load
 restores the shared `MeshData` from the `m_meshDataId` field before the editor

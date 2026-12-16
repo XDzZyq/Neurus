@@ -125,7 +125,7 @@ void UIManager::SetNeuralBackend(const QString& backend)
 		win_preferencesDialog->SyncNeuralBackend(backend, win_cudaBackendAvailable);
 }
 
-void UIManager::SetCudaBackendAvailable(bool available)
+void UIManager::SetCUDABackendAvailable(bool available)
 {
 	win_cudaBackendAvailable = available;
 	if (win_preferencesDialog)

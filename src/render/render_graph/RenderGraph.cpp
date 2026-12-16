@@ -368,13 +368,13 @@ void RenderGraph::ExecuteRange(vk::CommandBuffer cmd, RenderCache& cache,
 		const auto cpuEnd = std::chrono::steady_clock::now();
 		profiler.EndPass(cmd);
 
-		const double passCpuMs =
+		const double passCPUMs =
 			std::chrono::duration<double, std::milli>(cpuEnd - cpuBegin).count();
-		cpuRecordMs += passCpuMs;
+		cpuRecordMs += passCPUMs;
 
 		PassProfile profile;
 		profile.name       = name;
-		profile.cpuMs      = passCpuMs;
+		profile.cpuMs      = passCPUMs;
 		profile.gpuMs      = 0.0;
 		profile.drawCalls  = stats.drawCalls;
 		profile.dispatches = stats.dispatches;

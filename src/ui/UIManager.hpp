@@ -77,7 +77,7 @@ public:
 
 	/** @brief Seed the persisted neural choice without opening Preferences. */
 	void SetNeuralBackend(const QString& backend);
-	void SetCudaBackendAvailable(bool available);
+	void SetCUDABackendAvailable(bool available);
 
 	/**
 	 * @brief Returns typed pointer to a panel by its type.

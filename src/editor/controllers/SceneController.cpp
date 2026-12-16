@@ -256,7 +256,7 @@ void OnSceneObjectAddRequested(const neurus::editor::event::SceneObjectAddReques
 	    || objType == neurus::ObjectID::GOType::GO_POLYLIGHT
 	    || objType == neurus::ObjectID::GOType::GO_ENVIR)
 	{
-		ctx.events.Emit(neurus::editor::event::SceneObjectGpuUploadRequested{e.objectUid});
+		ctx.events.Emit(neurus::editor::event::SceneObjectGPUUploadRequested{e.objectUid});
 	}
 
 	// Select the added object (set, non-incremental).

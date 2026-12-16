@@ -149,13 +149,13 @@ void Application::WireSignals()
 		{
 			const auto properties = app_vkContext->physicalDevice().getProperties2<
 				vk::PhysicalDeviceProperties2, vk::PhysicalDeviceIDProperties>();
-			const auto& deviceUuid = properties.get<vk::PhysicalDeviceIDProperties>().deviceUUID;
-			bridge::DeviceUuid uuid{};
-			std::copy(deviceUuid.begin(), deviceUuid.end(), uuid.begin());
+			const auto& deviceUUID = properties.get<vk::PhysicalDeviceIDProperties>().deviceUUID;
+			bridge::DeviceUUID uuid{};
+			std::copy(deviceUUID.begin(), deviceUUID.end(), uuid.begin());
 			available = app_core->Neural().IsAvailable(
-				bridge::BackendPreference::Cuda, uuid);
+				bridge::BackendPreference::CUDA, uuid);
 		}
-		app_mainWindow->SetCudaBackendAvailable(available);
+		app_mainWindow->SetCUDABackendAvailable(available);
 	});
 	QObject::connect(&uiEvents, &UIEvents::neuralBackendChangeRequested,
 	                 app_mainWindow.get(), [this](const QString& backend) {

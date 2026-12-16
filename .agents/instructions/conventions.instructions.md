@@ -64,8 +64,15 @@ responsibility shared by callers, and keep it with the family that uses it.
   in `neurus`. See [event contracts](../../docs/editor/events.md#event-domains).
 - Use PascalCase for types, class filenames and member functions, including
   private methods. Use lowerCamelCase for file-local free functions. Keep
-  acronyms upper case in type, function and file names (`ShaderGPU`,
-  `CPUPorts.hpp`, `ValidateCPUGraph`).
+  acronyms upper case in PascalCase identifiers and file names, including
+  types, functions, fields, locals, parameters and tests (`ShaderGPU`,
+  `CPUPorts.hpp`, `ValidateCPUGraph`, `DeviceUUID`, `useCUDA`): write `CUDA`,
+  `CPU`, `GPU`, `UUID`, `UID`, `ID`, `API`, `CLI`, `IPC`, `JSON`, `SPIR-V`
+  rather than `Cuda`, `Cpu`, `Gpu`, `Uuid`, `Id`, `Api`, etc. In lowerCamelCase
+  fields and locals an initial acronym may be lowercase (`gpuName`, `cpuMs`),
+  but later acronyms stay uppercase (`useCUDA`, `m_lastCPUMs`). Preserve
+  external SDK/API spellings verbatim (`vk::PhysicalDeviceType::eDiscreteGpu`,
+  `cuDeviceGetUuid`, GLSL `textureLod`).
 - Prefix direct private instance fields by declaring class. Use `r_` in
   DeferredRenderer and Swapchain, `ed_` in Editor, `ctx_` in VulkanContext,
   `app_` in Application and HeadlessApplication, and `win_` in UIManager.

@@ -75,7 +75,7 @@ void RenderRequestExecutor::handle(const render::UploadMeshRequest& request)
 // Light shadow-map allocation
 // ---------------------------------------------------------------------------
 
-void RenderRequestExecutor::handle(const render::CreateLightGpuRequest& request)
+void RenderRequestExecutor::handle(const render::CreateLightGPURequest& request)
 {
 	// The use_shadow gate stays in the Editor (it reads the Scene); a request
 	// only reaches here for a shadow-casting light. Resident is a no-op.
@@ -86,7 +86,7 @@ void RenderRequestExecutor::handle(const render::CreateLightGpuRequest& request)
 		if (!m_reportedNullUploaderLight)
 		{
 			m_reportedNullUploaderLight = true;
-			NEURUS_ERR("[RenderRequestExecutor] CreateLightGpuRequest with no UploadManager - skipping");
+			NEURUS_ERR("[RenderRequestExecutor] CreateLightGPURequest with no UploadManager - skipping");
 		}
 		return;
 	}

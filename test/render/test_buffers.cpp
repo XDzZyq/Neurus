@@ -73,7 +73,7 @@ TEST(BufferLayoutTest, GetFormatSize_CommonFormats)
  *
  * Inherits Vulkan bootstrap (instance, device, queue) from VulkanTestShared.
  */
-class BufferGpuTest : public VulkanTestShared
+class BufferGPUTest : public VulkanTestShared
 {
 protected:
 };
@@ -82,7 +82,7 @@ protected:
 // VertexBuffer
 // ---------------------------------------------------------------------------
 
-TEST_F(BufferGpuTest, VertexBuffer_CreateAndUpload_StoresCorrectMetadata)
+TEST_F(BufferGPUTest, VertexBuffer_CreateAndUpload_StoresCorrectMetadata)
 {
 	if (!m_hasVulkan)
 	{
@@ -118,7 +118,7 @@ TEST_F(BufferGpuTest, VertexBuffer_CreateAndUpload_StoresCorrectMetadata)
 // IndexBuffer
 // ---------------------------------------------------------------------------
 
-TEST_F(BufferGpuTest, IndexBuffer_CreateAndUpload_StoresCorrectMetadata)
+TEST_F(BufferGPUTest, IndexBuffer_CreateAndUpload_StoresCorrectMetadata)
 {
 	if (!m_hasVulkan)
 	{
@@ -148,7 +148,7 @@ TEST_F(BufferGpuTest, IndexBuffer_CreateAndUpload_StoresCorrectMetadata)
 // VertexBuffer + IndexBuffer combined (typical usage)
 // ---------------------------------------------------------------------------
 
-TEST_F(BufferGpuTest, VertexAndIndexBuffer_TypicalMesh)
+TEST_F(BufferGPUTest, VertexAndIndexBuffer_TypicalMesh)
 {
 	if (!m_hasVulkan)
 	{

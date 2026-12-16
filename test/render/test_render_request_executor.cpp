@@ -254,7 +254,7 @@ TEST_F(RenderRequestExecutorTest, FifoOrder_DropSceneBetweenUploads)
 }
 
 // ===========================================================================
-// render::CreateLightGpuRequest
+// render::CreateLightGPURequest
 // ===========================================================================
 
 // ---------------------------------------------------------------------------
@@ -263,7 +263,7 @@ TEST_F(RenderRequestExecutorTest, FifoOrder_DropSceneBetweenUploads)
 //    one observable difference between the two allocations.
 // ---------------------------------------------------------------------------
 
-TEST_F(RenderRequestExecutorTest, CreateLightGpu_SunDepthOnly_PointBoth)
+TEST_F(RenderRequestExecutorTest, CreateLightGPU_SunDepthOnly_PointBoth)
 {
 	if (!m_hasVulkan) GTEST_SKIP() << "No Vulkan-capable GPU found.";
 
@@ -272,8 +272,8 @@ TEST_F(RenderRequestExecutorTest, CreateLightGpu_SunDepthOnly_PointBoth)
 	ASSERT_EQ(m_cache->GetLightGPU(kSunUid), nullptr);
 	ASSERT_EQ(m_cache->GetLightGPU(kPointUid), nullptr);
 
-	m_executor->Execute(render::CreateLightGpuRequest{.uid = kSunUid, .type = LightType::SUNLIGHT});
-	m_executor->Execute(render::CreateLightGpuRequest{.uid = kPointUid, .type = LightType::POINTLIGHT});
+	m_executor->Execute(render::CreateLightGPURequest{.uid = kSunUid, .type = LightType::SUNLIGHT});
+	m_executor->Execute(render::CreateLightGPURequest{.uid = kPointUid, .type = LightType::POINTLIGHT});
 
 	LightGPU* sun = m_cache->GetLightGPU(kSunUid);
 	ASSERT_NE(sun, nullptr);
@@ -293,12 +293,12 @@ TEST_F(RenderRequestExecutorTest, CreateLightGpu_SunDepthOnly_PointBoth)
 // 5. Already-resident light is a no-op: a second request leaves the same maps.
 // ---------------------------------------------------------------------------
 
-TEST_F(RenderRequestExecutorTest, CreateLightGpu_SecondIsNoOp)
+TEST_F(RenderRequestExecutorTest, CreateLightGPU_SecondIsNoOp)
 {
 	if (!m_hasVulkan) GTEST_SKIP() << "No Vulkan-capable GPU found.";
 
 	constexpr int kUid = 102;
-	m_executor->Execute(render::CreateLightGpuRequest{.uid = kUid, .type = LightType::SUNLIGHT});
+	m_executor->Execute(render::CreateLightGPURequest{.uid = kUid, .type = LightType::SUNLIGHT});
 
 	LightGPU* first = m_cache->GetLightGPU(kUid);
 	ASSERT_NE(first, nullptr);
@@ -306,7 +306,7 @@ TEST_F(RenderRequestExecutorTest, CreateLightGpu_SecondIsNoOp)
 
 	// Resident: the second request returns without reallocating, so the SAME
 	// depth image is still mapped. A handler that rebuilt would swap the pointer.
-	m_executor->Execute(render::CreateLightGpuRequest{.uid = kUid, .type = LightType::SUNLIGHT});
+	m_executor->Execute(render::CreateLightGPURequest{.uid = kUid, .type = LightType::SUNLIGHT});
 	LightGPU* second = m_cache->GetLightGPU(kUid);
 	ASSERT_NE(second, nullptr);
 	EXPECT_EQ(second->shadowDepthMap.get(), firstDepth);
@@ -975,7 +975,7 @@ TEST_F(RenderRequestExecutorTest, HeldEnvironmentTable_KeepsTheReplacedEnvironme
 TEST_F(RenderRequestExecutorTest, ShaderUpload_ReplacesVersionAndRetainsHeldOldResource)
 {
 	if (!m_hasVulkan) GTEST_SKIP() << "No Vulkan-capable GPU found.";
-	auto shader = MakeShader("GpuOwnedShader");
+	auto shader = MakeShader("GPUOwnedShader");
 	m_executor->Execute(render::MakeUploadShaderRequest(*shader));
 	auto first = m_cache->GetShader(shader->GetObjectID());
 	ASSERT_TRUE(first);
@@ -1009,7 +1009,7 @@ TEST_F(RenderRequestExecutorTest, ShaderUpload_ReplacesVersionAndRetainsHeldOldR
 TEST_F(RenderRequestExecutorTest, RejectedShaderUploadPreservesResidentAndGeneration)
 {
 	if (!m_hasVulkan) GTEST_SKIP() << "No Vulkan-capable GPU found.";
-	auto shader = MakeShader("PreservedGpuShader");
+	auto shader = MakeShader("PreservedGPUShader");
 	m_executor->Execute(render::MakeUploadShaderRequest(*shader));
 	const auto first = m_cache->GetShader(shader->GetObjectID());
 	ASSERT_TRUE(first);
@@ -1034,7 +1034,7 @@ TEST_F(RenderRequestExecutorTest, SceneDropClearsCustomShadersAndKeepsCachedDefa
 	if (!m_hasVulkan) GTEST_SKIP() << "No Vulkan-capable GPU found.";
 	const auto builtIn = m_cache->EnsureDefaultShader("GeometryPass");
 	ASSERT_TRUE(builtIn);
-	auto shader = MakeShader("OutgoingGpuShader");
+	auto shader = MakeShader("OutgoingGPUShader");
 	m_executor->Execute(render::MakeUploadShaderRequest(*shader));
 	ASSERT_TRUE(m_cache->GetShader(shader->GetObjectID()));
 	const auto generation = m_cache->ShaderGeneration();

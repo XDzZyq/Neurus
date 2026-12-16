@@ -51,7 +51,7 @@ namespace
 	{
 		if (const auto* m = std::get_if<render::UploadMeshRequest>(&r)) return m->objectId;
 		if (const auto* e = std::get_if<render::UploadEnvironmentRequest>(&r)) return e->objectId;
-		if (const auto* l = std::get_if<render::CreateLightGpuRequest>(&r)) return l->uid;
+		if (const auto* l = std::get_if<render::CreateLightGPURequest>(&r)) return l->uid;
 		if (const auto* u = std::get_if<render::UpdateLightRequest>(&r)) return u->uid;
 		return -9999;
 	}
@@ -66,7 +66,7 @@ TEST(RenderRequestQueueTest, TakeAllPreservesFifoOrder)
 	// exact ordering RenderRequests.hpp calls out.
 	EXPECT_TRUE(queue.Empty());
 	queue.Push(render::UploadMeshRequest{.objectId = 10});
-	queue.Push(render::CreateLightGpuRequest{.uid = 20, .type = LightType::SUNLIGHT});
+	queue.Push(render::CreateLightGPURequest{.uid = 20, .type = LightType::SUNLIGHT});
 	queue.Push(render::DropSceneResourcesRequest{});
 	queue.Push(render::UploadMeshRequest{.objectId = 30});
 	queue.Push(render::UpdateLightRequest{.uid = 40, .light = LightSnapshot{.type = LightType::SUNLIGHT}});
@@ -80,7 +80,7 @@ TEST(RenderRequestQueueTest, TakeAllPreservesFifoOrder)
 	EXPECT_TRUE(std::holds_alternative<render::UploadMeshRequest>(batch[0]));
 
 	EXPECT_EQ(RequestObjectId(batch[1]), 20);
-	EXPECT_TRUE(std::holds_alternative<render::CreateLightGpuRequest>(batch[1]));
+	EXPECT_TRUE(std::holds_alternative<render::CreateLightGPURequest>(batch[1]));
 
 	EXPECT_TRUE(std::holds_alternative<render::DropSceneResourcesRequest>(batch[2]));
 

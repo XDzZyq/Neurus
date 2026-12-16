@@ -337,7 +337,7 @@ TEST(CPUPorts, CustomComputeRejectsAddedUncompiledImageBindings)
 	EXPECT_NO_THROW(neurus::ValidatePassShader("CustomComputePass", *shader, defaults));
 }
 
-TEST(CPUPorts, CustomComputeCameraRequiresExactCpuAndCompiledLayout)
+TEST(CPUPorts, CustomComputeCameraRequiresExactCPUAndCompiledLayout)
 {
 	neurus::BuiltInRenderData defaults;
 	auto shader = defaults.CreatePassShader("CustomComputePass", "camera compute");

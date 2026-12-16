@@ -13,7 +13,7 @@ QString UIEvents::gpuName() const
 	return evt_gpuName;
 }
 
-void UIEvents::setGpuName(const QString& name)
+void UIEvents::setGPUName(const QString& name)
 {
 	if (evt_gpuName != name)
 	{

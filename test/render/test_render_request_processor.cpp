@@ -164,7 +164,7 @@ TEST_F(RenderRequestProcessorTest, ResetAccumulation_RestartsAndStops)
 // 3. A GPU request restarts accumulation BEFORE its handler runs
 // ---------------------------------------------------------------------------
 
-TEST_F(RenderRequestProcessorTest, GpuRequest_RestartsBeforeTheHandlerRuns)
+TEST_F(RenderRequestProcessorTest, GPURequest_RestartsBeforeTheHandlerRuns)
 {
 	if (!m_hasVulkan) GTEST_SKIP() << "No Vulkan-capable GPU found.";
 
@@ -189,7 +189,7 @@ TEST_F(RenderRequestProcessorTest, GpuRequest_RestartsBeforeTheHandlerRuns)
 // 4. One batch keeps FIFO order across kinds and across the state/GPU split
 // ---------------------------------------------------------------------------
 
-TEST_F(RenderRequestProcessorTest, Drain_AppliesFifoAcrossStateAndGpuKinds)
+TEST_F(RenderRequestProcessorTest, Drain_AppliesFifoAcrossStateAndGPUKinds)
 {
 	if (!m_hasVulkan) GTEST_SKIP() << "No Vulkan-capable GPU found.";
 

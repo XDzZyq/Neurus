@@ -23,12 +23,12 @@ namespace
 
 constexpr const char* kRuntimeModule = "neurus.render.neural.runtime";
 
-std::string UuidHex(const bridge::DeviceUuid& deviceUuid)
+std::string UUIDHex(const bridge::DeviceUUID& deviceUUID)
 {
 	static constexpr char kDigits[] = "0123456789abcdef";
 	std::string text;
-	text.reserve(deviceUuid.size() * 2);
-	for (const std::uint8_t byte : deviceUuid)
+	text.reserve(deviceUUID.size() * 2);
+	for (const std::uint8_t byte : deviceUUID)
 	{
 		text.push_back(kDigits[byte >> 4]);
 		text.push_back(kDigits[byte & 0x0f]);
@@ -55,14 +55,14 @@ NeuralExecutor::NeuralExecutor(script::PythonRuntime& runtime)
 
 NeuralExecutor::~NeuralExecutor() = default;
 
-int NeuralExecutor::TorchCudaDeviceCount()
+int NeuralExecutor::TorchCUDADeviceCount()
 {
 	if (!m_runtime.IsReady())
 		return 0;
 	{
 		std::lock_guard lock(m_cacheMutex);
-		if (m_torchCudaCountCached)
-			return m_torchCudaDeviceCount;
+		if (m_torchCUDACountCached)
+			return m_torchCUDADeviceCount;
 	}
 
 	int count = 0;
@@ -85,34 +85,34 @@ int NeuralExecutor::TorchCudaDeviceCount()
 
 	{
 		std::lock_guard lock(m_cacheMutex);
-		m_torchCudaCountCached = true;
-		m_torchCudaDeviceCount = count;
+		m_torchCUDACountCached = true;
+		m_torchCUDADeviceCount = count;
 	}
 	return count;
 }
 
 bridge::BackendSelection NeuralExecutor::ResolveBackend(
-	bridge::BackendPreference preference, const bridge::DeviceUuid& deviceUuid)
+	bridge::BackendPreference preference, const bridge::DeviceUUID& deviceUUID)
 {
 	const bool runtimeReady = m_runtime.IsReady();
 	{
 		std::lock_guard lock(m_cacheMutex);
 		if (m_cache && m_cache->preference == preference &&
-		    m_cache->deviceUuid == deviceUuid && m_cache->runtimeReady == runtimeReady)
+		    m_cache->deviceUUID == deviceUUID && m_cache->runtimeReady == runtimeReady)
 		{
 			return m_cache->selection;
 		}
 	}
 
-	bridge::BackendSelection selection{bridge::Backend::Cpu, 0, deviceUuid};
+	bridge::BackendSelection selection{bridge::Backend::CPU, 0, deviceUUID};
 	if (runtimeReady)
 	{
-		const auto selected = bridge::SelectBackend(preference, deviceUuid);
-		if (selected && selected->backend == bridge::Backend::Cuda)
+		const auto selected = bridge::SelectBackend(preference, deviceUUID);
+		if (selected && selected->backend == bridge::Backend::CUDA)
 		{
-			const int torchDeviceCount = TorchCudaDeviceCount();
+			const int torchDeviceCount = TorchCUDADeviceCount();
 			if (selected->deviceIndex < 0 || selected->deviceIndex >= torchDeviceCount)
-				selection = bridge::BackendSelection{bridge::Backend::Cpu, 0, deviceUuid};
+				selection = bridge::BackendSelection{bridge::Backend::CPU, 0, deviceUUID};
 			else
 				selection = *selected;
 		}
@@ -124,13 +124,13 @@ bridge::BackendSelection NeuralExecutor::ResolveBackend(
 
 	{
 		std::lock_guard lock(m_cacheMutex);
-		m_cache = SelectionCache{preference, deviceUuid, runtimeReady, selection};
+		m_cache = SelectionCache{preference, deviceUUID, runtimeReady, selection};
 	}
 	return selection;
 }
 
 bool NeuralExecutor::IsAvailable(
-	bridge::BackendPreference preference, const bridge::DeviceUuid& deviceUuid)
+	bridge::BackendPreference preference, const bridge::DeviceUUID& deviceUUID)
 {
 	try
 	{
@@ -138,12 +138,12 @@ bool NeuralExecutor::IsAvailable(
 			return false;
 		switch (preference)
 		{
-		case bridge::BackendPreference::Cpu:
+		case bridge::BackendPreference::CPU:
 		case bridge::BackendPreference::Automatic:
 			return true;
-		case bridge::BackendPreference::Cuda:
-			return ResolveBackend(bridge::BackendPreference::Cuda, deviceUuid).backend ==
-			       bridge::Backend::Cuda;
+		case bridge::BackendPreference::CUDA:
+			return ResolveBackend(bridge::BackendPreference::CUDA, deviceUUID).backend ==
+			       bridge::Backend::CUDA;
 		}
 		return false;
 	}
@@ -171,7 +171,7 @@ void NeuralExecutor::RunNeuralImage(const render::NeuralImageRequest& request)
 	const bridge::Backend backend = request.selection.backend;
 	switch (backend)
 	{
-	case bridge::Backend::Cpu:
+	case bridge::Backend::CPU:
 		if (request.input.kind != bridge::ExternalMemoryKind::HostPointer ||
 		    request.output.kind != bridge::ExternalMemoryKind::HostPointer)
 		{
@@ -179,7 +179,7 @@ void NeuralExecutor::RunNeuralImage(const render::NeuralImageRequest& request)
 				"NeuralPass: CPU execution requires host-pointer external memory");
 		}
 		break;
-	case bridge::Backend::Cuda:
+	case bridge::Backend::CUDA:
 		if (request.input.kind != bridge::ExternalMemoryKind::OpaqueHandle ||
 		    request.output.kind != bridge::ExternalMemoryKind::OpaqueHandle)
 		{
@@ -213,7 +213,7 @@ void NeuralExecutor::RunNeuralImage(const render::NeuralImageRequest& request)
 		std::to_string(request.width),
 		std::to_string(request.height),
 		std::string(bridge::BackendPreferenceName(request.preference)),
-		UuidHex(request.deviceUuid),
+		UUIDHex(request.deviceUUID),
 	};
 	std::string result;
 	try
@@ -234,14 +234,14 @@ render::NeuralPassExecutor NeuralExecutor::MakeHooks()
 {
 	render::NeuralPassExecutor hooks;
 	hooks.resolveBackend = [this](bridge::BackendPreference preference,
-	                              const bridge::DeviceUuid& deviceUuid)
+	                              const bridge::DeviceUUID& deviceUUID)
 	{
-		return ResolveBackend(preference, deviceUuid);
+		return ResolveBackend(preference, deviceUUID);
 	};
 	hooks.isAvailable = [this](bridge::BackendPreference preference,
-	                           const bridge::DeviceUuid& deviceUuid)
+	                           const bridge::DeviceUUID& deviceUUID)
 	{
-		return IsAvailable(preference, deviceUuid);
+		return IsAvailable(preference, deviceUUID);
 	};
 	hooks.run = [this](const render::NeuralImageRequest& request)
 	{
@@ -254,8 +254,8 @@ void NeuralExecutor::InvalidateBackendCache()
 {
 	std::lock_guard lock(m_cacheMutex);
 	m_cache.reset();
-	m_torchCudaCountCached = false;
-	m_torchCudaDeviceCount = 0;
+	m_torchCUDACountCached = false;
+	m_torchCUDADeviceCount = 0;
 }
 
 }  // namespace neurus::neural

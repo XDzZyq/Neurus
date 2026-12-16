@@ -530,7 +530,7 @@ const FrameProfile& DeferredRenderer::DrawFrame(const RenderContext& ctx)
 		const size_t n = std::min(sections.size(), r_frameProfile.passes.size());
 		for (size_t i = 0; i < n; ++i)
 			r_frameProfile.passes[i].gpuMs = sections[i].gpuMs;
-		r_frameProfile.gpuTotalMs = r_profiler.FrameGpuMs();
+		r_frameProfile.gpuTotalMs = r_profiler.FrameGPUMs();
 		r_frameProfile.gpuReady = true;
 	}
 
@@ -1011,31 +1011,31 @@ void DeferredRenderer::recordFrame(const vk::raii::CommandBuffer& cmdBuf, uint32
 				}
 		}
 	}
-	bridge::DeviceUuid deviceUuid{};
-	bridge::BackendSelection neuralSelection{bridge::Backend::Cpu, 0, deviceUuid};
-	bool useCuda = false;
+	bridge::DeviceUUID deviceUUID{};
+	bridge::BackendSelection neuralSelection{bridge::Backend::CPU, 0, deviceUUID};
+	bool useCUDA = false;
 	if (neural)
 	{
 		const auto properties = r_physicalDevice.getProperties2<
 			vk::PhysicalDeviceProperties2, vk::PhysicalDeviceIDProperties>();
-		const auto& rawUuid = properties.get<vk::PhysicalDeviceIDProperties>().deviceUUID;
-		std::copy(rawUuid.begin(), rawUuid.end(), deviceUuid.begin());
+		const auto& rawUUID = properties.get<vk::PhysicalDeviceIDProperties>().deviceUUID;
+		std::copy(rawUUID.begin(), rawUUID.end(), deviceUUID.begin());
 
 		// Resolve the backend once for the frame. CPU is always available even
 		// without Vulkan external-memory support; CUDA requires both a resolved
 		// CUDA selection and external-memory interop.
-		neuralSelection = {bridge::Backend::Cpu, 0, deviceUuid};
+		neuralSelection = {bridge::Backend::CPU, 0, deviceUUID};
 		if (r_neuralExecutor.resolveBackend)
 		{
 			const bridge::BackendSelection resolved =
-				r_neuralExecutor.resolveBackend(r_neuralBackend, deviceUuid);
-			if (resolved.backend == bridge::Backend::Cuda && r_vulkanInterop.externalMemory)
+				r_neuralExecutor.resolveBackend(r_neuralBackend, deviceUUID);
+			if (resolved.backend == bridge::Backend::CUDA && r_vulkanInterop.externalMemory)
 			{
 				neuralSelection = resolved;
-				useCuda = true;
+				useCUDA = true;
 			}
 		}
-		neural->UseExternalMemory(useCuda);
+		neural->UseExternalMemory(useCUDA);
 	}
 	const vk::raii::CommandBuffer& firstCmd = neural ? r_neuralCommandBuffers[imageIndex] : cmdBuf;
 	firstCmd.reset();
@@ -1143,7 +1143,7 @@ void DeferredRenderer::recordFrame(const vk::raii::CommandBuffer& cmdBuf, uint32
 				request.height = neural->Height();
 				request.selection = neuralSelection;
 				request.preference = r_neuralBackend;
-				request.deviceUuid = deviceUuid;
+				request.deviceUUID = deviceUUID;
 			}
 			catch (...)
 			{
@@ -1151,7 +1151,7 @@ void DeferredRenderer::recordFrame(const vk::raii::CommandBuffer& cmdBuf, uint32
 				throw;
 			}
 
-			if (useCuda)
+			if (useCUDA)
 			{
 				try
 				{

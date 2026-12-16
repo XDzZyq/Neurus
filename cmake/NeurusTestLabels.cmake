@@ -46,7 +46,7 @@ neurus_test_labels(Renderer Medium BufferLayoutTest DebugPassTest
 	DescriptorSetLayoutBuilderTest GizmoPassTest HaltonSequenceTest MaterialTest
 	MeshRenderTest OverlayBlendTest PassCountersTest PassTypeTest RenderContextSettings
 	ResourceTag ShadowAlphaTest TextureTest)
-neurus_test_labels(Renderer High ArrayBufferGpuTest BufferGpuTest BufferTest
+neurus_test_labels(Renderer High ArrayBufferGPUTest BufferGPUTest BufferTest
 	DescriptorManagerTest FrameMailboxTest FXAATest GeometryPassTest
 	GeometryPipelineWarmTest GraphUploaderTest IBLConversionTest IBLRenderTest ImageTest
 	LightingPassTest ModelRenderTest MultiLightShadowTest NullScenePassTest

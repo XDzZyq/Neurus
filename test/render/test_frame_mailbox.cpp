@@ -114,7 +114,7 @@ PublishedFrame MakeFrame(int id, size_t meshCount = 2, std::vector<render::Rende
 }
 
 /**
- * @brief The uids of the render::CreateLightGpuRequest values in a frame, in order.
+ * @brief The uids of the render::CreateLightGPURequest values in a frame, in order.
  *
  * Requests carry no printable identity of their own, so the tests tag each one
  * with a uid and read the sequence back - the only way to pin "these requests,
@@ -125,26 +125,26 @@ std::vector<int> RequestUids(const PublishedFrame& frame)
 	std::vector<int> uids;
 	for (const render::RenderRequest& request : frame.requests)
 	{
-		if (const auto* light = std::get_if<render::CreateLightGpuRequest>(&request))
+		if (const auto* light = std::get_if<render::CreateLightGPURequest>(&request))
 			uids.push_back(light->uid);
 	}
 	return uids;
 }
 
 /**
- * @brief A render::CreateLightGpuRequest carrying @p uid, which the tests read back.
+ * @brief A render::CreateLightGPURequest carrying @p uid, which the tests read back.
  *
  * Requests have no printable identity, so the uid is the witness for "this
  * request, in this position" in the sequence assertions below.
  */
 render::RenderRequest LightRequest(int uid)
 {
-	render::CreateLightGpuRequest request;
+	render::CreateLightGPURequest request;
 	request.uid = uid;
 	return request;
 }
 
-/// @brief A frame carrying one render::CreateLightGpuRequest tagged @p uid.
+/// @brief A frame carrying one render::CreateLightGPURequest tagged @p uid.
 PublishedFrame MakeRequestFrame(int id, int uid)
 {
 	return MakeFrame(id, 2, {LightRequest(uid)});
@@ -170,7 +170,7 @@ struct Handoff
 	AcquireStatus               status       = AcquireStatus::Frame;  ///< What that Acquire() returned.
 	int                         acquiredId   = 0;        ///< activeObjectId it saw, on Frame.
 	const MeshInstanceSnapshot* acquiredData = nullptr;  ///< Its meshes buffer address, on Frame.
-	std::vector<int>            acquiredRequests;        ///< Uids of its CreateLightGpuRequests, on Frame.
+	std::vector<int>            acquiredRequests;        ///< Uids of its CreateLightGPURequests, on Frame.
 
 	/// Set before the consumer starts: which mode that single Acquire() asks for.
 	AcquireMode mode = AcquireMode::Wait;
@@ -409,7 +409,7 @@ TEST(FrameMailboxTest, PublishMovesPayloadBuffersOnInsertionAndReplacement)
 		frame.snapshot.lights.push_back(LightSnapshot{});
 		frame.snapshot.debugDraw.segments.push_back(DebugSegment{});
 		frame.snapshot.gizmoDraw.segments.push_back(OverlaySegment{});
-		render::CreateLightGpuRequest request;
+		render::CreateLightGPURequest request;
 		request.uid = 7;
 		frame.requests.push_back(request);
 

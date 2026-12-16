@@ -244,8 +244,8 @@ TEST_F(MeshRenderTest, UseMeshGPU_EmptyMeshData)
 	if (!m_hasVulkan) GTEST_SKIP() << "No Vulkan GPU.";
 
 	constexpr int kTestObjectId = 0;
-	MeshGPU emptyGpu;
-	m_cache->UseMeshGPU(kTestObjectId, std::move(emptyGpu));
+	MeshGPU emptyGPU;
+	m_cache->UseMeshGPU(kTestObjectId, std::move(emptyGPU));
 
 	const MeshGPU* retrieved = m_cache->GetMeshGPU(kTestObjectId);
 	ASSERT_NE(retrieved, nullptr);

@@ -943,10 +943,10 @@ TEST(RenderThreadTest, NeuralBackendChangeRestartsSceneSampling)
 	ASSERT_TRUE(fake.WaitForDrawn(1));
 	ASSERT_FALSE(fake.WaitForDrawnWithin(2, STABLE_PROBE));
 
-	thread.PostNeuralBackend(NeuralBackend::Cpu);
+	thread.PostNeuralBackend(NeuralBackend::CPU);
 	thread.Publish(MakeTaggedFrame(0));
 	ASSERT_TRUE(fake.WaitForDrawn(2));
-	EXPECT_EQ(fake.Backend(), NeuralBackend::Cpu);
+	EXPECT_EQ(fake.Backend(), NeuralBackend::CPU);
 	EXPECT_EQ(fake.OrderingViolations(), 0);
 	thread.Stop();
 }

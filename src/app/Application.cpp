@@ -399,7 +399,7 @@ bool Application::InitVulkan()
 
 		app_vkContext->InitDevice();
 
-		uiEvents.setGpuName(QString::fromStdString(app_vkContext->gpuName()));
+		uiEvents.setGPUName(QString::fromStdString(app_vkContext->gpuName()));
 	}
 	catch (const std::exception& e)
 	{

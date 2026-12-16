@@ -9,7 +9,7 @@
  *
  * The structs defined here (PointLightStruct, SunLightStruct,
  * SpotLightStruct, LightingPushConstants) are byte-for-byte replacements
- * for the original PointLightGpu / SunLightGpu types in LightingPass.hpp.
+ * for the original PointLightGPU / SunLightGPU types in LightingPass.hpp.
  * Renamed to avoid collision with the scene-layer LightGPU struct.
  */
 

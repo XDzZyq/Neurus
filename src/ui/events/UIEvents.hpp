@@ -38,10 +38,10 @@ public:
 	UIEvents& operator=(const UIEvents&) = delete;
 
 	// Q_PROPERTY for QML access
-	Q_PROPERTY(QString gpuName READ gpuName WRITE setGpuName NOTIFY gpuNameChanged)
+	Q_PROPERTY(QString gpuName READ gpuName WRITE setGPUName NOTIFY gpuNameChanged)
 
 	QString gpuName() const;
-	void setGpuName(const QString& name);
+	void setGPUName(const QString& name);
 
 signals:
 	/** @brief Emitted each frame to trigger rendering. */

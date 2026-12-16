@@ -76,7 +76,7 @@ struct UploadMeshRequest
  * a request because it writes the RenderCache's light map. A no-op when the
  * light already has its maps.
  */
-struct CreateLightGpuRequest
+struct CreateLightGPURequest
 {
 	int       uid  = 0;
 	LightType type = LightType::NONELIGHT;
@@ -262,7 +262,7 @@ UpdateLightingRequest MakeUpdateLightingRequest(
 /// @brief Any request the renderer executes on the Editor's behalf.
 using RenderRequest = std::variant<UploadShaderRequest,
                                    UploadMeshRequest,
-                                   CreateLightGpuRequest,
+                                   CreateLightGPURequest,
                                    UploadEnvironmentRequest,
                                    UpdateLightingRequest,
                                    UpdateLightRequest,

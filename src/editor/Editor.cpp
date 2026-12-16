@@ -108,7 +108,7 @@ void PostMeshUpload(render::RenderRequestSink& renderer, int objectId, std::shar
 void PostLightUpload(render::RenderRequestSink& renderer, const Light& light)
 {
 	if (!light.use_shadow) return;
-	renderer.Post(render::CreateLightGpuRequest{light.GetObjectID(), light.light_type});
+	renderer.Post(render::CreateLightGPURequest{light.GetObjectID(), light.light_type});
 }
 
 /**
@@ -459,8 +459,8 @@ void Editor::Initialize()
 
 	// --- On-demand GPU upload for objects entering the scene (live add or
 	// undo/redo replay) and lights whose shadow was just enabled ---
-	ed_eventBus.Subscribe<editor::event::SceneObjectGpuUploadRequested>([this](const editor::event::SceneObjectGpuUploadRequested& e) {
-		OnSceneObjectGpuUpload(e.objectUid);
+	ed_eventBus.Subscribe<editor::event::SceneObjectGPUUploadRequested>([this](const editor::event::SceneObjectGPUUploadRequested& e) {
+		OnSceneObjectGPUUpload(e.objectUid);
 	});
 
 	ed_eventBus.Subscribe<editor::intent::MouseMove>([this](const editor::intent::MouseMove& e) {
@@ -940,7 +940,7 @@ void Editor::NewScene()
 		ed_operations.Clear(); // Finish any pending edits against the outgoing resources.
 		ed_eventBus.Emit(editor::event::ShaderEditingCancelRequested{});
 		ed_shaderCreateError.reset();
-		DropSceneGpuResources();
+		DropSceneGPUResources();
 
 		ed_scene = std::make_unique<Scene>();
 		ed_resources->Clear();
@@ -1094,7 +1094,7 @@ void Editor::BeginLoad()
 	ed_operations.Clear(); // Finish any pending edits against the outgoing resources.
 	ed_eventBus.Emit(editor::event::ShaderEditingCancelRequested{});
 	ed_shaderCreateError.reset();
-	DropSceneGpuResources();
+	DropSceneGPUResources();
 
 	ed_scene = std::make_unique<Scene>();
 	ed_resources->Clear(); // Pool is restored from the project file next.
@@ -1540,7 +1540,7 @@ void Editor::OnSpotLightAdd()
  * on demand through the shared helpers (skip if already cached); light SSBO
  * updates stay with editor::event::LightingInvalidated.
  */
-void Editor::OnSceneObjectGpuUpload(int objectUid)
+void Editor::OnSceneObjectGPUUpload(int objectUid)
 {
 	if (!ed_renderer || objectUid == 0) return;
 
@@ -1663,7 +1663,7 @@ void Editor::UploadSceneResources()
  * project file, so a reused id would otherwise shadow whatever comes back under
  * it. Both scene-replacing paths call this before clearing the pool.
  */
-void Editor::DropSceneGpuResources()
+void Editor::DropSceneGPUResources()
 {
 	if (!ed_renderer) return;
 	ed_renderer->Post(render::DropSceneResourcesRequest{});
