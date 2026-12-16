@@ -315,9 +315,11 @@ same external-memory path uses the permanently mapped host buffer.
 The Neural page in Preferences stores `neural_backend`. Neurus resolves that
 preference once per frame through the renderer-owned `NeuralPassExecutor`
 callbacks declared in `render_api/NeuralPassExecutor.hpp`; the Application
-wires them to the separate `NeuralExecutor` component. `NeuralExecutor` uses
-the Script layer's generic `PythonRuntime` to invoke
-`neurus.render.neural.runtime`, caches only the `PassExecutor`/model per
+wires them to the separate `NeuralExecutor` component. `NeuralExecutor` calls
+Neurus-Bridge's stateless `SelectBackend` service directly (and caches torch's
+CUDA device capability through the scripting runtime once), then uses the
+Script layer's generic `PythonRuntime` to invoke
+`neurus.render.neural.runtime`. It caches only the `PassExecutor`/model per
 source, backend and device, and runs `PassExecutor.execute_into` on imported
 input/output tensors. Per-call imported tensors synchronize before release.
 CUDA requires Vulkan external-memory support and a matching device UUID; CPU

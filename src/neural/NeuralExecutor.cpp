@@ -55,80 +55,78 @@ NeuralExecutor::NeuralExecutor(script::PythonRuntime& runtime)
 
 NeuralExecutor::~NeuralExecutor() = default;
 
-std::optional<std::string> NeuralExecutor::ProbeBackend(
-	bridge::BackendPreference preference, const bridge::DeviceUuid& deviceUuid)
+int NeuralExecutor::TorchCudaDeviceCount()
 {
+	if (!m_runtime.IsReady())
+		return 0;
+	{
+		std::lock_guard lock(m_cacheMutex);
+		if (m_torchCudaCountCached)
+			return m_torchCudaDeviceCount;
+	}
+
+	int count = 0;
 	try
 	{
-		const bool runtimeReady = m_runtime.IsReady();
-		{
-			std::lock_guard lock(m_cacheMutex);
-			if (m_cache && m_cache->preference == preference &&
-			    m_cache->deviceUuid == deviceUuid && m_cache->runtimeReady == runtimeReady)
-			{
-				return m_cache->probe;
-			}
-			if (!runtimeReady)
-			{
-				m_cache.reset();
-				return std::string{};
-			}
-		}
-
-		const std::array<std::string, 2> args{
-			std::string(bridge::BackendPreferenceName(preference)),
-			UuidHex(deviceUuid),
-		};
-		std::string probe = m_runtime.Call(kRuntimeModule, "select_backend", args);
-		{
-			std::lock_guard lock(m_cacheMutex);
-			m_cache = SelectionCache{preference, deviceUuid, runtimeReady, probe};
-		}
-		return probe;
+		const std::array<std::string, 0> args{};
+		const std::string result = m_runtime.Call(kRuntimeModule, "cuda_device_count", args);
+		int parsed = 0;
+		const auto [end, error] = std::from_chars(
+			result.data(), result.data() + result.size(), parsed);
+		if (error == std::errc{} && end == result.data() + result.size() && parsed >= 0)
+			count = parsed;
+		else
+			NEURUS_ERR("NeuralExecutor: malformed torch CUDA device count '" << result << "'");
 	}
 	catch (const std::exception& error)
 	{
-		NEURUS_ERR("NeuralExecutor: backend selection failed: " << error.what());
-		return std::nullopt;
+		NEURUS_ERR("NeuralExecutor: torch CUDA capability probe failed: " << error.what());
 	}
-}
 
-bridge::BackendSelection NeuralExecutor::ParseSelection(
-	const std::string& probe, const bridge::DeviceUuid& deviceUuid) const
-{
-	bridge::BackendSelection fallback{bridge::Backend::Cpu, -1, deviceUuid};
-	if (probe.starts_with("cuda:"))
 	{
-		const std::string_view indexText = std::string_view(probe).substr(5);
-		int deviceIndex = 0;
-		const auto [end, error] = std::from_chars(
-			indexText.data(), indexText.data() + indexText.size(), deviceIndex);
-		if (error == std::errc{} && end == indexText.data() + indexText.size() &&
-		    deviceIndex >= 0)
-		{
-			return bridge::BackendSelection{bridge::Backend::Cuda, deviceIndex, deviceUuid};
-		}
-		NEURUS_ERR("NeuralExecutor: malformed backend selection '" << probe
-		                                                           << "'; falling back to CPU");
-		return fallback;
+		std::lock_guard lock(m_cacheMutex);
+		m_torchCudaCountCached = true;
+		m_torchCudaDeviceCount = count;
 	}
-	if (probe == "cpu" || probe.empty())
-	{
-		return fallback;
-	}
-	NEURUS_ERR("NeuralExecutor: unknown backend selection '" << probe << "'; falling back to CPU");
-	return fallback;
+	return count;
 }
 
 bridge::BackendSelection NeuralExecutor::ResolveBackend(
 	bridge::BackendPreference preference, const bridge::DeviceUuid& deviceUuid)
 {
-	const std::optional<std::string> probe = ProbeBackend(preference, deviceUuid);
-	if (!probe)
+	const bool runtimeReady = m_runtime.IsReady();
 	{
-		return bridge::BackendSelection{bridge::Backend::Cpu, -1, deviceUuid};
+		std::lock_guard lock(m_cacheMutex);
+		if (m_cache && m_cache->preference == preference &&
+		    m_cache->deviceUuid == deviceUuid && m_cache->runtimeReady == runtimeReady)
+		{
+			return m_cache->selection;
+		}
 	}
-	return ParseSelection(*probe, deviceUuid);
+
+	bridge::BackendSelection selection{bridge::Backend::Cpu, -1, deviceUuid};
+	if (runtimeReady)
+	{
+		const auto selected = bridge::SelectBackend(preference, deviceUuid);
+		if (selected && selected->backend == bridge::Backend::Cuda)
+		{
+			const int torchDeviceCount = TorchCudaDeviceCount();
+			if (selected->deviceIndex < 0 || selected->deviceIndex >= torchDeviceCount)
+				selection = bridge::BackendSelection{bridge::Backend::Cpu, -1, deviceUuid};
+			else
+				selection = *selected;
+		}
+		else if (selected)
+		{
+			selection = *selected;
+		}
+	}
+
+	{
+		std::lock_guard lock(m_cacheMutex);
+		m_cache = SelectionCache{preference, deviceUuid, runtimeReady, selection};
+	}
+	return selection;
 }
 
 bool NeuralExecutor::IsAvailable(
@@ -136,20 +134,16 @@ bool NeuralExecutor::IsAvailable(
 {
 	try
 	{
-		const std::optional<std::string> probe = ProbeBackend(preference, deviceUuid);
-		if (!probe)
-		{
+		if (!m_runtime.IsReady())
 			return false;
-		}
-		const std::string& result = *probe;
 		switch (preference)
 		{
 		case bridge::BackendPreference::Cpu:
-			return result == "cpu";
-		case bridge::BackendPreference::Cuda:
-			return result.starts_with("cuda:");
 		case bridge::BackendPreference::Automatic:
-			return !result.empty();
+			return true;
+		case bridge::BackendPreference::Cuda:
+			return ResolveBackend(bridge::BackendPreference::Cuda, deviceUuid).backend ==
+			       bridge::Backend::Cuda;
 		}
 		return false;
 	}
@@ -260,6 +254,8 @@ void NeuralExecutor::InvalidateBackendCache()
 {
 	std::lock_guard lock(m_cacheMutex);
 	m_cache.reset();
+	m_torchCudaCountCached = false;
+	m_torchCudaDeviceCount = 0;
 }
 
 }  // namespace neurus::neural

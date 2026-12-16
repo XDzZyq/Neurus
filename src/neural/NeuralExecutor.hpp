@@ -61,18 +61,19 @@ private:
 		bridge::BackendPreference preference = bridge::BackendPreference::Automatic;
 		bridge::DeviceUuid deviceUuid{};
 		bool runtimeReady = false;
-		std::string probe;
+		bridge::BackendSelection selection{};
 	};
 
-	/// Calls `select_backend`; empty for unavailable/not-ready, nullopt on error.
-	std::optional<std::string> ProbeBackend(bridge::BackendPreference preference,
-	                                        const bridge::DeviceUuid& deviceUuid);
-	bridge::BackendSelection ParseSelection(const std::string& probe,
-	                                        const bridge::DeviceUuid& deviceUuid) const;
+	/// Asks torch how many CUDA devices it can consume, once per runtime state.
+	/// This is the only Python-side capability probe: backend resolution itself
+	/// is performed by Neurus-Bridge's stateless service.
+	int TorchCudaDeviceCount();
 
 	script::PythonRuntime& m_runtime;
 	mutable std::mutex m_cacheMutex;
 	std::optional<SelectionCache> m_cache;
+	bool m_torchCudaCountCached = false;
+	int m_torchCudaDeviceCount = 0;
 };
 
 }  // namespace neurus::neural

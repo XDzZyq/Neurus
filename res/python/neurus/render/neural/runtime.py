@@ -57,33 +57,21 @@ def _validate_preference(preference):
         raise ValueError(f"invalid backend preference: {preference!r}")
 
 
-def select_backend(preference, uuid_hex):
-    """Resolve a backend capability string for a device UUID.
+def cuda_device_count():
+    """Return the number of CUDA devices torch can consume, as a decimal string.
 
-    Returns ``""`` when no backend is available, ``"cpu"`` for CPU, or
-    ``"cuda:<device_index>"`` for a usable CUDA device.
+    The C++ ``NeuralExecutor`` resolves the backend directly through
+    Neurus-Bridge; this helper only reports torch's own capability so native
+    CUDA availability cannot select a device torch cannot import into.
     """
-    _validate_preference(preference)
-    uuid_bytes = _parse_uuid(uuid_hex)
+    try:
+        import torch
 
-    import neurus_bridge
-
-    selection = neurus_bridge.select_backend(preference, uuid_bytes)
-    if selection is None:
-        return ""
-    if selection.name == "cpu":
-        return "cpu"
-    if selection.name != "cuda":
-        raise ValueError(f"unsupported backend selection: {selection.name!r}")
-
-    import torch
-
-    if not torch.cuda.is_available():
-        return "" if preference == "cuda" else "cpu"
-    device_index = _parse_int(getattr(selection, "device_index", None), "selection device_index")
-    if not 0 <= device_index < torch.cuda.device_count():
-        return "" if preference == "cuda" else "cpu"
-    return f"cuda:{device_index}"
+        if not torch.cuda.is_available():
+            return "0"
+        return str(int(torch.cuda.device_count()))
+    except Exception:
+        return "0"
 
 
 def _validate_image_tensor(tensor, device, shape, port):
