@@ -271,7 +271,7 @@ def _run_cpu_external(source, width=2, height=3):
     output_tensor = torch.zeros_like(source_tensor)
     size = source_tensor.numel() * 2
     result = neural_runtime.run(
-        source, "cpu", "-1",
+        source, "cpu", "0",
         str(source_tensor.data_ptr()), "host", str(size),
         str(output_tensor.data_ptr()), "host", str(size),
         str(width), str(height), "cpu", _UUID_HEX)
@@ -297,7 +297,7 @@ def test_runtime_argument_validation():
     source = torch.randn(1, 1, 4, dtype=torch.float16)
     output = torch.zeros_like(source)
     size = source.numel() * 2
-    base = [_SCALE_SOURCE, "cpu", "-1", str(source.data_ptr()), "host", str(size),
+    base = [_SCALE_SOURCE, "cpu", "0", str(source.data_ptr()), "host", str(size),
             str(output.data_ptr()), "host", str(size), "1", "1", "cpu", _UUID_HEX]
     mutation_cases = [
         (0, "", "source"),

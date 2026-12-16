@@ -131,9 +131,11 @@ def run(source, backend, device_index, input_handle, input_kind, input_size,
         raise ValueError(f"invalid output memory kind: {output_kind!r}")
 
     device_index_value = _parse_int(device_index, "device_index")
-    if device_index_value < -1:
+    if backend == "cpu" and device_index_value != 0:
+        raise ValueError(f"CPU backend requires device_index 0, received {device_index!r}")
+    if backend == "cuda" and device_index_value < 0:
         raise ValueError(
-            f"device_index: expected -1 or a nonnegative integer, received {device_index!r}"
+            f"CUDA backend requires a nonnegative device_index, received {device_index!r}"
         )
     input_handle_value = _require_positive_int(input_handle, "input_handle")
     input_size_value = _require_positive_int(input_size, "input_size")

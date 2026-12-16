@@ -104,7 +104,7 @@ bridge::BackendSelection NeuralExecutor::ResolveBackend(
 		}
 	}
 
-	bridge::BackendSelection selection{bridge::Backend::Cpu, -1, deviceUuid};
+	bridge::BackendSelection selection{bridge::Backend::Cpu, 0, deviceUuid};
 	if (runtimeReady)
 	{
 		const auto selected = bridge::SelectBackend(preference, deviceUuid);
@@ -112,7 +112,7 @@ bridge::BackendSelection NeuralExecutor::ResolveBackend(
 		{
 			const int torchDeviceCount = TorchCudaDeviceCount();
 			if (selected->deviceIndex < 0 || selected->deviceIndex >= torchDeviceCount)
-				selection = bridge::BackendSelection{bridge::Backend::Cpu, -1, deviceUuid};
+				selection = bridge::BackendSelection{bridge::Backend::Cpu, 0, deviceUuid};
 			else
 				selection = *selected;
 		}

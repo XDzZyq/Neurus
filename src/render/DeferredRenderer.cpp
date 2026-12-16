@@ -1012,7 +1012,7 @@ void DeferredRenderer::recordFrame(const vk::raii::CommandBuffer& cmdBuf, uint32
 		}
 	}
 	bridge::DeviceUuid deviceUuid{};
-	bridge::BackendSelection neuralSelection{bridge::Backend::Cpu, -1, deviceUuid};
+	bridge::BackendSelection neuralSelection{bridge::Backend::Cpu, 0, deviceUuid};
 	bool useCuda = false;
 	if (neural)
 	{
@@ -1024,7 +1024,7 @@ void DeferredRenderer::recordFrame(const vk::raii::CommandBuffer& cmdBuf, uint32
 		// Resolve the backend once for the frame. CPU is always available even
 		// without Vulkan external-memory support; CUDA requires both a resolved
 		// CUDA selection and external-memory interop.
-		neuralSelection = {bridge::Backend::Cpu, -1, deviceUuid};
+		neuralSelection = {bridge::Backend::Cpu, 0, deviceUuid};
 		if (r_neuralExecutor.resolveBackend)
 		{
 			const bridge::BackendSelection resolved =
