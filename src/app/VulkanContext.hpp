@@ -1,6 +1,7 @@
 #pragma once
 
 #include "render/SharedQueue.hpp"
+#include "neurus_bridge/VulkanInterop.hpp"
 
 #include <vulkan/vulkan_raii.hpp>
 
@@ -89,7 +90,8 @@ public:
 	 */
 	const vk::PhysicalDeviceFeatures& enabledFeatures() const { return ctx_enabledFeatures; }
 	bool swapchainMaintenanceEnabled() const { return ctx_swapchainMaintenanceEnabled; }
-	bool cudaMemoryExportEnabled() const { return ctx_cudaMemoryExportEnabled; }
+	const bridge::VulkanInteropPlan& vulkanInterop() const { return ctx_vulkanInterop; }
+	bool externalMemoryEnabled() const { return ctx_vulkanInterop.externalMemory; }
 
 private:
 	static vk::raii::Instance createInstanceInternal(const Options& options, bool* surfaceMaintenance);
@@ -118,7 +120,7 @@ private:
 	vk::PhysicalDeviceFeatures ctx_enabledFeatures;
 	bool ctx_surfaceMaintenanceEnabled = false;
 	bool ctx_swapchainMaintenanceEnabled = false;
-	bool ctx_cudaMemoryExportEnabled = false;
+	bridge::VulkanInteropPlan ctx_vulkanInterop;
 };
 
 } // namespace neurus

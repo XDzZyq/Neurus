@@ -199,10 +199,10 @@ shader.compile()
 ```
 
 The pass must declare `image` and `outputImage` as H x W x 4 `torch.float16`.
-Use `neural.create_shader()` if the node has no assigned shader. A matching
-Windows CUDA device runs the model and tensor buffers on GPU when Bridge was
-built with CUDA; other configurations use synchronous CPU staging. One active
-neural node is supported. See
+Use `neural.create_shader()` if the node has no assigned shader. When
+Neurus-Bridge finds a matching accelerator backend for the current Vulkan
+device, the model and tensor buffers run there; other configurations use
+synchronous CPU staging. One active neural node is supported. See
 [Neural pass MVP](../render/render-graph.md#neural-pass-mvp) for the execution
 and synchronization path.
 Preferences -> Neural can force CPU or select CUDA; Automatic uses CUDA when
@@ -210,8 +210,9 @@ available and otherwise uses CPU. CUDA is disabled in the selector when the
 current Vulkan device and Python environment cannot share memory.
 
 `Pass`, `TensorSpec`, and `PassExecutor` live in Neurus's
-`res/python/neurus/render/neural/`. Neurus-Bridge supplies only the native
-DLPack storage connector. The `neural-python` CI job runs the pass contract
+`res/python/neurus/render/neural/`. Neurus-Bridge supplies the native DLPack
+storage connector, backend selection and the Vulkan external-memory export and
+accelerator import API. The `neural-python` CI job runs the pass contract
 tests in `test/script/test_neural_pass.py` with CPU PyTorch. A full MLP graph
 example is in `samples/neural/render_graph_mlp.py`.
 

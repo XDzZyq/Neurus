@@ -10,6 +10,7 @@
 #include "editor/Editor.hpp"
 #include "editor/commands/EditorCommandAdapter.hpp"
 #include "platform/PlatformProcess.hpp"
+#include "neurus_bridge/Backend.hpp"
 #include "render/DeferredRenderer.hpp"
 #include "render/RenderCache.hpp"
 #include "render_api/RenderFrameSnapshot.hpp"
@@ -147,7 +148,8 @@ int HeadlessApplication::Run()
 		// --- Renderer on an offscreen target ---
 		app_renderer = std::make_unique<DeferredRenderer>(
 			app_vkContext->device(), app_vkContext->physicalDevice(),
-			app_vkContext->graphicsQueue(), app_vkContext->graphicsQueueFamily(), extent, app_core->RenderDefaults());
+			app_vkContext->graphicsQueue(), app_vkContext->graphicsQueueFamily(), extent,
+			app_core->RenderDefaults(), app_vkContext->vulkanInterop());
 		app_renderThread = std::make_unique<RenderThread>(*app_renderer);
 
 		app_uploader = std::make_unique<UploadManager>(
@@ -179,10 +181,7 @@ int HeadlessApplication::Run()
 
 		app_core->InitializeScripting(*app_editor, preload);
 		app_renderer->SetNeuralExecutor(&app_core->Script());
-		app_renderer->SetCudaMemoryExportEnabled(app_vkContext->cudaMemoryExportEnabled());
-		const std::string& neuralBackend = app_core->Prefs().neuralBackend;
-		app_renderer->HandleNeuralBackend(neuralBackend == "cpu" ? NeuralBackend::CPU
-			: neuralBackend == "cuda" ? NeuralBackend::CUDA : NeuralBackend::Automatic);
+		app_renderer->HandleNeuralBackend(bridge::ParseBackendPreference(app_core->Prefs().neuralBackend));
 
 		// --- Document ---
 		std::string loadError;

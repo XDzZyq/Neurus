@@ -3,7 +3,7 @@
 #include "render/Barrier.hpp"
 #include "render/Image.hpp"
 #include "render/buffers/StagingBuffer.hpp"
-#include "render/buffers/ExternalBuffer.hpp"
+#include "render/buffers/InteropBuffer.hpp"
 #include "core/Log.hpp"
 
 #include <cstring>
@@ -14,8 +14,9 @@ namespace neurus {
 
 NeuralPass::NeuralPass(const vk::raii::Device& device,
                        const vk::raii::PhysicalDevice& physicalDevice,
-                       std::string source)
-	: m_device(device), m_physicalDevice(physicalDevice), m_source(std::move(source))
+                       std::string source,
+                       vk::ExternalMemoryHandleTypeFlagBits externalMemoryHandleType)
+	: m_device(device), m_physicalDevice(physicalDevice), m_source(std::move(source)), m_externalMemoryHandleType(externalMemoryHandleType)
 {
 }
 
@@ -39,18 +40,18 @@ void NeuralPass::RecordRead(vk::CommandBuffer cmd, const PassFrame& frame)
 		throw std::runtime_error("NeuralPass requires matching input and output extents");
 	const auto extent = input->Extent();
 	if (extent.width != m_width || extent.height != m_height ||
-	    (m_useCuda ? (!m_cudaInput || !m_cudaOutput) : (!m_readback || !m_upload)))
+	    (m_useExternalMemory ? (!m_externalInput || !m_externalOutput) : (!m_readback || !m_upload)))
 	{
 		m_width = extent.width;
 		m_height = extent.height;
 		const vk::DeviceSize size = static_cast<vk::DeviceSize>(m_width) * m_height * 8;
-		if (m_useCuda)
+		if (m_useExternalMemory)
 		{
-			m_cudaInput = std::make_unique<ExternalBuffer>(m_device, m_physicalDevice, size,
-			    "NeuralPass::CudaInput");
-			m_cudaOutput = std::make_unique<ExternalBuffer>(m_device, m_physicalDevice, size,
-			    "NeuralPass::CudaOutput");
-			NEURUS_LOG("[NeuralPass] CUDA shared GPU buffers " << m_width << "x" << m_height);
+			m_externalInput = std::make_unique<InteropBuffer>(m_device, m_physicalDevice, size,
+			    m_externalMemoryHandleType, "NeuralPass::ExternalInput");
+			m_externalOutput = std::make_unique<InteropBuffer>(m_device, m_physicalDevice, size,
+			    m_externalMemoryHandleType, "NeuralPass::ExternalOutput");
+			NEURUS_LOG("[NeuralPass] shared GPU buffers " << m_width << "x" << m_height);
 		}
 		else
 		{
@@ -62,28 +63,34 @@ void NeuralPass::RecordRead(vk::CommandBuffer cmd, const PassFrame& frame)
 	}
 	m_outputReady = false;
 	Barrier::Transition(cmd, *input, ImageState::TransferSrc);
-	Buffer& readBuffer = m_useCuda ? static_cast<Buffer&>(*m_cudaInput) : static_cast<Buffer&>(*m_readback);
+	Buffer& readBuffer = m_useExternalMemory ? static_cast<Buffer&>(*m_externalInput) : static_cast<Buffer&>(*m_readback);
 	Barrier::Transition(cmd, readBuffer, BufferState::TransferDst);
 	vk::BufferImageCopy region({}, {}, {},
 	    vk::ImageSubresourceLayers(vk::ImageAspectFlagBits::eColor, 0, 0, 1),
 	    vk::Offset3D{}, vk::Extent3D(m_width, m_height, 1));
 	cmd.copyImageToBuffer(*input->ImageHandle(), vk::ImageLayout::eTransferSrcOptimal,
 	                      readBuffer.buffer(), region);
-	if (!m_useCuda)
+	if (!m_useExternalMemory)
 		Barrier::Transition(cmd, readBuffer, BufferState::HostRead);
 }
 
-std::uint64_t NeuralPass::InputHandle() const { return m_cudaInput->ExportHandle(); }
-std::uint64_t NeuralPass::OutputHandle() const { return m_cudaOutput->ExportHandle(); }
-std::uint64_t NeuralPass::InputAllocationSize() const { return m_cudaInput->AllocationSize(); }
-std::uint64_t NeuralPass::OutputAllocationSize() const { return m_cudaOutput->AllocationSize(); }
-void NeuralPass::StageCudaOutput()
+bridge::ExternalMemoryView NeuralPass::InputView() const
+{
+	return m_externalInput->View();
+}
+
+bridge::ExternalMemoryView NeuralPass::OutputView() const
+{
+	return m_externalOutput->View();
+}
+
+void NeuralPass::StageExternalOutput()
 {
 	m_outputReady = true;
-	if (!m_cudaExecutionLogged)
+	if (!m_externalExecutionLogged)
 	{
-		NEURUS_LOG("[NeuralPass] CUDA inference completed on shared GPU memory");
-		m_cudaExecutionLogged = true;
+		NEURUS_LOG("[NeuralPass] inference completed on shared GPU memory");
+		m_externalExecutionLogged = true;
 	}
 }
 
@@ -110,8 +117,8 @@ void NeuralPass::RecordWrite(vk::CommandBuffer cmd)
 {
 	if (!m_outputReady || !m_output)
 		throw std::logic_error("NeuralPass has no staged output");
-	Buffer& uploadBuffer = m_useCuda
-		? static_cast<Buffer&>(*m_cudaOutput)
+	Buffer& uploadBuffer = m_useExternalMemory
+		? static_cast<Buffer&>(*m_externalOutput)
 		: static_cast<Buffer&>(*m_upload);
 	Barrier::Transition(cmd, uploadBuffer, BufferState::TransferSrc);
 	Barrier::Transition(cmd, *m_output, ImageState::TransferDst);

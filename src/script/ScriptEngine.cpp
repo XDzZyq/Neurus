@@ -42,19 +42,19 @@ std::vector<std::uint8_t> ScriptEngine::RunNeuralImage(
 	return sc_impl->RunNeuralImage(source, rgba16f, width, height);
 }
 
-bool ScriptEngine::SupportsCuda(const std::array<std::uint8_t, 16>& uuid)
-{
-	return sc_impl->SupportsCuda(uuid);
-}
-
-void ScriptEngine::RunNeuralImageCuda(const std::string& source,
-	std::uint64_t inputHandle, std::uint64_t inputAllocationSize,
-	std::uint64_t outputHandle, std::uint64_t outputAllocationSize,
-	std::uint32_t width, std::uint32_t height,
+bool ScriptEngine::SupportsBackend(bridge::BackendPreference preference,
 	const std::array<std::uint8_t, 16>& uuid)
 {
-	sc_impl->RunNeuralImageCuda(source, inputHandle, inputAllocationSize,
-		outputHandle, outputAllocationSize, width, height, uuid);
+	return sc_impl->SupportsBackend(preference, uuid);
+}
+
+void ScriptEngine::RunNeuralImageExternal(const std::string& source,
+	const bridge::ExternalMemoryView& input, const bridge::ExternalMemoryView& output,
+	std::uint32_t width, std::uint32_t height,
+	bridge::BackendPreference preference,
+	const std::array<std::uint8_t, 16>& uuid)
+{
+	sc_impl->RunNeuralImageExternal(source, input, output, width, height, preference, uuid);
 }
 
 bool ScriptEngine::IsReady() const

@@ -30,6 +30,7 @@ target_link_libraries(neurus_app_core PUBLIC
 	neurus_asset
 	neurus_scene
 	neurus_script
+	neurus_bridge_vulkan
 	cereal
 )
 

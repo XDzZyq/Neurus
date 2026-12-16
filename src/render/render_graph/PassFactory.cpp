@@ -27,13 +27,15 @@ PassFactory::PassFactory(const vk::raii::Device& device,
                            const uint32_t numSets,
                            SharedQueue& graphicsQueue,
                            const uint32_t queueFamilyIndex,
-                           RenderCache& cache)
+                           RenderCache& cache,
+                           vk::ExternalMemoryHandleTypeFlagBits externalMemoryHandleType)
 	: m_cache(cache)
 	, m_device(device)
 	, m_physicalDevice(physicalDevice)
 	, m_numSets(numSets)
 	, m_graphicsQueue(graphicsQueue)
 	, m_queueFamilyIndex(queueFamilyIndex)
+	, m_externalMemoryHandleType(externalMemoryHandleType)
 {
 }
 
@@ -153,7 +155,8 @@ std::shared_ptr<Pass> PassFactory::Acquire(std::string_view kind, std::string_vi
 
 std::shared_ptr<Pass> PassFactory::AcquireNeural(std::string source)
 {
-	return std::make_shared<NeuralPass>(m_device, m_physicalDevice, std::move(source));
+	return std::make_shared<NeuralPass>(m_device, m_physicalDevice, std::move(source),
+	                                    m_externalMemoryHandleType);
 }
 
 GeometryPass* PassFactory::Geometry()

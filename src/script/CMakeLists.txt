@@ -62,6 +62,7 @@ target_link_libraries(neurus_script PUBLIC
 	pybind11::embed
 	Python::Python
 	nlohmann_json
+	neurus_bridge_core
 )
 
 target_include_directories(neurus_script PUBLIC

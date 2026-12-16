@@ -16,6 +16,8 @@
 
 #pragma once
 
+#include "neurus_bridge/Backend.hpp"
+
 #include <vulkan/vulkan_raii.hpp>
 
 #include <cstdint>
@@ -28,7 +30,7 @@ namespace neurus {
 
 enum class ResizePhase { Settled, Preview, MouseDrag };
 
-enum class NeuralBackend { Automatic, CPU, CUDA };
+using NeuralBackend = bridge::BackendPreference;
 
 struct NeuralBackendControl
 {

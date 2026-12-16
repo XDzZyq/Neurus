@@ -228,6 +228,13 @@ if(NEURUS_BUILD_UI)
 endif()
 neurus_find_dependency(shaderc)
 
+# Neurus-Bridge owns Vulkan/accelerator interop. Build its native library from
+# the pinned Neurus-Lib submodule; its Python extension is packaged separately.
+set(NEURUS_BRIDGE_BUILD_PYTHON OFF CACHE BOOL "Build the Neurus-Bridge Python extension" FORCE)
+set(NEURUS_BRIDGE_BUILD_TESTS OFF CACHE BOOL "Build Neurus-Bridge standalone tests" FORCE)
+set(NEURUS_BRIDGE_BUILD_VULKAN ON CACHE BOOL "Build Neurus-Bridge Vulkan interop" FORCE)
+add_subdirectory(lib/src/Neurus-Bridge EXCLUDE_FROM_ALL)
+
 # Locate windeployqt for DLL deployment (Windows UI only)
 if(WIN32 AND NEURUS_BUILD_UI)
 	find_program(WINDEPLOYQT windeployqt

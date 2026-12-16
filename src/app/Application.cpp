@@ -10,6 +10,8 @@
 
 #include "app/Application.hpp"
 
+#include "neurus_bridge/Backend.hpp"
+
 #include "app/ApplicationCore.hpp"
 #include "app/Preferences.hpp"
 #include "app/session/SessionServer.hpp"
@@ -255,10 +257,7 @@ int Application::Run()
 	app_editorCommands = std::make_unique<EditorCommandAdapter>(*app_editor);
 	InitScripting();
 	app_renderer->SetNeuralExecutor(&app_core->Script());
-	app_renderer->SetCudaMemoryExportEnabled(app_vkContext->cudaMemoryExportEnabled());
-	const std::string& neuralBackend = app_core->Prefs().neuralBackend;
-	app_renderer->HandleNeuralBackend(neuralBackend == "cpu" ? NeuralBackend::CPU
-		: neuralBackend == "cuda" ? NeuralBackend::CUDA : NeuralBackend::Automatic);
+	app_renderer->HandleNeuralBackend(bridge::ParseBackendPreference(app_core->Prefs().neuralBackend));
 
 	std::string projectPath;
 	if (app_args.project)
@@ -436,7 +435,8 @@ bool Application::InitRenderer()
 			*app_surface,
 			app_mainWindow->getViewportWidth(),
 			app_mainWindow->getViewportHeight(),
-			app_core->RenderDefaults(), app_vkContext->swapchainMaintenanceEnabled());
+			app_core->RenderDefaults(), app_vkContext->swapchainMaintenanceEnabled(),
+			app_vkContext->vulkanInterop());
 	}
 	catch (const std::exception& e)
 	{

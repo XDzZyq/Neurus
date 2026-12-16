@@ -17,7 +17,7 @@ add_library(neurus_render STATIC
 	buffers/BufferLayout.cpp
 	buffers/CPUBuffer.hpp
 	buffers/CPUBuffer.cpp
-	buffers/ExternalBuffer.hpp
+	buffers/InteropBuffer.hpp
 	buffers/GPUBuffer.hpp
 	buffers/GPUBuffer.cpp
 	buffers/IndexBuffer.hpp
@@ -115,6 +115,7 @@ target_link_libraries(neurus_render PUBLIC
 	neurus_render_api
 	neurus_scene
 	neurus_render_passes
+	neurus_bridge_vulkan
 )
 
 target_include_directories(neurus_render PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

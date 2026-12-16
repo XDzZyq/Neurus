@@ -5,10 +5,10 @@ add_library(neurus_render_passes STATIC
 	# archive so static linking never needs to revisit neurus_render.
 	../render_graph/ShaderReflection.hpp
 	../render_graph/ShaderReflection.cpp
-	# NeuralPass uses ExternalBuffer; keep its definitions in this archive so
+	# NeuralPass uses InteropBuffer; keep its definitions in this archive so
 	# static linking does not need to revisit neurus_render.
-	../buffers/ExternalBuffer.hpp
-	../buffers/ExternalBuffer.cpp
+	../buffers/InteropBuffer.hpp
+	../buffers/InteropBuffer.cpp
 	ComposePass.hpp
 	ComposePass.cpp
 	ComputePass.hpp
@@ -51,6 +51,7 @@ target_link_libraries(neurus_render_passes PUBLIC
 	neurus_scene
 	neurus_asset
 	neurus_render_api
+	neurus_bridge_vulkan
 )
 
 target_include_directories(neurus_render_passes PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)

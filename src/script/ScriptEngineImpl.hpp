@@ -303,6 +303,7 @@ struct ScriptEngine::Impl
 		sc_mainThreadState = nullptr;
 		sc_neuralExecutor = pybind11::object();
 		sc_neuralSource.clear();
+		sc_neuralBackend.clear();
 		sc_neuralDevice = -1;
 		// Drop the sandbox first: its helper dict holds Python objects and a
 		// watchdog thread, neither of which may outlive the interpreter.
@@ -345,7 +346,8 @@ struct ScriptEngine::Impl
 		try
 		{
 			namespace py = pybind11;
-			if (!sc_neuralExecutor || sc_neuralSource != source || sc_neuralDevice != -1)
+			if (!sc_neuralExecutor || sc_neuralSource != source || sc_neuralBackend != "cpu"
+			    || sc_neuralDevice != -1)
 			{
 				py::module_ neural = py::module_::import("neurus.render.neural");
 				py::dict globals;
@@ -356,6 +358,7 @@ struct ScriptEngine::Impl
 				py::object executor = neural.attr("PassExecutor")(model);
 				sc_neuralExecutor = std::move(executor);
 				sc_neuralSource = source;
+				sc_neuralBackend = "cpu";
 				sc_neuralDevice = -1;
 			}
 
@@ -398,7 +401,8 @@ struct ScriptEngine::Impl
 		}
 	}
 
-	bool SupportsCuda(const std::array<std::uint8_t, 16>& uuid)
+	bool SupportsBackend(bridge::BackendPreference preference,
+		const std::array<std::uint8_t, 16>& uuid)
 	{
 		if (!sc_ready) return false;
 		std::lock_guard neuralLock(sc_neuralMutex);
@@ -406,12 +410,19 @@ struct ScriptEngine::Impl
 		try
 		{
 			namespace py = pybind11;
+			if (preference == bridge::BackendPreference::Cpu) return false;
 			py::module_ bridge = py::module_::import("neurus_bridge");
-			if (!bridge.attr("cuda_backend").cast<bool>()) return false;
-			py::module_ torch = py::module_::import("torch");
-			if (!torch.attr("cuda").attr("is_available")().cast<bool>()) return false;
-			return bridge.attr("cuda_device_for_uuid")(
-				py::bytes(reinterpret_cast<const char*>(uuid.data()), uuid.size())).cast<int>() >= 0;
+			py::object selection = bridge.attr("select_backend")(
+				py::str(bridge::BackendPreferenceName(preference)),
+				py::bytes(reinterpret_cast<const char*>(uuid.data()), uuid.size()));
+			if (selection.is_none()) return false;
+			const std::string backend = selection.attr("name").cast<std::string>();
+			if (backend == "cuda")
+			{
+				py::module_ torch = py::module_::import("torch");
+				if (!torch.attr("cuda").attr("is_available")().cast<bool>()) return false;
+			}
+			return true;
 		}
 		catch (const pybind11::error_already_set&)
 		{
@@ -419,26 +430,31 @@ struct ScriptEngine::Impl
 		}
 	}
 
-	void RunNeuralImageCuda(const std::string& source,
-		std::uint64_t inputHandle, std::uint64_t inputAllocationSize,
-		std::uint64_t outputHandle, std::uint64_t outputAllocationSize,
+	void RunNeuralImageExternal(const std::string& source,
+		const bridge::ExternalMemoryView& input, const bridge::ExternalMemoryView& output,
 		std::uint32_t width, std::uint32_t height,
+		bridge::BackendPreference preference,
 		const std::array<std::uint8_t, 16>& uuid)
 	{
 		std::lock_guard neuralLock(sc_neuralMutex);
 		if (!sc_ready || source.empty() || !width || !height)
-			throw std::invalid_argument("NeuralPass CUDA execution is not ready");
+			throw std::invalid_argument("NeuralPass external execution is not ready");
 		pybind11::gil_scoped_acquire gil;
 		try
 		{
 			namespace py = pybind11;
 			py::module_ bridge = py::module_::import("neurus_bridge");
+			py::object selection = bridge.attr("select_backend")(
+				py::str(bridge::BackendPreferenceName(preference)),
+				py::bytes(reinterpret_cast<const char*>(uuid.data()), uuid.size()));
+			if (selection.is_none())
+				throw std::runtime_error("Vulkan device has no matching external-memory backend");
+			const std::string backend = selection.attr("name").cast<std::string>();
+			const int deviceIndex = selection.attr("device_index").cast<int>();
 			py::module_ torch = py::module_::import("torch");
-			const int cudaDevice = bridge.attr("cuda_device_for_uuid")(
-				py::bytes(reinterpret_cast<const char*>(uuid.data()), uuid.size())).cast<int>();
-			if (cudaDevice < 0) throw std::runtime_error("Vulkan device has no matching CUDA device");
-			py::object device = torch.attr("device")("cuda", cudaDevice);
-			if (!sc_neuralExecutor || sc_neuralSource != source || sc_neuralDevice != cudaDevice)
+			py::object device = torch.attr("device")(py::str(backend), deviceIndex);
+			if (!sc_neuralExecutor || sc_neuralSource != source || sc_neuralBackend != backend
+			    || sc_neuralDevice != deviceIndex)
 			{
 				py::module_ neural = py::module_::import("neurus.render.neural");
 				py::dict globals;
@@ -449,32 +465,39 @@ struct ScriptEngine::Impl
 				model.attr("eval")();
 				sc_neuralExecutor = neural.attr("PassExecutor")(model);
 				sc_neuralSource = source;
-				sc_neuralDevice = cudaDevice;
+				sc_neuralBackend = backend;
+				sc_neuralDevice = deviceIndex;
 			}
 			const py::tuple shape = py::make_tuple(height, width, 4);
-			py::object input = bridge.attr("import_cuda_memory")(
-				inputHandle, inputAllocationSize, shape, "float16", cudaDevice);
-			py::object output = bridge.attr("import_cuda_memory")(
-				outputHandle, outputAllocationSize, shape, "float16", cudaDevice);
+			py::object inputTensor = selection.attr("import_external_memory")(
+				py::int_(input.nativeHandle), py::int_(input.allocationSize), shape, "float16");
+			py::object outputTensor = selection.attr("import_external_memory")(
+				py::int_(output.nativeHandle), py::int_(output.allocationSize), shape, "float16");
 			try
 			{
 				py::dict outputPorts;
-				outputPorts["outputImage"] = output;
+				outputPorts["outputImage"] = outputTensor;
 				sc_neuralExecutor.attr("execute_into")(
 					py::arg("outputs") = outputPorts,
-					py::arg("image") = input);
-				torch.attr("cuda").attr("synchronize")(device);
+					py::arg("image") = inputTensor);
+				selection.attr("synchronize")();
 			}
 			catch (...)
 			{
-				// Drain queued CUDA work before Vulkan reuses either allocation.
-				torch.attr("cuda").attr("synchronize")(device);
+				// Drain queued accelerator work before Vulkan reuses either allocation.
+				try
+				{
+					selection.attr("synchronize")();
+				}
+				catch (...)
+				{
+				}
 				throw;
 			}
 		}
 		catch (const pybind11::error_already_set& error)
 		{
-			throw std::runtime_error(std::string("NeuralPass CUDA: ") + error.what());
+			throw std::runtime_error(std::string("NeuralPass external: ") + error.what());
 		}
 	}
 
@@ -1612,6 +1635,7 @@ private:
 	pybind11::object sc_pluginImports;    ///< Fallback created after interpreter startup.
 	pybind11::object sc_neuralExecutor;   ///< Cached PassExecutor for the current source.
 	std::string sc_neuralSource;
+	std::string sc_neuralBackend;
 	int sc_neuralDevice = -1;
 	ScriptImportRecorder sc_imports;      ///< Import recording, preload and hot reload.
 	ScriptConsoleBuffer sc_console;

@@ -33,7 +33,8 @@
 #include "GPUProfiler.hpp"
 #include "IFrameRenderer.hpp"
 #include "render_api/ProfilingData.hpp"
-#include "render_api/NeuralExecution.hpp"
+#include "neurus_bridge/NeuralExecution.hpp"
+#include "neurus_bridge/VulkanInterop.hpp"
 #include "RenderCache.hpp"
 #include "TimelineSemaphore.hpp"
 #include "passes/Pass.hpp"
@@ -109,7 +110,8 @@ public:
 	                 uint32_t width,
 	                 uint32_t height,
 	                 std::shared_ptr<const BuiltInRenderData> renderDefaults = {},
-	                 bool swapchainMaintenanceEnabled = false);
+	                 bool swapchainMaintenanceEnabled = false,
+	                 bridge::VulkanInteropPlan vulkanInterop = {});
 
 	/**
 	 * @brief Creates the pipeline for a windowless (headless) renderer.
@@ -127,7 +129,8 @@ public:
 	                 SharedQueue& graphicsQueue,
 	                 uint32_t queueFamilyIndex,
 	                 vk::Extent2D extent,
-	                 std::shared_ptr<const BuiltInRenderData> renderDefaults = {});
+	                 std::shared_ptr<const BuiltInRenderData> renderDefaults = {},
+	                 bridge::VulkanInteropPlan vulkanInterop = {});
 
 	~DeferredRenderer();
 
@@ -311,8 +314,7 @@ public:
 	void SetUploadManager(UploadManager* uploader);
 
 	/// @brief Borrowed Python inference service; supplied by ApplicationCore.
-	void SetNeuralExecutor(render::NeuralExecution* executor) { r_neuralExecutor = executor; }
-	void SetCudaMemoryExportEnabled(bool enabled) { r_cudaMemoryExportEnabled = enabled; }
+	void SetNeuralExecutor(bridge::NeuralExecution* executor) { r_neuralExecutor = executor; }
 	void HandleNeuralBackend(NeuralBackend backend) override;
 
 private:
@@ -352,7 +354,8 @@ private:
 	DeferredRenderer(const vk::raii::Device& device,
 	                 const vk::raii::PhysicalDevice& physicalDevice,
 	                 SharedQueue& graphicsQueue,
-	                 uint32_t queueFamilyIndex);
+	                 uint32_t queueFamilyIndex,
+	                 bridge::VulkanInteropPlan vulkanInterop);
 
 	/**
 	 * @brief Waits every in-flight frame fence, so no recorded frame is still
@@ -375,8 +378,8 @@ private:
 	const vk::raii::Device& r_device;
 	const vk::raii::PhysicalDevice& r_physicalDevice;
 	SharedQueue* r_graphicsQueue = nullptr;
-	render::NeuralExecution* r_neuralExecutor = nullptr;
-	bool r_cudaMemoryExportEnabled = false;
+	bridge::NeuralExecution* r_neuralExecutor = nullptr;
+	bridge::VulkanInteropPlan r_vulkanInterop;
 	NeuralBackend r_neuralBackend = NeuralBackend::Automatic;
 	uint32_t r_queueFamilyIndex;
 

@@ -26,7 +26,7 @@
 #include <vector>
 #include <nlohmann/json.hpp>
 
-#include "render_api/NeuralExecution.hpp"
+#include "neurus_bridge/NeuralExecution.hpp"
 #include "script/ScriptConsole.hpp"
 #include "script/ScriptContext.hpp"
 #include "script/ScriptPolicy.hpp"
@@ -122,7 +122,7 @@ enum class ScriptRunStatus
 /**
  * @brief Owns the embedded CPython interpreter and executes Python code.
  */
-class ScriptEngine : public render::NeuralExecution
+class ScriptEngine : public bridge::NeuralExecution
 {
 public:
 	using PluginPackageMounted = std::function<void(const std::string& nameSpace,
@@ -163,11 +163,12 @@ public:
 	std::vector<std::uint8_t> RunNeuralImage(
 		const std::string& source, std::span<const std::uint8_t> rgba16f,
 		std::uint32_t width, std::uint32_t height) override;
-	bool SupportsCuda(const std::array<std::uint8_t, 16>& uuid) override;
-	void RunNeuralImageCuda(const std::string& source,
-		std::uint64_t inputHandle, std::uint64_t inputAllocationSize,
-		std::uint64_t outputHandle, std::uint64_t outputAllocationSize,
+	bool SupportsBackend(bridge::BackendPreference preference,
+		const std::array<std::uint8_t, 16>& uuid) override;
+	void RunNeuralImageExternal(const std::string& source,
+		const bridge::ExternalMemoryView& input, const bridge::ExternalMemoryView& output,
 		std::uint32_t width, std::uint32_t height,
+		bridge::BackendPreference preference,
 		const std::array<std::uint8_t, 16>& uuid) override;
 
 	/// @brief True between a successful `Initialize()` and `Shutdown()`.

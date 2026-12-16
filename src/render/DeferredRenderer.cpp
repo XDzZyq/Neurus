@@ -64,10 +64,12 @@ namespace neurus {
 DeferredRenderer::DeferredRenderer(const vk::raii::Device& device,
                                    const vk::raii::PhysicalDevice& physicalDevice,
                                    SharedQueue& graphicsQueue,
-                                   uint32_t queueFamilyIndex)
+                                   uint32_t queueFamilyIndex,
+                                   bridge::VulkanInteropPlan vulkanInterop)
 	: r_device(device)
 	, r_physicalDevice(physicalDevice)
 	, r_graphicsQueue(&graphicsQueue)
+	, r_vulkanInterop(std::move(vulkanInterop))
 	, r_queueFamilyIndex(queueFamilyIndex)
 	, r_commandPool(createCommandPool(device, queueFamilyIndex))
 	, r_renderTimeline(device, "DeferredRenderer::RenderTimeline")
@@ -83,8 +85,9 @@ DeferredRenderer::DeferredRenderer(const vk::raii::Device& device,
                                     uint32_t width,
                                     uint32_t height,
                                     std::shared_ptr<const BuiltInRenderData> renderDefaults,
-                                    bool swapchainMaintenanceEnabled)
-	: DeferredRenderer(device, physicalDevice, graphicsQueue, queueFamilyIndex)
+                                    bool swapchainMaintenanceEnabled,
+                                    bridge::VulkanInteropPlan vulkanInterop)
+	: DeferredRenderer(device, physicalDevice, graphicsQueue, queueFamilyIndex, std::move(vulkanInterop))
 {
 	// --- 1. Window output target ---
 	// The swapchain validates that the surface grants TRANSFER_DST, which the
@@ -100,8 +103,9 @@ DeferredRenderer::DeferredRenderer(const vk::raii::Device& device,
                                     SharedQueue& graphicsQueue,
                                     uint32_t queueFamilyIndex,
                                     vk::Extent2D extent,
-                                    std::shared_ptr<const BuiltInRenderData> renderDefaults)
-	: DeferredRenderer(device, physicalDevice, graphicsQueue, queueFamilyIndex)
+                                    std::shared_ptr<const BuiltInRenderData> renderDefaults,
+                                    bridge::VulkanInteropPlan vulkanInterop)
+	: DeferredRenderer(device, physicalDevice, graphicsQueue, queueFamilyIndex, std::move(vulkanInterop))
 {
 	// --- 1. Headless output target ---
 	// No surface, no acquire, no present: the last image of a frame is the
@@ -143,8 +147,12 @@ void DeferredRenderer::InitializePipeline(std::shared_ptr<const BuiltInRenderDat
 		r_device, r_physicalDevice, graphicsQueue, r_queueFamilyIndex);
 
 	// --- 3. Wire the pass factory and graph uploader ---
+	const auto externalHandleType = r_vulkanInterop.externalMemory
+		? static_cast<vk::ExternalMemoryHandleTypeFlagBits>(r_vulkanInterop.externalHandleType)
+		: vk::ExternalMemoryHandleTypeFlagBits{};
 	r_passFactory = std::make_unique<PassFactory>(
-		device, physicalDevice, kMaxFramesInFlight, graphicsQueue, queueFamilyIndex, *r_renderCache);
+		device, physicalDevice, kMaxFramesInFlight, graphicsQueue, queueFamilyIndex, *r_renderCache,
+		externalHandleType);
 
 	NEURUS_LOG("[DeferredRenderer] Scene pass cache ready; GPU passes are created on demand");
 
@@ -1003,18 +1011,18 @@ void DeferredRenderer::recordFrame(const vk::raii::CommandBuffer& cmdBuf, uint32
 				}
 		}
 	}
-	std::array<std::uint8_t, 16> cudaUuid{};
-	bool useCuda = false;
-	if (neural && r_neuralBackend != NeuralBackend::CPU &&
-	    r_cudaMemoryExportEnabled && r_neuralExecutor)
+	std::array<std::uint8_t, 16> deviceUuid{};
+	bool useExternalMemory = false;
+	if (neural && r_neuralBackend != NeuralBackend::Cpu &&
+	    r_vulkanInterop.externalMemory && r_neuralExecutor)
 	{
 		const auto properties = r_physicalDevice.getProperties2<
 			vk::PhysicalDeviceProperties2, vk::PhysicalDeviceIDProperties>();
-		const auto& deviceUuid = properties.get<vk::PhysicalDeviceIDProperties>().deviceUUID;
-		std::copy(deviceUuid.begin(), deviceUuid.end(), cudaUuid.begin());
-		useCuda = r_neuralExecutor->SupportsCuda(cudaUuid);
+		const auto& rawUuid = properties.get<vk::PhysicalDeviceIDProperties>().deviceUUID;
+		std::copy(rawUuid.begin(), rawUuid.end(), deviceUuid.begin());
+		useExternalMemory = r_neuralExecutor->SupportsBackend(r_neuralBackend, deviceUuid);
 	}
-	if (neural) neural->UseCuda(useCuda);
+	if (neural) neural->UseExternalMemory(useExternalMemory);
 	const vk::raii::CommandBuffer& firstCmd = neural ? r_neuralCommandBuffers[imageIndex] : cmdBuf;
 	firstCmd.reset();
 	vk::CommandBufferBeginInfo beginInfo(vk::CommandBufferUsageFlagBits::eOneTimeSubmit);
@@ -1108,19 +1116,18 @@ void DeferredRenderer::recordFrame(const vk::raii::CommandBuffer& cmdBuf, uint32
 			if (!r_neuralTimeline.Wait(value, kFenceTimeoutNs))
 				throw std::runtime_error("NeuralPass readback submission timed out");
 
-			if (neural->UsesCuda())
+			if (neural->UsesExternalMemory())
 			{
 				try
 				{
-					r_neuralExecutor->RunNeuralImageCuda(neural->Source(),
-						neural->InputHandle(), neural->InputAllocationSize(),
-						neural->OutputHandle(), neural->OutputAllocationSize(),
-						neural->Width(), neural->Height(), cudaUuid);
-					neural->StageCudaOutput();
+					r_neuralExecutor->RunNeuralImageExternal(neural->Source(),
+						neural->InputView(), neural->OutputView(),
+						neural->Width(), neural->Height(), r_neuralBackend, deviceUuid);
+					neural->StageExternalOutput();
 				}
 				catch (const std::exception& error)
 				{
-					NEURUS_ERR("[NeuralPass] CUDA inference failed: " << error.what());
+					NEURUS_ERR("[NeuralPass] external inference failed: " << error.what());
 					throw;
 				}
 			}
