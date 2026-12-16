@@ -11,10 +11,13 @@
 #include "editor/contexts/ShaderEditorView.hpp"
 #include "editor/viewport/EditorViewport.hpp"
 #include "editor/events/EventBus.hpp"
+#include "editor/events/ExportEvents.hpp"
 #include "editor/operations/HistoryView.hpp"
 #include "editor/operations/OperationManager.hpp"
 #include "asset/ResourceManager.hpp"
+#include "asset/components/ExportComponent.hpp"
 #include "core/RenderConfig.hpp"
+#include "plugin/PluginCatalog.hpp"
 
 // The one render header Editor.hpp needs: BuildSnapshot() returns a
 // RenderFrameSnapshot by value, so the complete type is required here. It is
@@ -24,18 +27,23 @@
 
 // Forward declarations (no render headers!)
 namespace neurus {
+
 class Camera;
 class Mesh;
 class MeshData;
 class RenderGraphData;
 class RenderManager;
 class BuiltInRenderData;
+class PinnedResourceSession;
+namespace plugin { class PluginManager; }
 namespace render { class RenderRequestSink; }
 class Scene;
 namespace editor::intent { struct CreateMeshShader; }
 namespace editor::intent { struct CreateDefaultMeshShader; }
 namespace editor::intent { struct ImportShader; }
 namespace editor::intent { struct ImportMesh; }
+namespace editor::intent { struct AddGraphDocumentTemplate; }
+namespace editor::intent { struct ApplyGraphDocumentTemplate; }
 namespace editor::intent { struct AddCamera; }
 namespace editor::intent { struct DuplicateObject; }
 struct ScriptContext;   // script/ScriptContext.hpp - Vulkan/Qt-free script view
@@ -63,8 +71,10 @@ public:	/**
 	 *                  the sink matches the frame the snapshot describes (see
 	 *                  RenderRequestSink.hpp).
 	 * @param renderDefaults Shared CPU defaults. Standalone editors may use a local provider.
+	 * @param plugins Borrowed catalog owner, kept alive for every template event dispatch.
 	 */
-	explicit Editor(render::RenderRequestSink* renderer, std::shared_ptr<const BuiltInRenderData> renderDefaults = {});
+	explicit Editor(render::RenderRequestSink* renderer, std::shared_ptr<const BuiltInRenderData> renderDefaults = {},
+	                plugin::PluginManager* plugins = nullptr);
 	~Editor();
 
 	Editor(const Editor&) = delete;
@@ -114,6 +124,8 @@ public:	/**
 	/// Borrows the project graph and its pass catalog for this main-thread refresh.
 	RenderGraphView GetRenderGraphView() const;
 	ShaderEditorView GetActiveShaderView();
+	/// The catalog revision available to this document, or the live catalog before binding.
+	plugin::CatalogSnapshot DocumentPluginCatalog() const;
 
 	/// @brief The Editor's render state service (document, shaders, config).
 	RenderManager& GetRenderManager();
@@ -140,6 +152,8 @@ public:	/**
 	 * against it on load.
 	 */
 	ResourceManager& GetResourceManager() { return *ed_resources; }
+	project::ExportState& GetExportState() { return ed_exports; }
+	const project::ExportState& GetExportState() const { return ed_exports; }
 
 	/**
 	 * @brief Returns the editor's viewport: its camera, screen space and overlays.
@@ -347,6 +361,13 @@ private:
 	void OnCreateDefaultMeshShader(const editor::intent::CreateDefaultMeshShader& e);   // UI: default pair
 	void OnShaderCreate(const editor::intent::CreateMeshShader& e);    // script: compose + link
 	void OnImportShader(const editor::intent::ImportShader& e); // pool only
+	void OnAddGraphDocumentTemplate(const editor::intent::AddGraphDocumentTemplate& e);
+	void OnApplyGraphDocumentTemplate(const editor::intent::ApplyGraphDocumentTemplate& e);
+	void BindPinnedResources();
+	void ResetPinnedResources();
+	PluginSource OpenPinnedExport(const std::string& qualifiedId,
+		const std::string& expectedType, std::uint64_t catalogGeneration);
+	void InitializeAssetMembership();
 	void OnSceneObjectGpuUpload(int objectUid);
 
 	/**
@@ -394,6 +415,7 @@ private:
 	// --- Owned state ---
 	std::unique_ptr<Scene> ed_scene;
 	std::unique_ptr<ResourceManager> ed_resources;  ///< App-scoped UID object pool
+	project::ExportState ed_exports; ///< Stable binding for project export persistence.
 
 	/**
 	 * @brief The Editor's render state: document, pass shaders and config.
@@ -402,6 +424,9 @@ private:
 	 * context so its config exists before any controller can ask for it.
 	 */
 	std::unique_ptr<RenderManager> ed_renderManager;
+	plugin::PluginManager* ed_plugins = nullptr; ///< Borrowed during event dispatch; unused by destruction.
+	std::shared_ptr<PinnedResourceSession> ed_pinnedResources;
+	std::optional<plugin::CatalogSnapshot> ed_pinnedCatalog;
 	std::optional<std::pair<ShaderEditorTarget, std::string>> ed_shaderCreateError;
 
 	bool                  ed_dirty = false;

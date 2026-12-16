@@ -11,12 +11,17 @@ add_library(neurus_editor STATIC
 	EditorShader.cpp
 	operations/ShaderEditOperations.hpp
 	Editor.cpp
+	EditorPlugins.cpp
 	RenderManager.hpp
 	RenderManager.cpp
 	operations/GraphTopologyOperations.hpp
 	operations/PassShaderStageOperation.hpp
 	controllers/GraphEditController.hpp
 	controllers/GraphEditController.cpp
+	controllers/ExportController.hpp
+	controllers/ExportController.cpp
+	events/ExportEvents.hpp
+	operations/ExportOperations.hpp
 	Input.hpp
 	commands/EditorCommandAdapter.hpp
 	commands/EditorCommandAdapter.cpp
@@ -75,6 +80,7 @@ target_link_libraries(neurus_editor PUBLIC
 	neurus_scene
 	neurus_asset
 	neurus_render_api
+	neurus_plugin
 	stb
 )
 

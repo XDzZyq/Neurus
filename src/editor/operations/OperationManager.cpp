@@ -11,6 +11,8 @@
 #include "editor/events/EventBus.hpp"
 #include "editor/events/OperationEvents.hpp"
 #include <algorithm>
+#include <iterator>
+#include <utility>
 
 namespace neurus {
 namespace {
@@ -132,57 +134,73 @@ std::string OperationManager::EndCommandScope(bool success)
 	return EndScriptScope(success);
 }
 
-void OperationManager::Undo()
+OperationManager::ReplayResult OperationManager::Undo()
 {
 	if (op_undo.empty())
 	{
 		NEURUS_ERR("[OperationManager] Undo requested but the undo stack is empty");
-		return;
+		return ReplayResult::Refused;
 	}
 
 	NEURUS_LOG("[OperationManager] Undo: popping '" << op_undo.back()->Label()
 	           << "' (undo size " << op_undo.size() << ", redo size " << op_redo.size() << ")");
 
-	std::unique_ptr<Operation> g = std::move(op_undo.back());
-	op_undo.pop_back();
-
-	std::unique_ptr<Operation> inverse = g->Inverse();
-	if (Replay(*inverse))
+	std::unique_ptr<Operation> inverse = op_undo.back()->Inverse();
+	const ReplayResult result = Replay(*inverse);
+	if (result == ReplayResult::Applied)
+	{
+		op_undo.pop_back();
 		op_redo.push_back(std::move(inverse));
+		++op_revision;
+	}
+	else if (result == ReplayResult::Failed)
+	{
+		op_undo.pop_back();
+		++op_revision;
+		NEURUS_ERR("[OperationManager] Undo failed; broken history entry dropped");
+	}
 	else
-		NEURUS_ERR("[OperationManager] Undo of '" << g->Label()
-		           << "' failed; nothing pushed to redo");
-	++op_revision;
+		NEURUS_ERR("[OperationManager] Undo of '" << op_undo.back()->Label()
+		           << "' refused before mutation; history retained");
 
 	NEURUS_LOG("[OperationManager] Undo done: (undo size " << op_undo.size()
 	           << ", redo size " << op_redo.size() << ")");
+	return result;
 }
 
-void OperationManager::Redo()
+OperationManager::ReplayResult OperationManager::Redo()
 {
 	if (op_redo.empty())
 	{
 		NEURUS_ERR("[OperationManager] Redo requested but the redo stack is empty");
-		return;
+		return ReplayResult::Refused;
 	}
 
 	NEURUS_LOG("[OperationManager] Redo: popping '" << op_redo.back()->Label()
 	           << "' (undo size " << op_undo.size() << ", redo size " << op_redo.size() << ")");
 
-	std::unique_ptr<Operation> gInverse = std::move(op_redo.back());
-	op_redo.pop_back();
-
 	// The inverse of the inverse is the original forward edit.
-	std::unique_ptr<Operation> forward = gInverse->Inverse();
-	if (Replay(*forward))
+	std::unique_ptr<Operation> forward = op_redo.back()->Inverse();
+	const ReplayResult result = Replay(*forward);
+	if (result == ReplayResult::Applied)
+	{
+		op_redo.pop_back();
 		op_undo.push_back(std::move(forward));
+		++op_revision;
+	}
+	else if (result == ReplayResult::Failed)
+	{
+		op_redo.pop_back();
+		++op_revision;
+		NEURUS_ERR("[OperationManager] Redo failed; broken history entry dropped");
+	}
 	else
-		NEURUS_ERR("[OperationManager] Redo of '" << gInverse->Label()
-		           << "' failed; nothing pushed to undo");
-	++op_revision;
+		NEURUS_ERR("[OperationManager] Redo of '" << op_redo.back()->Label()
+		           << "' refused before mutation; history retained");
 
 	NEURUS_LOG("[OperationManager] Redo done: (undo size " << op_undo.size()
 	           << ", redo size " << op_redo.size() << ")");
+	return result;
 }
 
 void OperationManager::Clear()
@@ -192,7 +210,8 @@ void OperationManager::Clear()
 	           << op_scriptOps.size() << " buffered script op(s)");
 	if (op_phase == Phase::Script)
 	{
-		RollbackRequests();
+		const auto error = RollbackRequests();
+		if (!error.empty()) NEURUS_ERR("[OperationManager] Clear: " << error);
 		op_phase = Phase::Idle;
 	}
 	op_undo.clear();
@@ -224,36 +243,93 @@ void OperationManager::BeginScriptScope(std::string name)
 	NEURUS_LOG("[OperationManager] BeginScriptScope: buffering edits into one undo step");
 }
 
-void OperationManager::RollbackRequests()
+std::string OperationManager::RollbackRequests()
 {
 	op_phase = Phase::Idle;
+	std::string errors;
 	Compensate(op_bus, [&] {
+		// Flatten composite descriptors into their original chronological order.
+		// An atomic owner claims mutations to any UID in its resource closure.
+		std::vector<Operation*> operations;
+		auto flatten = [&](auto&& self, Operation& op) -> void {
+			if (auto* composite = dynamic_cast<CompositeOp*>(&op))
+			{
+				for (const auto& child : composite->Children()) self(self, *child);
+				return;
+			}
+			operations.push_back(&op);
+		};
+		for (const auto& op : op_scriptOps) flatten(flatten, *op);
+		std::vector<bool> discard(operations.size(), false);
+		std::vector<int> ownedUids;
+		for (size_t i = 0; i < operations.size(); ++i)
+		{
+			auto& op = *operations[i];
+			const auto mutations = op.MutatedResourceUids();
+			discard[i] = op.OnFailure() == Operation::FailurePolicy::Rollback ||
+				std::any_of(mutations.begin(), mutations.end(), [&](int uid) {
+					return std::find(ownedUids.begin(), ownedUids.end(), uid) != ownedUids.end();
+				});
+			if (discard[i])
+			{
+				const auto uids = op.RollbackDependentUids();
+				ownedUids.insert(ownedUids.end(), uids.begin(), uids.end());
+			}
+		}
 		auto restore = [&](Operation& op, bool inverse) {
 			try
 			{
-				if (inverse) Apply(*op.Inverse());
+				if (inverse) Apply(*op.Compensation());
 				else Apply(op);
+				return true;
 			}
 			catch (const std::exception& failure)
 			{
-				NEURUS_ERR("[OperationManager] Rollback of '" << op.Label() << "' failed: " << failure.what());
+				if (!errors.empty()) errors += "; ";
+				errors += "Rollback of '" + op.Label() + "' failed: " + failure.what();
+				NEURUS_ERR("[OperationManager] " << errors);
 			}
 			catch (...)
 			{
-				NEURUS_ERR("[OperationManager] Rollback of '" << op.Label() << "' threw a non-standard exception");
+				if (!errors.empty()) errors += "; ";
+				errors += "Rollback of '" + op.Label() + "' threw a non-standard exception";
+				NEURUS_ERR("[OperationManager] " << errors);
 			}
+			return false;
 		};
-		for (auto it = op_scriptOps.rbegin(); it != op_scriptOps.rend(); ++it)
+		// Undo dependent changes before removing their owner. A failed inverse
+		// remains live but cannot safely become a partially replayable history step.
+		for (size_t i = operations.size(); i-- > 0;)
 		{
-			if ((*it)->OnFailure() != Operation::FailurePolicy::Rollback) continue;
-			restore(**it, true);
-			it->reset();
+			if (discard[i]) restore(*operations[i], true);
 		}
+		if (errors.empty())
+		{
+			for (size_t i = 0; i < operations.size(); ++i)
+			{
+				if (!discard[i] && operations[i]->OnFailure() == Operation::FailurePolicy::Reapply)
+					restore(*operations[i], false);
+				if (!errors.empty()) break;
+			}
+		}
+		// Rebuild surviving composites without replaying their mutations. Even
+		// if compensation failed, discard every atomic descriptor: successful
+		// inverses must not be undone twice, and failed ones cannot be replayed.
+		size_t index = 0;
+		auto filter = [&](auto&& self, std::unique_ptr<Operation>& op) -> void {
+			if (auto* composite = dynamic_cast<CompositeOp*>(op.get()))
+			{
+				auto& children = composite->MutableChildren();
+				for (auto& child : children) self(self, child);
+				std::erase(children, nullptr);
+				if (children.empty()) op.reset();
+			}
+			else if (discard[index++]) op.reset();
+		};
+		for (auto& op : op_scriptOps) filter(filter, op);
 		std::erase(op_scriptOps, nullptr);
-		for (const auto& operation : op_scriptOps)
-			if (operation->OnFailure() == Operation::FailurePolicy::Reapply)
-				restore(*operation, false);
 	});
+	return errors;
 }
 
 void OperationManager::RejectScope(const std::string& error)
@@ -289,7 +365,14 @@ std::string OperationManager::EndScriptScope(bool success)
 		}
 	}
 	if (!success || !error.empty())
-		RollbackRequests();
+	{
+		const auto rollbackError = RollbackRequests();
+		if (!rollbackError.empty())
+		{
+			if (!error.empty()) error += "; ";
+			error += rollbackError;
+		}
+	}
 	else
 		op_bus.Emit(editor::event::OperationCommitFinished{});
 
@@ -364,12 +447,15 @@ void OperationManager::Apply(Operation& op)
 	op.Apply(ctx);
 }
 
-bool OperationManager::Replay(Operation& op)
+OperationManager::ReplayResult OperationManager::Replay(Operation& op)
 {
+	bool applying = false;
 	try
 	{
 		op_bus.Emit(editor::event::OperationReplayStarted{});
+		applying = true;
 		Apply(op);
+		applying = false;
 		try
 		{
 			op_bus.Emit(editor::event::OperationCommitRequested{false, true});
@@ -380,7 +466,14 @@ bool OperationManager::Replay(Operation& op)
 			throw;
 		}
 		op_bus.Emit(editor::event::OperationCommitFinished{});
-		return true;
+		return ReplayResult::Applied;
+	}
+	catch (const ReplayRefused& refusal)
+	{
+		NEURUS_ERR("[OperationManager] Replay of '" << op.Label()
+		           << "' refused before mutation: " << refusal.what());
+		op_bus.Emit(editor::event::OperationReplayFailed{});
+		return applying ? ReplayResult::Refused : ReplayResult::Failed;
 	}
 	catch (const std::exception& failure)
 	{
@@ -391,7 +484,7 @@ bool OperationManager::Replay(Operation& op)
 		NEURUS_ERR("[OperationManager] Replay of '" << op.Label() << "' threw a non-standard exception");
 	}
 	op_bus.Emit(editor::event::OperationReplayFailed{});
-	return false;
+	return ReplayResult::Failed;
 }
 
 void OperationManager::EnforceUndoLimit()

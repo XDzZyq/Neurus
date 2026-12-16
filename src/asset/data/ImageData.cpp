@@ -13,6 +13,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 
 namespace neurus {
 
@@ -143,8 +144,8 @@ void ImageData::SwizzleBGRtoRGB(void* data, uint32_t width,
 // Constructors
 // ===========================================================================
 
-ImageData::ImageData(const std::string& path)
-	: m_path(path)
+ImageData::ImageData(AssetPath path)
+	: m_path(std::move(path))
 {
 	ReloadContent();
 }
@@ -158,7 +159,8 @@ void ImageData::ReloadContent()
 	im_width = 0;
 	im_height = 0;
 	im_format = {};
-	LoadFromPath(ResolveAssetPath(m_path));
+	const auto utf8 = m_path.Resolve().u8string();
+	LoadFromPath(std::string(utf8.begin(), utf8.end()));
 }
 
 ImageData::ImageData(const void* data, uint32_t w, uint32_t h, PixelFormat fmt,
@@ -311,10 +313,24 @@ bool ImageData::SaveHDR(const std::string& path) const
 
 void ImageData::LoadFromPath(const std::string& path)
 {
-	if (stbi_is_hdr(path.c_str()))
+	std::ifstream input(Utf8AssetPath(path), std::ios::binary | std::ios::ate);
+	const std::streamoff length = input.tellg();
+	if (length <= 0 || length > std::numeric_limits<int>::max())
+	{
+		NEURUS_ERR("[ImageData] Cannot open image: " << m_path.Description() << " at " << path);
+		return;
+	}
+	const auto size = static_cast<int>(length);
+	std::vector<stbi_uc> bytes(static_cast<size_t>(size));
+	if (!input.seekg(0).read(reinterpret_cast<char*>(bytes.data()), size))
+	{
+		NEURUS_ERR("[ImageData] Cannot read image: " << m_path.Description());
+		return;
+	}
+	if (stbi_is_hdr_from_memory(bytes.data(), size))
 	{
 		int w = 0, h = 0, c = 0;
-		float* data = stbi_loadf(path.c_str(), &w, &h, &c, 4);
+		float* data = stbi_loadf_from_memory(bytes.data(), size, &w, &h, &c, 4);
 		if (!data || w <= 0 || h <= 0)
 		{
 			NEURUS_ERR("[ImageData] Failed to load HDR image from path: " << path);
@@ -335,7 +351,7 @@ void ImageData::LoadFromPath(const std::string& path)
 	else
 	{
 		int w = 0, h = 0, c = 0;
-		stbi_uc* data = stbi_load(path.c_str(), &w, &h, &c, 4);
+		stbi_uc* data = stbi_load_from_memory(bytes.data(), size, &w, &h, &c, 4);
 		if (!data || w <= 0 || h <= 0)
 		{
 			NEURUS_ERR("[ImageData] Failed to load LDR image from path: " << path);

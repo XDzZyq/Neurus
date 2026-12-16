@@ -2,6 +2,7 @@
 
 #include "asset/data/shader/ShaderStage.hpp"
 #include "asset/data/shader/ShaderUnit.hpp"
+#include "asset/data/AssetPath.hpp"
 
 #include <cereal/types/base_class.hpp>
 #include <cereal/types/string.hpp>
@@ -18,6 +19,7 @@
 
 namespace neurus
 {
+class ResourceOutputArchive;
 
 /**
  * @brief CPU-side shader bundle: a name and one ShaderUnit per stage.
@@ -68,20 +70,19 @@ public:
 		ar(cereal::base_class<UID>(this), cereal::make_nvp("m_name", sh_name));
 	}
 
-	/**
-	 * @brief Resolves a source path using the shader-directory and ancestor search order.
-	 * @param path Relative source path or absolute path, which passes through unchanged.
-	 * @return First existing candidate, or the original path when none exists.
-	 */
+	/// Discover include edges before the archive chooses any destination paths.
+	void PrepareSourceExport(const ResourceOutputArchive& output, bool deferred = false) const;
+
+	/// Resolve an explicitly named application shader, never search ancestor directories.
 	static std::string ResolveSourcePath(const std::string& path);
 
 	/**
-	 * @brief Reads raw shader source text without modifying any stage or compiling it.
+	 * @brief Reads and expands shader source without modifying any stage or compiling it.
 	 * @param path Source path to resolve and read.
 	 * @param error Receives an open/read/empty-file failure; cleared on entry.
 	 * @return Source text, or nullopt on failure. Failures log when no error sink is provided.
 	 */
-	static std::optional<std::string> ReadSource(const std::string& path, std::string* error = nullptr);
+	static std::optional<std::string> ReadSource(const AssetPath& path, std::string* error = nullptr);
 
 	/** @brief True when every required stage has compiled bytecode; editable source may be unfinished. */
 	bool IsValid() const;
@@ -125,6 +126,9 @@ public:
 	void BumpVersion() { sh_version++; }
 
 protected:
+	/** @brief Expands quoted includes relative to a stage source in any asset store. */
+	static std::string ExpandSourceIncludes(const AssetPath& path, const std::string& source);
+
 	std::string sh_name;          ///< Human-readable shader name
 	std::string sh_errorMessage;  ///< Last error message
 	int         sh_version = 0;   ///< Version counter for pipeline invalidation

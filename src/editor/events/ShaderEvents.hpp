@@ -402,6 +402,8 @@ struct ShaderUnitStructSetRequested
 	int          shaderUid = 0;
 	int          stage = 0;
 	ShaderStruct parsed;
+	/// Replay supplies the exact authored source paired with this IR snapshot.
+	std::optional<std::string> source;
 };
 
 // ---------------------------------------------------------------------------

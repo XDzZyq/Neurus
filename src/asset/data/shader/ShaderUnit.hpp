@@ -3,6 +3,7 @@
 #include "ShaderStruct.hpp"
 #include "ShaderStructSerialize.hpp"
 #include "ShaderGraphData.hpp"
+#include "asset/data/AssetPath.hpp"
 
 #include <string>
 
@@ -10,7 +11,7 @@ namespace neurus {
 
 struct ShaderUnit
 {
-	std::string path;                ///< Path to GLSL source file
+	AssetPath path;                  ///< Path to GLSL source file
 	std::string code;                ///< Editable GLSL source
 	ShaderStruct parsed;             ///< Editable structure used by CPU graph and metadata consumers
 	std::vector<uint32_t> spv;       ///< Compiled SPIR-V (ShaderLibrary::Compile output)

@@ -7,8 +7,10 @@
 #include <string>
 
 #include "asset/data/render_graph/CPUGraphValidation.hpp"
+#include "asset/data/RenderGraphNodeData.hpp"
 #include "editor/events/GraphEvents.hpp"
 #include "script/bindings/Bindings.hpp"
+#include "script/bindings/GraphBindings.hpp"
 #include "script/proxies/ShaderProxies.hpp"
 
 namespace py = pybind11;
@@ -19,8 +21,8 @@ namespace {
 
 using CPUGraphNode = RenderGraphData::NodeType;
 
-// A fresh generation after remove protects a saved handle even if the allocator
-// reuses the old node's address for another node with the same name.
+// Unpooled built-in nodes have no UID; generations guard their saved handles
+// if a node is removed and its address and name are reused.
 struct NodeGenerations
 {
 	std::size_t Get(const std::string& name, std::uint64_t project)
@@ -84,10 +86,12 @@ struct NodeProxy
 	const CPUGraphNode* identity = nullptr;
 	ScriptGraphView document;
 	std::size_t generation;
+	int uid = 0;
 
 	NodeProxy(const GraphProxy& g, const CPUGraphNode* node)
 		: graph(g), name(node ? node->name : ""), identity(node),
-		  document(g.Read()), generation(g.generations->Get(name, document.projectEpoch))
+		  document(g.Read()), generation(g.generations->Get(name, document.projectEpoch)),
+		  uid(node && document.topology ? document.topology->NodeUid(*node) : 0)
 	{}
 
 	void CheckDocument() const
@@ -100,12 +104,57 @@ struct NodeProxy
 	const CPUGraphNode& Get() const
 	{
 		CheckDocument();
-		const CPUGraphNode& node = graph.FindNode(name);
-		if (identity != &node || generation != graph.generations->Get(name, document.projectEpoch))
-			throw py::value_error("Stale graph node '" + name + "'");
-		return node;
+		const auto& topology = graph.Topology();
+		if (uid > 0)
+		{
+			for (const auto& node : topology.nodes)
+				if (topology.NodeUid(*node) == uid)
+					return *node;
+		}
+		else
+		{
+			// The unmaterialized built-in graph has no pooled node UIDs.
+			// Keep its handles guarded by their original projection identity.
+			for (const auto& node : topology.nodes)
+				if (node.get() == identity && node->name == name &&
+				    topology.NodeUid(*node) == 0 &&
+				    generation == graph.generations->Get(name, document.projectEpoch))
+					return *node;
+		}
+		throw py::value_error("Stale graph node '" + name + "'");
 	}
 };
+
+std::optional<int> GraphExportUidImpl(py::handle resource, const ScriptView* view)
+{
+	if (py::isinstance<GraphProxy>(resource))
+	{
+		const auto& graph = py::cast<const GraphProxy&>(resource);
+		if (graph.view != view)
+			throw py::value_error("Resource proxy belongs to another script view");
+		const auto uid = graph.Read().uid;
+		if (!uid)
+			throw py::value_error("Built-in render graph is not a pooled resource; call create() first");
+		const auto* pool = view && view->ctx ? view->ctx->resources : nullptr;
+		if (!pool || !pool->Get<RenderGraphData>(*uid))
+			throw std::runtime_error("Render graph proxy refers to a missing graph");
+		return *uid;
+	}
+	if (py::isinstance<NodeProxy>(resource))
+	{
+		const auto& node = py::cast<const NodeProxy&>(resource);
+		if (node.graph.view != view)
+			throw py::value_error("Resource proxy belongs to another script view");
+		node.Get(); // Reject stale handles before their UID can address another resource.
+		if (node.uid <= 0)
+			throw py::value_error("Built-in graph nodes are not pooled resources");
+		const auto* pool = view && view->ctx ? view->ctx->resources : nullptr;
+		if (!pool || !pool->Get<RenderGraphNodeData>(node.uid))
+			throw std::runtime_error("Graph node proxy refers to a missing definition");
+		return node.uid;
+	}
+	return std::nullopt;
+}
 
 enum class SocketKind { Input, Output, SceneOutput };
 
@@ -139,7 +188,7 @@ struct SocketProxy
 	GraphEndpoint Endpoint() const
 	{
 		Port();
-		return {owner.name, name};
+		return {kind == SocketKind::SceneOutput ? std::string{} : owner.Get().name, name};
 	}
 
 	std::optional<SocketProxy> Source() const
@@ -218,6 +267,11 @@ void RegisterTags(py::module_& render)
 
 } // namespace
 
+std::optional<int> GraphExportUid(py::handle resource, const ScriptView* view)
+{
+	return GraphExportUidImpl(resource, view);
+}
+
 void RegisterGraphBindings(py::module_& render)
 {
 	RegisterTags(render);
@@ -242,6 +296,7 @@ void RegisterGraphBindings(py::module_& render)
 		}, &SocketProxy::SetTag);
 	py::class_<NodeProxy>(render, "GraphNode")
 		.def_property_readonly("name", [](const NodeProxy& n) { return n.Get().name; })
+		.def_property_readonly("uid", [](const NodeProxy& n) { n.Get(); return n.uid; })
 		.def_property_readonly("kind", [](const NodeProxy& n) { return n.Get().data.Kind(); })
 		.def_property_readonly("category", [](const NodeProxy& n) { return n.Get().data.Data() ? "data" : "pass"; })
 		.def_property_readonly("inputs", [](const NodeProxy& n) { return NodeSockets(n, n.Get().inputs, SocketKind::Input); })
@@ -317,6 +372,24 @@ void RegisterGraphBindings(py::module_& render)
 			EmitCheckedEvent(g, editor::intent::AddRenderGraphNode{kind, id, &created});
 			return NodeProxy(g, &g.FindNode(created));
 		}, py::arg("kind"), py::arg("id") = "")
+		.def("add_template", [](const GraphProxy& g, const std::string& templateId,
+		                       const std::string& id, float x, float y) {
+			const auto current = g.Read();
+			editor::intent::AddGraphDocumentTemplate request{
+				{current.projectEpoch, current.uid.value_or(0), current.revision}, templateId, id, 0, x, y};
+			std::string created;
+			request.createdId = &created;
+			EmitCheckedEvent(g, request);
+			return NodeProxy(g, &g.FindNode(created));
+		}, py::arg("template_id"), py::arg("id") = "", py::arg("x") = 0.0f, py::arg("y") = 0.0f)
+		.def("apply_template", [](GraphProxy& g, const std::string& templateId) -> GraphProxy& {
+			const auto current = g.Read();
+			editor::intent::ApplyGraphDocumentTemplate request{
+				{current.projectEpoch, current.uid.value_or(0), current.revision}, templateId};
+			EmitCheckedEvent(g, request);
+			g.generations->active.clear();
+			return g;
+		}, py::arg("template_id"), py::return_value_policy::reference)
 		.def("remove", [](const GraphProxy& g, const std::string& id) {
 			g.RequireEditable();
 			EmitCheckedEvent(g, editor::intent::RemoveRenderGraphNode{id});
@@ -325,8 +398,6 @@ void RegisterGraphBindings(py::module_& render)
 		.def("rename", [](const GraphProxy& g, const std::string& oldName, const std::string& newName) {
 			g.RequireEditable();
 			EmitCheckedEvent(g, editor::intent::RenameRenderGraphNode{oldName, newName});
-			if (oldName != newName)
-				g.generations->active.erase(oldName);
 			return NodeProxy(g, &g.FindNode(newName));
 		}, py::arg("old"), py::arg("new"))
 		.def("connect", [](const GraphProxy& g, const SocketProxy& source, const SocketProxy& dest) {

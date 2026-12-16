@@ -3,6 +3,7 @@
 #include "command/CommandTypes.hpp"
 
 #include <filesystem>
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -14,6 +15,7 @@ class BuiltInRenderData;
 class Editor;
 struct Preferences;
 class ScriptEngine;
+namespace plugin { class PluginManager; struct PluginPaths; }
 
 /**
  * @brief Behaviour both composition roots share.
@@ -96,6 +98,19 @@ public:
 	 */
 	command::CommandResult ExecuteScript(const command::CommandRequest& request, Editor& editor);
 
+	/** @brief Install the owned plugin catalog before scripting and menu registration. */
+	void InitializePlugins(const plugin::PluginPaths& paths);
+	plugin::PluginManager* Plugins() { return m_plugins.get(); }
+	const plugin::PluginManager* Plugins() const { return m_plugins.get(); }
+
+	/** @brief Invoke a menu contribution with the trusted host UI policy. */
+	command::CommandResult InvokePluginScript(const std::string& nameSpace,
+	                                         const std::string& scriptId, Editor& editor,
+	                                         std::uint64_t generation = 0);
+	/** @brief Execute plugin invocation or descriptor discovery on the main thread. */
+	command::CommandResult ExecutePluginCommand(const command::CommandRequest& request,
+	                                           Editor& editor);
+
 	/**
 	 * @brief Points the engine's reload watcher at the open project's directory.
 	 *
@@ -118,6 +133,7 @@ private:
 	std::shared_ptr<const BuiltInRenderData> m_renderDefaults;
 	std::unique_ptr<Preferences> m_preferences;
 	std::unique_ptr<ScriptEngine> m_script;
+	std::unique_ptr<plugin::PluginManager> m_plugins;
 	std::string m_projectPath;
 	std::string m_sessionName;
 };

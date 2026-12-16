@@ -1,6 +1,7 @@
 #include "asset/ResourceManager.hpp"
 #include "render_api/RenderRequests.hpp"
 #include "asset/data/RenderGraphData.hpp"
+#include "asset/data/RenderGraphNodeData.hpp"
 #include "asset/data/ShaderData.hpp"
 
 #include <gtest/gtest.h>
@@ -144,6 +145,47 @@ TEST(RenderRequestValues, CompiledGraphRequestStripsShaderReferencesAndKeepsIden
 	// Later source edits cannot reach the request clone.
 	shader->BumpVersion();
 	EXPECT_EQ(request.shaders.at("compose").version, version);
+}
+
+TEST(RenderRequestValues, CompiledGraphRequestReleasesDefinitionShadersEvenWhenProjectionIsEmpty)
+{
+	ResourceManager resources;
+	auto active = resources.Load<UploadTestShader>();
+	auto stale = resources.Load<UploadTestShader>();
+	active->BumpVersion();
+	RenderGraphData document;
+	auto* first = document.AddNode("active", CPUNode{PassNode{"ComposePass"}});
+	first->data.Pass()->shader = active;
+	const int firstUid = document.AssignLocalUid(*first);
+	document.SnapshotNode(*first);
+	auto* second = document.AddNode("stale", CPUNode{PassNode{"ComposePass"}});
+	second->data.Pass()->shader = stale;
+	const int secondUid = document.AssignLocalUid(*second);
+	document.SnapshotNode(*second);
+	second->data.Pass()->shader.reset(); // Definition still holds the old shader.
+	std::weak_ptr<const ShaderData> activeLife = active, staleLife = stale;
+	const auto request = render::MakeCompileRenderGraphRequest(document);
+	ASSERT_TRUE(request.graph);
+	ASSERT_EQ(request.shaders.size(), 1u);
+	EXPECT_EQ(request.shaders.at("active").uid, active->GetObjectID());
+	EXPECT_EQ(request.shaders.at("active").version, active->GetVersion());
+	for (const auto& node : request.graph->nodes)
+	{
+		EXPECT_FALSE(node->data.Pass()->shader);
+		const auto* definition = request.graph->Definition(request.graph->NodeUid(*node));
+		ASSERT_NE(definition, nullptr);
+		EXPECT_FALSE(definition->Pass()->shader);
+	}
+	EXPECT_NE(request.graph->Definition(firstUid), nullptr);
+	EXPECT_NE(request.graph->Definition(secondUid), nullptr);
+	document.nodes[0]->data.Pass()->shader.reset();
+	document.SnapshotNode(*document.nodes[0]);
+	document.SnapshotNode(*document.nodes[1]);
+	resources.Clear();
+	active.reset();
+	stale.reset();
+	EXPECT_TRUE(activeLife.expired());
+	EXPECT_TRUE(staleLife.expired());
 }
 
 } // namespace neurus

@@ -171,12 +171,25 @@ TEST_F(OperationSerializationTest, SelectionStateOp_RoundTrip)
 	EXPECT_EQ(m_scene.selections.GetActiveObject(), m_light.get());
 }
 
-TEST_F(OperationSerializationTest, MissingGraphSelectionFieldsDefaultDuringReplay)
+TEST_F(OperationSerializationTest, MissingGraphSelectionFieldsAreRejected)
 {
 	const int uid = m_mesh->GetObjectID();
 	std::stringstream stream;
 	stream << R"({"op":{"before":{"selectedUids":[],"activeUid":0},)"
 	       << R"("after":{"selectedUids":[)" << uid << R"(],"activeUid":)" << uid << "}}}";
+	SetSelectionOp restored;
+	cereal::JSONInputArchive input(stream);
+	EXPECT_THROW(input(cereal::make_nvp("op", restored)), cereal::Exception);
+}
+
+TEST_F(OperationSerializationTest, SelectionStateWithNeutralGraphFieldsReplays)
+{
+	const int uid = m_mesh->GetObjectID();
+	std::stringstream stream;
+	stream << R"({"op":{"before":{"selectedUids":[],"activeUid":0,"graphUid":0,"selectedNodeUids":[],"activeNodeUid":0},)"
+	       << R"("after":{"selectedUids":[)" << uid
+	       << R"(],"activeUid":)" << uid
+	       << R"(,"graphUid":0,"selectedNodeUids":[],"activeNodeUid":0}}})";
 	auto restored = std::make_unique<SetSelectionOp>();
 	{
 		cereal::JSONInputArchive input(stream);

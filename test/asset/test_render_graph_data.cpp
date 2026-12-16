@@ -6,6 +6,7 @@
 #include <gtest/gtest.h>
 
 #include "asset/data/RenderGraphData.hpp"
+#include "asset/data/RenderGraphNodeData.hpp"
 #include "asset/data/ShaderData.hpp"
 #include "asset/ResourceManager.hpp"
 
@@ -142,19 +143,30 @@ TEST(RenderGraphData, GraphAndCloneRetainShaderAfterPoolRemoval)
 	const int shaderUid = shader->GetObjectID();
 	const std::weak_ptr<const neurus::ShaderData> lifetime = shader;
 	neurus::RenderGraphData graph;
-	neurus::CPUNode data;
-	data.Pass()->shader = shader;
-	graph.AddNode("custom", data);
+	auto definition = resources.Load<neurus::RenderGraphNodeData>("custom");
+	definition->Pass()->kind = "CustomComputePass";
+	definition->Pass()->shader = shader;
+	graph.Mount(definition);
 	auto copy = graph.Clone();
 	const auto record = neurus::project::ToRecord(graph);
-	data.Pass()->shader = nullptr;
+	ASSERT_EQ(record.nodes.size(), 1u);
+	const int uid = record.nodes.front().uid;
+	EXPECT_EQ(uid, definition->GetObjectID());
+	ASSERT_NE(copy->Definition(uid), nullptr);
+	EXPECT_NE(copy->Definition(uid), definition.get());
+	EXPECT_EQ(copy->Definition(uid)->Pass()->shader.id(), shaderUid);
+	EXPECT_EQ(graph.members.front()->Pass()->shader.id(), shaderUid);
+	definition.reset();
 	shader.reset();
 	resources.Clear();
-	graph.nodes.clear();
-	EXPECT_FALSE(lifetime.expired());
-	copy->nodes.clear();
-	EXPECT_TRUE(lifetime.expired()) << "A saved node keeps the shader UID without owning the shader";
-	EXPECT_EQ(record.nodes.front().shaderUid, shaderUid);
+	// Pool removal revokes UIDs, but both definitions still own the same shader.
+	ASSERT_FALSE(lifetime.expired());
+	EXPECT_EQ(graph.members.front()->Pass()->shader.get(), lifetime.lock().get());
+	ASSERT_TRUE(graph.RemoveNode(graph.nodes.front().get()));
+	ASSERT_FALSE(lifetime.expired());
+	EXPECT_EQ(copy->Definition(uid)->Pass()->shader.get(), lifetime.lock().get());
+	copy.reset();
+	EXPECT_TRUE(lifetime.expired()) << "A graph membership record owns neither node nor shader";
 }
 
 TEST(RenderGraphData, HashIncludesShaderIdentityButExcludesShaderContentAndLayout)

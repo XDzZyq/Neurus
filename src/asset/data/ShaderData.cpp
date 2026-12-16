@@ -4,6 +4,8 @@
  */
 
 #include "ShaderData.hpp"
+#include "asset/AssetStore.hpp"
+#include "asset/ResourceOutputArchive.hpp"
 
 #include "core/Log.hpp"
 
@@ -11,8 +13,62 @@
 #include <algorithm>
 #include <fstream>
 #include <iterator>
+#include <set>
+#include <sstream>
+#include <stdexcept>
 
 namespace neurus {
+namespace
+{
+std::string expandSourceIncludes(const AssetPath& sourcePath, const std::string& code,
+	std::set<std::filesystem::path>& active, int depth = 0)
+{
+	if (depth > 16) throw std::invalid_argument("Shader include depth exceeds 16");
+	std::istringstream input(code);
+	std::string line, result;
+	while (std::getline(input, line))
+	{
+		const auto marker = line.find("#include");
+		if (marker != std::string::npos && marker == line.find_first_not_of(" \t"))
+		{
+			const auto quote = line.find('"', marker + 8);
+			const auto end = quote == std::string::npos ? quote : line.find('"', quote + 1);
+			if (quote == std::string::npos || end == std::string::npos)
+				throw std::invalid_argument("Shader includes require quoted local paths");
+			const auto literal = line.substr(quote + 1, end - quote - 1);
+			if (literal.empty() || Utf8AssetPath(literal).has_root_path())
+				throw std::invalid_argument("Shader include must be relative to " + sourcePath.Description());
+			const AssetPath include = sourcePath.Relative(literal);
+			const auto resolved = include.Resolve();
+			if (!active.insert(resolved).second) throw std::invalid_argument("Shader include cycle");
+			std::error_code error;
+			if (std::filesystem::file_size(resolved, error) > 1024 * 1024 && !error)
+				throw std::invalid_argument("Shader include exceeds 1 MiB: " + include.Description());
+			std::ifstream file(resolved);
+			if (!file)
+				throw std::runtime_error("Cannot read shader include '" + literal + "' from " + sourcePath.Description());
+			const std::string contents{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+			if (file.bad()) throw std::runtime_error("Cannot read shader include: " + include.Description());
+			result += expandSourceIncludes(include, contents, active, depth + 1);
+			if (sourcePath.IsBound()) sourcePath.Store().RecordLoadedDependency(sourcePath, include);
+			active.erase(resolved);
+		}
+		else result += line + '\n';
+		if (result.size() > 1024 * 1024)
+			throw std::invalid_argument("Expanded shader exceeds the 1 MiB source limit");
+	}
+	return result;
+}
+} // namespace
+
+std::string ShaderData::ExpandSourceIncludes(const AssetPath& path, const std::string& source)
+{
+	if (source.find("#include") == std::string::npos) return source;
+	std::set<std::filesystem::path> active;
+	if (!path.empty()) active.insert(path.Resolve());
+	return expandSourceIncludes(path, source, active);
+}
+
 // --------------------------------------
 // Constructor - initialises name only; sh_stages starts empty
 // --------------------------------------
@@ -96,51 +152,44 @@ std::string ShaderData::TypeToString(ShaderType type)
 
 std::string ShaderData::ResolveSourcePath(const std::string& path)
 {
-	// Keep the established shader search order: the configured source directory,
-	// then ancestors, then the working directory. Absolute paths pass through.
-	if (!path.empty()
-		&& (path[0] == '/' || path[0] == '\\'
-			|| (path.size() > 1 && path[1] == ':')))
-	{
-		return path;
-	}
-
-	std::string relative = path;
-	constexpr const char* prefix = "res/shaders/";
-	constexpr size_t prefixLength = 12;
-	if (relative.size() > prefixLength && relative.compare(0, prefixLength, prefix) == 0)
-		relative.erase(0, prefixLength);
-
-	const std::string configured = std::string(NEURUS_SHADER_DIR) + relative;
-	if (std::filesystem::exists(configured))
-	{
-		NEURUS_LOG("[ShaderData] Resolved '" << path << "' -> '" << configured << "'");
-		return configured;
-	}
-
-	for (const char* ancestor : {"../../../", "../../", "../", ""})
-	{
-		const std::string candidate = std::string(ancestor) + path;
-		if (std::filesystem::exists(candidate))
-		{
-			NEURUS_LOG("[ShaderData] Resolved '" << path << "' -> '" << candidate << "'");
-			return candidate;
-		}
-	}
-
-	NEURUS_LOG("[ShaderData] Could NOT resolve shader path '" << path << "'");
-	return path;
+	return ResolveAssetPath(path);
 }
 
-std::optional<std::string> ShaderData::ReadSource(const std::string& path, std::string* error)
+void ShaderData::PrepareSourceExport(const ResourceOutputArchive& output, bool deferred) const
+{
+	if (!output.AssetCopies()) return;
+	for (const auto& entry : sh_stages)
+	{
+		const auto& stage = entry.second;
+		if (stage.path.empty()) continue;
+		const auto source = output.ExportSource(stage.path, deferred);
+		if (!source.IsBound()) continue;
+		// Discover files using the same bounded reader, without a parser or compiler.
+		if (!stage.graphAuthored && stage.code.find("#include") != std::string::npos)
+			(void)ExpandSourceIncludes(source, stage.code);
+		else
+		{
+			std::string error;
+			const auto contents = ReadSource(source, &error);
+			if (!contents) throw std::runtime_error(error);
+			// An imported shader's editable code may already have expanded its
+			// includes. Discover the original source edges for the owned archive.
+			if (contents->find("#include") != std::string::npos)
+				(void)ExpandSourceIncludes(source, *contents);
+		}
+	}
+}
+
+std::optional<std::string> ShaderData::ReadSource(const AssetPath& path, std::string* error)
 {
 	if (error)
 		error->clear();
-	const std::string resolved = ResolveSourcePath(path);
+	const auto resolved = path.Resolve();
 	const auto fail = [&path, &resolved, error](const char* reason) -> std::optional<std::string>
 	{
-		const std::string message = std::string(reason) + " '" + path
-		                          + "' (resolved to '" + resolved + "')";
+		const auto utf8 = resolved.u8string();
+		const std::string message = std::string(reason) + " '" + path.Description()
+		                          + "' (resolved to '" + std::string(utf8.begin(), utf8.end()) + "')";
 		if (error)
 			*error = message;
 		else
@@ -148,6 +197,9 @@ std::optional<std::string> ShaderData::ReadSource(const std::string& path, std::
 		return std::nullopt;
 	};
 
+	std::error_code sizeError;
+	if (std::filesystem::file_size(resolved, sizeError) > 1024 * 1024 && !sizeError)
+		throw std::invalid_argument("Shader exceeds the 1 MiB source limit: " + path.Description());
 	std::ifstream file(resolved);
 	if (!file.is_open())
 		return fail("cannot open file");
@@ -156,7 +208,9 @@ std::optional<std::string> ShaderData::ReadSource(const std::string& path, std::
 		return fail("cannot read file");
 	if (source.empty())
 		return fail("file is empty");
-	return source;
+	if (source.size() > 1024 * 1024)
+		throw std::invalid_argument("Shader exceeds the 1 MiB source limit");
+	return ExpandSourceIncludes(path, source);
 }
 
 } // namespace neurus

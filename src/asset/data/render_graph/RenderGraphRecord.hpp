@@ -23,7 +23,7 @@
 namespace neurus
 {
 using PassShaderRef = ResourceRef<const ShaderData>;
-class IResourceLookup;
+class IResourceResolver;
 class RenderGraphData;
 template<class, class> class Node;
 struct CPUNode;
@@ -63,22 +63,16 @@ void serialize(Archive& ar, CPUPort& port)
 namespace neurus::project
 {
 
-/**
- * @brief One saved node: its document id, pass, shader, layout and sockets.
- */
+/// Graph-local presentation and membership; definitions live only in the pool.
 struct RenderGraphNodeRecord
 {
+	int                                uid = 0;
 	std::string                        name;
-	std::string                        pass;
-	std::string                        data;
-	std::optional<int>                 shaderUid;
 	float                              x = 0.0f;
 	float                              y = 0.0f;
 	float                              width = 0.0f;
 	std::string                        alias;
 	std::map<std::string, std::string>   inputAliases, outputAliases;
-	std::vector<CPUPort>               inputs;
-	std::vector<CPUPort>               outputs;
 
 	bool operator==(const RenderGraphNodeRecord&) const = default;
 
@@ -90,49 +84,24 @@ struct RenderGraphNodeRecord
 	template<class Archive>
 	void serialize(Archive& ar)
 	{
+		ar(cereal::make_nvp("uid", uid));
 		ar(cereal::make_nvp("name", name));
-		if constexpr (Archive::is_loading::value)
-		{
-			archive::Optional(ar, cereal::make_nvp("pass", pass), cereal::make_nvp("data", data));
-			if (pass.empty() == data.empty())
-				throw cereal::Exception("A graph node requires exactly one pass or data payload");
-		}
-		else if (!data.empty()) ar(cereal::make_nvp("data", data));
-		else ar(cereal::make_nvp("pass", pass));
-		if constexpr (Archive::is_loading::value)
-		{
-			shaderUid.reset();
-			int uid = 0;
-			if (archive::OptionalField(ar, cereal::make_nvp("shader", uid)))
-			{
-				if (uid < 0)
-					throw cereal::Exception("Invalid graph shader UID");
-				shaderUid = uid;
-			}
-		}
-		else if (shaderUid)
-			ar(cereal::make_nvp("shader", *shaderUid));
 		ar(cereal::make_nvp("x", x), cereal::make_nvp("y", y));
 		archive::Optional(ar, cereal::make_nvp("width", width));
 		archive::Optional(ar, cereal::make_nvp("alias", alias),
 		                  cereal::make_nvp("inputAliases", inputAliases),
 		                  cereal::make_nvp("outputAliases", outputAliases));
-		ar(cereal::make_nvp("inputs", inputs),
-		   cereal::make_nvp("outputs", outputs));
-		if constexpr (Archive::is_loading::value)
-			for (auto& port : outputs)
-				port.direction = PortDirection::Output;
 	}
 };
 
 /**
- * @brief One saved connection: producer port to consumer port, by node name.
+ * @brief One saved connection: producer port to consumer port, by node UID.
  */
 struct RenderGraphEdgeRecord
 {
-	std::string from;
+	int from = 0;
 	std::string fromPort;
-	std::string to;
+	int to = 0;
 	std::string toPort;
 
 	bool operator==(const RenderGraphEdgeRecord&) const = default;
@@ -158,7 +127,7 @@ struct RenderGraphEdgeRecord
 struct SceneOutputRecord
 {
 	std::string name;
-	std::string node;
+	int node = 0;
 	std::string port;
 	bool operator==(const SceneOutputRecord&) const = default;
 
@@ -174,10 +143,9 @@ struct RenderGraphRecord
 	std::vector<RenderGraphNodeRecord> nodes;
 	std::vector<RenderGraphEdgeRecord> edges;
 	std::vector<SceneOutputRecord> outputs;
-	std::vector<std::string> selectedNodes;
-	std::string activeNode;
-	/// Version 3 distinguishes executable passes from resource data nodes.
-	std::uint32_t version = 3;
+	std::vector<int> selectedNodes;
+	int activeNode = 0;
+	std::uint32_t version = 4;
 
 	bool operator==(const RenderGraphRecord&) const = default;
 
@@ -200,14 +168,16 @@ struct RenderGraphRecord
 
 /// Rebuilds the saved nodes and edges and reports shader mismatches.
 bool RestoreGraph(RenderGraphData& graph, const RenderGraphRecord& record,
-                  const IResourceLookup& pool);
+	              const IResourceResolver& pool, bool metadataOnly = false);
 
-/// Captures one node, including its shader UID, position and sockets.
+/// Captures one graph-local membership and its presentation.
 RenderGraphNodeRecord ToRecord(const Node<CPUPort, CPUNode>& node);
+/// Capture a standalone node's presentation with its explicit pooled identity.
+RenderGraphNodeRecord ToRecord(const Node<CPUPort, CPUNode>& node, int uid);
 
-/// Rebuilds one node from its saved sockets and resolves its shader through the pool.
+/// Rebuilds one node from its UID definition in the resource pool.
 std::unique_ptr<Node<CPUPort, CPUNode>> FromRecord(
-	const RenderGraphNodeRecord& saved, const IResourceLookup& pool);
+	const RenderGraphNodeRecord& saved, const IResourceResolver& pool);
 
 /// Flattens the saved topology, including both input and output sockets.
 RenderGraphRecord ToRecord(const RenderGraphData& graph);
@@ -215,6 +185,11 @@ RenderGraphRecord ToRecord(const RenderGraphData& graph);
 /// Rebuilds saved sockets and edges. Broken connections are reported in problems.
 std::unique_ptr<RenderGraphData> FromRecord(
 	const RenderGraphRecord& record, std::vector<std::string>& problems,
-	const IResourceLookup* pool = nullptr);
+	const IResourceResolver* pool = nullptr);
+
+/// Restores presentation/topology from the owning graph's snapshotted definitions.
+std::unique_ptr<RenderGraphData> FromRecord(
+	const RenderGraphRecord& record, std::vector<std::string>& problems,
+	const RenderGraphData& source);
 
 } // namespace neurus::project

@@ -21,6 +21,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 #include <variant>
 
@@ -30,6 +31,8 @@ inline constexpr std::array<std::string_view, 3> kSceneOutputNames = {"color", "
 
 class IPortSource;
 class ShaderData;
+class RenderGraphNodeData;
+class ResourceManager;
 
 /**
  * @brief Executable render pass payload, including its selected shader.
@@ -79,6 +82,7 @@ public:
 	using GraphT = Graph<CPUPort, CPUNode>;
 
 	RenderGraphData() = default;
+	~RenderGraphData();
 	/// Builds the built-in scene graph from the declared pass ports.
 	explicit RenderGraphData(const IPortSource& ports);
 
@@ -95,6 +99,57 @@ public:
 
 	std::map<std::string, GraphEndpoint> sceneOutputs;
 	Selections<std::string> selections;
+	/// Ordered node memberships; the CPU graph is an owned, editable projection.
+	std::vector<ResourceRef<RenderGraphNodeData>> members;
+	/// UID of each CPU node, including independently owned snapshot definitions.
+	int NodeUid(const NodeType& node) const;
+	/// Lookup a graph member by persistent node UID.
+	NodeType* FindNodeUid(int uid);
+	const NodeType* FindNodeUid(int uid) const;
+	/// Removes a membership only when this graph owns its editable projection.
+	bool RemoveNode(NodeType* node);
+	/// Attach a standalone node definition to this graph exactly once.
+	NodeType* Mount(const std::shared_ptr<RenderGraphNodeData>& definition);
+	/// Insert a standalone definition at a specific membership index (undo replay).
+	NodeType* MountAt(const std::shared_ptr<RenderGraphNodeData>& definition, std::size_t index);
+	/// Mount using an independent graph-local name without renaming the resource.
+	NodeType* MountAt(const std::shared_ptr<RenderGraphNodeData>& definition, std::size_t index,
+	                  const std::string& localName);
+	/// Bind an already-restored projection to its pooled definition.
+	void BindMember(const std::shared_ptr<RenderGraphNodeData>& definition);
+	/// Publish the editable CPU projection to the pooled definitions.
+	void SyncMembers();
+	/// Publish a single edited projection without changing its resource label.
+	void SyncMember(const NodeType& node);
+	/// Register the default graph's nodes in the same pool as the graph.
+	void RegisterNodes(ResourceManager& resources);
+	/// Explicitly register an unpooled graph and its local definitions in a pool.
+	void AdoptNodes(ResourceManager& resources);
+	/// Adopt an already validated snapshot graph into a pool, remapping every node UID.
+	std::map<int, int> ImportNodes(ResourceManager& resources);
+	/// Register an existing CPU node created through graph editor APIs.
+	int RegisterNode(ResourceManager& resources, NodeType& node);
+	/// Rebuild a graph-local projection after changing a pooled definition.
+	void RefreshMember(int uid);
+	/// Update the private graph projection after a pooled definition changes UID.
+	void RemapMemberUids(const std::unordered_map<int, int>& remap) noexcept;
+	/// Reserve explicit local identity when constructing an unpooled graph projection.
+	int AssignLocalUid(NodeType& node);
+	/// Attach a restored graph-local identity without claiming a pooled node.
+	void AddSnapshotMember(int uid, const RenderGraphNodeData& definition);
+	/// Copy the current CPU definition into an owned standalone snapshot.
+	void SnapshotNode(NodeType& node);
+	/// Resolve the owned definition without consulting a live resource pool.
+	const RenderGraphNodeData* Definition(int uid) const;
+	/// Replace a validated graph state, retaining already-owned node identities.
+	void ReplaceContents(RenderGraphData& prepared) noexcept;
+	/// Restore a validated record onto this graph without changing its graph UID.
+	void RestoreOwned(const project::RenderGraphRecord& record, const IResourceResolver& pool);
+	/// The current graph-local membership of a pooled node (if any).
+	static bool IsMounted(const RenderGraphNodeData& definition);
+	bool OwnsMember(const RenderGraphNodeData& definition) const;
+	/// Returns true for an unpooled graph containing independent owned node copies.
+	bool IsSnapshot() const { return members.empty() && !m_snapshotMembers.empty(); }
 	std::set<std::string> ActiveNodes() const;
 
 	/**
@@ -105,6 +160,14 @@ public:
 	 * recompile the graph.
 	 */
 	std::uint64_t Hash() const;
+
+private:
+	std::vector<std::shared_ptr<RenderGraphNodeData>> m_snapshotMembers;
+	std::vector<int> m_nodeUids;
+	int m_nextLocalUid = 1;
+	std::shared_ptr<const int> m_owner = std::make_shared<const int>(0);
+	void RegisterLocalNodes();
+public:
 
 	template<class Archive>
 	void serialize(Archive& ar)
@@ -117,7 +180,7 @@ public:
 			const auto* input = dynamic_cast<const ResourceInputArchive*>(&ar);
 			if (!input)
 				throw cereal::Exception("Reading a render graph requires a resource pool");
-			if (!project::RestoreGraph(*this, record, input->Pool()))
+			if (!project::RestoreGraph(*this, record, input->Pool(), input->MetadataOnly()))
 				throw cereal::Exception("Could not restore render graph topology");
 		}
 		else
@@ -129,6 +192,8 @@ public:
 };
 
 std::optional<GraphOutputTag> BuiltInOutputTag(std::string_view kind, std::string_view port);
+/// Reject a fixed interface that cannot be produced by its declared pass/shader.
+void ValidateNodeInterface(const RenderGraphNodeData& definition);
 CPUPorts EffectivePassPorts(const CPUNode& node, const IPortSource& catalog);
 CPUPorts WithShaderPortNames(const CPUPorts& builtin, const CPUPorts& shaderPorts);
 void ReconcilePassPorts(RenderGraphData& graph, RenderGraphData::NodeType& node, const CPUPorts& ports);

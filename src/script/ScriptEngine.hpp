@@ -16,9 +16,12 @@
 #pragma once
 
 #include <memory>
+#include <functional>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
+#include <nlohmann/json.hpp>
 
 #include "script/ScriptConsole.hpp"
 #include "script/ScriptContext.hpp"
@@ -59,6 +62,44 @@ struct ScriptPreloadResult
 	std::string error;               ///< Readable traceback when @ref ok is false.
 };
 
+/** @brief Validated installed Python contribution to invoke in one script run. */
+struct ScriptEntryRequest
+{
+	std::string nameSpace;
+	std::string version;
+	std::string contribution;
+	std::string entry;
+	std::string pythonRoot;
+	std::string resourceRoot;
+	std::string projectRoot;
+	std::string source;
+	nlohmann::json config = nlohmann::json::object();
+	std::vector<std::string> argv;
+	bool command = false;
+	/// Declared providers in dependency-first order; never inferred from Python imports.
+	std::vector<std::pair<std::string, std::string>> providerRoots;
+	std::vector<std::pair<std::string, std::vector<std::string>>> providerDependencies;
+};
+
+/** @brief JSON-compatible Python result; output and errors remain in the console. */
+struct ScriptEntryResult
+{
+	bool ok = false;
+	bool help = false;
+	nlohmann::json value = nullptr;
+};
+
+/** @brief Declared installed unittest suite resolved by the host catalog. */
+struct ScriptTestRequest
+{
+	std::string nameSpace;
+	std::string pythonRoot;
+	std::string testsPath;
+	std::string pattern;
+	std::vector<std::pair<std::string, std::string>> providerRoots;
+	std::vector<std::pair<std::string, std::vector<std::string>>> providerDependencies;
+};
+
 /**
  * @brief Outcome of the most recent run.
  *
@@ -80,6 +121,8 @@ enum class ScriptRunStatus
 class ScriptEngine
 {
 public:
+	using PluginPackageMounted = std::function<void(const std::string& nameSpace,
+	                                               const std::string& pythonRoot)>;
 	ScriptEngine();
 	~ScriptEngine();
 
@@ -95,6 +138,8 @@ public:
 	 * @param queue Borrowed editor queue; must outlive the engine.
 	 */
 	void SetEventQueue(IEventQueue* queue);
+	/** @brief Notify the application when embedded Python mounts a provider package. */
+	void SetPluginPackageMounted(PluginPackageMounted callback);
 
 	/**
 	 * @brief Initialize CPython in isolated mode.
@@ -193,6 +238,16 @@ public:
 	 */
 	bool RunFileChecked(const std::string& path, const ScriptContext* ctx = nullptr,
 	                    const ScriptPolicy* policy = nullptr);
+
+	/** @brief Invoke an installed callable under the ordinary script run boundary. */
+	ScriptEntryResult InvokeEntry(const ScriptEntryRequest& request,
+	                              const ScriptContext* ctx = nullptr,
+	                              const ScriptPolicy* policy = nullptr);
+
+	/** @brief Run declared plugin tests inside the ordinary script scope. */
+	ScriptEntryResult RunPluginTests(const ScriptTestRequest& request,
+	                                const ScriptContext* ctx = nullptr,
+	                                const ScriptPolicy* policy = nullptr);
 
 	/**
 	 * @brief Evaluate one expression and report failure explicitly.

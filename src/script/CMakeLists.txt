@@ -20,6 +20,9 @@ add_library(neurus_script STATIC
 	ScriptEngineImpl.hpp
 	ScriptImports.hpp
 	ScriptImports.cpp
+	PluginImports.hpp
+	PluginUnitTests.hpp
+	PluginUnitTests.cpp
 	ScriptPolicy.hpp
 	ScriptPolicy.cpp
 	ScriptSandbox.hpp
@@ -35,6 +38,8 @@ add_library(neurus_script STATIC
 	bindings/DataBindings.cpp
 	bindings/SceneBindings.cpp
 	bindings/ConfigBindings.cpp
+	bindings/AssetBindings.cpp
+	bindings/GraphBindings.hpp
 	bindings/GraphBindings.cpp
 	bindings/ShaderBindings.hpp
 	bindings/ShaderBindings.cpp
@@ -55,6 +60,7 @@ target_link_libraries(neurus_script PUBLIC
 	neurus_asset
 	pybind11::embed
 	Python::Python
+	nlohmann_json
 )
 
 target_include_directories(neurus_script PUBLIC

@@ -77,6 +77,7 @@ public:
 	SetShaderCodeOp(int uid, ShaderType stage, std::string before, std::string after)
 		: m_uid(uid), m_stage(stage), m_before(std::move(before)), m_after(std::move(after)) {}
 	FailurePolicy OnFailure() const override { return FailurePolicy::Reapply; }
+	std::optional<int> MutatedResourceUid() const override { return m_uid; }
 	void Apply(OperationContext& ctx) override
 	{
 		ctx.events.Emit(editor::event::ShaderCodeSetRequested{m_uid, m_stage, m_after});
@@ -105,6 +106,7 @@ public:
 		: m_uid(uid), m_stages(std::move(stages)), m_present(present)
 	{}
 
+	std::optional<int> MutatedResourceUid() const override { return m_uid; }
 	void Apply(OperationContext& ctx) override
 	{
 		ctx.events.Emit(editor::event::ShaderGraphPresenceSetRequested{m_uid, m_stages, m_present});
@@ -141,6 +143,7 @@ public:
 		: m_uid(uid), m_stage(stage), m_node(std::move(node)), m_before(std::move(before)),
 		  m_after(std::move(after)), m_beforeId(beforeId), m_afterId(afterId),
 		  m_beforeAuthored(beforeAuthored), m_afterAuthored(afterAuthored) {}
+	std::optional<int> MutatedResourceUid() const override { return m_uid; }
 	void Apply(OperationContext& ctx) override
 	{
 		ctx.events.Emit(editor::event::ShaderGraphNodeSetRequested{
@@ -175,6 +178,7 @@ public:
 	                             float x, float y, bool positioned)
 		: m_uid(uid), m_stage(stage), m_node(std::move(node)), m_oldX(oldX), m_oldY(oldY),
 		  m_oldPositioned(oldPositioned), m_x(x), m_y(y), m_positioned(positioned) {}
+	std::optional<int> MutatedResourceUid() const override { return m_uid; }
 	void Apply(OperationContext& ctx) override
 	{
 		ctx.events.Emit(editor::event::ShaderGraphNodePositionSetRequested{
@@ -208,6 +212,7 @@ public:
 		: m_uid(uid), m_stage(stage), m_node(std::move(node)), m_before(before), m_after(after),
 		  m_oldX(oldX), m_oldY(oldY), m_x(x), m_y(y),
 		  m_oldPositioned(oldPositioned), m_positioned(positioned) {}
+	std::optional<int> MutatedResourceUid() const override { return m_uid; }
 	void Apply(OperationContext& ctx) override
 	{
 		ctx.events.Emit(editor::event::ShaderGraphNodeWidthSetRequested{
@@ -245,6 +250,7 @@ public:
 		: m_uid(uid), m_stage(stage), m_node(std::move(node)), m_input(std::move(input)),
 		  m_before(std::move(before)), m_after(std::move(after)),
 		  m_beforeAuthored(beforeAuthored), m_afterAuthored(afterAuthored) {}
+	std::optional<int> MutatedResourceUid() const override { return m_uid; }
 	void Apply(OperationContext& ctx) override
 	{
 		ctx.events.Emit(editor::event::ShaderGraphConnectionSetRequested{
@@ -282,6 +288,7 @@ public:
 		  m_before(std::move(before)), m_after(std::move(after)),
 		  m_beforeIndex(beforeIndex), m_afterIndex(afterIndex),
 		  m_beforeAuthored(beforeAuthored), m_afterAuthored(afterAuthored) {}
+	std::optional<int> MutatedResourceUid() const override { return m_uid; }
 	void Apply(OperationContext& ctx) override
 	{
 		ctx.events.Emit(editor::event::ShaderGraphRegionSetRequested{
@@ -321,6 +328,7 @@ public:
 		  m_before(std::move(before)), m_after(std::move(after)),
 		  m_beforeIndex(beforeIndex), m_afterIndex(afterIndex),
 		  m_beforeAuthored(beforeAuthored), m_afterAuthored(afterAuthored) {}
+	std::optional<int> MutatedResourceUid() const override { return m_uid; }
 	void Apply(OperationContext& ctx) override
 	{
 		ctx.events.Emit(editor::event::ShaderGraphLoopSetRequested{
@@ -360,6 +368,7 @@ public:
 		  m_before(std::move(before)), m_after(std::move(after)),
 		  m_beforeIndex(beforeIndex), m_afterIndex(afterIndex),
 		  m_beforeAuthored(beforeAuthored), m_afterAuthored(afterAuthored) {}
+	std::optional<int> MutatedResourceUid() const override { return m_uid; }
 	void Apply(OperationContext& ctx) override
 	{
 		ctx.events.Emit(editor::event::ShaderGraphLoopSlotSetRequested{
@@ -397,6 +406,7 @@ public:
 		: m_uid(uid), m_stage(stage), m_section(section), m_index(index), m_subIndex(subIndex),
 		  m_field(std::move(field)), m_before(std::move(before)), m_after(std::move(after)),
 		  m_beforeSource(std::move(beforeSource)), m_afterSource(std::move(afterSource)) {}
+	std::optional<int> MutatedResourceUid() const override { return m_uid; }
 	void Apply(OperationContext& ctx) override
 	{
 		ctx.events.Emit(editor::event::ShaderFieldSetRequested{m_uid, m_stage, m_section, m_index, m_subIndex, m_field, m_after, m_afterSource});
@@ -435,6 +445,7 @@ public:
 		: m_uid(uid), m_stage(stage), m_section(section), m_parentIndex(parentIndex), m_index(index),
 		  m_element(std::move(element)), m_insert(insert),
 		  m_beforeSource(std::move(beforeSource)), m_afterSource(std::move(afterSource)) {}
+	std::optional<int> MutatedResourceUid() const override { return m_uid; }
 	void Apply(OperationContext& ctx) override
 	{
 		ctx.events.Emit(editor::event::ShaderElementSetRequested{

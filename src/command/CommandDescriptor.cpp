@@ -53,6 +53,14 @@ CommandCatalog MakeCommandCatalog()
 		CommandDescriptor{"script.info", "Report scripting readiness and versions.", false, false, {}},
 		CommandDescriptor{"script.console", "Report captured script console lines.", false, false, {}},
 		CommandDescriptor{"script.clear", "Clear the script console.", true, false, {}},
+		CommandDescriptor{"plugin.invoke", "Invoke an installed plugin command.", true, true,
+		                  {"namespace", "command", "argv"}},
+		CommandDescriptor{"plugin.list", "List installed plugin descriptors.", false, false, {}},
+		CommandDescriptor{"plugin.info", "Describe an installed plugin.", false, false,
+		                  {"namespace"}},
+		CommandDescriptor{"plugin.test", "Run an installed plugin's declared tests.", true, true,
+		                  {"namespace"}},
+		CommandDescriptor{"plugin.validate_libraries", "Validate staged plugin libraries.", false, false, {}},
 		CommandDescriptor{"snapshot.capture", "Capture the viewport or all attachments.", true, false, {"path"}},
 	});
 }

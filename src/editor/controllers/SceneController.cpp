@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <stdexcept>
 #include <vector>
 
 #include "asset/data/ShaderData.hpp"
@@ -53,8 +54,11 @@ neurus::SelectionState SnapshotSelection(const neurus::Scene& scene, const neuru
 	{
 		const auto& graph = *ctx.render->GraphData();
 		state.graphUid = graph.GetObjectID();
-		state.selectedNodes = graph.selections.GetSelectedList();
-		state.activeNode = graph.selections.GetActiveObject();
+		for (const auto& name : graph.selections.GetSelectedList())
+			if (const auto* node = graph.FindNode(name))
+				state.selectedNodeUids.push_back(graph.NodeUid(*node));
+		if (const auto* node = graph.FindNode(graph.selections.GetActiveObject()))
+			state.activeNodeUid = graph.NodeUid(*node);
 	}
 	return state;
 }
@@ -117,13 +121,47 @@ void OnSelectionRestoreRequested(const neurus::editor::event::SelectionRestoreRe
 		auto& graph = *ctx.render->GraphData();
 		std::vector<std::string> nodes;
 		if (e.graphUid == graph.GetObjectID() && scene->selections.GetSelectionCount() == 0)
-			for (const auto& name : e.selectedNodes)
-				if (std::ranges::any_of(graph.nodes, [&](const auto& node) { return node->name == name; }))
-					nodes.push_back(name);
-		const auto active = std::ranges::find(nodes, e.activeNode) != nodes.end() ? e.activeNode
-		                    : nodes.empty() ? std::string{} : nodes.back();
+			for (const int uid : e.selectedNodeUids)
+				if (const auto* node = graph.FindNodeUid(uid)) nodes.push_back(node->name);
+		const auto* activeNode = e.graphUid == graph.GetObjectID() && e.activeNodeUid
+			? graph.FindNodeUid(e.activeNodeUid) : nullptr;
+		std::string active;
+		if (e.activeNodeUid)
+		{
+			if (activeNode && std::ranges::find(nodes, activeNode->name) != nodes.end())
+				active = activeNode->name;
+			else if (!nodes.empty())
+				active = nodes.back(); // Nonzero UID no longer resolves to a selected node.
+		}
 		graph.selections.RestoreState(std::move(nodes), active);
 	}
+}
+
+void OnGraphSelectionRestoreRequested(const neurus::editor::event::GraphSelectionRestoreRequested& e,
+                                      const neurus::ControllerContext& ctx)
+{
+	auto* scene = ctx.scene();
+	if (!scene) return;
+	neurus::RestoreSelectionUids(*scene, e.selectedUids, e.activeUid);
+	if (!ctx.render || !ctx.render->GraphData()) return;
+	auto& graph = *ctx.render->GraphData();
+	if (graph.GetObjectID() != e.graphUid) return;
+	std::vector<std::string> selected;
+	if (scene->selections.GetSelectionCount() == 0)
+		for (int uid : e.selectedNodeUids)
+			if (const auto* node = graph.FindNodeUid(uid))
+				if (std::ranges::find(selected, node->name) == selected.end())
+					selected.push_back(node->name);
+	const auto* activeNode = e.activeNodeUid ? graph.FindNodeUid(e.activeNodeUid) : nullptr;
+	std::string active;
+	if (e.activeNodeUid)
+	{
+		if (activeNode && std::ranges::find(selected, activeNode->name) != selected.end())
+			active = activeNode->name;
+		else if (!selected.empty())
+			active = selected.back(); // Nonzero UID no longer resolves to a selected node.
+	}
+	graph.selections.RestoreState(std::move(selected), active);
 }
 
 // ---------------------------------------------------------------------------
@@ -243,7 +281,12 @@ void OnObjectShaderSetRequested(const neurus::editor::event::ObjectShaderSetRequ
                            const neurus::ControllerContext& ctx)
 {
 	auto mesh = ctx.resources.Get<neurus::Mesh>(e.objectUid);
-	if (!mesh || mesh->o_shader.id() == e.shaderId) return;
+	if (!mesh) return;
+	if (ctx.isReadOnly && ctx.isReadOnly(e.objectUid))
+		throw std::invalid_argument("External mesh is read-only; Make Local before editing its shader");
+	if (e.shaderId && ctx.isTransientDependency && ctx.isTransientDependency(e.shaderId))
+		throw std::invalid_argument("A reference's transient shader cannot be linked to a local mesh; Make Local first");
+	if (mesh->o_shader.id() == e.shaderId) return;
 	auto shader = e.shaderId ? ctx.resources.Get<neurus::ShaderData>(e.shaderId) : nullptr;
 	if (e.shaderId && !shader) return;
 
@@ -356,6 +399,7 @@ void SceneController::Init(ControllerContext& ctx)
 	ctx.events.Subscribe<editor::intent::SelectObject>([ctx](const editor::intent::SelectObject& e) { OnSelectObject(e, ctx); });
 	ctx.events.Subscribe<editor::intent::DeselectObject>([ctx](const editor::intent::DeselectObject& e) { OnDeselectObject(e, ctx); });
 	ctx.events.Subscribe<editor::event::SelectionRestoreRequested>([ctx](const editor::event::SelectionRestoreRequested& e) { OnSelectionRestoreRequested(e, ctx); });
+	ctx.events.Subscribe<editor::event::GraphSelectionRestoreRequested>([ctx](const editor::event::GraphSelectionRestoreRequested& e) { OnGraphSelectionRestoreRequested(e, ctx); });
 	ctx.events.Subscribe<editor::intent::SetActiveCamera>([ctx](const editor::intent::SetActiveCamera& e) { OnSetActiveCamera(e, ctx); });
 
 	// --- Scene membership (add / delete) ---

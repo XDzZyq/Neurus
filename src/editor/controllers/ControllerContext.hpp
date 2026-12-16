@@ -30,13 +30,36 @@
 #include "core/IResourceLookup.hpp"
 #include "editor/events/IEventQueue.hpp"
 #include "editor/operations/IOperationSink.hpp"
+#include "asset/ReferenceArchive.hpp"
 
 namespace neurus {
+
+struct PluginImport
+{
+	ReferenceArchive archive;
+	std::string type;
+};
+
+struct PluginSource
+{
+	std::shared_ptr<class ResourceManager> resources;
+	std::shared_ptr<class PinnedResourceSession> session;
+	int uid = 0;
+	std::string type;
+};
+
+struct PluginLocalization
+{
+	ReferenceArchive archive;
+	std::string external;
+	bool wasDeferred = false;
+};
 
 class Scene;
 class RenderConfig;
 class EditorViewport;
 class RenderManager;
+namespace project { struct ExportState; class ExportComponent; }
 
 /**
  * @brief The three controller-facing interfaces plus editor singleton access.
@@ -71,6 +94,23 @@ struct ControllerContext
 	std::function<std::shared_ptr<RenderConfig>&()> configData;
 	/// Editor-owned render document and its resource publication service.
 	RenderManager* render = nullptr;
+	/// Editor-owned project export records; identity is stable across load/reset.
+	std::function<project::ExportState&()> exports;
+	/// Editor binds its pool to the export validator without exposing pool writes.
+	std::function<project::ExportComponent(project::ExportState&)> exportComponent;
+	/// Editor-owned protection for reference roots and their dependencies.
+	std::function<bool(int)> isReadOnly;
+	/// Whether a resource is a resolution-only member of a referenced closure.
+	std::function<bool(int)> isTransientDependency;
+	/// Editor owns the pool and scope engine; controllers own intent policy/history.
+	std::function<PluginSource(const std::string&, const std::string&, std::uint64_t, bool)> openPlugin;
+	std::function<PluginImport(const PluginSource&, const std::string&, bool)> importPlugin;
+	std::function<void(const ReferenceArchive&)> discardPluginImport;
+	std::function<PluginLocalization(int)> preparePluginLocalization;
+	std::function<void(int)> resetPluginDeferred;
+	std::function<bool()> hasOpenScope;
+	std::function<bool(const std::string&)> beginPluginScope;
+	std::function<std::string(bool)> endPluginScope;
 };
 
 } // namespace neurus

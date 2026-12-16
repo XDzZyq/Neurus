@@ -1,11 +1,21 @@
 # Passive CPU resource data and file access do not depend on shader tooling.
 add_library(neurus_asset_data STATIC
+	AssetStore.hpp
+	AssetStore.cpp
+	AssetCopyContext.hpp
+	AssetCopyContext.cpp
 	ResourceManager.hpp
 	ResourceManager.cpp
 	ResourcePoolArchive.cpp
+	ResourceImport.hpp
+	ResourceImport.cpp
+	ReferenceArchive.hpp
+	ReferenceArchive.cpp
 	ResourceRef.hpp
 	ResourceInputArchive.hpp
 	ResourceInputArchive.cpp
+	ResourceOutputArchive.hpp
+	ResourceOutputArchive.cpp
 	ResourceType.hpp
 	ResourceType.cpp
 	PixelFormat.hpp
@@ -21,6 +31,7 @@ add_library(neurus_asset_data STATIC
 	data/AssetPath.cpp
 	data/RenderGraphData.hpp
 	data/RenderGraphData.cpp
+	data/RenderGraphNodeData.hpp
 	data/render_graph/GraphEndpoint.hpp
 	data/render_graph/GraphOutputTag.hpp
 	data/render_graph/RenderGraphRecord.hpp
@@ -48,7 +59,7 @@ add_library(neurus_asset_data STATIC
 	data/ShaderData.hpp
 	data/ShaderData.cpp
 )
-target_link_libraries(neurus_asset_data PUBLIC glm stb neurus_core cereal nlohmann_json)
+target_link_libraries(neurus_asset_data PUBLIC glm stb neurus_core cereal nlohmann_json PRIVATE neurus_platform_paths)
 target_include_directories(neurus_asset_data PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_include_directories(neurus_asset_data PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/.. ${Vulkan_INCLUDE_DIRS}) # SPIR-V enums
 target_compile_definitions(neurus_asset_data PRIVATE
@@ -61,9 +72,13 @@ target_compile_features(neurus_asset_data PUBLIC cxx_std_20)
 add_library(neurus_asset STATIC
 	Project.hpp
 	Project.cpp
+	PinnedResourceSession.hpp
+	PinnedResourceSession.cpp
 	Serializable.hpp
 	components/ConfigComponent.hpp
 	components/ConfigComponent.cpp
+	components/ExportComponent.hpp
+	components/ExportComponent.cpp
 	components/GraphComponent.hpp
 	components/GraphComponent.cpp
 	components/SceneComponent.hpp

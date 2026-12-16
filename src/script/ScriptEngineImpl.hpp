@@ -15,6 +15,8 @@
 
 #include <Python.h>
 
+#include <algorithm>
+#include <cctype>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -26,6 +28,7 @@
 #include <system_error>
 #include <vector>
 #include <utility>
+#include <functional>
 
 #include "core/Log.hpp"
 #include "editor/events/IEventQueue.hpp"
@@ -33,10 +36,12 @@
 #include "script/ScriptDispatch.hpp"
 #include "script/ScriptEngine.hpp"
 #include "script/ScriptImports.hpp"
+#include "script/PluginImports.hpp"
 #include "script/ScriptSandbox.hpp"
 #include "script/bindings/Bindings.hpp"
 #include "script/ScriptView.hpp"
 #include "script/neurus_python_config.hpp"
+#include "platform/PlatformProcess.hpp"
 
 namespace neurus
 {
@@ -73,19 +78,111 @@ struct ScriptEngine::Impl
 			return status.err_msg != nullptr ? status.err_msg : "(no message)";
 		};
 
+		const std::string validationEnvironment = EnvironmentValue("NEURUS_PLUGIN_VALIDATION_ENV");
+		const std::string pluginRoot = EnvironmentValue("NEURUS_PLUGIN_ROOT");
+		if (!validationEnvironment.empty() && (pluginRoot.empty() ||
+			!std::filesystem::path(std::u8string(validationEnvironment.begin(), validationEnvironment.end())).is_absolute() ||
+			!std::filesystem::path(std::u8string(pluginRoot.begin(), pluginRoot.end())).is_absolute()))
+		{
+			NEURUS_ERR("ScriptEngine: staged Python requires paired absolute plugin root and environment");
+			return false;
+		}
+		const bool staged = !validationEnvironment.empty() && !pluginRoot.empty() &&
+			std::filesystem::path(std::u8string(validationEnvironment.begin(), validationEnvironment.end())).is_absolute() &&
+			std::filesystem::path(std::u8string(pluginRoot.begin(), pluginRoot.end())).is_absolute();
+		sc_envPath = staged ? validationEnvironment :
+			(envPath.empty() ? std::string(NEURUS_PYTHON_ENV) : envPath);
+		// Set the filesystem encoding before PyConfig_SetBytesString can implicitly
+		// preinitialize Python under an ASCII locale (e.g. headless Linux CI).
+		PyPreConfig preconfig;
+		PyPreConfig_InitIsolatedConfig(&preconfig);
+		preconfig.utf8_mode = 1;
+		PyStatus status = Py_PreInitialize(&preconfig);
+		if (PyStatus_Exception(status))
+		{
+			NEURUS_ERR("ScriptEngine: Py_PreInitialize failed: " << statusText(status));
+			return false;
+		}
 		PyConfig config;
 		PyConfig_InitIsolatedConfig(&config);
-		// Isolated mode (`-I`) still processes `site`/`.pth` when requested, so
-		// the managed environment can be layered on top of the base.
+		// In Python 3.12 site.venv() establishes sys.prefix from pyvenv.cfg.
+		// Disabling site leaves the base prefix even with a staged executable.
 		config.site_import = 1;
 
-		PyStatus status = PyConfig_SetBytesString(&config, &config.home, NEURUS_PYTHON_HOME);
+		// The venv does not contain the standard library. CPython must resolve
+		// codecs and extension modules against the real base interpreter even
+		// when its executable belongs to the staged venv.
+		status = PyConfig_SetBytesString(&config, &config.home, NEURUS_PYTHON_HOME);
 		if (PyStatus_Exception(status))
 		{
 			PyConfig_Clear(&config);
 			NEURUS_ERR("ScriptEngine: failed to set Python home '" << NEURUS_PYTHON_HOME
 			          << "': " << statusText(status));
 			return false;
+		}
+		if (staged)
+		{
+			config.use_environment = 0;
+			config.pathconfig_warnings = 0;
+			const auto venvRoot = std::filesystem::path(
+				std::u8string(sc_envPath.begin(), sc_envPath.end()));
+			const auto python = venvRoot / "bin/python";
+			const auto windowsPython = venvRoot / "Scripts/python.exe";
+			const auto selected = std::filesystem::is_regular_file(python) ? python : windowsPython;
+			if (!std::filesystem::is_regular_file(venvRoot / "pyvenv.cfg") ||
+			    !std::filesystem::is_regular_file(selected))
+			{
+				PyConfig_Clear(&config);
+				NEURUS_ERR("ScriptEngine: staged Python environment is invalid: " << sc_envPath);
+				return false;
+			}
+			// site.venv() defaults to exposing the base site when this key is
+			// absent. Refuse that configuration before Python can import anything
+			// from the shared environment or execute its .pth files.
+			std::ifstream venvConfig(venvRoot / "pyvenv.cfg");
+			bool privateSite = false;
+			std::string line;
+			while (std::getline(venvConfig, line))
+			{
+				const auto separator = line.find('=');
+				if (separator == std::string::npos) continue;
+				auto normalize = [](std::string value)
+				{
+					const auto first = value.find_first_not_of(" \t\r\n");
+					if (first == std::string::npos) return std::string{};
+					const auto last = value.find_last_not_of(" \t\r\n");
+					value = value.substr(first, last - first + 1);
+					std::transform(value.begin(), value.end(), value.begin(),
+						[](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+					return value;
+				};
+				if (normalize(line.substr(0, separator)) == "include-system-site-packages")
+					privateSite = normalize(line.substr(separator + 1)) == "false";
+			}
+			if (!venvConfig.eof() || !privateSite)
+			{
+				PyConfig_Clear(&config);
+				NEURUS_ERR("ScriptEngine: staged Python must exclude shared site-packages: " << sc_envPath);
+				return false;
+			}
+			const auto encoded = selected.u8string();
+			const std::string selectedUtf8(encoded.begin(), encoded.end());
+			status = PyConfig_SetBytesString(&config, &config.program_name, selectedUtf8.c_str());
+			if (PyStatus_Exception(status))
+			{
+				PyConfig_Clear(&config);
+				NEURUS_ERR("ScriptEngine: failed to select staged Python executable: " << statusText(status));
+				return false;
+			}
+			status = PyConfig_SetBytesString(&config, &config.executable, selectedUtf8.c_str());
+			if (PyStatus_Exception(status))
+			{
+				PyConfig_Clear(&config);
+				NEURUS_ERR("ScriptEngine: failed to configure staged Python executable: " << statusText(status));
+				return false;
+			}
+			// site.venv() discovers the staged prefix through the real launcher
+			// and pyvenv.cfg; home still supplies the base stdlib to path discovery.
 		}
 
 		// The embedded `neurus` module registers itself from a static
@@ -102,11 +199,40 @@ struct ScriptEngine::Impl
 			NEURUS_ERR("ScriptEngine: Py_InitializeFromConfig failed: " << statusText(status));
 			return false;
 		}
+		if (staged)
+		{
+			pybind11::module_ sys = pybind11::module_::import("sys");
+			const auto actualPrefix = pybind11::str(sys.attr("prefix")).cast<std::string>();
+			const auto actualExecutable = pybind11::str(sys.attr("executable")).cast<std::string>();
+			const auto executablePath = std::filesystem::path(
+				std::u8string(actualExecutable.begin(), actualExecutable.end()));
+			const auto prefixPath = std::filesystem::path(
+				std::u8string(sc_envPath.begin(), sc_envPath.end()));
+			const auto relativeExecutable = executablePath.lexically_relative(prefixPath);
+			NEURUS_LOG("ScriptEngine staged interpreter: selected=" << sc_envPath
+				<< " prefix=" << actualPrefix << " executable=" << actualExecutable);
+			if (std::filesystem::weakly_canonical(std::filesystem::path(
+				std::u8string(actualPrefix.begin(), actualPrefix.end()))) !=
+				std::filesystem::weakly_canonical(prefixPath) ||
+				relativeExecutable.empty() || relativeExecutable.is_absolute() ||
+				*relativeExecutable.begin() == ".." ||
+				!std::filesystem::is_regular_file(executablePath))
+			{
+				NEURUS_ERR("ScriptEngine: staged Python provenance differs from the selected environment: "
+					<< actualPrefix << " (selected " << sc_envPath << ", executable " << actualExecutable << ")");
+				sys.release();
+				pybind11::finalize_interpreter();
+				return false;
+			}
+		}
 
-		// An explicit path wins; otherwise the build-time default environment
-		// (the uv-managed lib/.venv) is attached, or skipped when it is absent.
-		sc_envPath = envPath.empty() ? std::string(NEURUS_PYTHON_ENV) : envPath;
-		AttachEnvironment(sc_envPath);
+		// A staged validation host must never attach the normal shared site.
+		// Otherwise an explicit path wins, then the build-time managed environment.
+		if (!AttachEnvironment(sc_envPath, staged))
+		{
+			pybind11::finalize_interpreter();
+			return false;
+		}
 
 		// Keep the module handle: the views were registered once and resolve
 		// through the engine's ScriptView.
@@ -144,7 +270,7 @@ struct ScriptEngine::Impl
 		return true;
 	}
 
-	/// @brief Finalize CPython exactly once. Safe to call repeatedly.
+	/// @brief Finalize CPython and pybind11's interpreter-local bindings exactly once.
 	void Shutdown()
 	{
 		if (!sc_ready)
@@ -164,12 +290,14 @@ struct ScriptEngine::Impl
 		// reference: their destructors decref, which must not happen after the
 		// interpreter is gone.
 		sc_imports.Release();
+		sc_pluginImports = pybind11::object();
 		// Drop the module handle before finalizing: its destructor decrefs, which
 		// must not happen after the interpreter is gone.
 		sc_neuru = pybind11::module_();
 		// Never invoked from a finalizer/atexit path, and guarded above so a
-		// second call is a no-op (design section 8).
-		Py_FinalizeEx();
+		// second call is a no-op (design section 8). pybind11 must also discard
+		// its type registry before a later engine initializes a new interpreter.
+		pybind11::finalize_interpreter();
 	}
 
 	/// @brief True between a successful `Init()` and `Shutdown()`.
@@ -328,6 +456,11 @@ struct ScriptEngine::Impl
 		sc_dispatch.SetEventQueue(queue);
 	}
 
+	void SetPluginPackageMounted(ScriptEngine::PluginPackageMounted callback)
+	{
+		sc_pluginPackageMounted = std::move(callback);
+	}
+
 	/**
 	 * @brief Execute a Python snippet and report whether it raised.
 	 * @param code UTF-8 Python source.
@@ -378,8 +511,7 @@ struct ScriptEngine::Impl
 			return false;
 		}
 
-		// Slurp the whole file: `py::exec` needs a complete source string, and
-		// CPython decodes UTF-8 source itself.
+		// Read the complete source; CPython decodes UTF-8 during compilation.
 		const std::string source((std::istreambuf_iterator<char>(file)),
 		                         std::istreambuf_iterator<char>());
 
@@ -398,6 +530,154 @@ struct ScriptEngine::Impl
 		return RunSource(source, "ScriptEngine::RunFile",
 		                 "Run " + std::filesystem::path(path).filename().string(), ctx, policy,
 		                 extraRoots, path.c_str());
+	}
+
+	ScriptEntryResult InvokeEntry(const ScriptEntryRequest& request,
+	                              const ScriptContext* ctx, const ScriptPolicy* policy)
+	{
+		ScriptEntryResult result;
+		if (!sc_ready)
+		{
+			RecordNotReady(policy);
+			return result;
+		}
+		const std::string identity = request.nameSpace + ":" + request.contribution;
+		const std::size_t separator = request.entry.find(':');
+		if (separator == std::string::npos || separator == 0 || separator + 1 == request.entry.size())
+		{
+			RecordHostError("Invalid plugin entry for " + identity);
+			return result;
+		}
+		const std::string moduleName = request.entry.substr(0, separator);
+		const std::string functionName = request.entry.substr(separator + 1);
+		const std::string entryName = "Plugin " + identity;
+		const auto run = [&]()
+		{
+			auto imports = PreparePluginPackages(request.providerRoots, request.providerDependencies,
+				request.nameSpace, request.pythonRoot);
+			const std::string packageName = "neurus_plugins." + request.nameSpace;
+			pybind11::object module = pybind11::module_::import(
+				(packageName + "." + moduleName).c_str());
+			pybind11::object callable = module.attr(functionName.c_str());
+			if (!PyCallable_Check(callable.ptr()))
+				throw std::runtime_error("Plugin entry is not callable: " + identity);
+			pybind11::module_ json = pybind11::module_::import("json");
+			pybind11::module_ types = pybind11::module_::import("types");
+			pybind11::dict callContext;
+			callContext["provider"] = request.nameSpace;
+			callContext["version"] = request.version;
+			callContext["resource_root"] = request.resourceRoot;
+			callContext["project_root"] = request.projectRoot;
+			callContext["source"] = request.source;
+			std::function<pybind11::object(pybind11::handle)> freeze =
+				[&](pybind11::handle value) -> pybind11::object
+			{
+				if (pybind11::isinstance<pybind11::dict>(value))
+				{
+					pybind11::dict copied;
+					for (const auto& item : pybind11::reinterpret_borrow<pybind11::dict>(value))
+						copied[item.first] = freeze(item.second);
+					return types.attr("MappingProxyType")(copied);
+				}
+				if (pybind11::isinstance<pybind11::list>(value))
+				{
+					pybind11::tuple copied(pybind11::len(value));
+					std::size_t index = 0;
+					for (const auto& item : pybind11::reinterpret_borrow<pybind11::list>(value))
+						copied[index++] = freeze(item);
+					return copied;
+				}
+				return pybind11::reinterpret_borrow<pybind11::object>(value);
+			};
+			callContext["config"] = freeze(json.attr("loads")(request.config.dump()));
+			pybind11::object frozenContext = types.attr("MappingProxyType")(callContext);
+			pybind11::object returned;
+			if (request.command)
+			{
+				pybind11::list argv;
+				for (const std::string& token : request.argv)
+					argv.append(token);
+				returned = callable(frozenContext, argv);
+			}
+			else
+				returned = callable(frozenContext);
+			const std::string encoded = json.attr("dumps")(
+				returned, pybind11::arg("allow_nan") = false).cast<std::string>();
+			if (encoded.size() > 1024 * 1024)
+				throw std::runtime_error("Plugin result exceeds the one-megabyte limit: " + identity);
+			result.value = nlohmann::json::parse(encoded);
+		};
+		result.ok = RunAction(run, entryName.c_str(),
+			"Run " + identity, ctx, policy, {}, true, &result.help);
+		return result;
+	}
+
+	ScriptEntryResult RunPluginTests(const ScriptTestRequest& request,
+	                               const ScriptContext* ctx, const ScriptPolicy* policy)
+	{
+		ScriptEntryResult outcome;
+		if (!sc_ready)
+		{
+			RecordNotReady(policy);
+			return outcome;
+		}
+		bool passed = false;
+		const auto run = [&]()
+		{
+			auto imports = PreparePluginPackages(request.providerRoots, request.providerDependencies,
+				request.nameSpace, request.pythonRoot, request.nameSpace, request.testsPath);
+			const std::string packageName = "neurus_plugins." + request.nameSpace;
+			const std::string testsName = packageName + ".__tests__";
+			pybind11::module_ sys = pybind11::module_::import("sys");
+			pybind11::dict modules = sys.attr("modules");
+			if (!modules.contains(testsName.c_str()))
+			{
+				pybind11::object testsPackage = pybind11::module_::import("types")
+					.attr("ModuleType")(testsName);
+				pybind11::list paths;
+				paths.append(request.testsPath);
+				testsPackage.attr("__path__") = paths;
+				testsPackage.attr("__package__") = testsName;
+				modules[pybind11::str(testsName)] = testsPackage;
+				pybind11::object parent = modules[pybind11::str(packageName)];
+				parent.attr("__tests__") = testsPackage;
+			}
+			pybind11::module_ unittest = pybind11::module_::import("unittest");
+			pybind11::object loader = unittest.attr("TestLoader")();
+			pybind11::object suite = unittest.attr("TestSuite")();
+			pybind11::module_ fnmatch = pybind11::module_::import("fnmatch");
+			std::size_t matchedFiles = 0;
+			for (const auto& item : std::filesystem::directory_iterator(
+				std::filesystem::path(std::u8string(request.testsPath.begin(), request.testsPath.end()))))
+			{
+				if (!item.is_regular_file() || item.path().extension() != ".py") continue;
+				const auto filenameBytes = item.path().filename().u8string();
+				const std::string filename(filenameBytes.begin(), filenameBytes.end());
+				if (!fnmatch.attr("fnmatchcase")(filename, request.pattern).cast<bool>()) continue;
+				++matchedFiles;
+				const auto stemBytes = item.path().stem().u8string();
+				suite.attr("addTests")(loader.attr("loadTestsFromName")(
+					testsName + "." + std::string(stemBytes.begin(), stemBytes.end())));
+			}
+			if (matchedFiles == 0)
+				throw std::runtime_error("No declared plugin test files matched: " + request.nameSpace);
+			pybind11::object report = pybind11::module_::import("io").attr("StringIO")();
+			pybind11::object runner = unittest.attr("TextTestRunner")(
+				pybind11::arg("stream") = report, pybind11::arg("verbosity") = 2);
+			pybind11::object result = runner.attr("run")(suite);
+			passed = result.attr("wasSuccessful")().cast<bool>();
+			const std::string text = report.attr("getvalue")().cast<std::string>();
+			sc_console.Append(passed ? ScriptLineKind::Output : ScriptLineKind::Error, text);
+			outcome.value = {{"tests", result.attr("testsRun").cast<int>()},
+			                 {"failures", pybind11::len(result.attr("failures"))},
+			                 {"errors", pybind11::len(result.attr("errors"))}};
+			if (result.attr("testsRun").cast<int>() == 0)
+				throw std::runtime_error("Plugin test suite contains no tests: " + request.nameSpace);
+			if (!passed) throw std::runtime_error("Plugin tests failed: " + request.nameSpace);
+		};
+		outcome.ok = RunAction(run, "ScriptEngine::RunPluginTests",
+			"Test " + request.nameSpace, ctx, policy, {});
+		return outcome;
 	}
 
 	/// @brief Execute a file; compatibility wrapper that ignores the result.
@@ -485,6 +765,49 @@ struct ScriptEngine::Impl
 	}
 
 private:
+	std::string EnsurePluginPackage(const std::string& nameSpace, const std::string& pythonRoot)
+	{
+		pybind11::object mounted = pybind11::none();
+		if (sc_pluginPackageMounted)
+			mounted = pybind11::cpp_function([this](const std::string& name, const std::string& root)
+			{ sc_pluginPackageMounted(name, root); });
+		if (sc_sandbox && sc_sandbox->IsInstalled())
+			return sc_sandbox->MountPluginPackage(nameSpace, pythonRoot, mounted).cast<std::string>();
+		// Trusted runs remain usable when the sandbox could not install.
+		if (!sc_pluginImports) sc_pluginImports = pybind11::dict();
+		pybind11::dict imports = sc_pluginImports.cast<pybind11::dict>();
+		if (!imports.contains("mount_plugin_package"))
+			pybind11::exec(script::kPluginImportSource, imports, imports);
+		return imports["mount_plugin_package"](nameSpace, pythonRoot, mounted).cast<std::string>();
+	}
+
+	struct PluginImports
+	{
+		ScriptSandbox* sandbox;
+		bool enabled;
+		PluginImports(ScriptSandbox* owner, bool active) : sandbox(owner), enabled(active) {}
+		PluginImports(const PluginImports&) = delete;
+		PluginImports& operator=(const PluginImports&) = delete;
+		PluginImports(PluginImports&& other) noexcept : sandbox(other.sandbox), enabled(other.enabled)
+		{ other.enabled = false; }
+		~PluginImports() { if (enabled) sandbox->ClearPluginDependencies(); }
+	};
+
+	PluginImports PreparePluginPackages(
+		const std::vector<std::pair<std::string, std::string>>& roots,
+		const std::vector<std::pair<std::string, std::vector<std::string>>>& dependencies,
+		const std::string& nameSpace, const std::string& pythonRoot,
+		const std::string& testOwner = {}, const std::string& testRoot = {})
+	{
+		const bool guard = !dependencies.empty() && sc_sandbox && sc_sandbox->IsInstalled();
+		if (guard) sc_sandbox->SetPluginDependencies(dependencies, testOwner, testRoot);
+		PluginImports scope{sc_sandbox.get(), guard};
+		for (const auto& [provider, root] : roots)
+			EnsurePluginPackage(provider, root);
+		EnsurePluginPackage(nameSpace, pythonRoot);
+		return scope;
+	}
+
 	/**
 	 * @brief Reloads changed project modules before a run; false aborts the run.
 	 *
@@ -527,9 +850,29 @@ private:
 	/// @param ctx Document view to publish for the run.
 	/// @param policy Restrictions for this run; null runs trusted.
 	/// @param extraReloadRoots Additional roots for this run (the script directory).
+	/// @param filename Filename used in Python tracebacks and persisted code objects.
 	bool RunSource(const std::string& source, const char* entryName, const std::string& runName,
 	               const ScriptContext* ctx, const ScriptPolicy* policy,
 	               const std::vector<std::string>& extraReloadRoots = {}, const char* filename = "<string>")
+	{
+		return RunAction([&]() {
+			// Keep the filename and source line offsets in frames, including functions
+			// invoked in later runs, without pybind11::exec's encoding preamble.
+			auto code = pybind11::reinterpret_steal<pybind11::object>(
+				Py_CompileString(source.c_str(), filename, Py_file_input));
+			if (!code) throw pybind11::error_already_set();
+			auto globals = pybind11::globals();
+			auto result = pybind11::reinterpret_steal<pybind11::object>(
+				PyEval_EvalCode(code.ptr(), globals.ptr(), globals.ptr()));
+			if (!result) throw pybind11::error_already_set();
+		},
+		                 entryName, runName, ctx, policy, extraReloadRoots);
+	}
+
+	bool RunAction(const std::function<void()>& action, const char* entryName,
+	               const std::string& runName, const ScriptContext* ctx,
+	               const ScriptPolicy* policy, const std::vector<std::string>& extraReloadRoots,
+	               bool allowSystemExit = false, bool* help = nullptr)
 	{
 		bool ok = false;
 		// Declared before the GIL scope so its destructor runs after the GIL is
@@ -573,15 +916,7 @@ private:
 				}
 				else
 				{
-					// Preserve the real filename and line offsets in frames (including functions
-					// invoked in later runs), without pybind11::exec's encoding preamble.
-					auto code = pybind11::reinterpret_steal<pybind11::object>(
-						Py_CompileString(source.c_str(), filename, Py_file_input));
-					if (!code) throw pybind11::error_already_set();
-					auto globals = pybind11::globals();
-					auto result = pybind11::reinterpret_steal<pybind11::object>(
-						PyEval_EvalCode(code.ptr(), globals.ptr(), globals.ptr()));
-					if (!result) throw pybind11::error_already_set();
+					action();
 					ok = true;
 					sc_lastStatus = ScriptRunStatus::Ok;
 					sc_lastMessage.clear();
@@ -589,13 +924,46 @@ private:
 			}
 			catch (const pybind11::error_already_set& e)
 			{
-				// The SandboxScope destructor cleared the policy during
-				// unwinding, so formatting the traceback is unrestricted.
-				sc_lastPolicy = PolicyOrDefault(policy);
-				sc_lastStatus = sc_sandbox ? sc_sandbox->Classify(e)
-				                         : ScriptRunStatus::ScriptError;
-				sc_lastMessage = MessageOf(e);
-				ReportError(e, entryName);
+				if (allowSystemExit && PyErr_GivenExceptionMatches(e.type().ptr(), PyExc_SystemExit))
+				{
+					PyObject* rawCode = PyObject_GetAttrString(e.value().ptr(), "code");
+					bool success = false;
+					if (rawCode != nullptr)
+					{
+						const pybind11::object code = pybind11::reinterpret_steal<pybind11::object>(rawCode);
+						success = code.is_none();
+						if (PyLong_Check(code.ptr()))
+						{
+							int overflow = 0;
+							const long long value = PyLong_AsLongLongAndOverflow(code.ptr(), &overflow);
+							if (PyErr_Occurred()) PyErr_Clear();
+							else success = overflow == 0 && value == 0;
+						}
+					}
+					else PyErr_Clear();
+					if (success)
+					{
+						ok = true;
+						if (help) *help = true;
+						sc_lastStatus = ScriptRunStatus::Ok;
+						sc_lastMessage.clear();
+					}
+					else
+					{
+						sc_lastStatus = ScriptRunStatus::ScriptError;
+						sc_lastMessage = std::string(entryName) + " exited with a nonzero SystemExit.";
+						ReportError(e, entryName);
+					}
+				}
+				else
+				{
+					// SandboxScope cleared the policy during unwinding.
+					sc_lastPolicy = PolicyOrDefault(policy);
+					sc_lastStatus = sc_sandbox ? sc_sandbox->Classify(e)
+					                         : ScriptRunStatus::ScriptError;
+					sc_lastMessage = MessageOf(e);
+					ReportError(e, entryName);
+				}
 			}
 			catch (const std::exception& e)
 			{
@@ -989,25 +1357,50 @@ private:
 	 * standard workaround for embedding into a venv (CPython #66409). A missing
 	 * environment is tolerated: the interpreter stays isolated on the base.
 	 */
-	void AttachEnvironment(const std::string& envPath)
+	bool AttachEnvironment(const std::string& envPath, bool staged)
 	{
 		try
 		{
 			pybind11::gil_scoped_acquire gil;
 			pybind11::dict scope;
 			scope["neurus_env"] = envPath;
+			scope["neurus_staged"] = staged;
+			if (staged)
+			{
+				const auto stageRoot = std::filesystem::weakly_canonical(std::filesystem::path(
+					std::u8string(envPath.begin(), envPath.end())));
+				pybind11::dict variables;
+				variables["base"] = envPath;
+				variables["platbase"] = envPath;
+				const auto purelib = pybind11::module_::import("sysconfig").attr("get_path")(
+					"purelib", pybind11::arg("vars") = variables).cast<std::string>();
+				const auto sitePath = std::filesystem::weakly_canonical(std::filesystem::path(
+					std::u8string(purelib.begin(), purelib.end())));
+				const auto relative = sitePath.lexically_relative(stageRoot);
+				if (relative.empty() || relative.is_absolute() || *relative.begin() == "..")
+				{
+				NEURUS_ERR("ScriptEngine: staged Python site escaped the selected environment: " << purelib);
+				return false;
+				}
+				scope["neurus_site"] = purelib;
+			}
 			pybind11::exec(
 				"import os, sys, site, sysconfig\n"
 				"env = os.path.abspath(neurus_env)\n"
 				"site.addsitedir(sysconfig.get_path('purelib', vars={'base': env, 'platbase': env}))\n"
-				"sys.executable = (os.path.join(env, 'Scripts', 'python.exe') if os.name == 'nt'\n"
-				"                  else os.path.join(env, 'bin', 'python'))\n"
-				"sys.prefix = env\n",
+				"if neurus_staged and neurus_site not in sys.path:\n"
+				"    raise RuntimeError('staged Python site was not attached')\n"
+				"if not neurus_staged:\n"
+				"    sys.executable = (os.path.join(env, 'Scripts', 'python.exe') if os.name == 'nt'\n"
+				"                      else os.path.join(env, 'bin', 'python'))\n"
+				"    sys.prefix = env\n",
 				scope, scope);
+			return true;
 		}
 		catch (const pybind11::error_already_set& e)
 		{
 			NEURUS_ERR("ScriptEngine: failed to attach Python env '" << envPath << "': " << e.what());
+			return !staged;
 		}
 	}
 
@@ -1021,8 +1414,10 @@ private:
 	};
 
 	bool sc_ready = false;
+	ScriptEngine::PluginPackageMounted sc_pluginPackageMounted;
 	std::string sc_envPath;              ///< Environment requested at initialization.
 	pybind11::module_ sc_neuru;           ///< Embedded module; views registered once.
+	pybind11::object sc_pluginImports;    ///< Fallback created after interpreter startup.
 	ScriptImportRecorder sc_imports;      ///< Import recording, preload and hot reload.
 	ScriptConsoleBuffer sc_console;
 	ScriptDispatch sc_dispatch;          ///< Funnel for scripted mutations; attached by SetEventQueue().

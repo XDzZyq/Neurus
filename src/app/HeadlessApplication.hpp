@@ -3,6 +3,7 @@
 #include "AppArgs.hpp"
 
 #include "command/IScriptCommands.hpp"
+#include "command/IPluginCommands.hpp"
 #include "command/ISessionState.hpp"
 #include "command/ISnapshotCommands.hpp"
 
@@ -37,6 +38,7 @@ class VulkanContext;
  * `history.*`, `script.*` and `snapshot.*` behave exactly as in the GUI.
  */
 class HeadlessApplication final : public command::ISessionState,
+	                              public command::IPluginCommands,
                                   public command::IScriptCommands,
                                   public command::ISnapshotCommands
 {

@@ -116,6 +116,11 @@ QTabBar::tab:selected { color: @active@; border-bottom-color: @active@; font-wei
 QTabBar::tab:hover:!selected { background: @hover@; color: palette(text); }
 QTabBar::tab:focus { border-bottom-color: @active@; }
 QScrollArea { border: none; }
+QScrollArea#pluginList {
+	background: @base@;
+	border: 1px solid @separator@;
+	border-radius: 4px;
+}
 
 QHeaderView::section {
 	background: palette(window);

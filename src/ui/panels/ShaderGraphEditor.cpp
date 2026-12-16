@@ -144,14 +144,60 @@ void ShaderGraphEditor::ShowAddMenu()
 		emit nodeAddRequested({target, static_cast<float>(position.x()), static_cast<float>(position.y()), "Camera"});
 	});
 	connect(m_model, &QtNodes::AbstractGraphModel::modelReset, menu, &QMenu::close);
+	auto* plugins = menu->addMenu(I18n::instance().translate("Plugins"));
+	auto* graphs = menu->addMenu(I18n::instance().translate("Apply Render Graph"));
+	for (const auto& owner : m_plugins.plugins)
+	{
+		if (!owner.activeEnabled || !m_plugins.generation) continue;
+		QMenu* passesMenu = nullptr;
+		QMenu* graphsMenu = nullptr;
+		for (const auto& item : owner.exports)
+		{
+			// Export IDs are already qualified; Editor resolves their source and UID.
+			const auto& id = item.id;
+			const auto label = QString::fromStdString(id.substr(owner.nameSpace.size() + 1));
+			const auto generation = m_plugins.generation;
+			if (item.type == "neurus::RenderGraphNodeData")
+			{
+				if (!passesMenu) passesMenu = plugins->addMenu(QString::fromStdString(owner.nameSpace));
+				connect(passesMenu->addAction(label), &QAction::triggered, this,
+					[this, target, position, id, generation] {
+						if (m_projectEpoch != target.projectEpoch || m_graphUid.value_or(0) != target.graphUid
+						    || m_plugins.generation != generation) return;
+						emit templateAddRequested({target, id, {}, generation,
+							static_cast<float>(position.x()), static_cast<float>(position.y())});
+					});
+			}
+			else if (item.type == "neurus::RenderGraphData")
+			{
+				if (!graphsMenu) graphsMenu = graphs->addMenu(QString::fromStdString(owner.nameSpace));
+				connect(graphsMenu->addAction(label), &QAction::triggered, this,
+					[this, target, id, generation] {
+						if (m_projectEpoch != target.projectEpoch || m_graphUid.value_or(0) != target.graphUid
+						    || m_plugins.generation != generation) return;
+						emit templateApplyRequested({target, id, generation});
+					});
+			}
+		}
+	}
+	plugins->setEnabled(!plugins->isEmpty());
+	graphs->setEnabled(!graphs->isEmpty());
 	menu->popup(anchor->mapToGlobal(point));
 }
 
 void ShaderGraphEditor::Refresh(const UIContext& context)
 {
+	if (context.documentPlugins && (context.documentPlugins->generation != m_plugins.generation
+	                                || context.documentPlugins->diagnostic != m_plugins.diagnostic))
+	{
+		if (auto* menu = findChild<QMenu*>("renderGraphAddMenu")) menu->close();
+		m_plugins = *context.documentPlugins;
+	}
 	const auto& view = context.renderGraph;
 	const auto uid = view.graph ? std::optional(view.graph->GetObjectID()) : std::nullopt;
 	const bool sameDocument = m_projectEpoch == view.projectEpoch && m_graphUid == uid;
+	if (!sameDocument)
+		if (auto* menu = findChild<QMenu*>("renderGraphAddMenu")) menu->close();
 	if (sameDocument && view.graph)
 		for (auto id : m_model->allNodeIds())
 			m_canvas->Scene().nodeGraphicsObject(id)->setSelected(
@@ -189,7 +235,11 @@ void ShaderGraphEditor::Refresh(const UIContext& context)
 	if (!view.editError.empty())
 		lines.prepend(QString::fromUtf8(view.editError.data(), static_cast<qsizetype>(view.editError.size())));
 	if (!authored)
+	{
+		m_diagnostics->setText(lines.join('\n'));
+		m_diagnostics->setVisible(!lines.isEmpty());
 		return;
+	}
 	for (auto id : m_model->allNodeIds())
 	{
 		auto* item = scene.nodeGraphicsObject(id);

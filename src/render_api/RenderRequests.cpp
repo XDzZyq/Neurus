@@ -46,14 +46,17 @@ CompileRenderGraphRequest MakeCompileRenderGraphRequest(const RenderGraphData& g
 	auto clone = graph.Clone();
 	for (const auto& node : clone->nodes)
 	{
-		if (!node->data.Pass() || !node->data.Pass()->shader)
-			continue;
-		request.shaders[node->name] = PublishedShader{
-			node->data.Pass()->shader.id(),
-			node->data.Pass()->shader->GetVersion(),
-		};
-		// No CPU reference may reach the render thread.
-		node->data.Pass()->shader.reset();
+		if (auto* pass = node->data.Pass(); pass && pass->shader)
+		{
+			request.shaders[node->name] = PublishedShader{
+				pass->shader.id(), pass->shader->GetVersion(),
+			};
+			pass->shader.reset();
+		}
+		// Clone() also owns a standalone definition for each projection. Rebuild
+		// it even when the projection had no shader: the old definition may have
+		// retained a reference from an earlier edit.
+		clone->SnapshotNode(*node);
 	}
 	request.graph = std::shared_ptr<const RenderGraphData>(std::move(clone));
 	return request;

@@ -108,6 +108,17 @@ protected:
 		panel.Refresh(context);
 	}
 
+	void OpenAddMenu()
+	{
+		// Route Shift+A through Qt's active widget hierarchy without requiring
+		// the native test runner to own the OS foreground window.
+		QT_IGNORE_DEPRECATIONS(QApplication::setActiveWindow(&panel);)
+		view->setFocus();
+		ASSERT_EQ(QApplication::focusWidget(), view);
+		QTest::keyClick(view, Qt::Key_A, Qt::ShiftModifier);
+		QTRY_VERIFY(QApplication::activePopupWidget() != nullptr);
+	}
+
 	QtNodes::NodeGraphicsObject* Node(const QString& name)
 	{
 		return qgraphicsitem_cast<QtNodes::NodeGraphicsObject*>(FindGraphNode(view->scene(), name));
@@ -219,26 +230,24 @@ TEST_F(GraphGestureTest, NodeClickSwitchesSelectionWithoutRebuildingTheCanvasAnd
 TEST_F(GraphGestureTest, AddPopupCancelsWithoutEditingAndAddsOneCustomNode)
 {
 	const auto history = editor.GetHistory().undo.size();
-	panel.activateWindow();
-	view->setFocus();
-	QCoreApplication::processEvents();
-	QTest::keyClick(view, Qt::Key_A, Qt::ShiftModifier);
-	QCoreApplication::processEvents();
+	OpenAddMenu();
 	auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
 	ASSERT_NE(menu, nullptr);
 	EXPECT_EQ(menu->objectName(), "renderGraphAddMenu");
-	ASSERT_EQ(menu->actions().size(), 2);
+	ASSERT_EQ(menu->actions().size(), 4);
+	EXPECT_TRUE(menu->actions()[0]->isEnabled());
+	EXPECT_TRUE(menu->actions()[1]->isEnabled());
+	EXPECT_FALSE(menu->actions()[2]->isEnabled());
+	EXPECT_FALSE(menu->actions()[3]->isEnabled());
 	EXPECT_EQ(editor.GetRenderGraph().nodes.size(), 8u);
 	EXPECT_EQ(editor.GetHistory().undo.size(), history);
 	QTest::keyClick(menu, Qt::Key_Escape);
-	QCoreApplication::processEvents();
+	QTRY_VERIFY(QApplication::activePopupWidget() == nullptr);
 	editor.Edit();
 	EXPECT_EQ(editor.GetHistory().undo.size(), history);
 	EXPECT_EQ(editor.GetRenderGraph().nodes.size(), 8u);
 
-	view->setFocus();
-	QTest::keyClick(view, Qt::Key_A, Qt::ShiftModifier);
-	QCoreApplication::processEvents();
+	OpenAddMenu();
 	menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
 	ASSERT_NE(menu, nullptr);
 	QTest::mouseClick(menu, Qt::LeftButton, {}, menu->actionGeometry(menu->actions().front()).center());
@@ -254,14 +263,10 @@ TEST_F(GraphGestureTest, AddPopupCancelsWithoutEditingAndAddsOneCustomNode)
 
 TEST_F(GraphGestureTest, CameraPopupCreatesTypedSourceAndConnectsOnlyToCameraInputs)
 {
-	panel.activateWindow();
-	view->setFocus();
-	QCoreApplication::processEvents();
-	QTest::keyClick(view, Qt::Key_A, Qt::ShiftModifier);
-	QCoreApplication::processEvents();
+	OpenAddMenu();
 	auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
 	ASSERT_NE(menu, nullptr);
-	ASSERT_EQ(menu->actions().size(), 2);
+	ASSERT_EQ(menu->actions().size(), 4);
 	auto* action = menu->actions().at(1);
 	EXPECT_FALSE(action->icon().isNull());
 	QTest::mouseClick(menu, Qt::LeftButton, {}, menu->actionGeometry(action).center());
@@ -880,8 +885,8 @@ TEST(NodeEditorPanelTest, AddPopupBeforeGraphCreationCarriesTheDisplayedTarget)
 	                 [&](const auto& request) { requests.push_back(request); });
 	panel.resize(600, 400);
 	panel.show();
-	panel.activateWindow();
-	ASSERT_TRUE(QTest::qWaitForWindowActive(&panel));
+	QT_IGNORE_DEPRECATIONS(QApplication::setActiveWindow(&panel);)
+	ASSERT_EQ(QApplication::activeWindow(), &panel);
 	panel.setFocus();
 	QCoreApplication::processEvents();
 	ASSERT_TRUE(panel.hasFocus());
@@ -898,6 +903,87 @@ TEST(NodeEditorPanelTest, AddPopupBeforeGraphCreationCarriesTheDisplayedTarget)
 	EXPECT_EQ(requests.front().target.revision, 7u);
 	EXPECT_EQ(requests.front().x, 0.0f);
 	EXPECT_EQ(requests.front().y, 0.0f);
+}
+
+TEST(NodeEditorPanelTest, PluginExportsOfferOnlyGraphTemplatesWithCapturedCatalog)
+{
+	using namespace neurus;
+	ShaderGraphEditor panel;
+	UIContext context;
+	context.renderGraph.projectEpoch = 23;
+	context.renderGraph.revision = 7;
+	plugin::CatalogSnapshot catalog;
+	catalog.generation = 42;
+	plugin::PluginDescriptor owner;
+	owner.nameSpace = "tools";
+	owner.activeEnabled = true;
+	owner.exports = {
+		{"tools:Bloom", 31, "neurus::RenderGraphNodeData", "passes.json"},
+		{"tools:Film", 32, "neurus::RenderGraphData", "graphs.json"},
+		{"tools:Material", 33, "neurus::MaterialData", "materials.json"}
+	};
+	catalog.plugins.push_back(owner);
+	owner.nameSpace = "disabled";
+	owner.activeEnabled = false;
+	owner.exports = {{"disabled:Hidden", 34, "neurus::RenderGraphNodeData", "passes.json"}};
+	catalog.plugins.push_back(owner);
+	context.documentPlugins = &catalog;
+	panel.Refresh(context);
+
+	std::vector<editor::intent::AddGraphDocumentTemplate> additions;
+	std::vector<editor::intent::ApplyGraphDocumentTemplate> applications;
+	QObject::connect(&panel, &ShaderGraphEditor::templateAddRequested,
+	                 [&](const auto& request) { additions.push_back(request); });
+	QObject::connect(&panel, &ShaderGraphEditor::templateApplyRequested,
+	                 [&](const auto& request) { applications.push_back(request); });
+	panel.resize(600, 400);
+	panel.show();
+	QT_IGNORE_DEPRECATIONS(QApplication::setActiveWindow(&panel);)
+	ASSERT_EQ(QApplication::activeWindow(), &panel);
+	panel.setFocus();
+	QCoreApplication::processEvents();
+	ASSERT_TRUE(panel.hasFocus());
+	QTest::keyClick(&panel, Qt::Key_A, Qt::ShiftModifier);
+	QCoreApplication::processEvents();
+	auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+	ASSERT_NE(menu, nullptr);
+	auto* plugins = menu->actions().at(2)->menu();
+	auto* graphs = menu->actions().at(3)->menu();
+	ASSERT_NE(plugins, nullptr);
+	ASSERT_NE(graphs, nullptr);
+	ASSERT_EQ(plugins->actions().size(), 1);
+	ASSERT_EQ(graphs->actions().size(), 1);
+	auto* passes = plugins->actions().front()->menu();
+	auto* graphTemplates = graphs->actions().front()->menu();
+	ASSERT_NE(passes, nullptr);
+	ASSERT_NE(graphTemplates, nullptr);
+	ASSERT_EQ(passes->actions().size(), 1);
+	ASSERT_EQ(graphTemplates->actions().size(), 1);
+	EXPECT_EQ(passes->actions().front()->text(), QStringLiteral("Bloom"));
+	EXPECT_EQ(graphTemplates->actions().front()->text(), QStringLiteral("Film"));
+	plugin::CatalogSnapshot live;
+	live.generation = 43;
+	context.plugins = &live;
+	panel.Refresh(context); // An unrelated live refresh must not replace the open document menu.
+	EXPECT_EQ(QApplication::activePopupWidget(), menu);
+	passes->actions().front()->trigger();
+	graphTemplates->actions().front()->trigger();
+	ASSERT_EQ(additions.size(), 1u);
+	ASSERT_EQ(applications.size(), 1u);
+	EXPECT_EQ(additions.front().qualifiedId, "tools:Bloom");
+	EXPECT_TRUE(additions.front().id.empty());
+	EXPECT_EQ(additions.front().catalogGeneration, 42u);
+	EXPECT_EQ(additions.front().target.projectEpoch, 23u);
+	EXPECT_EQ(additions.front().target.graphUid, 0);
+	EXPECT_EQ(additions.front().target.revision, 7u);
+	EXPECT_EQ(additions.front().x, 0.f);
+	EXPECT_EQ(additions.front().y, 0.f);
+	EXPECT_EQ(applications.front().qualifiedId, "tools:Film");
+	EXPECT_EQ(applications.front().catalogGeneration, 42u);
+	EXPECT_EQ(applications.front().target.projectEpoch, 23u);
+	EXPECT_EQ(applications.front().target.graphUid, 0);
+	EXPECT_EQ(applications.front().target.revision, 7u);
+	menu->close();
 }
 
 TEST(ShaderComputationEditorTest, DoubleClickOpensCalleeSubgraph)

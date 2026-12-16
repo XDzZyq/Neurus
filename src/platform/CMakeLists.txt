@@ -17,6 +17,7 @@ if(WIN32)
 	target_sources(neurus_platform_paths PRIVATE
 		win/Win32Paths.cpp
 		win/Win32Process.cpp
+		win/Win32ProcessCapture.cpp
 		win/Win32File.cpp
 		win/Win32Crypto.cpp
 		win/Win32System.cpp
@@ -26,6 +27,7 @@ elseif(APPLE)
 	target_sources(neurus_platform_paths PRIVATE
 		mac/MacOSPaths.cpp
 		mac/MacOSProcess.cpp
+		mac/MacOSProcessCapture.cpp
 		mac/MacOSFile.cpp
 		mac/MacOSCrypto.cpp
 		mac/MacOSSystem.cpp
@@ -35,6 +37,7 @@ elseif(UNIX AND NOT APPLE)
 	target_sources(neurus_platform_paths PRIVATE
 		linux/LinuxPaths.cpp
 		linux/LinuxProcess.cpp
+		linux/LinuxProcessCapture.cpp
 		linux/LinuxFile.cpp
 		linux/LinuxCrypto.cpp
 		linux/LinuxSystem.cpp

@@ -1,6 +1,8 @@
 #include "editor/controllers/GraphEditController.hpp"
 
 #include "asset/data/ShaderData.hpp"
+#include "asset/data/RenderGraphData.hpp"
+#include "asset/data/RenderGraphNodeData.hpp"
 #include "asset/data/render_graph/CPUGraphValidation.hpp"
 #include "core/Log.hpp"
 #include "editor/RenderManager.hpp"
@@ -75,8 +77,18 @@ GraphEditController::GraphEditController(const ControllerContext& ctx)
 	events.Subscribe<editor::event::OperationRollbackFinished>([this, &ctx](const auto&) {
 		const auto creations = std::move(m_creations);
 		Reset();
+		// The pool may assign a shared shader a lower UID than its dependent
+		// definitions. Remove newly created graphs, then definitions, then the
+		// remaining resources; DiscardCreation guards surviving references.
 		for (int uid : creations)
-			ctx.events.Emit(editor::event::GraphCreationDiscardRequested{uid});
+			if (ctx.resources.Get<RenderGraphData>(uid))
+				ctx.events.Emit(editor::event::GraphCreationDiscardRequested{uid});
+		for (int uid : creations)
+			if (ctx.resources.Get<RenderGraphNodeData>(uid))
+				ctx.events.Emit(editor::event::GraphCreationDiscardRequested{uid});
+		for (int uid : creations)
+			if (ctx.resources.Get(uid))
+				ctx.events.Emit(editor::event::GraphCreationDiscardRequested{uid});
 	});
 	events.Subscribe<editor::event::OperationHistoryCleared>([this](const auto&) { Reset(); });
 	const auto keepTransitions = [this]() {

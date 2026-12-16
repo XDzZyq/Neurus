@@ -4,6 +4,9 @@ Neurus embeds a CPython runtime so editor actions are scriptable at runtime,
 modelled on Blender's `bpy`. This document covers the script layer: where it
 sits, what it exposes, and how to run a script.
 
+See [plugin render templates](plugins.md) for pass and graph contribution
+formats and their Python entry points.
+
 ## Layer placement
 
 `src/script/` sits on the **Editor** layer and never includes Renderer or UI
@@ -79,7 +82,7 @@ print("gamma", neurus.render.config.gamma)
 
 ### Editing the render graph
 
-Read the effective graph through `neurus.render.graph`. Its `nodes` dictionary maps IDs to pass or data nodes. `node.category` is `"pass"` or `"data"`; `node.kind` identifies the concrete kind, such as `GeometryPass` or `Camera`. `edges` lists connections between nodes. The `color`, `depth` and `object_id` entries in `outputs` are scene destinations. Read `socket.source` to find the connected producer and `graph.validate()` for diagnostics with `node`, `port` and `message` fields. Reading a built-in graph leaves its UID unset.
+Read the effective graph through `neurus.render.graph`. Its `nodes` dictionary maps graph-local names to pass or data nodes. `node.uid` is the persistent node-definition UID for an editable graph; an unmaterialized built-in graph uses local snapshot node identities, not pooled definitions. `node.category` is `"pass"` or `"data"`; `node.kind` identifies the concrete kind, such as `GeometryPass` or `Camera`. `edges` lists connections between nodes. The `color`, `depth` and `object_id` entries in `outputs` are scene destinations. Read `socket.source` to find the connected producer and `graph.validate()` for diagnostics with `node`, `port` and `message` fields. Reading a built-in graph leaves its graph UID unset.
 
 Create the editable graph once, then select a different producer for the scene color. The existing FXAA node and its input wire stay available for later use.
 
@@ -91,7 +94,7 @@ compose = g.nodes["compose"]
 g.connect(compose.outputs["outputComposed"], g.outputs["color"])
 ```
 
-To enable FXAA again, connect `g.nodes["fxaa"].outputs["outputFXAA"]` to `g.outputs["color"]`. A connection replaces any previous producer. Use `disconnect(destination)` to clear a connection. Use `add(kind, id="...")`, `rename(old, new)` and `remove(id)` to change nodes. Reacquire node and socket handles after removing or renaming their node or opening another project.
+To enable FXAA again, connect `g.nodes["fxaa"].outputs["outputFXAA"]` to `g.outputs["color"]`. A connection replaces any previous producer. Use `disconnect(destination)` to clear a connection. Use `add(kind, id="...")`, `rename(old, new)` and `remove(id)` to change nodes. Pooled node handles resolve by UID, so a rename keeps their identity; look up the new dictionary key after renaming. Removed nodes and handles from a previous project are stale, and cannot mutate a replacement document. Reacquire sockets when their declarations change.
 
 A pass node's `shader` is `None` while it uses the built-in recipe. `create_shader()` copies the recipe's primary shader into the project pool, assigns it and returns the pooled shader. Calling it again returns the assigned shader. Assign another compatible pooled shader to share edits across nodes, or assign `None` to restore the built-in. Data nodes always report `shader is None` and reject shader assignment or creation. For example, this script tints geometry red while preserving the background.
 
@@ -553,6 +556,18 @@ neurus script clear
 
 `script eval` is expression-only; use `script run` for assignments, imports and
 multi-line statements.
+
+## Installed plugin callables
+
+Installed plugin scripts appear under Edit -> Scripts and call a declared
+`function(ctx)`. Plugin CLI commands call `function(ctx, argv)`, where `argv`
+is a list of exact tokens after `--`. `ctx` is a dictionary containing
+`namespace`, `version`, `resource_root`, `project_root`, `source` and merged
+`config`. Plugin code imports under `neurus_plugins.<namespace>`, with relative
+imports supported. It runs through the same capture, policy and one-entry undo
+scope as ordinary scripts. Return `None` or a JSON-compatible value. See
+[plugin installation and templates](plugins.md) for the manifest and package
+contract.
 
 ## Execution policy and the sandbox
 

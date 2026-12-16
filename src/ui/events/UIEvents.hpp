@@ -4,6 +4,9 @@
 #include <QMap>
 #include <QString>
 
+#include <cstdint>
+#include <string>
+
 #include "editor/events/ProjectEvents.hpp"
 #include "editor/events/AssetEvents.hpp"
 #include "editor/events/OperationEvents.hpp"
@@ -126,6 +129,10 @@ signals:
 	/** @brief Emitted when the Script Console requests a script file run. */
 	void runScriptFileRequested(const QString& path);
 
+	/** @brief Lifecycle or contribution request from plugin UI. */
+	void pluginActionRequested(const std::string& action, const std::string& nameSpace,
+	                           const std::string& value, std::uint64_t generation);
+
 	// --- Preferences signals ---
 
 	/** @brief Emitted when the user picks a new UI language in Preferences.
@@ -195,6 +202,11 @@ public:
 
 	void requestRunScript(const QString& code) { emit runScriptRequested(code); }
 	void requestRunScriptFile(const QString& path) { emit runScriptFileRequested(path); }
+	void requestPluginAction(const std::string& action, const std::string& nameSpace,
+	                        const std::string& value, std::uint64_t generation)
+	{
+		emit pluginActionRequested(action, nameSpace, value, generation);
+	}
 
 	void requestLanguageChange(const QString& language) { emit languageChangeRequested(language); }
 	void requestTargetFps(int fps) { emit targetFpsChangeRequested(fps); }

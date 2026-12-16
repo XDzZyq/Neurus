@@ -10,6 +10,11 @@
 namespace neurus::platform
 {
 
+std::FILE* OpenExclusiveOutput(const std::filesystem::path& path)
+{
+	return std::fopen(path.c_str(), "wbx");
+}
+
 bool CreateExclusiveFile(const std::filesystem::path& path, std::string_view contents)
 {
 	const int fd = ::open(path.c_str(), O_CREAT | O_EXCL | O_WRONLY, 0600);

@@ -2,8 +2,8 @@
 
 #include <QMainWindow>
 #include <QMap>
-#include <QStringList>
 #include "platform/NativeWindow.hpp"
+#include <cstdint>
 #include <map>
 #include <string>
 #include <utility>
@@ -65,6 +65,8 @@ public:
 	 * @param ctx Read-only UI context for this frame.
 	 */
 	void Refresh(const UIContext& ctx);
+
+public:
 
 	/** @brief Applies auto, light or dark appearance to every dock immediately. */
 	void SetTheme(const QString& mode);
@@ -178,11 +180,6 @@ private:
 	/** @brief Shows (or creates) the Preferences dialog. */
 	void OpenPreferences();
 
-	/** @brief Populates the Undo submenu with the applied-operation stack. */
-	void PopulateUndoMenu();
-	/** @brief Populates the Redo submenu with the undone-operation stack. */
-	void PopulateRedoMenu();
-
 	ads::CDockManager* win_dockManager = nullptr;
 	Theme* win_theme = nullptr; ///< Explicitly owned through Qt parent-child lifetime.
 	StatusMessage* win_statusMessage = nullptr;
@@ -202,16 +199,7 @@ private:
 	// --- Dock registry (raw pointers; CDockManager owns via Qt parent-child) ---
 	std::map<PanelType, ads::CDockWidget*> win_docks;
 
-	// --- Menu translation registry: (action, i18n key) pairs ---
-	std::vector<std::pair<QAction*, const char*>> win_menuItems;
-
-	// --- Edit-menu Undo/Redo submenus (view-only stack lists) ---
-	QMenu*                win_undoMenu = nullptr; ///< Expands to the applied-op stack.
-	QMenu*                win_redoMenu = nullptr; ///< Expands to the undone-op stack.
-	std::vector<QAction*> win_undoItems;          ///< Rows currently shown in Undo menu.
-	std::vector<QAction*> win_redoItems;          ///< Rows currently shown in Redo menu.
-	QStringList           win_undoLabels;         ///< Applied ops, oldest → newest.
-	QStringList           win_redoLabels;         ///< Undone ops, in replay order.
+	std::vector<QMenu*> win_menus; ///< Menus own their actions; Qt parent-child owns menus.
 
 	// --- Preferences dialog (lazy, non-dock panel) ---
 	QString            win_currentLanguage;    ///< Cached active language code.

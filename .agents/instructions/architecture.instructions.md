@@ -23,7 +23,42 @@ the contracts below. Only Editor and its controllers mutate the scene.
   events through `ScriptDispatch`; never calls Editor methods, never reaches
   project save or snapshot capture, never includes Renderer or UI headers.
 - **Asset** (`src/asset/`): Vulkan-free CPU-side asset loading (`MeshData`,
-  `ImageData`, `PixelFormat`).
+  `ImageData`, `PixelFormat`), shared resource serialization and resource-pool copy
+  imports. Contextual AssetPath references and shared input/output archives handle
+  file resolution and export. ResourceManager is a type-erased pool and does not
+  own AssetStore. Register ResourceComponent and, for libraries, ExportComponent
+  with Project. Load pinned documents through Project::Load(document, parsed)
+  without reopening the file. Deferred factories retain their own loading context.
+- **Plugin** (`src/plugin/`): Application-owned package lifecycle and immutable
+  contribution catalogs; no Qt, Vulkan, Editor or CPython linkage. UI consumes
+  descriptor snapshots. Application injects the catalog owner into Editor and
+  forwards template UI intents through `ConnectUIEvent`. UI and Script use the
+  same Editor intents. Editor validates catalog generations and resolves declared
+  contribution sources. Plugin graphs use normal Project/ResourceComponent and
+  RenderGraphRecord deserialization in an isolated source pool; free ImportResources
+  copies the selected graph and dependencies with a fresh UID map for each call.
+  Shared references stay shared within one import; separate imports are independent.
+  Normal shader loading expands source/includes; generic asset copying owns referenced
+  files and persists their dependency graph. No resource type has package-specific
+  preparation hooks. Editor
+  applies imported node records through controllers and fine-grained operations.
+  Plugin lifecycle code never mutates documents or uploads GPU resources.
+  All plugins share the configured `lib/.venv`; dependency writes and embedded
+  runtime leases use the same environment lock. Explicit deferred requests apply
+   before Python starts; discovery never installs dependencies.
+  The installer normalizes provider version ranges in
+  `[tool.neurus.plugin.dependencies]`, separate from Python distribution
+  `[project].dependencies`. Validate direct external-record and namespaced Python
+  import declarations, then resolve the proposed enabled-provider graph before
+  publication; disable/uninstall must not strand enabled consumers. Catalog
+  descriptors expose provider dependencies and activate dependency-first. An
+  inactive, unhealthy or restart-pending provider makes its consumers inactive.
+  Full lifecycle validation stages a separate catalog and uses the same plugin
+  test command for child `unit` and embedded `host` modes. Keep immutable pinned
+  provider documents and asset stores alive for open sessions across updates;
+  a new session can bind the new revision. Python environment writes respect
+  runtime leases, and partial changes mark repair-required rather than
+  publishing a healthy catalog.
 - **Scene** (`src/scene/`): Vulkan-free logical objects (Camera, Light, Mesh,
   Transform, overlays).
 

@@ -28,6 +28,7 @@ public:
 	}
 
 	std::string Label() const override { return "Create Render Graph"; }
+	std::vector<int> RollbackDependentUids() const override { return m_present ? std::vector<int>{m_uid} : std::vector<int>{}; }
 
 	template<class Archive>
 	void serialize(Archive& ar)

@@ -305,6 +305,18 @@ TEST(SessionCommand, ScriptCommandsDelegateToTheScriptExecutor)
 	}
 }
 
+TEST(SessionCommand, UnicodeScriptArgumentsAreForwardedUnchanged)
+{
+	FakeSessionState state;
+	FakeScriptCommands script;
+	SessionCommandExecutor executor(state, [] {}, nullptr, &script);
+	const std::string code = "import neurus_plugins.tint; print('色彩')";
+	const auto result = executor.Execute({kScriptRun, {{"code", code}}});
+	ASSERT_TRUE(result.ok) << result.message;
+	EXPECT_EQ(script.lastRequest.name, kScriptRun);
+	EXPECT_EQ(script.lastRequest.args.at("code"), code);
+}
+
 TEST(SessionCommand, SnapshotCommandsDelegateToTheSnapshotExecutor)
 {
 	FakeSessionState state;

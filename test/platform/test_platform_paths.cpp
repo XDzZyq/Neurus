@@ -37,7 +37,21 @@ TEST(PlatformPathsTest, HomeDirectoryUsesTheAbsoluteUserHome)
 	if (env.empty())
 		return;  // Unset env: fallback path, nothing to compare against.
 
-	EXPECT_EQ(HomeDirectory().string(), env);
+	EXPECT_EQ(HomeDirectory(), std::filesystem::path(std::u8string(env.begin(), env.end())));
+}
+
+TEST(PlatformPathsTest, EnvironmentValuesPreserveUtf8)
+{
+	const char* name = "NEURUS_TEST_UTF8_ENVIRONMENT";
+	struct RestoreEnvironment
+	{
+		const char* name;
+		std::string previous;
+		~RestoreEnvironment() { SetEnvironmentValue(name, previous.empty() ? nullptr : previous.c_str()); }
+	} restore{name, EnvironmentValue(name)};
+	const std::string value = "Neurus-\xE4\xB8\xAD\xE6\x96\x87-\xC3\xA9";
+	ASSERT_TRUE(SetEnvironmentValue(name, value.c_str()));
+	EXPECT_EQ(EnvironmentValue(name), value);
 }
 
 TEST(PlatformPathsTest, UserFilesLiveUnderTheNeurusConfigDirectory)

@@ -15,26 +15,33 @@ neurus_test_labels(Asset Medium ImageDataTest MeshDataTest CPUPorts ShaderDataSo
 	UIComponentRoundtrip)
 neurus_test_labels(Asset High CPUGraphValidation DefaultProject GraphComponent
 	RenderGraphData RenderGraphDocument SerializeOptional ShaderDataPersistence
-	ShaderInterface ShaderGraphDataTest)
-neurus_test_labels(Asset Critical ProjectRoundtrip)
-neurus_test_labels(CLI Medium CliParse ProcessLaunchTest TerminalBinding)
-neurus_test_labels(Command Medium CommandDispatcher CommandJson CommandTypes)
+	ShaderInterface ShaderGraphDataTest ProjectExportsTest ResourceImportTest)
+neurus_test_labels(Asset Medium AssetPathTest)
+neurus_test_labels(Asset Critical ProjectRoundtrip ProjectSaveTest)
+neurus_test_labels(CLI Medium CliParse ProcessLaunchTest TerminalBinding CliPluginDiscovery)
+neurus_test_labels(Command Medium CommandDispatcher CommandJson CommandTypes CommandDependencies)
 neurus_test_labels(Core Low LogBufferTest)
 neurus_test_labels(Core Medium PresetTest ResourceNameRegistry ResourceTypeIndex
 	SelectionsTest)
-neurus_test_labels(Core High GraphClone NodeClone GraphMorphism GraphMultiMorphism GraphTest ResourceManagerTest UIDTest)
+neurus_test_labels(Core High GraphClone NodeClone GraphMorphism GraphMultiMorphism GraphTest NodeTest ResourceManagerTest UIDTest)
 neurus_test_labels(Editor Medium CameraControllerTest DebugDrawBuilder DebugDrawList
 	DebugPropertyTest EditorOverlayRedraw EditorViewport EditorViewportTest
 	GizmoDrawBuilderTest GizmoMath InputTest ObjectControllerTest RenderConfigControllerTest
 	OptionalRenderConfigControllerTest SceneControllerTest TransformGizmoControllerTest
 	TransformGizmoTest ViewportCameraTest)
-neurus_test_labels(Editor High EditorCommandAdapterTest EditorRenderGraph
+neurus_test_labels(Editor High EditorCommandAdapterTest EditorRenderGraph EditorProjectExports
 	EditorSceneLifecycleTest EventBusTyped OperationLifecycle OperationManagerTest OperationSerializationTest
 	OptionalConfigPersistence PassShaderEditing ScriptControllerTest ShaderControllerTest
-	ShaderCreateTest ShaderCreateUndoTest TypedEventQueueTest)
+	ShaderCreateTest ShaderCreateUndoTest ShaderControllerGraphPorts TypedEventQueueTest
+	TypedEventQueueExpandedTest)
+neurus_test_labels(Editor Critical EditorSceneReference)
 neurus_test_labels(IPC High Frame IpcRoundtripTest SessionRegistryTest)
 neurus_test_labels(IPC Critical SessionNameValidation)
 neurus_test_labels(Platform Medium PlatformPathsTest PlatformSystemTest ProcessMac)
+neurus_test_labels(Platform High ProcessCaptureTest)
+neurus_test_labels(Script High PluginEntry)
+neurus_test_labels(Application High PluginDiscovery PluginLifecycleTest)
+neurus_test_labels(Asset High PluginCatalogTest)
 neurus_test_labels(Renderer Medium BufferLayoutTest DebugPassTest
 	DescriptorSetLayoutBuilderTest GizmoPassTest HaltonSequenceTest MaterialTest
 	MeshRenderTest OverlayBlendTest PassCountersTest PassTypeTest RenderContextSettings
@@ -52,13 +59,13 @@ neurus_test_labels(Renderer High ArrayBufferGpuTest BufferGpuTest BufferTest
 neurus_test_labels(Renderer Critical DeferredShadingTest)
 neurus_test_labels(RenderAPI High RenderFrameSnapshotTest RenderRequestValues)
 neurus_test_labels(Scene Medium Camera DebugLine DebugPoints Light Mesh ObjectIDTest
-	SceneTest SpriteTest Transform3D)
+	SceneTest SceneConstAccessTest SpriteTest Transform Transform3D)
 neurus_test_labels(Scene High SceneCameraActivation SceneIntegrationTest)
 neurus_test_labels(Scene Critical SceneSerialize)
 neurus_test_labels(Script Low ScriptConsoleBuffer)
-neurus_test_labels(Script Medium ScriptBindings ScriptPreload)
+neurus_test_labels(Script Medium ScriptBindings ScriptPreload ScriptContextShape)
 neurus_test_labels(Script High ScriptEditorWrites ScriptEngine ScriptGraphTest
-	ScriptHotReload ScriptShader ScriptWrites)
+	ScriptHotReload ScriptShader ScriptWrites ScriptGraphAssets ScriptGraphBindings)
 neurus_test_labels(Script Critical ScriptFileRoundTripTest ScriptIsolation ScriptSandbox)
 neurus_test_labels(Shader Medium ShaderParserTest ShaderPorts ShaderUnitImport)
 neurus_test_labels(Shader High BuiltInRenderDataTest ShaderAstBackendTest ShaderGraphTranslatorTest ShaderGraphTypesTest)
@@ -81,9 +88,11 @@ neurus_test_labels(Application Medium
 neurus_test_labels(Asset Critical
 	GraphComponent.CorruptFirstGraphDoesNotDiscardSiblingResources
 	SerializeOptional.ShippedProjectResavesWithEveryOldKey
+	ShaderDataPersistence.PackageComputeSourceEmbedsIncludesAndSurvivesPackageRemoval
 	ShaderDataPersistence.MalformedShaderEntryFailsTheProjectOpen
 	ShaderDataPersistence.SavingLiveCompileFailurePreservesEditableSource)
-neurus_test_labels(Core Critical ResourceManagerTest.PoolSaveLoadRoundtrip)
+neurus_test_labels(Core Critical ResourceManagerTest.PoolSaveLoadRoundtrip
+	ResourceManagerTest.AssetCopyFailureRollsBackFilesAndKeepsSharedReferences)
 neurus_test_labels(Editor Critical
 	OperationSerializationTest.HistoryComponent_SaveLoad_BothStacks)
 neurus_test_labels(IPC Critical IpcRoundtripTest.NoResponseBeforeTheMainThreadDrains
@@ -101,8 +110,7 @@ neurus_test_labels(Renderer Critical
 neurus_test_labels(Script High ScriptBindings.PoolCollectionsListDeferredRecords)
 neurus_test_labels(Shader High ShaderParserTest.GenerateShader_Idempotent_AllFiles)
 
-foreach(test_name IN LISTS neurus_test_TESTS neurus_cpu_test_TESTS)
-	string(REGEX REPLACE "^Neurus\\.(CPU\\.)?" "" case_name "${test_name}")
+function(neurus_resolve_test_labels case_name result)
 	string(REGEX MATCH "^[^.]+" suite "${case_name}")
 	string(REGEX REPLACE "/[0-9]+$" "" suite "${suite}")
 	string(REGEX REPLACE "^.*/" "" suite "${suite}")
@@ -111,7 +119,13 @@ foreach(test_name IN LISTS neurus_test_TESTS neurus_cpu_test_TESTS)
 	elseif(DEFINED "labels_${suite}")
 		set(labels "${labels_${suite}}")
 	else()
-		message(FATAL_ERROR "Assign a layer and severity to GoogleTest suite '${suite}' (test '${test_name}') in ${CMAKE_CURRENT_LIST_FILE}.")
+		message(FATAL_ERROR "Assign a layer and severity to GoogleTest suite '${suite}' (case '${case_name}') in ${CMAKE_CURRENT_FUNCTION_LIST_FILE}.")
 	endif()
+	set(${result} "${labels}" PARENT_SCOPE)
+endfunction()
+
+foreach(test_name IN LISTS neurus_test_TESTS neurus_cpu_test_TESTS)
+	string(REGEX REPLACE "^Neurus\\.(CPU\\.)?" "" case_name "${test_name}")
+	neurus_resolve_test_labels("${case_name}" labels)
 	set_tests_properties("${test_name}" PROPERTIES LABELS "${labels}")
 endforeach()

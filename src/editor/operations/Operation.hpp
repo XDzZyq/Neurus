@@ -15,7 +15,10 @@
 
 #pragma once
 
+#include <exception>
 #include <memory>
+#include <optional>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -29,6 +32,14 @@
 
 namespace neurus {
 
+/// An atomic replay rejected before it mutated the document. Unlike a general
+/// Apply failure, its history entry remains safe to retry after the blocker is removed.
+class ReplayRefused final : public std::runtime_error
+{
+public:
+	using std::runtime_error::runtime_error;
+};
+
 /**
  * @brief Base class for all undoable operations.
  */
@@ -39,6 +50,21 @@ public:
 	/// retained absolute values after compensation when their storage overlaps.
 	enum class FailurePolicy { Retain, Rollback, Reapply };
 	virtual FailurePolicy OnFailure() const { return FailurePolicy::Retain; }
+	/// Compatibility hook for a rollback operation owning one resource UID.
+	virtual std::optional<int> RollbackDependentUid() const { return std::nullopt; }
+	/// All resource UIDs whose edits depend on this atomic operation.
+	virtual std::vector<int> RollbackDependentUids() const
+	{
+		if (auto uid = RollbackDependentUid()) return {*uid};
+		return {};
+	}
+	/// A mutation of this UID is compensated if a preceding rollback owner is discarded.
+	virtual std::optional<int> MutatedResourceUid() const { return std::nullopt; }
+	virtual std::vector<int> MutatedResourceUids() const
+	{
+		if (auto uid = MutatedResourceUid()) return {*uid};
+		return {};
+	}
 	virtual bool IsNoOp() const { return false; }
 	virtual ~Operation() = default;
 
@@ -56,6 +82,9 @@ public:
 	 * @note Involution: Inverse()->Inverse() must equal the original edit.
 	 */
 	virtual std::unique_ptr<Operation> Inverse() const = 0;
+	/// Failure-only inverse; rollback operations may provide a safer compensation
+	/// than their user-facing undo. Ordinary operations use their exact inverse.
+	virtual std::unique_ptr<Operation> Compensation() const { return Inverse(); }
 
 	/**
 	 * @brief Human-readable label (for Edit menu / debugging).
@@ -131,6 +160,7 @@ public:
 		// resolves it and no-ops stale ids.
 		ctx.events.Emit(static_cast<const Derived*>(this)->MakeEvent(m_uid, m_after));
 	}
+	std::optional<int> MutatedResourceUid() const override { return m_uid; }
 
 	std::unique_ptr<Operation> Inverse() const override
 	{
@@ -198,9 +228,31 @@ public:
 		}
 		catch (...)
 		{
-			while (applied > 0)
-				m_ops[--applied]->Inverse()->Apply(ctx);
-			throw;
+			// The first child refused before any part of this composite ran:
+			// preserve the atomic refusal so the caller can retry it later.
+			if (applied == 0) throw;
+			const auto failure = std::current_exception();
+			try
+			{
+				while (applied > 0)
+					m_ops[--applied]->Inverse()->Apply(ctx);
+			}
+			catch (const ReplayRefused& refused)
+			{
+				throw std::runtime_error(refused.what());
+			}
+			// Earlier children may already have mutated the document (and even
+			// their compensation can be partial). A composite is not an atomic
+			// pre-mutation refusal, even when its child reports one.
+			try
+			{
+				std::rethrow_exception(failure);
+			}
+			catch (const ReplayRefused& refused)
+			{
+				throw std::runtime_error(refused.what());
+			}
+			std::rethrow_exception(failure);
 		}
 	}
 
@@ -210,6 +262,7 @@ public:
 	}
 
 	const auto& Children() const { return m_ops; }
+	auto& MutableChildren() { return m_ops; }
 
 	FailurePolicy OnFailure() const override
 	{

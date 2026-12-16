@@ -91,6 +91,13 @@ command::CommandResult SessionCommandExecutor::Execute(const command::CommandReq
 		return command::CommandResult::Failure(command::CommandErrorCode::InvalidArgument,
 		                                      "Scripting is not available.");
 	}
+	if (request.name.rfind("plugin.", 0) == 0)
+	{
+		if (m_plugins != nullptr)
+			return m_plugins->Execute(request);
+		return command::CommandResult::Failure(command::CommandErrorCode::InvalidArgument,
+		                                      "Plugins are not available.");
+	}
 
 	if (request.name.rfind("snapshot.", 0) == 0)
 		return ExecuteSnapshot(request);

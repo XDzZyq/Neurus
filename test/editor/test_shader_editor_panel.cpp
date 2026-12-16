@@ -303,7 +303,8 @@ TEST_F(ShaderEditorPanelTest, CompileShortcutUsesTheActiveShaderAndRequiresDirty
 	ASSERT_NE(mode, nullptr);
 	ASSERT_NE(code, nullptr);
 	m_panel.findChild<QToolButton*>("shaderCodeModeButton")->click();
-	m_panel.activateWindow();
+	QT_IGNORE_DEPRECATIONS(QApplication::setActiveWindow(&m_panel);)
+	ASSERT_EQ(QApplication::activeWindow(), &m_panel);
 	code->setFocus();
 	QApplication::processEvents();
 
@@ -444,6 +445,8 @@ TEST_F(ShaderEditorPanelTest, ShiftAAddsVectorMathThroughSharedHistory)
 	ASSERT_NE(modes, nullptr);
 	ASSERT_NE(canvas, nullptr);
 	modes->button(2)->click();
+	QT_IGNORE_DEPRECATIONS(QApplication::setActiveWindow(&m_panel);)
+	ASSERT_EQ(QApplication::activeWindow(), &m_panel);
 	canvas->viewport()->setFocus();
 	QApplication::processEvents();
 	const auto originalCount = VertexUnit().graph->nodes.size();
@@ -482,6 +485,8 @@ TEST_F(ShaderEditorPanelTest, ShaderAddMenuClosesWhenTargetChanges)
 	ASSERT_NE(modes, nullptr);
 	ASSERT_NE(canvas, nullptr);
 	modes->button(2)->click();
+	QT_IGNORE_DEPRECATIONS(QApplication::setActiveWindow(&m_panel);)
+	ASSERT_EQ(QApplication::activeWindow(), &m_panel);
 	canvas->viewport()->setFocus();
 	QApplication::processEvents();
 	QTest::keyClick(canvas->viewport(), Qt::Key_A, Qt::ShiftModifier);

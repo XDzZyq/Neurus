@@ -95,9 +95,28 @@ bool ScriptEngine::RunFileChecked(const std::string& path, const ScriptContext* 
 	return sc_impl->RunFileChecked(path, ctx, policy);
 }
 
+ScriptEntryResult ScriptEngine::InvokeEntry(const ScriptEntryRequest& request,
+	                                        const ScriptContext* ctx,
+	                                        const ScriptPolicy* policy)
+{
+	return sc_impl->InvokeEntry(request, ctx, policy);
+}
+
+ScriptEntryResult ScriptEngine::RunPluginTests(const ScriptTestRequest& request,
+	                                           const ScriptContext* ctx,
+	                                           const ScriptPolicy* policy)
+{
+	return sc_impl->RunPluginTests(request, ctx, policy);
+}
+
 void ScriptEngine::SetEventQueue(IEventQueue* queue)
 {
 	sc_impl->SetEventQueue(queue);
+}
+
+void ScriptEngine::SetPluginPackageMounted(PluginPackageMounted callback)
+{
+	sc_impl->SetPluginPackageMounted(std::move(callback));
 }
 
 void ScriptEngine::RunString(const std::string& code, const ScriptContext* ctx,

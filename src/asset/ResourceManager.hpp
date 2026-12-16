@@ -28,6 +28,8 @@
 #include <algorithm>
 #include <cstddef>
 #include <functional>
+#include <map>
+#include <unordered_set>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -43,12 +45,17 @@
 
 #include "core/IResourceLookup.hpp"
 #include "asset/ResourceRef.hpp"
+#include "asset/AssetStore.hpp"
 #include "core/UID.hpp"
 
 namespace cereal { class JSONOutputArchive; class JSONInputArchive; }
 
 namespace neurus
 {
+struct DeferredAssetRecord;
+struct ResourceImportSource;
+class RenderGraphData;
+class RenderGraphNodeData;
 
 /**
  * @brief Single factory + registry for all UID objects (scene + data).
@@ -65,6 +72,15 @@ namespace neurus
 class ResourceManager : public IResourceLookup
 {
 public:
+	struct ExportGuard
+	{
+		std::weak_ptr<const int> owner;
+		std::unordered_set<int> ids;
+	};
+	/// Guards are owned by export state, not by a component wrapper or the pool.
+	std::shared_ptr<ExportGuard> CreateExportGuard();
+	bool OwnsExportGuard(const std::shared_ptr<ExportGuard>& guard) const;
+	void UpdateExportGuard(const std::shared_ptr<ExportGuard>& guard, const std::vector<int>& ids);
 	ResourceManager() = default;
 	~ResourceManager() = default;
 
@@ -103,6 +119,12 @@ public:
 		{
 			resource->o_name = SetName(id, resource->o_name);
 		}
+		else if constexpr (std::is_same_v<T, RenderGraphNodeData>)
+		{
+			resource->SetName(SetName(id, resource->GetName()));
+		}
+		if constexpr (std::is_same_v<T, RenderGraphData>)
+			resource->RegisterNodes(*this);
 
 		return resource;
 	}
@@ -139,14 +161,69 @@ public:
 	 */
 	void RegisterDeferred(int id, std::type_index type, std::function<std::shared_ptr<UID>()> loader,
 	                      std::shared_ptr<const std::string> archivedRecord = {},
-	                      std::function<bool(UID&)> populate = {});
+	                      std::function<bool(UID&)> populate = {},
+	                      std::function<bool(UID&, const IResourceResolver&)> exportSnapshot = {},
+	                      std::shared_ptr<DeferredAssetRecord> backing = {});
+
+	/// External identity is independent of deferred and live cache state.
+	using ExternalResolver = std::function<std::shared_ptr<UID>(int, std::type_index, const std::string&)>;
+	static bool IsQualifiedExternalId(const std::string& qualifiedId);
+	void RegisterExternal(int id, std::type_index type, std::string qualifiedId);
+	void SetExternalResolver(ExternalResolver resolver);
+	/// Bound-session import result: an unpooled root and its destination-owned children.
+	struct ExternalClosure
+	{
+		std::shared_ptr<UID> root;
+		std::vector<int> dependencies;
+	};
+	using ExternalClosureResolver = std::function<ExternalClosure(ResourceManager&, int,
+		std::type_index, const std::string&)>;
+	void SetExternalClosureResolver(ExternalClosureResolver resolver);
+	std::string ExternalId(int id) const;
+	/// Mark a freshly imported, destination-owned closure as one reference.
+	/// createdUids includes rootUid; dependents remain registered but are not saved
+	/// while the root retains its external identity.
+	void MarkReferenceClosure(int rootUid, const std::string& externalId,
+		const std::vector<int>& createdUids);
+	std::vector<int> ReferenceClosureUids(int rootUid) const;
+	/// Move a materialized reference's private dependencies onto historical UIDs.
+	/// Object pointers and the root membership remain unchanged.
+	void RekeyReferenceClosure(int rootUid, const std::vector<int>& historicalUids,
+		const std::vector<int>& currentUids = {});
+	/// Assign archived labels as one closure-aware batch, moving only transient
+	/// reference labels out of the way; authored local names keep priority.
+	void RestoreReferenceNames(int rootUid, const std::vector<std::pair<int, std::string>>& labels);
+	/// Drop a materialized external closure and restore its deferred record.
+	void ResetReferenceToDeferred(int rootUid);
+	bool IsTransientDependency(int uid) const;
+	bool IsReadOnly(int id) const;
+	/// Change persistence identity of a live pooled object without replacing it.
+	/// An empty ID makes it local; nonempty IDs must be qualified and unexported.
+	void SetExternalIdentity(int id, const std::string& qualifiedId);
+	/// Optional pinned-document canonicalizer for import traversal (not persistence).
+	void SetImportSourceLookup(std::function<ResourceImportSource(int)> lookup);
+	ResourceImportSource ImportSource(int id) const;
 
 	/// Registry name of a live or deferred resource, or an empty string for an unnamed UID.
 	std::string RegisteredName(int id) const;
+	/// Exact registered dynamic type, including deferred records; does not load the resource.
+	std::string RegisteredTypeName(int id) const;
 
 	/// Snapshot registered identities for project persistence without running their loaders.
 	std::vector<int> RegisteredIds() const;
 	std::shared_ptr<const std::string> ArchivedRecord(int id) const;
+	/// Optional temporary reconstruction for a contextual export; does not replace the deferred entry.
+	bool ExportSnapshot(int id, UID& resource, const IResourceResolver& lookup) const;
+	/// Runtime-only last committed managed file slots for this UID and concrete type.
+	struct PublishedAssets
+	{
+		std::string type;
+		AssetStore document;
+		std::map<std::string, AssetPath> assetPaths;
+	};
+	using PublishedAssetMap = std::map<int, PublishedAssets>;
+	void SeedPublishedAssets(int uid, std::string type, const AssetStore& document,
+		const std::map<std::string, std::string>& assetPaths);
 
 	/// Returns a cached object without invoking a loader.
 	std::shared_ptr<UID> GetLive(int id) const;
@@ -253,6 +330,13 @@ public:
 	 * @return True if an entry was removed.
 	 */
 	bool Remove(int id);
+	/// Whether a local UID can be removed without violating an export or reference guard.
+	bool CanRemove(int id) const;
+	/// Check the entire deletion set before mutating the pool, including archived deferred owners.
+	void PreflightLocalRemoval(const std::vector<int>& uids) const;
+	/// Check a deferred or materialized external root and all of its owned UIDs
+	/// before removing any member of the reference closure.
+	void PreflightReferenceRemoval(int rootUid) const;
 
 	/**
 	 * @brief Drops every pooled object and its name/type indexes (project new/open).
@@ -309,12 +393,39 @@ private:
 		std::function<std::shared_ptr<UID>()> load;
 		std::shared_ptr<const std::string> archivedRecord;
 		std::function<bool(UID&)> populate;
+		std::function<bool(UID&, const IResourceResolver&)> exportSnapshot;
+		std::shared_ptr<DeferredAssetRecord> backing;
 		bool loading = false;
 	};
 
 	/// Logical-const Get materializes a deferred resource on the main thread.
 	mutable std::unordered_map<int, DeferredResource> res_deferred;
 	mutable std::unordered_map<int, std::shared_ptr<UID>> res_live;
+	mutable PublishedAssetMap res_publishedAssets;
+	mutable std::unordered_map<int, std::string> res_external;
+	ExternalResolver res_externalResolver;
+	ExternalClosureResolver res_externalClosureResolver;
+	std::function<ResourceImportSource(int)> res_importSourceLookup;
+	struct LocalizedClosure
+	{
+		std::string external;
+		std::shared_ptr<UID> previous;
+		std::vector<int> dependencies;
+	};
+	std::unordered_map<int, LocalizedClosure> res_localizedClosures;
+	struct ReferenceClosure
+	{
+		std::string external;
+		std::vector<int> dependencies;
+	};
+	std::unordered_map<int, ReferenceClosure> res_referenceClosures;
+	std::unordered_map<int, int> res_referenceDependents;
+	std::shared_ptr<const int> res_guardIdentity = std::make_shared<const int>(0);
+	mutable std::vector<std::weak_ptr<ExportGuard>> res_exportGuards;
+	bool IsExported(int id) const;
+	void PreflightIncomingReferences(const std::unordered_set<int>& removing, int replacedOwner = 0) const;
+	void PrepareForeignNodeLocalization(int id, RenderGraphNodeData& node);
+	void RestoreForeignNodeLocalization(int id, LocalizedClosure& closure);
 
 	/**
 	 * @brief Returns @p base or the first free "base.NNN" for @p type.

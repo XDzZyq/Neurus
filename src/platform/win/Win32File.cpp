@@ -13,6 +13,11 @@
 namespace neurus::platform
 {
 
+std::FILE* OpenExclusiveOutput(const std::filesystem::path& path)
+{
+	return ::_wfopen(path.c_str(), L"wbx");
+}
+
 bool CreateExclusiveFile(const std::filesystem::path& path, std::string_view contents)
 {
 	const HANDLE handle = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr,

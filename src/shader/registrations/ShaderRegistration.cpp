@@ -77,11 +77,56 @@ bool ValidShaderRecord(const nlohmann::ordered_json& data)
 {
 	return data.contains("stages") && ValidShaderPayloadTypes(data);
 }
+
+using AssetFields = neurus::ResourceTypeRegistration::AssetFields;
+using AssetSources = neurus::ResourceTypeRegistration::AssetSources;
+using Json = nlohmann::ordered_json;
+
+AssetFields StoredShaderAssets(const Json& data)
+{
+	AssetFields fields;
+	for (const auto* name : {"m_compPath", "m_vertPath", "m_fragPath"})
+		if (const auto it = data.find(name); it != data.end() && it->is_string() && !it->get<std::string>().empty())
+			fields.emplace(name, it->get<std::string>());
+	for (const auto& stage : data.at("stages"))
+	{
+		const auto& path = stage.at("value").at("path");
+		if (path.is_string() && !path.get<std::string>().empty())
+			fields.emplace("stage:" + std::to_string(stage.at("key").get<int>()), path.get<std::string>());
+	}
+	return fields;
+}
+
+void AddStageSources(AssetSources& sources, const neurus::ShaderData& shader)
+{
+	for (const auto stage : {neurus::ShaderType::VERTEX, neurus::ShaderType::FRAGMENT,
+		neurus::ShaderType::COMPUTE, neurus::ShaderType::GEOMETRY})
+		if (const auto* unit = shader.FindStage(stage); unit && !unit->path.empty())
+			sources.emplace("stage:" + std::to_string(static_cast<int>(stage)), unit->path);
+}
+
+AssetSources ComputeSourceAssets(const neurus::UID& resource)
+{
+	const auto& shader = static_cast<const neurus::ComputeShader&>(resource);
+	AssetSources sources{{"m_compPath", shader.SourcePath()}};
+	AddStageSources(sources, shader);
+	return sources;
+}
+
+AssetSources RenderSourceAssets(const neurus::UID& resource)
+{
+	const auto& shader = static_cast<const neurus::RenderShader&>(resource);
+	AssetSources sources{{"m_vertPath", shader.VertexSourcePath()}, {"m_fragPath", shader.FragmentSourcePath()}};
+	AddStageSources(sources, shader);
+	return sources;
+}
 } // namespace
 
 // --- Derived shader registration (concrete leaves only) ---
-NEURUS_REGISTER_RESOURCE_TYPE(RenderShader, 1, ValidShaderRecord, UsableShader)
-NEURUS_REGISTER_RESOURCE_TYPE(ComputeShader, 1, ValidShaderRecord, UsableComputeShader)
+NEURUS_REGISTER_RESOURCE_TYPE(RenderShader, 1, ValidShaderRecord, UsableShader,
+	"m_name", {}, StoredShaderAssets, RenderSourceAssets)
+NEURUS_REGISTER_RESOURCE_TYPE(ComputeShader, 1, ValidShaderRecord, UsableComputeShader,
+	"m_name", {}, StoredShaderAssets, ComputeSourceAssets)
 
 // --- Polymorphic relations (UID base -> shader leaves) ---
 CEREAL_REGISTER_POLYMORPHIC_RELATION(neurus::UID, neurus::RenderShader)

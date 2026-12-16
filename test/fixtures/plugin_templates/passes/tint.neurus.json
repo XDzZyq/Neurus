@@ -1,0 +1,142 @@
+{
+  "project": {
+    "m_resources": {
+      "next_uid": 10,
+      "resources_": [
+        {
+          "key": 1,
+          "type": "neurus::ComputeShader",
+          "data": {
+            "value0": {
+              "value0": {},
+              "m_name": "Neurus:tint"
+            },
+            "m_compPath": "../res/shaders/tint.comp.glsl",
+            "m_defaults": [],
+            "stages": [
+              {
+                "key": 2,
+                "value": {
+                  "path": "../res/shaders/tint.comp.glsl",
+                  "code": "",
+                  "parsed": {
+                    "AB_list": [],
+                    "pass_list": [],
+                    "SB_list": [],
+                    "ubuffer_list": [],
+                    "struct_def_list": [],
+                    "uniform_list": [
+                      {
+                        "name": "inputImage",
+                        "type": 10,
+                        "count": 1,
+                        "binding": 0,
+                        "qualifiers": "",
+                        "actualType": "sampler2D",
+                        "imageFormat": ""
+                      },
+                      {
+                        "name": "outputImage",
+                        "type": 11,
+                        "count": 1,
+                        "binding": 1,
+                        "qualifiers": "writeonly",
+                        "actualType": "image2D",
+                        "imageFormat": "rgba16f"
+                      }
+                    ],
+                    "input_list": [],
+                    "output_list": [],
+                    "const_list": [],
+                    "glob_list": [],
+                    "vari_list": [],
+                    "func_list": [
+                      {
+                        "returnType": 7,
+                        "name": "ApplyTint",
+                        "body": "return vec4(color.rgb * vec3(1., 0.92, 0.82), color.a);",
+                        "args": [
+                          {
+                            "tuple_element0": 7,
+                            "tuple_element1": "color",
+                            "tuple_element2": "vec4"
+                          }
+                        ],
+                        "returnTypeName": "vec4"
+                      }
+                    ],
+                    "Main": "ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);\n    if (any(greaterThanEqual(pixel, imageSize(outputImage)))) return;\n    imageStore(outputImage, pixel, ApplyTint(texelFetch(inputImage, pixel, 0)));",
+                    "push_constants": [],
+                    "push_constants_var": "",
+                    "spec_constants": [],
+                    "local_size_x": 16,
+                    "local_size_y": 16,
+                    "local_size_z": 1,
+                    "extensions": [],
+                    "define_directives": [],
+                    "version": 450
+                  },
+                  "shaderGraph": "",
+                  "graphAuthored": false,
+                  "graphError": ""
+                }
+              }
+            ]
+          }
+        },
+        {
+          "key": 9,
+          "type": "neurus::RenderGraphNodeData",
+          "data": {
+            "value0": {},
+            "name": "tint",
+            "pass": "CustomComputePass",
+            "shader": 1,
+            "inputs": [
+              {
+                "name": "inputImage",
+                "type": "sampler2D",
+                "binding": 0,
+                "location": 0,
+                "tag": {
+                  "nullopt": true
+                }
+              }
+            ],
+            "outputs": [
+              {
+                "name": "outputImage",
+                "type": "image2D",
+                "binding": 1,
+                "location": 0,
+                "tag": {
+                  "nullopt": false,
+                  "data": {
+                    "format": 1,
+                    "usage": 2,
+                    "extent": 0,
+                    "layers": 0
+                  }
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "proj_exports": {
+      "exports": [
+        {
+          "id": "tint_shader",
+          "uid": 1,
+          "type": "neurus::ComputeShader"
+        },
+        {
+          "id": "tint",
+          "uid": 9,
+          "type": "neurus::RenderGraphNodeData"
+        }
+      ]
+    }
+  }
+}

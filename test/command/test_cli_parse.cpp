@@ -52,6 +52,17 @@ TEST(CliParse, ParseErrorsExitWithUsageCode)
 	EXPECT_EQ(RunCli({"neurus", "--help"}), static_cast<int>(CliExit::Ok));
 }
 
+TEST(CliParse, PluginFamiliesValidateHostOptionsBeforeSessionLookup)
+{
+	EXPECT_EQ(RunCli({"neurus", "plugin", "--help"}), static_cast<int>(CliExit::Ok));
+	EXPECT_EQ(RunCli({"neurus", "plugins", "install", "--help"}),
+	          static_cast<int>(CliExit::Ok));
+	EXPECT_EQ(RunCli({"neurus", "plugins", "--format", "json"}),
+	          static_cast<int>(CliExit::Usage));
+	EXPECT_EQ(RunCli({"neurus", "plugin", "studio", "analyze", "--timeout", "1junk"}),
+	          static_cast<int>(CliExit::Usage));
+}
+
 TEST(CliParse, VersionPrintsOnlyTheVersionNumber)
 {
 	testing::internal::CaptureStdout();

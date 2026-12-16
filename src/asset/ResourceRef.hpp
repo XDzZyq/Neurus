@@ -66,8 +66,7 @@ public:
 	void load_minimal(const Archive& ar, const int& uid)
 	{
 		reset();
-		// 0 and -1 both mean "no reference": old files wrote 0, and a null
-		// reference saves as -1.
+		// Null references use -1; non-optional fields may also contain 0.
 		if (uid <= 0) return;
 		const auto* input = dynamic_cast<const ResourceInputArchive*>(&ar);
 		if (!input)
@@ -75,7 +74,7 @@ public:
 				" requires a ResourceInputArchive");
 		auto value = input->Pool().Get<T>(uid);
 		if constexpr (Accept != nullptr)
-			if (value && !Accept(*value)) value.reset();
+			if (value && !input->MetadataOnly() && !Accept(*value)) value.reset();
 		m_value = std::move(value);
 	}
 

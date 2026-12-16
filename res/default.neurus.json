@@ -90,7 +90,7 @@
                     "type": "neurus::MeshData",
                     "data": {
                         "value0": {},
-                        "m_path": "res/obj/sphere.obj"
+                        "m_path": "obj/sphere.obj"
                     }
                 },
                 {
@@ -175,7 +175,7 @@
                     "type": "neurus::ImageData",
                     "data": {
                         "value0": {},
-                        "m_path": "res/tex/hdr/room.hdr"
+                        "m_path": "tex/hdr/room.hdr"
                     }
                 },
                 {

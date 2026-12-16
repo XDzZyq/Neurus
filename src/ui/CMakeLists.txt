@@ -10,6 +10,8 @@ block()
 endblock()
 
 add_library(neurus_ui STATIC
+	panels/PluginPreferences.hpp
+	panels/PluginPreferences.cpp
 	UIManager.hpp
 	UIManager.cpp
 	UIContext.hpp
@@ -31,6 +33,14 @@ add_library(neurus_ui STATIC
 	items/ScalarSlider.cpp
 	items/OutlinerRow.hpp
 	items/OutlinerRow.cpp
+	items/PluginRow.hpp
+	items/PluginRow.cpp
+	menu/UIMenu.hpp
+	menu/UIMenu.cpp
+	menu/HistoryMenu.hpp
+	menu/HistoryMenu.cpp
+	menu/PluginScriptsMenu.hpp
+	menu/PluginScriptsMenu.cpp
 	items/ProfilingRow.hpp
 	items/ProfilingRow.cpp
 	items/Vec3Spin.hpp
@@ -150,6 +160,10 @@ qt_add_resources(neurus_ui "icons"
 		"${CMAKE_SOURCE_DIR}/res/ui/icons/scene/environment.svg"
 		"${CMAKE_SOURCE_DIR}/res/ui/icons/scene/light.svg"
 		"${CMAKE_SOURCE_DIR}/res/ui/icons/scene/mesh.svg"
+		"${CMAKE_SOURCE_DIR}/res/ui/icons/general/download.svg"
+		"${CMAKE_SOURCE_DIR}/res/ui/icons/general/update.svg"
+		"${CMAKE_SOURCE_DIR}/res/ui/icons/general/settings.svg"
+		"${CMAKE_SOURCE_DIR}/res/ui/icons/general/cancel.svg"
 		"${CMAKE_SOURCE_DIR}/res/ui/icons/editor/movie.svg"
 		"${CMAKE_SOURCE_DIR}/res/ui/icons/editor/movie_off.svg"
 		"${CMAKE_SOURCE_DIR}/res/ui/icons/editor/preview_invisible.svg"

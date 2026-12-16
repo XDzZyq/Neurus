@@ -16,6 +16,9 @@ add_subdirectory(ipc)
 # Platform Layer (Vulkan surface abstraction - leaf dependency)
 add_subdirectory(platform)
 
+# Installed plugin descriptors and lifecycle (no Qt, Vulkan or embedded Python).
+add_subdirectory(plugin)
+
 # Asset Layer (CPU-side data only - no internal dependencies)
 add_subdirectory(asset)
 

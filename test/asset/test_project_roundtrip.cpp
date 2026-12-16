@@ -29,18 +29,21 @@
 #include <stdexcept>
 #include <string>
 
-#include <cstdio>   // std::remove
-
 #include "asset/Project.hpp"
+#include "asset/AssetStore.hpp"
 #include "app/ApplicationCore.hpp"
 #include "asset/data/ImageData.hpp"
 #include "asset/data/RenderGraphData.hpp"
+#include "asset/data/RenderGraphNodeData.hpp"
 #include "core/Log.hpp"
 #include "editor/Editor.hpp"
 #include "editor/RenderManager.hpp"
+#include "editor/events/ExportEvents.hpp"
+#include "editor/events/GraphEvents.hpp"
 #include "render_api/RenderRequestSink.hpp"
 #include "shader/BuiltInRenderData.hpp"
 #include "shader/ComputeShader.hpp"
+#include "shader/RenderShader.hpp"
 #include "asset/components/SceneComponent.hpp"
 #include "asset/components/ResourceComponent.hpp"
 #include "asset/data/render_graph/RenderGraphRecord.hpp"
@@ -56,21 +59,40 @@
 using namespace neurus;
 
 // -----------------------------------------------------------------------
-// RAII temporary file cleaner
+// RAII project output directory
 // -----------------------------------------------------------------------
 
-/**
- * @brief RAII wrapper that removes the temporary file on destruction.
- *
- * Ensures test-generated .neurus.json files are cleaned up even if
- * the test fails with an exception.
- */
-struct TempFile
+namespace
 {
-	std::string path;
-	explicit TempFile(std::string p) : path(std::move(p)) {}
-	~TempFile() { std::remove(path.c_str()); }
+// Keep document arguments relative and sibling saves in the same directory.
+// Only a successful exclusive create grants ownership of the whole tree.
+class ProjectOutputs
+{
+public:
+	ProjectOutputs()
+	{
+		const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+		for (int attempt = 0; attempt < 100; ++attempt)
+		{
+			root = std::filesystem::current_path() /
+				("project-roundtrip-" + std::to_string(stamp) + "-" + std::to_string(attempt));
+			if (std::filesystem::create_directory(root)) return;
+		}
+		throw std::runtime_error("Could not reserve a project roundtrip directory");
+	}
+	ProjectOutputs(const ProjectOutputs&) = delete;
+	ProjectOutputs& operator=(const ProjectOutputs&) = delete;
+	~ProjectOutputs()
+	{
+		std::error_code error;
+		std::filesystem::remove_all(root, error);
+	}
+	std::string File(const char* name) const { return (root.filename() / name).generic_string(); }
+
+private:
+	std::filesystem::path root;
 };
+} // namespace
 
 // -----------------------------------------------------------------------
 // Helpers
@@ -106,20 +128,21 @@ static project::Project MakeProject(Scene& scene, std::shared_ptr<RenderConfig>&
  */
 TEST(ProjectRoundtrip, EmptyScene)
 {
-	TempFile tmp("test_rt_empty.neurus.json");
+	const ProjectOutputs outputs;
+	const auto path = outputs.File("test_rt_empty.neurus.json");
 	{
 		Scene scene;
 		auto config = std::make_shared<RenderConfig>();
 		ResourceManager resources;
 		auto p = MakeProject(scene, config, resources);
-		p.Save(tmp.path);
+		p.Save(path);
 	}
 	Scene loadedScene;
 	auto loadedConfig = std::make_shared<RenderConfig>();
 	ResourceManager loadedResources;
 	{
 		auto p = MakeProject(loadedScene, loadedConfig, loadedResources);
-		p.Load(tmp.path);
+		p.Load(path);
 	}
 	EXPECT_TRUE(loadedScene.cam_list.empty());
 	EXPECT_EQ(loadedScene.GetActiveCamera(), nullptr);
@@ -141,7 +164,8 @@ TEST(ProjectRoundtrip, EmptyScene)
  */
 TEST(ProjectRoundtrip, FullScene)
 {
-	TempFile tmp("test_rt_full.neurus.json");
+	const ProjectOutputs outputs;
+	const auto path = outputs.File("test_rt_full.neurus.json");
 	int meshDataId = 0;
 	{
 		Scene scene;
@@ -175,14 +199,14 @@ TEST(ProjectRoundtrip, FullScene)
 		scene.UseLight(light);
 
 		auto p = MakeProject(scene, config, resources);
-		p.Save(tmp.path);
+		p.Save(path);
 	}
 	Scene loadedScene;
 	auto loadedConfig = std::make_shared<RenderConfig>();
 	ResourceManager loadedResources;
 	{
 		auto p = MakeProject(loadedScene, loadedConfig, loadedResources);
-		p.Load(tmp.path);
+		p.Load(path);
 	}
 
 	// Pool sizes
@@ -239,7 +263,8 @@ TEST(ProjectRoundtrip, FullScene)
  */
 TEST(ProjectRoundtrip, SelectionState)
 {
-	TempFile tmp("test_rt_selection.neurus.json");
+	const ProjectOutputs outputs;
+	const auto path = outputs.File("test_rt_selection.neurus.json");
 	int meshUid = 0;
 	int lightUid = 0;
 	{
@@ -247,7 +272,7 @@ TEST(ProjectRoundtrip, SelectionState)
 		auto config = std::make_shared<RenderConfig>();
 		ResourceManager resources;
 
-		auto meshData = resources.Load<MeshData>("obj/cube.obj");
+		auto meshData = resources.Load<MeshData>("res/obj/sphere.obj");
 		auto mesh = resources.Load<Mesh>(meshData);
 		scene.UseMesh(mesh);
 		meshUid = mesh->GetObjectID();
@@ -261,14 +286,14 @@ TEST(ProjectRoundtrip, SelectionState)
 		scene.selections.Select(light.get(), true);
 
 		auto p = MakeProject(scene, config, resources);
-		p.Save(tmp.path);
+		p.Save(path);
 	}
 	Scene loadedScene;
 	auto loadedConfig = std::make_shared<RenderConfig>();
 	ResourceManager loadedResources;
 	{
 		auto p = MakeProject(loadedScene, loadedConfig, loadedResources);
-		p.Load(tmp.path);
+		p.Load(path);
 	}
 
 	// Both objects selected, light is active.
@@ -363,10 +388,123 @@ TEST(ProjectRoundtrip, IndexRestoresPlainUidAlongsideNamedDerivedTypes)
 
 }
 
+TEST(ProjectRoundtrip, ApplicationCorePersistsEditorExportsAndTheirHistory)
+{
+	const ProjectOutputs outputs;
+	const auto exportedFile = outputs.File("exported.neurus.json");
+	const auto absentFile = outputs.File("without_exports.neurus.json");
+	ApplicationCore app;
+	std::string layout, error;
+	Editor writer(nullptr, app.RenderDefaults());
+	writer.Initialize();
+	writer.NewScene();
+	auto& events = writer.GetEventQueue();
+	events.Emit(editor::intent::CreateRenderGraph{});
+	const auto& graph = writer.GetRenderGraph();
+	const int composeUid = graph.NodeUid(*graph.FindNode("compose"));
+	const int fxaaUid = graph.NodeUid(*graph.FindNode("fxaa"));
+	events.Emit(editor::intent::MarkExport{composeUid, "public_compose", &error});
+	ASSERT_TRUE(error.empty()) << error;
+	events.Emit(editor::intent::RetargetExport{"public_compose", fxaaUid, &error});
+	ASSERT_TRUE(error.empty()) << error;
+	writer.GetOperations().Undo(); // Save an export with a pending retarget redo.
+	ASSERT_EQ(writer.GetExportState().entries.size(), 1u);
+	EXPECT_EQ(writer.GetExportState().entries.front().uid, composeUid);
+	ASSERT_TRUE(app.SaveProject(exportedFile, writer, layout, error)) << error;
+	{
+		std::ifstream input(exportedFile);
+		const std::string contents((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+		EXPECT_NE(contents.find("proj_exports"), std::string::npos);
+	}
+
+	Editor reader(nullptr, app.RenderDefaults());
+	reader.Initialize();
+	ASSERT_TRUE(app.LoadProject(exportedFile, reader, layout, error)) << error;
+	ASSERT_EQ(reader.GetExportState().entries.size(), 1u);
+	EXPECT_EQ(reader.GetExportState().entries.front().id, "public_compose");
+	EXPECT_EQ(reader.GetExportState().entries.front().uid, composeUid);
+	EXPECT_EQ(reader.GetExportState().entries.front().type,
+	          reader.GetResourceManager().RegisteredTypeName(composeUid));
+	ASSERT_TRUE(reader.GetOperations().CanRedo());
+	reader.GetOperations().Redo();
+	ASSERT_EQ(reader.GetExportState().entries.size(), 1u);
+	EXPECT_EQ(reader.GetExportState().entries.front().uid, fxaaUid);
+	reader.GetOperations().Undo();
+	ASSERT_EQ(reader.GetExportState().entries.size(), 1u);
+	EXPECT_EQ(reader.GetExportState().entries.front().uid, composeUid);
+	reader.GetOperations().Undo(); // The public mark survives project history persistence too.
+	EXPECT_TRUE(reader.GetExportState().entries.empty());
+	reader.GetOperations().Redo();
+	ASSERT_EQ(reader.GetExportState().entries.size(), 1u);
+	EXPECT_EQ(reader.GetExportState().entries.front().uid, composeUid);
+
+	reader.NewScene();
+	EXPECT_TRUE(reader.GetExportState().entries.empty());
+	ASSERT_TRUE(app.LoadProject(exportedFile, reader, layout, error)) << error;
+	ASSERT_EQ(reader.GetExportState().entries.size(), 1u);
+	EXPECT_EQ(reader.GetExportState().entries.front().uid, composeUid);
+	Editor noExports(nullptr, app.RenderDefaults());
+	noExports.Initialize();
+	noExports.NewScene();
+	ASSERT_TRUE(app.SaveProject(absentFile, noExports, layout, error)) << error;
+	{
+		std::ifstream input(absentFile);
+		const std::string contents((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+		EXPECT_EQ(contents.find("proj_exports"), std::string::npos);
+	}
+	ASSERT_TRUE(app.LoadProject(absentFile, reader, layout, error)) << error;
+	EXPECT_TRUE(reader.GetExportState().entries.empty());
+}
+
+TEST(ProjectRoundtrip, NestedDocumentUsesSameAssetForApplicationAndLibraryOpen)
+{
+	namespace fs = std::filesystem;
+	const auto package = AssetStore::CreateTransient();
+	const auto directory = package.Root() / "documents";
+	ASSERT_TRUE(fs::create_directory(directory));
+	const auto document = directory / "scene.json";
+	const std::string triangle = "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
+	std::ofstream(directory / "model.obj") << triangle;
+	std::ofstream(package.Root() / "model.obj") << triangle << "v 1 1 0\nf 2 4 3\n";
+	ApplicationCore app;
+	std::string layout, error;
+	int id;
+	{
+		Editor writer(nullptr, app.RenderDefaults());
+		writer.NewScene();
+		auto& pool = writer.GetResourceManager();
+		const auto model = pool.Load<MeshData>(AssetStore::Open(directory).Bind("model.obj"));
+		id = model->GetObjectID();
+		ASSERT_TRUE(app.SaveProject(document, writer, layout, error)) << error;
+	}
+	const auto check = [id](const ResourceManager& pool)
+	{
+		const auto model = pool.Get<MeshData>(id);
+		ASSERT_TRUE(model);
+		EXPECT_EQ(model->GetPath(), "model.obj");
+		EXPECT_EQ(model->GetVertexCount(), 3u);
+	};
+	// File Open and session commands converge at ApplicationCore::LoadProject.
+	Editor reader(nullptr, app.RenderDefaults());
+	ASSERT_TRUE(app.LoadProject(document, reader, layout, error)) << error;
+	check(reader.GetResourceManager());
+	const auto utf8 = document.generic_u8string();
+	for (const AssetPath path : {AssetPath(std::string(utf8.begin(), utf8.end())),
+	                             package.Bind("documents/scene.json")})
+	{
+		ResourceManager resources;
+		project::Project project;
+		project.Register<project::ResourceComponent>(resources);
+		project.Load(path);
+		check(resources);
+	}
+}
+
 TEST(ProjectRoundtrip, MixedPoolContentLoads)
 {
-	TempFile projectFile("test_mixed_pool.neurus.json");
-	TempFile savedCopy("test_mixed_pool_saved.neurus.json");
+	const ProjectOutputs outputs;
+	const auto projectFile = outputs.File("test_mixed_pool.neurus.json");
+	const auto savedCopy = outputs.File("test_mixed_pool_saved.neurus.json");
 	ApplicationCore app;
 	Editor writer(nullptr, app.RenderDefaults());
 	writer.NewScene();
@@ -383,6 +521,13 @@ TEST(ProjectRoundtrip, MixedPoolContentLoads)
 	scene.selections.Select(second.get(), false);
 	const auto unusedMesh = source.Load<MeshData>("res/obj/cornellbox/monkey.obj");
 	const auto unusedImage = source.Load<ImageData>("res/tex/rough.png");
+	const auto unusedShaderMesh = source.Load<Mesh>(unusedMesh);
+	const auto renderShader = source.Load<RenderShader>("UnusedMeshShader",
+		ShaderData::ResolveSourcePath("res/shaders/render/gbuffer.vert.glsl"),
+		ShaderData::ResolveSourcePath("res/shaders/render/gbuffer.frag.glsl"));
+	ASSERT_TRUE(renderShader->ParseAndGenerate());
+	ASSERT_TRUE(renderShader->CompileToSpv());
+	unusedShaderMesh->SetObjShader(renderShader);
 	ASSERT_GT(unusedMesh->GetVertexCount(), 0u);
 	ASSERT_TRUE(unusedImage->IsValid());
 
@@ -396,15 +541,22 @@ TEST(ProjectRoundtrip, MixedPoolContentLoads)
 	ASSERT_TRUE(shader->CompileToSpv());
 	ASSERT_EQ(inactiveGraph->nodes.at(5)->name, "compose");
 	inactiveGraph->nodes.at(5)->data.Pass()->shader = shader;
+	inactiveGraph->SyncMember(*inactiveGraph->nodes.at(5));
+	const int inactiveComposeUid = inactiveGraph->NodeUid(*inactiveGraph->nodes.at(5));
+	const auto inactiveComposeDefinition = source.Get<RenderGraphNodeData>(inactiveComposeUid);
+	ASSERT_TRUE(inactiveComposeDefinition);
+	ASSERT_TRUE(inactiveComposeDefinition->Pass());
+	ASSERT_TRUE(inactiveComposeDefinition->Pass()->shader);
+	EXPECT_EQ(inactiveComposeDefinition->Pass()->shader.id(), shader->GetObjectID());
 	std::string error, layout;
-	ASSERT_TRUE(app.SaveProject(projectFile.path, writer, layout, error)) << error;
+	ASSERT_TRUE(app.SaveProject(projectFile, writer, layout, error)) << error;
 
 	ProjectOpenSink sink;
 	Editor reader(&sink, app.RenderDefaults());
 	const auto& log = LogBuffer::instance();
 	[[maybe_unused]] auto since = log.HeadSeq();
 	const auto start = std::chrono::steady_clock::now();
-	ASSERT_TRUE(app.LoadProject(projectFile.path, reader, layout, error)) << error;
+	ASSERT_TRUE(app.LoadProject(projectFile, reader, layout, error)) << error;
 	const auto elapsed = std::chrono::steady_clock::now() - start;
 	RecordProperty("open_us", std::to_string(std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count()));
 #if defined(_DEBUG) || !defined(NDEBUG)
@@ -424,10 +576,28 @@ TEST(ProjectRoundtrip, MixedPoolContentLoads)
 	EXPECT_EQ(reader.GetRenderManager().GraphData()->GetObjectID(), activeGraph->GetObjectID());
 
 	since = log.HeadSeq();
-	ASSERT_TRUE(app.SaveProject(savedCopy.path, reader, layout, error)) << error;
+	ASSERT_TRUE(app.SaveProject(savedCopy, reader, layout, error)) << error;
 #if defined(_DEBUG) || !defined(NDEBUG)
 	ExpectContentLoads(since, "save", {0, 0, 0, 0});
+	for (auto seq = since + 1; seq <= log.HeadSeq(); ++seq)
+	{
+		LogEntry entry;
+		ASSERT_TRUE(log.BySeq(seq, entry));
+		EXPECT_EQ(entry.message.find("Object has no resource pool membership"), std::string::npos);
+	}
 #endif
+	ResourceManager copiedPool;
+	project::Project copiedProject;
+	copiedProject.Register<project::ResourceComponent>(copiedPool);
+	copiedProject.Load(savedCopy);
+	const auto copiedGraph = copiedPool.Get<RenderGraphData>(inactiveGraph->GetObjectID());
+	ASSERT_TRUE(copiedGraph);
+	ASSERT_TRUE(copiedGraph->nodes.at(5)->data.Pass()->shader);
+	EXPECT_EQ(copiedGraph->nodes.at(5)->data.Pass()->shader->GetObjectID(), shader->GetObjectID());
+	const auto copiedMesh = copiedPool.Get<Mesh>(unusedShaderMesh->GetObjectID());
+	ASSERT_TRUE(copiedMesh);
+	ASSERT_TRUE(copiedMesh->o_shader);
+	EXPECT_EQ(copiedMesh->o_shader->GetObjectID(), renderShader->GetObjectID());
 	since = log.HeadSeq();
 	const auto& pool = reader.GetResourceManager();
 	const auto mesh = pool.Get<MeshData>(unusedMesh->GetObjectID());
@@ -450,7 +620,8 @@ TEST(ProjectRoundtrip, MixedPoolContentLoads)
 
 TEST(ProjectRoundtrip, UnreadablePoolFailsLoadProjectAndLeavesFileUntouched)
 {
-	TempFile projectFile("test_unreadable_pool.neurus.json");
+	const ProjectOutputs outputs;
+	const auto projectFile = outputs.File("test_unreadable_pool.neurus.json");
 	ApplicationCore app;
 	Editor writer(nullptr, app.RenderDefaults());
 	writer.NewScene();
@@ -464,16 +635,16 @@ TEST(ProjectRoundtrip, UnreadablePoolFailsLoadProjectAndLeavesFileUntouched)
 	scene.UseMesh(mesh);
 
 	std::string error, layout;
-	ASSERT_TRUE(app.SaveProject(projectFile.path, writer, layout, error)) << error;
+	ASSERT_TRUE(app.SaveProject(projectFile, writer, layout, error)) << error;
 
 	// Corrupt one record's type so the pool cannot be indexed.
 	{
 		nlohmann::ordered_json document;
-		{ std::ifstream file(projectFile.path); file >> document; }
+		{ std::ifstream file(projectFile); file >> document; }
 		auto& entries = document.at("project").at("m_resources").at("resources_");
 		ASSERT_FALSE(entries.empty());
 		entries.front().at("type") = "neurus::NoSuchType";
-		std::ofstream file(projectFile.path);
+		std::ofstream file(projectFile);
 		file << document;
 	}
 	const auto readBytes = [](const std::filesystem::path& path)
@@ -482,14 +653,14 @@ TEST(ProjectRoundtrip, UnreadablePoolFailsLoadProjectAndLeavesFileUntouched)
 		return std::string((std::istreambuf_iterator<char>(file)),
 		                   std::istreambuf_iterator<char>());
 	};
-	const std::string beforeBytes = readBytes(projectFile.path);
+	const std::string beforeBytes = readBytes(projectFile);
 	const std::string beforePath = app.ProjectPath();
 
 	Editor reader(nullptr, app.RenderDefaults());
-	EXPECT_FALSE(app.LoadProject(projectFile.path, reader, layout, error));
+	EXPECT_FALSE(app.LoadProject(projectFile, reader, layout, error));
 	EXPECT_NE(error.find("Unreadable resource record"), std::string::npos) << error;
 	EXPECT_EQ(app.ProjectPath(), beforePath);
-	EXPECT_EQ(readBytes(projectFile.path), beforeBytes);
+	EXPECT_EQ(readBytes(projectFile), beforeBytes);
 }
 
 TEST(ProjectRoundtrip, DuplicateCameraNamesAreClaimedInUidOrder)

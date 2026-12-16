@@ -9,6 +9,7 @@
 
 #include "asset/data/render_graph/RenderGraphRecord.hpp"
 #include "asset/data/RenderGraphData.hpp"
+#include "asset/data/RenderGraphNodeData.hpp"
 #include "asset/data/ShaderData.hpp"
 #include "asset/ResourceManager.hpp"
 #include "asset/data/render_graph/CPUGraphValidation.hpp"
@@ -219,7 +220,7 @@ TEST(RenderGraphDocument, RoundTripPreservesTopology)
 	EXPECT_EQ(restored, original);
 
 	std::vector<std::string> problems;
-	const auto copy = neurus::project::FromRecord(restored, problems);
+	const auto copy = neurus::project::FromRecord(restored, problems, graph);
 	EXPECT_TRUE(problems.empty());
 	EXPECT_EQ(neurus::project::ToRecord(*copy), original);
 	EXPECT_EQ(copy->Hash(), graph.Hash());
@@ -263,7 +264,7 @@ TEST(RenderGraphDocument, MissingAliasesAndSelectionUseDefaults)
 	const auto restored = Deserialize(document.dump());
 	EXPECT_EQ(restored, expected);
 	std::vector<std::string> problems;
-	const auto copy = neurus::project::FromRecord(restored, problems);
+	const auto copy = neurus::project::FromRecord(restored, problems, graph);
 	ASSERT_TRUE(problems.empty());
 	EXPECT_EQ(copy->Hash(), graph.Hash());
 	EXPECT_EQ(neurus::project::ToRecord(*copy), expected);
@@ -274,16 +275,15 @@ TEST(RenderGraphDocument, MissingPresentationFieldsKeepTheirSiblings)
 {
 	RenderGraphRecord original;
 	RenderGraphNodeRecord node;
+	node.uid = 42;
 	node.name = "custom";
-	node.pass = "CustomComputePass";
-	node.shaderUid = 42;
 	node.alias = "Custom pass";
 	node.width = 320.0f;
 	node.inputAliases["inputImage"] = "Source";
 	node.outputAliases["outputImage"] = "Result";
 	original.nodes.push_back(node);
-	original.selectedNodes = {node.name};
-	original.activeNode = node.name;
+	original.selectedNodes = {node.uid};
+	original.activeNode = node.uid;
 	for (const std::string field : {"width", "alias", "inputAliases", "outputAliases", "selectedNodes", "activeNode"})
 	{
 		SCOPED_TRACE(field);
@@ -298,7 +298,7 @@ TEST(RenderGraphDocument, MissingPresentationFieldsKeepTheirSiblings)
 		if (field == "inputAliases") expected.nodes[0].inputAliases.clear();
 		if (field == "outputAliases") expected.nodes[0].outputAliases.clear();
 		if (field == "selectedNodes") expected.selectedNodes.clear();
-		if (field == "activeNode") expected.activeNode.clear();
+		if (field == "activeNode") expected.activeNode = 0;
 		EXPECT_EQ(Deserialize(document.dump()), expected);
 	}
 }
@@ -307,8 +307,8 @@ TEST(RenderGraphDocument, PresentMalformedAliasesAndSelectionAreRejected)
 {
 	RenderGraphRecord record;
 	RenderGraphNodeRecord node;
+	node.uid = 1;
 	node.name = "node";
-	node.pass = "CustomComputePass";
 	node.inputAliases["inputImage"] = "Source";
 	node.outputAliases["outputImage"] = "Result";
 	record.nodes.push_back(node);
@@ -333,7 +333,7 @@ TEST(RenderGraphDocument, PresentMalformedAliasesAndSelectionAreRejected)
 	corrupt.push_back(saved);
 	corrupt.back()["graph"]["selectedNodes"] = "node";
 	corrupt.push_back(saved);
-	corrupt.back()["graph"]["selectedNodes"] = nlohmann::ordered_json::array({42});
+	corrupt.back()["graph"]["selectedNodes"] = nlohmann::ordered_json::array({"node"});
 	corrupt.push_back(saved);
 	corrupt.back()["graph"]["selectedNodes"] = nlohmann::ordered_json::object();
 	corrupt.push_back(saved);
@@ -347,32 +347,242 @@ TEST(RenderGraphDocument, PresentMalformedAliasesAndSelectionAreRejected)
 
 TEST(RenderGraphDocument, SavedInputsLoadWithoutAPassCatalog)
 {
+	neurus::ResourceManager resources;
+	auto definition = resources.Load<neurus::RenderGraphNodeData>("lighting");
+	// A custom pass can retain an incomplete authored socket draft without a
+	// built-in catalog; fixed LightingPass ports are not resource-authored.
+	definition->payload = neurus::PassNode{"CustomComputePass", {}};
+	definition->inputs.push_back({"savedPosition", neurus::PortDirection::Input, "sampler2D", 7, 0});
 	RenderGraphRecord record;
 	neurus::project::RenderGraphNodeRecord node;
+	node.uid = definition->GetObjectID();
 	node.name = "lighting";
-	node.pass = "LightingPass";
-	node.inputs.push_back({"savedPosition", neurus::PortDirection::Input, "sampler2D", 7, 0});
 	record.nodes.push_back(node);
 
 	std::vector<std::string> problems;
-	const auto graph = neurus::project::FromRecord(Deserialize(Serialize(record)), problems);
+	const auto graph = neurus::project::FromRecord(Deserialize(Serialize(record)), problems, &resources);
 	EXPECT_TRUE(problems.empty());
 
 	ASSERT_EQ(graph->nodes.size(), 1u);
 	ASSERT_EQ(graph->nodes[0]->inputs.size(), 1u);
 	EXPECT_EQ(graph->nodes[0]->inputs[0]->name, "savedPosition");
-	EXPECT_EQ(graph->nodes[0]->inputs[0]->data, node.inputs[0]);
+	EXPECT_EQ(graph->nodes[0]->inputs[0]->data, definition->inputs[0]);
 	EXPECT_TRUE(graph->nodes[0]->outputs.empty());
+}
+
+TEST(RenderGraphDocument, FixedInterfacesRejectTamperedNodeDefinitionsButCustomDraftsRecover)
+{
+	neurus::ResourceManager resources;
+	const auto camera = resources.Load<neurus::RenderGraphNodeData>("camera");
+	camera->payload = neurus::DataNode{"Camera"};
+	// Neither a forged image output nor a forged CameraUBO shape may redefine
+	// the fixed Camera interface, even when the topology references that port.
+	camera->outputs.push_back({"camera", neurus::PortDirection::Output, "sampler2D"});
+	camera->outputs.push_back({"forgedImage", neurus::PortDirection::Output, "sampler2D"});
+	RenderGraphRecord cameraRecord;
+	cameraRecord.nodes.push_back({.uid = camera->GetObjectID(), .name = "camera"});
+	cameraRecord.outputs.push_back({"color", camera->GetObjectID(), "forgedImage"});
+	std::vector<std::string> problems;
+	EXPECT_THROW(neurus::project::FromRecord(cameraRecord, problems, &resources), std::invalid_argument);
+
+	const auto fixed = resources.Load<neurus::RenderGraphNodeData>("geometry");
+	fixed->payload = neurus::PassNode{"GeometryPass", {}};
+	fixed->outputs.push_back({"invented", neurus::PortDirection::Output, "vec4"});
+	RenderGraphRecord fixedRecord;
+	fixedRecord.nodes.push_back({.uid = fixed->GetObjectID(), .name = "geometry"});
+	problems.clear();
+	EXPECT_THROW(neurus::project::FromRecord(fixedRecord, problems, &resources), std::invalid_argument);
+
+	// A custom pass is different: its saved interface is an editable draft.
+	// Missing shader declarations must not erase its sockets or their wiring.
+	const auto custom = resources.Load<neurus::RenderGraphNodeData>("custom");
+	custom->payload = neurus::PassNode{"CustomComputePass", {}};
+	custom->inputs.push_back({"draftInput", neurus::PortDirection::Input, "sampler2D", 7});
+	custom->outputs.push_back({"draftOutput", neurus::PortDirection::Output, "image2D", 8, 0,
+		neurus::GraphOutputTag{neurus::GraphFormat::Rgba16f, neurus::GraphUsage::StorageSampled}});
+	RenderGraphRecord draftRecord;
+	draftRecord.nodes.push_back({.uid = custom->GetObjectID(), .name = "custom"});
+	draftRecord.outputs.push_back({"color", custom->GetObjectID(), "draftOutput"});
+	problems.clear();
+	const auto draft = neurus::project::FromRecord(draftRecord, problems, &resources);
+	ASSERT_TRUE(problems.empty());
+	ASSERT_EQ(draft->nodes.size(), 1u);
+	ASSERT_EQ(draft->nodes.front()->inputs.size(), 1u);
+	ASSERT_EQ(draft->nodes.front()->outputs.size(), 1u);
+	EXPECT_EQ(draft->nodes.front()->inputs.front()->data, custom->inputs.front());
+	EXPECT_EQ(draft->nodes.front()->outputs.front()->data, custom->outputs.front());
+	EXPECT_EQ(neurus::project::ToRecord(*draft), draftRecord);
+	neurus::CPUPorts savedInterface;
+	savedInterface.kind = "CustomComputePass";
+	savedInterface.ports = custom->inputs;
+	savedInterface.ports.insert(savedInterface.ports.end(), custom->outputs.begin(), custom->outputs.end());
+	neurus::test::FakePortSource catalog;
+	catalog.Set("CustomComputePass", savedInterface);
+	auto declared = savedInterface;
+	declared.ports.front().binding = 9; // New shader declaration disagrees with saved draft binding 7.
+	const auto diagnostics = neurus::ValidateCPUGraph(*draft, catalog,
+		[&](const neurus::CPUNode&) { return declared; });
+	EXPECT_TRUE(HasDiagnostic(diagnostics, "custom", "socket differs from declared input role"));
+	EXPECT_EQ(draft->nodes.front()->inputs.front()->data.binding, 7u);
+}
+
+TEST(RenderGraphDocument, FixedGeometryContractCannotBeOverriddenBySavedSockets)
+{
+	const auto ports = neurus::test::MakeRealPortSource();
+	const RenderGraphData defaults(ports);
+	const auto* geometry = FindNode(defaults, "geometry");
+	ASSERT_NE(geometry, nullptr);
+	ASSERT_FALSE(geometry->inputs.empty());
+	ASSERT_FALSE(geometry->outputs.empty());
+	const auto* canonical = defaults.Definition(defaults.NodeUid(*geometry));
+	ASSERT_NE(canonical, nullptr);
+	const auto restore = [canonical](const auto& edit, bool withShader = false) {
+		neurus::ResourceManager pool;
+		auto node = pool.Load<neurus::RenderGraphNodeData>("geometry_definition");
+		node->payload = neurus::PassNode{"GeometryPass", {}};
+		// The default graph is the fixture; only the tested field is tampered.
+		node->inputs = canonical->inputs;
+		node->outputs = canonical->outputs;
+		if (withShader) node->Pass()->shader = pool.Load<TestShader>();
+		edit(*node);
+		RenderGraphRecord record;
+		record.nodes.push_back({.uid = node->GetObjectID(), .name = "geometry_local"});
+		std::vector<std::string> problems;
+		return neurus::project::FromRecord(record, problems, &pool);
+	};
+
+	// Establish that the untampered default fixture itself is accepted.
+	ASSERT_NO_THROW(restore([](auto&) {}));
+	EXPECT_THROW(restore([](auto& node) {
+		node.inputs.push_back({"forgedInput", neurus::PortDirection::Input, "sampler2D", 200});
+	}), std::invalid_argument);
+	EXPECT_THROW(restore([](auto& node) { node.outputs.front().binding += 1; }), std::invalid_argument);
+	EXPECT_THROW(restore([](auto& node) { node.outputs.pop_back(); }), std::invalid_argument);
+	EXPECT_THROW(restore([](auto& node) { node.inputs.front().direction = neurus::PortDirection::Output; }), std::invalid_argument);
+	EXPECT_THROW(restore([](auto& node) { node.outputs.front().type = "image2D"; }), std::invalid_argument);
+	// A descriptor that belongs to the input role is still invalid when stored
+	// in the output container, even though its direction field is unchanged.
+	EXPECT_THROW(restore([](auto& node) {
+		node.outputs.push_back(node.inputs.front());
+		node.inputs.erase(node.inputs.begin());
+	}), std::invalid_argument);
+	// Shader-selected fixed passes can rename existing roles, but may not invent
+	// extra descriptor roles or redefine a fixed output's physical tag.
+	const auto renamed = restore([](auto& node) {
+		node.inputs.front().name = "renamedInput";
+		node.outputs.front().name = "renamedOutput";
+	}, true);
+	ASSERT_NE(renamed, nullptr);
+	ASSERT_EQ(renamed->nodes.size(), 1u);
+	EXPECT_EQ(renamed->nodes.front()->inputs.front()->name, "renamedInput");
+	EXPECT_EQ(renamed->nodes.front()->outputs.front()->name, "renamedOutput");
+	const auto* geometryPorts = ports.FindPassPorts("GeometryPass");
+	ASSERT_NE(geometryPorts, nullptr);
+	auto shaderRoles = *geometryPorts;
+	for (auto& port : shaderRoles.ports)
+	{
+		if (port.name == canonical->inputs.front().name && port.direction == neurus::PortDirection::Input)
+			port.name = "renamedInput";
+		if (port.name == canonical->outputs.front().name && port.direction == neurus::PortDirection::Output)
+			port.name = "renamedOutput";
+	}
+	const auto effective = neurus::WithShaderPortNames(*geometryPorts, shaderRoles);
+	ASSERT_TRUE(effective.problems.empty());
+	const auto diagnostics = neurus::ValidateCPUGraph(*renamed, ports,
+		[&](const neurus::CPUNode&) { return effective; });
+	EXPECT_FALSE(HasDiagnostic(diagnostics, "geometry_local", "socket differs"));
+	EXPECT_THROW(restore([](auto& node) {
+		node.outputs.push_back({"forgedOutput", neurus::PortDirection::Output, "vec4", 200});
+	}, true), std::invalid_argument);
+	EXPECT_THROW(restore([](auto& node) {
+		node.outputs.front().tag = neurus::GraphOutputTag{
+			neurus::GraphFormat::R32Uint, neurus::GraphUsage::ColorSampled};
+	}, true), std::invalid_argument);
+	// Role equality alone must not make unusable port keys authoritative.
+	EXPECT_THROW(restore([](auto& node) { node.inputs.front().name.clear(); }, true), std::invalid_argument);
+	EXPECT_THROW(restore([](auto& node) { node.outputs.front().name.clear(); }, true), std::invalid_argument);
+	EXPECT_THROW(restore([](auto& node) {
+		node.outputs[1].name = node.outputs.front().name;
+	}, true), std::invalid_argument);
+	const auto* lighting = FindNode(defaults, "lighting");
+	ASSERT_NE(lighting, nullptr);
+	const auto* lightingDefinition = defaults.Definition(defaults.NodeUid(*lighting));
+	ASSERT_NE(lightingDefinition, nullptr);
+	ASSERT_GE(lightingDefinition->inputs.size(), 2u);
+	const auto duplicateInput = [lightingDefinition] {
+		neurus::ResourceManager pool;
+		auto node = pool.Load<neurus::RenderGraphNodeData>("lighting_definition");
+		node->payload = neurus::PassNode{"LightingPass", {}};
+		node->Pass()->shader = pool.Load<TestShader>();
+		node->inputs = lightingDefinition->inputs;
+		node->outputs = lightingDefinition->outputs;
+		node->inputs[1].name = node->inputs.front().name;
+		RenderGraphRecord record;
+		record.nodes.push_back({.uid = node->GetObjectID(), .name = "lighting_local"});
+		std::vector<std::string> problems;
+		return neurus::project::FromRecord(record, problems, &pool);
+	};
+	EXPECT_THROW(duplicateInput(), std::invalid_argument);
+
+	neurus::ResourceManager pool;
+	auto mounted = pool.Load<neurus::RenderGraphNodeData>("mounted_geometry");
+	mounted->payload = canonical->payload;
+	mounted->inputs = canonical->inputs;
+	mounted->outputs = canonical->outputs;
+	mounted->inputs.push_back({"forgedInput", neurus::PortDirection::Input, "sampler2D", 200});
+	RenderGraphData target;
+	EXPECT_THROW(target.MountAt(mounted, 0, "geometry_local"), std::invalid_argument);
+	EXPECT_TRUE(target.nodes.empty());
+	EXPECT_TRUE(target.members.empty());
+	EXPECT_FALSE(neurus::RenderGraphData::IsMounted(*mounted));
+	// Direct mounting must reject the same malformed keys before taking ownership.
+	const auto mountBadKey = [canonical](const auto& edit) {
+		neurus::ResourceManager pool;
+		auto definition = pool.Load<neurus::RenderGraphNodeData>("mounted_geometry");
+		definition->payload = canonical->payload;
+		definition->Pass()->shader = pool.Load<TestShader>();
+		definition->inputs = canonical->inputs;
+		definition->outputs = canonical->outputs;
+		edit(*definition);
+		RenderGraphData graph;
+		EXPECT_THROW(graph.MountAt(definition, 0, "geometry_local"), std::invalid_argument);
+		EXPECT_TRUE(graph.nodes.empty());
+		EXPECT_TRUE(graph.members.empty());
+		EXPECT_FALSE(RenderGraphData::IsMounted(*definition));
+	};
+	mountBadKey([](auto& node) { node.inputs.front().name.clear(); });
+	mountBadKey([](auto& node) { node.outputs.front().name.clear(); });
+	mountBadKey([](auto& node) { node.outputs[1].name = node.outputs.front().name; });
+	// The same input-key collision on a multi-input built-in is rejected on mount.
+	{
+		neurus::ResourceManager resources;
+		auto definition = resources.Load<neurus::RenderGraphNodeData>("mounted_lighting");
+		definition->payload = neurus::PassNode{"LightingPass", {}};
+		definition->Pass()->shader = resources.Load<TestShader>();
+		definition->inputs = lightingDefinition->inputs;
+		definition->outputs = lightingDefinition->outputs;
+		definition->inputs[1].name = definition->inputs.front().name;
+		RenderGraphData graph;
+		EXPECT_THROW(graph.MountAt(definition, 0, "lighting_local"), std::invalid_argument);
+		EXPECT_TRUE(graph.nodes.empty());
+		EXPECT_TRUE(graph.members.empty());
+		EXPECT_FALSE(RenderGraphData::IsMounted(*definition));
+	}
 }
 
 TEST(RenderGraphDocument, DoubleProducerIsReportedAtLoad)
 {
+	neurus::ResourceManager resources;
+	auto geometryDefinition = resources.Load<neurus::RenderGraphNodeData>("geometry");
+	geometryDefinition->payload = neurus::PassNode{"CustomComputePass", {}};
+	auto ssaoDefinition = resources.Load<neurus::RenderGraphNodeData>("ssao");
+	ssaoDefinition->payload = neurus::PassNode{"CustomComputePass", {}};
 	RenderGraphRecord record;
 
 	neurus::project::RenderGraphNodeRecord geometry;
+	geometry.uid = geometryDefinition->GetObjectID();
 	geometry.name = "geometry";
-	geometry.pass = "GeometryPass";
-	geometry.outputs = {
+	geometryDefinition->outputs = {
 		{"gPosition", neurus::PortDirection::Output, "vec4", 0, 0, neurus::GraphOutputTag{
 			neurus::GraphFormat::Rgba16f, neurus::GraphUsage::ColorSampled}},
 		{"gNormal", neurus::PortDirection::Output, "vec4", 0, 1, neurus::GraphOutputTag{
@@ -381,19 +591,19 @@ TEST(RenderGraphDocument, DoubleProducerIsReportedAtLoad)
 	record.nodes.push_back(geometry);
 
 	neurus::project::RenderGraphNodeRecord ssao;
+	ssao.uid = ssaoDefinition->GetObjectID();
 	ssao.name = "ssao";
-	ssao.pass = "SSAOPass";
-	ssao.inputs.push_back({"gPosition", neurus::PortDirection::Input, "sampler2D", 0, 0});
+	ssaoDefinition->inputs.push_back({"gPosition", neurus::PortDirection::Input, "sampler2D", 0, 0});
 	record.nodes.push_back(ssao);
 
 	record.edges = {
-		{"geometry", "gPosition", "ssao", "gPosition"},
-		{"geometry", "gNormal", "ssao", "gPosition"},
+		{geometry.uid, "gPosition", ssao.uid, "gPosition"},
+		{geometry.uid, "gNormal", ssao.uid, "gPosition"},
 	};
 
 	std::vector<std::string> problems;
-	const auto graph = neurus::project::FromRecord(record, problems);
-	EXPECT_EQ(graph->nodes.size(), 2u);
+	const auto graph = neurus::project::FromRecord(record, problems, &resources);
+	EXPECT_EQ(graph->nodes.size(), 0u);
 	ASSERT_EQ(problems.size(), 1u);
 	EXPECT_NE(problems[0].find("more than one producer"), std::string::npos);
 }
@@ -401,15 +611,18 @@ TEST(RenderGraphDocument, DoubleProducerIsReportedAtLoad)
 TEST(RenderGraphDocument, UnknownPassIsNamed)
 {
 	const neurus::test::FakePortSource ports = neurus::test::MakeRealPortSource();
+	neurus::ResourceManager resources;
+	auto definition = resources.Load<neurus::RenderGraphNodeData>("bogus");
+	definition->payload = neurus::PassNode{"NopePass", {}};
 
 	RenderGraphRecord record;
 	neurus::project::RenderGraphNodeRecord node;
+	node.uid = definition->GetObjectID();
 	node.name = "bogus";
-	node.pass = "NopePass";
 	record.nodes.push_back(node);
 
 	std::vector<std::string> problems;
-	const auto graph = neurus::project::FromRecord(record, problems);
+	const auto graph = neurus::project::FromRecord(record, problems, &resources);
 	EXPECT_TRUE(problems.empty());
 
 	const std::vector<CPUGraphDiagnostic> diagnostics =
@@ -526,20 +739,22 @@ TEST(RenderGraphDocument, SavedShaderUidResolvesToOwnedPoolResource)
 	auto& stage = shader->GetStage(neurus::ShaderType::COMPUTE);
 	stage.code = "restored content";
 	stage.spv = {1, 2, 3};
-	RenderGraphData graph(ports);
-	graph.nodes[3]->data.Pass()->shader = shader;
-	const auto saved = Serialize(neurus::project::ToRecord(graph));
+	const auto graph = resources.Load<RenderGraphData>(ports);
+	graph->nodes[3]->data.Pass()->shader = shader;
+	graph->SyncMembers();
+	const auto saved = Serialize(neurus::project::ToRecord(*graph));
 	const auto record = Deserialize(saved);
-	EXPECT_EQ(record.nodes[3].shaderUid, shader->GetObjectID());
-	EXPECT_FALSE(record.nodes[0].shaderUid);
+	EXPECT_FALSE(nlohmann::ordered_json::parse(saved)["graph"]["nodes"][3].contains("shader"));
+	EXPECT_EQ(resources.Get<neurus::RenderGraphNodeData>(record.nodes[3].uid)->Pass()->shader.get(), shader.get());
+	EXPECT_FALSE(resources.Get<neurus::RenderGraphNodeData>(record.nodes[0].uid)->Pass()->shader);
 
 	std::vector<std::string> problems;
 	const auto restored = neurus::project::FromRecord(record, problems, &resources);
 	EXPECT_TRUE(problems.empty());
-	ASSERT_EQ(restored->nodes.size(), graph.nodes.size());
+	ASSERT_EQ(restored->nodes.size(), graph->nodes.size());
 	EXPECT_EQ(restored->nodes[3]->data.Pass()->shader.get(), shader.get());
 	EXPECT_EQ(restored->nodes[0]->data.Pass()->shader.get(), nullptr);
-	EXPECT_EQ(restored->Hash(), graph.Hash());
+	EXPECT_EQ(restored->Hash(), graph->Hash());
 	EXPECT_EQ(neurus::project::ToRecord(*restored), record);
 }
 
@@ -549,10 +764,11 @@ TEST(RenderGraphDocument, MissingWrongTypeAndInvalidShadersSelectDefaults)
 	neurus::ResourceManager resources;
 	const auto invalid = resources.Load<TestShader>();
 	const auto wrongType = resources.Load<neurus::UID>();
-	auto record = neurus::project::ToRecord(RenderGraphData(ports));
-	record.nodes[0].shaderUid = invalid->GetObjectID();
-	record.nodes[1].shaderUid = wrongType->GetObjectID();
-	record.nodes[2].shaderUid = 2147483647;
+	const auto graph = resources.Load<RenderGraphData>(ports);
+	auto record = neurus::project::ToRecord(*graph);
+	EXPECT_NE(invalid->GetObjectID(), wrongType->GetObjectID());
+	for (const auto& node : nlohmann::ordered_json::parse(Serialize(record))["graph"]["nodes"])
+		EXPECT_FALSE(node.contains("shader"));
 
 	std::vector<std::string> problems;
 	const auto restored = neurus::project::FromRecord(Deserialize(Serialize(record)), problems, &resources);
@@ -560,13 +776,8 @@ TEST(RenderGraphDocument, MissingWrongTypeAndInvalidShadersSelectDefaults)
 	ASSERT_EQ(restored->nodes.size(), 8u);
 	for (const auto& node : restored->nodes)
 		EXPECT_TRUE(!node->data.Pass() || !node->data.Pass()->shader);
-	for (const auto& node : neurus::project::ToRecord(*restored).nodes)
-		EXPECT_FALSE(node.shaderUid);
 	EXPECT_EQ(resources.Get<TestShader>(invalid->GetObjectID()), invalid);
-
-	const auto withoutPool = neurus::project::FromRecord(record, problems);
-	for (const auto& node : withoutPool->nodes)
-		EXPECT_TRUE(!node->data.Pass() || !node->data.Pass()->shader);
+	EXPECT_THROW(neurus::project::FromRecord(record, problems), std::invalid_argument);
 }
 
 TEST(RenderGraphDocument, SceneOutputsRoundTripAndExplicitEmptyOutputsStayEmpty)
@@ -575,11 +786,11 @@ TEST(RenderGraphDocument, SceneOutputsRoundTripAndExplicitEmptyOutputsStayEmpty)
 	RenderGraphData graph(ports);
 	auto record = neurus::project::ToRecord(graph);
 	std::vector<std::string> problems;
-	auto restored = neurus::project::FromRecord(Deserialize(Serialize(record)), problems);
+	auto restored = neurus::project::FromRecord(Deserialize(Serialize(record)), problems, graph);
 	EXPECT_TRUE(problems.empty());
 	EXPECT_EQ(restored->sceneOutputs, graph.sceneOutputs);
 	record.outputs.clear();
-	auto disconnected = neurus::project::FromRecord(Deserialize(Serialize(record)), problems);
+	auto disconnected = neurus::project::FromRecord(Deserialize(Serialize(record)), problems, graph);
 	EXPECT_TRUE(disconnected->sceneOutputs.empty());
 	EXPECT_TRUE(HasDiagnostic(neurus::ValidateCPUGraph(*disconnected, ports), "", "color"));
 	auto empty = neurus::project::FromRecord({}, problems);
@@ -592,7 +803,8 @@ TEST(RenderGraphDocument, MissingCustomShaderPreservesSavedSocketsAndEdges)
 	const auto ports = neurus::test::MakeRealPortSource();
 	RenderGraphData graph(ports);
 	auto* compose = FindNode(graph, "compose");
-	compose->data.Pass()->shader = resources.Load<TestShader>();
+	const auto shader = resources.Load<TestShader>();
+	compose->data.Pass()->shader = shader;
 	compose->data.alias = "Final composition";
 	compose->data.inputAliases[compose->inputs.front()->name] = "Lighting";
 	compose->data.outputAliases[compose->outputs.front()->name] = "Composed color";
@@ -603,18 +815,19 @@ TEST(RenderGraphDocument, MissingCustomShaderPreservesSavedSocketsAndEdges)
 			: "customOutput";
 	graph.sceneOutputs["color"] = {"compose", "outputComposed"};
 	neurus::ReconcilePassPorts(graph, *compose, contract);
+	graph.SnapshotNode(*compose);
 	const auto record = Deserialize(Serialize(neurus::project::ToRecord(graph)));
 	EXPECT_EQ(graph.sceneOutputs.at("color").port, "customOutput");
 
 	std::vector<std::string> problems;
-	auto recovered = neurus::project::FromRecord(record, problems);
+	auto recovered = neurus::project::FromRecord(record, problems, graph);
 	ASSERT_TRUE(problems.empty());
 	EXPECT_EQ(recovered->sceneOutputs.at("color").port, "customOutput");
 	EXPECT_EQ(FindNode(*recovered, "compose")->inputs.front()->name, "customInput");
 	auto* fxaa = FindNode(*recovered, "fxaa");
 	ASSERT_TRUE(fxaa->inputs.front()->incoming.from);
 	EXPECT_EQ(fxaa->inputs.front()->incoming.from->name, "customOutput");
-	EXPECT_EQ(FindNode(*recovered, "compose")->data.Pass()->shader.get(), nullptr);
+	EXPECT_EQ(FindNode(*recovered, "compose")->data.Pass()->shader.get(), shader.get());
 	EXPECT_EQ(FindNode(*recovered, "compose")->data.alias, "Final composition");
 	EXPECT_EQ(FindNode(*recovered, "compose")->data.inputAliases.at("customInput"), "Lighting");
 	EXPECT_EQ(FindNode(*recovered, "compose")->data.outputAliases.at("customOutput"), "Composed color");
@@ -657,11 +870,198 @@ TEST(RenderGraphDocument, SelectionRoundTripAndClonePreserveExplicitActiveNodeWi
 	const auto clone = graph.Clone();
 	EXPECT_EQ(clone->selections.GetActiveObject(), "compose");
 	std::vector<std::string> problems;
-	const auto restored = neurus::project::FromRecord(Deserialize(Serialize(neurus::project::ToRecord(graph))), problems);
+	const auto restored = neurus::project::FromRecord(Deserialize(Serialize(neurus::project::ToRecord(graph))), problems, graph);
 	ASSERT_TRUE(problems.empty());
 	EXPECT_EQ(restored->selections.GetSelectedList(), graph.selections.GetSelectedList());
 	EXPECT_EQ(restored->selections.GetActiveObject(), "compose");
 	EXPECT_EQ(restored->Hash(), hash);
+}
+
+TEST(RenderGraphDocument, NodeUidAndSelectionOrderRoundTrip)
+{
+	const auto ports = neurus::test::MakeRealPortSource();
+	neurus::ResourceManager resources;
+	const auto graph = resources.Load<RenderGraphData>(ports);
+	const auto shader = resources.Load<TestShader>();
+	FindNode(*graph, "compose")->data.Pass()->shader = shader;
+	graph->SyncMembers();
+	// Deliberately select in neither membership nor edge order; active is not last.
+	graph->selections.RestoreState({"fxaa", "geometry", "compose"}, "geometry");
+	const auto original = neurus::project::ToRecord(*graph);
+	const auto document = nlohmann::ordered_json::parse(Serialize(original));
+	const auto& saved = document.at("graph");
+
+	ASSERT_EQ(original.nodes.size(), graph->nodes.size());
+	EXPECT_EQ(original.nodes.front().name, "geometry");
+	EXPECT_EQ(original.selectedNodes,
+	          (std::vector<int>{graph->NodeUid(*FindNode(*graph, "fxaa")),
+	                            graph->NodeUid(*FindNode(*graph, "geometry")),
+	                            graph->NodeUid(*FindNode(*graph, "compose"))}));
+	EXPECT_EQ(original.activeNode, graph->NodeUid(*FindNode(*graph, "geometry")));
+	// Node definitions must be independently pooled UID resources, not merely
+	// inline graph entries. A graph can then leave a node in the pool unmounted.
+	EXPECT_GE(resources.Size(), graph->nodes.size() + 2u); // graph + shader + member nodes
+	for (const auto& node : saved.at("nodes"))
+	{
+		const auto uid = node.value("uid", nlohmann::ordered_json{});
+		EXPECT_TRUE(uid.is_number_integer()) << node.dump();
+		if (uid.is_number_integer())
+			EXPECT_NE(resources.Get(uid.get<int>()), nullptr);
+	}
+	for (const auto& edge : saved.at("edges"))
+	{
+		EXPECT_TRUE(edge.at("from").is_number_integer()) << edge.dump();
+		EXPECT_TRUE(edge.at("to").is_number_integer()) << edge.dump();
+	}
+	for (const auto& output : saved.at("outputs"))
+		EXPECT_TRUE(output.at("node").is_number_integer()) << output.dump();
+	for (const auto& selected : saved.at("selectedNodes"))
+		EXPECT_TRUE(selected.is_number_integer()) << selected.dump();
+	EXPECT_TRUE(saved.at("activeNode").is_number_integer());
+
+	const auto roundTrip = Deserialize(Serialize(original));
+	std::vector<std::string> problems;
+	const auto restored = neurus::project::FromRecord(roundTrip, problems, &resources);
+	ASSERT_TRUE(problems.empty());
+	ASSERT_NE(restored, nullptr);
+	EXPECT_EQ(neurus::project::ToRecord(*restored), original);
+	EXPECT_EQ(restored->selections.GetSelectedList(), graph->selections.GetSelectedList());
+	EXPECT_EQ(restored->selections.GetActiveObject(), "geometry");
+	EXPECT_EQ(restored->sceneOutputs, graph->sceneOutputs);
+	EXPECT_EQ(FindNode(*restored, "compose")->data.Pass()->shader.get(), shader.get());
+
+	const auto before = neurus::project::ToRecord(*graph);
+	const auto clone = graph->Clone();
+	ASSERT_NE(clone, nullptr);
+	FindNode(*clone, "geometry")->data.alias = "Independent clone";
+	FindNode(*clone, "geometry")->data.x += 50.0f;
+	clone->selections.RestoreState({"compose"}, "compose");
+	clone->sceneOutputs["color"] = {"compose", "outputComposed"};
+	EXPECT_EQ(neurus::project::ToRecord(*graph), before);
+	EXPECT_NE(neurus::project::ToRecord(*clone), before);
+}
+
+TEST(RenderGraphDocument, StandaloneNodeRemainsOutsideGraphUntilMounted)
+{
+	neurus::ResourceManager resources;
+	const auto standalone = resources.Load<neurus::RenderGraphNodeData>("standalone");
+	standalone->payload = neurus::DataNode{"Camera"};
+	standalone->outputs.push_back({"camera", neurus::PortDirection::Output, "CameraUBO", 0, 0,
+		neurus::GraphOutputTag{neurus::GraphFormat::None, neurus::GraphUsage::Logical}});
+	const auto graph = resources.Load<RenderGraphData>();
+	EXPECT_TRUE(graph->nodes.empty());
+	EXPECT_TRUE(graph->members.empty());
+	ASSERT_NE(resources.Get<neurus::RenderGraphNodeData>(standalone->GetObjectID()), nullptr);
+	ASSERT_NE(graph->Mount(standalone), nullptr);
+	ASSERT_EQ(graph->members.size(), 1u);
+	EXPECT_EQ(graph->members.front().id(), standalone->GetObjectID());
+	EXPECT_THROW(RenderGraphData{}.Mount(standalone), std::invalid_argument);
+	const auto record = Deserialize(Serialize(neurus::project::ToRecord(*graph)));
+	EXPECT_EQ(record.nodes.front().uid, standalone->GetObjectID());
+}
+
+TEST(RenderGraphDocument, NodeResourceLabelIsRegisteredIndependentlyOfGraphLocalName)
+{
+	neurus::ResourceManager resources;
+	auto definition = resources.Load<neurus::RenderGraphNodeData>("resource_label");
+	definition->payload = neurus::PassNode{"CustomComputePass", {}};
+	const int uid = definition->GetObjectID();
+	EXPECT_EQ(resources.RegisteredName(uid), "resource_label");
+	RenderGraphData graph;
+	graph.MountAt(definition, 0, "graph_local_name");
+	EXPECT_EQ(graph.nodes.front()->name, "graph_local_name");
+	EXPECT_EQ(definition->name, "resource_label");
+	EXPECT_EQ(resources.RegisteredName(uid), "resource_label");
+}
+
+TEST(RenderGraphDocument, MountAtPreservesMembershipAndUidOrder)
+{
+	neurus::ResourceManager resources;
+	auto first = resources.Load<neurus::RenderGraphNodeData>("first");
+	auto middle = resources.Load<neurus::RenderGraphNodeData>("middle");
+	auto last = resources.Load<neurus::RenderGraphNodeData>("last");
+	for (const auto& definition : {first, middle, last})
+	{
+		definition->payload = neurus::DataNode{"Camera"};
+		definition->outputs.push_back({"camera", neurus::PortDirection::Output, "CameraUBO", 0, 0,
+			neurus::GraphOutputTag{neurus::GraphFormat::None, neurus::GraphUsage::Logical}});
+	}
+	RenderGraphData graph;
+	graph.Mount(first);
+	graph.Mount(last);
+	EXPECT_THROW(graph.MountAt(middle, 3), std::out_of_range);
+	ASSERT_EQ(graph.nodes.size(), 2u);
+	ASSERT_EQ(graph.members.size(), 2u);
+	graph.MountAt(middle, 1);
+	ASSERT_EQ(graph.nodes.size(), 3u);
+	ASSERT_EQ(graph.members.size(), 3u);
+	for (size_t i = 0; i < graph.nodes.size(); ++i)
+		EXPECT_EQ(graph.NodeUid(*graph.nodes[i]), graph.members[i].id());
+	EXPECT_EQ(graph.NodeUid(*graph.nodes[1]), middle->GetObjectID());
+	EXPECT_EQ(neurus::project::ToRecord(graph).nodes[1].uid, middle->GetObjectID());
+}
+
+TEST(RenderGraphDocument, RestoreGraphRemapsOverlappingSourceUidsWithoutPublishingInvalidEndpoints)
+{
+	neurus::ResourceManager destination;
+	const auto filler = destination.Load<neurus::UID>();
+	const auto consumer = destination.Load<neurus::RenderGraphNodeData>("consumer");
+	const auto producer = destination.Load<neurus::RenderGraphNodeData>("producer");
+	producer->payload = neurus::DataNode{"Camera"};
+	producer->outputs.push_back({"camera", neurus::PortDirection::Output, "CameraUBO", 0, 0,
+		neurus::GraphOutputTag{neurus::GraphFormat::None, neurus::GraphUsage::Logical}});
+	consumer->payload = neurus::PassNode{"CustomComputePass", {}};
+	consumer->inputs.push_back({"camera", neurus::PortDirection::Input, "CameraUBO"});
+	ASSERT_EQ(filler->GetObjectID(), 1);
+	ASSERT_EQ(consumer->GetObjectID(), 2);
+	ASSERT_EQ(producer->GetObjectID(), 3);
+
+	class SourceLookup final : public neurus::IResourceResolver
+	{
+	public:
+		std::shared_ptr<neurus::UID> Get(int uid) const override
+		{
+			if (uid == 1) return producer;
+			if (uid == 2) return consumer;
+			return {};
+		}
+		std::shared_ptr<neurus::RenderGraphNodeData> producer, consumer;
+	} source;
+	source.producer = producer;
+	source.consumer = consumer;
+	RenderGraphRecord record;
+	record.nodes = {{.uid = 1, .name = "source"}, {.uid = 2, .name = "sink"}};
+	record.edges = {{1, "camera", 2, "camera"}};
+	record.outputs = {{"camera", 1, "camera"}};
+	record.selectedNodes = {2, 1};
+	record.activeNode = 0;
+	RenderGraphData graph;
+	ASSERT_TRUE(neurus::project::RestoreGraph(graph, Deserialize(Serialize(record)), source));
+	ASSERT_EQ(graph.nodes.size(), 2u);
+	EXPECT_EQ(graph.NodeUid(*graph.nodes[0]), producer->GetObjectID());
+	EXPECT_EQ(graph.NodeUid(*graph.nodes[1]), consumer->GetObjectID());
+	EXPECT_EQ(graph.FindNode("sink")->FindInput("camera")->incoming.from->owner->name, "source");
+	EXPECT_EQ(graph.selections.GetSelectedList(), (std::vector<std::string>{"sink", "source"}));
+	EXPECT_TRUE(graph.selections.GetActiveObject().empty());
+	const auto before = neurus::project::ToRecord(graph);
+
+	// Source UID 3 is not a member, despite colliding with the producer's
+	// destination UID. Neither the edge nor the prior graph may be published.
+	record.edges[0].from = 3;
+	EXPECT_FALSE(neurus::project::RestoreGraph(graph, record, source));
+	EXPECT_EQ(neurus::project::ToRecord(graph), before);
+	record.edges[0].from = 1;
+	record.outputs[0].node = 3;
+	EXPECT_FALSE(neurus::project::RestoreGraph(graph, record, source));
+	EXPECT_EQ(neurus::project::ToRecord(graph), before);
+	record.outputs[0].node = 1;
+	record.selectedNodes = {2, 3};
+	EXPECT_FALSE(neurus::project::RestoreGraph(graph, record, source));
+	EXPECT_EQ(neurus::project::ToRecord(graph), before);
+	record.selectedNodes = {2, 1};
+	record.activeNode = 3;
+	EXPECT_FALSE(neurus::project::RestoreGraph(graph, record, source));
+	EXPECT_EQ(neurus::project::ToRecord(graph), before);
 }
 
 TEST(RenderGraphDocument, CustomComputeNodeRoundTripPreservesIdentityAndInactiveInputs)
@@ -674,6 +1074,8 @@ TEST(RenderGraphDocument, CustomComputeNodeRoundTripPreservesIdentityAndInactive
 	data.y = 125;
 	auto* custom = graph->AddNode("custom", data);
 	neurus::ReconcilePassPorts(*graph, *custom, *defaults.Ports().FindPassPorts(data.Kind()));
+	graph->AssignLocalUid(*custom);
+	graph->SnapshotNode(*custom);
 	EXPECT_FALSE(graph->ActiveNodes().contains("custom"));
 	EXPECT_TRUE(neurus::ValidateCPUGraph(*graph, defaults).empty());
 	ASSERT_TRUE(graph->Connect(FindNode(*graph, "fxaa")->outputs.front().get(), custom->inputs.front().get()));
@@ -681,7 +1083,7 @@ TEST(RenderGraphDocument, CustomComputeNodeRoundTripPreservesIdentityAndInactive
 	EXPECT_TRUE(neurus::ValidateCPUGraph(*graph, defaults).empty());
 	const auto record = Deserialize(Serialize(neurus::project::ToRecord(*graph)));
 	std::vector<std::string> problems;
-	const auto restored = neurus::project::FromRecord(record, problems);
+	const auto restored = neurus::project::FromRecord(record, problems, *graph);
 	EXPECT_TRUE(problems.empty());
 	EXPECT_EQ(neurus::project::ToRecord(*restored), record);
 	EXPECT_TRUE(neurus::ValidateCPUGraph(*restored, defaults).empty());
@@ -698,6 +1100,8 @@ TEST(RenderGraphDocument, CustomComputeReconciliationPreservesConnectedDraftSock
 	auto* custom = graph->AddNode("custom", data);
 	const auto initial = *defaults.Ports().FindPassPorts(data.Kind());
 	neurus::ReconcilePassPorts(*graph, *custom, initial);
+	graph->AssignLocalUid(*custom);
+	graph->SnapshotNode(*custom);
 	ASSERT_TRUE(graph->Connect(FindNode(*graph, "fxaa")->outputs.front().get(), custom->inputs.front().get()));
 	graph->sceneOutputs["color"] = {"custom", "outputImage"};
 	auto expanded = initial;
@@ -728,13 +1132,15 @@ TEST(RenderGraphDocument, CustomComputeKeepsInvalidAssignedShaderAndRejectsMissi
 	data.Pass()->shader = shader;
 	auto* custom = graph->AddNode("custom", data);
 	neurus::ReconcilePassPorts(*graph, *custom, *defaults.Ports().FindPassPorts(data.Kind()));
+	graph->AssignLocalUid(*custom);
+	graph->SnapshotNode(*custom);
 	auto record = Deserialize(Serialize(neurus::project::ToRecord(*graph)));
 	std::vector<std::string> problems;
-	const auto restored = neurus::project::FromRecord(record, problems, &resources);
+	const auto restored = neurus::project::FromRecord(record, problems, *graph);
 	ASSERT_TRUE(problems.empty());
 	EXPECT_EQ(FindNode(*restored, "custom")->data.Pass()->shader.get(), shader.get());
-	record.nodes.back().shaderUid = 2147483647;
-	EXPECT_THROW(neurus::project::FromRecord(record, problems, &resources), std::invalid_argument);
+	record.nodes.back().uid = 2147483647;
+	EXPECT_THROW(neurus::project::FromRecord(record, problems, *graph), std::invalid_argument);
 }
 
 
@@ -744,7 +1150,7 @@ TEST(RenderGraphDocument, EmissionConnectionsAndFormatsRoundTrip)
 	const RenderGraphData graph(ports);
 	const auto record = Deserialize(Serialize(neurus::project::ToRecord(graph)));
 	std::vector<std::string> problems;
-	const auto restored = neurus::project::FromRecord(record, problems);
+	const auto restored = neurus::project::FromRecord(record, problems, graph);
 	ASSERT_TRUE(problems.empty());
 	EXPECT_TRUE(neurus::ValidateCPUGraph(*restored, ports).empty());
 	const auto* compose = FindNode(*restored, "compose");
@@ -809,7 +1215,7 @@ TEST(RenderGraphDocument, RejectsMissingOrUnsupportedVersions)
 	document["graph"].erase("version");
 	EXPECT_THROW(Deserialize(document.dump()), cereal::Exception);
 	neurus::ResourceManager pool;
-	for (const auto version : {1u, 2u, 4u})
+	for (const auto version : {1u, 2u, 3u, 5u})
 	{
 		record.version = version;
 		std::vector<std::string> problems;
@@ -822,48 +1228,57 @@ TEST(RenderGraphDocument, RejectsMissingOrUnsupportedVersions)
 
 TEST(RenderGraphDocument, CameraNodesRejectShaderAssignmentsInSavedDocuments)
 {
-	const auto ports = neurus::test::MakeRealPortSource();
-	auto record = neurus::project::ToRecord(RenderGraphData(ports));
-	record.nodes.back().shaderUid = 42;
-	std::vector<std::string> problems;
-	EXPECT_THROW(neurus::project::FromRecord(record, problems), std::invalid_argument);
+	neurus::ResourceManager resources;
+	auto camera = resources.Load<neurus::RenderGraphNodeData>("camera");
+	camera->payload = neurus::DataNode{"Camera"};
+	camera->outputs.push_back({"camera", neurus::PortDirection::Output, "CameraUBO", 0, 0,
+		neurus::GraphOutputTag{neurus::GraphFormat::None, neurus::GraphUsage::Logical}});
+	// A data node has no shader slot in its authoritative resource payload.
+	RenderGraphData graph;
+	graph.Mount(camera);
+	auto document = nlohmann::ordered_json::parse(Serialize(neurus::project::ToRecord(graph)));
+	EXPECT_FALSE(document["graph"]["nodes"][0].contains("shader"));
+	EXPECT_FALSE(document["graph"]["nodes"][0].contains("data"));
+	EXPECT_FALSE(document["graph"]["nodes"][0].contains("pass"));
+	EXPECT_EQ(camera->Data()->kind, "Camera");
 }
 
 TEST(RenderGraphDocument, CameraDataRoundTripsWithoutReconnectingDrafts)
 {
 	const auto ports = neurus::test::MakeRealPortSource();
-	auto record = neurus::project::ToRecord(RenderGraphData(ports));
-	std::erase_if(record.edges, [](const auto& edge) { return edge.from == "camera"; });
+	const RenderGraphData original(ports);
+	auto record = neurus::project::ToRecord(original);
+	std::erase_if(record.edges, [&](const auto& edge) { return edge.from == record.nodes.back().uid; });
 	std::vector<std::string> problems;
-	const auto graph = neurus::project::FromRecord(Deserialize(Serialize(record)), problems);
+	const auto graph = neurus::project::FromRecord(Deserialize(Serialize(record)), problems, original);
 	ASSERT_TRUE(problems.empty());
 	ASSERT_NE(FindNode(*graph, "camera")->data.Data(), nullptr);
 	EXPECT_EQ(FindNode(*graph, "camera")->data.Pass(), nullptr);
 	EXPECT_FALSE(FindNode(*graph, "geometry")->FindInput("camera")->IsConnected());
 	const auto current = neurus::project::ToRecord(*graph);
-	EXPECT_EQ(current.version, 3u);
-	EXPECT_EQ(current.nodes.back().data, "Camera");
-	EXPECT_TRUE(current.nodes.back().pass.empty());
-	EXPECT_FALSE(current.nodes.back().shaderUid);
+	EXPECT_EQ(current.version, 4u);
+	EXPECT_EQ(original.Definition(current.nodes.back().uid)->Data()->kind, "Camera");
 	const auto json = nlohmann::ordered_json::parse(Serialize(current));
-	EXPECT_EQ(json["graph"]["nodes"].back()["data"], "Camera");
+	EXPECT_FALSE(json["graph"]["nodes"].back().contains("data"));
 	EXPECT_FALSE(json["graph"]["nodes"].back().contains("pass"));
+	EXPECT_FALSE(json["graph"]["nodes"].back().contains("shader"));
 	EXPECT_EQ(Deserialize(json.dump()), current);
 }
 
 TEST(RenderGraphDocument, RejectsUnknownOrAmbiguousDataPayloads)
 {
 	neurus::ResourceManager pool;
-	RenderGraphNodeRecord node;
-	node.name = "resource";
-	node.data = "UnknownResource";
-	EXPECT_THROW(neurus::project::FromRecord(node, pool), std::invalid_argument);
-	node.data = "Camera";
-	node.pass = "CustomComputePass";
-	EXPECT_THROW(neurus::project::FromRecord(node, pool), std::invalid_argument);
-	node.pass.clear();
-	node.shaderUid = 42;
-	EXPECT_THROW(neurus::project::FromRecord(node, pool), std::invalid_argument);
+	auto node = pool.Load<neurus::RenderGraphNodeData>("resource");
+	node->payload = neurus::DataNode{"Camera"};
+	RenderGraphRecord record;
+	record.nodes.push_back({.uid = node->GetObjectID(), .name = "resource"});
+	auto document = nlohmann::ordered_json::parse(Serialize(record));
+	EXPECT_FALSE(document["graph"]["nodes"][0].contains("data"));
+	EXPECT_FALSE(document["graph"]["nodes"][0].contains("pass"));
+	EXPECT_FALSE(document["graph"]["nodes"][0].contains("shader"));
+	std::vector<std::string> problems;
+	EXPECT_THROW(neurus::project::FromRecord({.nodes = {{.uid = 2147483647, .name = "resource"}}},
+	                                       problems, &pool), std::invalid_argument);
 }
 
 TEST(RenderGraphDocument, StandaloneCameraRecordRestoresDataWithoutConnections)
@@ -871,7 +1286,11 @@ TEST(RenderGraphDocument, StandaloneCameraRecordRestoresDataWithoutConnections)
 	neurus::ResourceManager pool;
 	const auto ports = neurus::test::MakeRealPortSource();
 	const RenderGraphData graph(ports);
-	auto current = neurus::project::ToRecord(*FindNode(graph, "camera"));
+	auto definition = pool.Load<neurus::RenderGraphNodeData>("camera");
+	definition->payload = graph.Definition(graph.NodeUid(*FindNode(graph, "camera")))->payload;
+	definition->inputs = graph.Definition(graph.NodeUid(*FindNode(graph, "camera")))->inputs;
+	definition->outputs = graph.Definition(graph.NodeUid(*FindNode(graph, "camera")))->outputs;
+	auto current = neurus::project::ToRecord(*FindNode(graph, "camera"), definition->GetObjectID());
 	current.name = "saved_camera";
 	current.x = 31.0f;
 	current.y = 72.0f;
@@ -884,9 +1303,7 @@ TEST(RenderGraphDocument, StandaloneCameraRecordRestoresDataWithoutConnections)
 	ASSERT_EQ(restored->outputs.size(), 1u);
 	EXPECT_EQ(restored->outputs.front()->data.type, "CameraUBO");
 	EXPECT_TRUE(restored->outputs.front()->targets.empty());
-	EXPECT_EQ(neurus::project::ToRecord(*restored), current);
-	EXPECT_FALSE(neurus::project::ToRecord(*restored).shaderUid);
-	current.data.clear();
-	current.pass = "Camera";
+	EXPECT_EQ(neurus::project::ToRecord(*restored, definition->GetObjectID()), current);
+	current.uid = 2147483647;
 	EXPECT_THROW(neurus::project::FromRecord(current, pool), std::invalid_argument);
 }

@@ -1,8 +1,10 @@
 #include "editor/RenderManager.hpp"
+#include "asset/components/ExportComponent.hpp"
 #include "editor/contexts/RenderGraphView.hpp"
 
 #include "shader/BuiltInRenderData.hpp"
 #include "asset/data/ShaderData.hpp"
+#include "asset/data/RenderGraphNodeData.hpp"
 #include "asset/data/render_graph/CPUGraphValidation.hpp"
 #include "asset/data/render_graph/PortSource.hpp"
 #include "core/Log.hpp"
@@ -110,6 +112,7 @@ std::shared_ptr<RenderGraphData> RenderManager::CreateGraph(bool publish)
 		auto graph = m_renderDefaults->Graph()->Clone();
 		auto pooled = std::shared_ptr<RenderGraphData>(std::move(graph));
 		m_resources.Register(pooled);
+		if (pooled->members.empty()) pooled->RegisterNodes(m_resources);
 		m_graph = pooled;
 		InvalidateGraphView();
 		m_problems.clear();
@@ -143,6 +146,7 @@ bool RenderManager::SetGraph(std::unique_ptr<RenderGraphData> graph)
 	{
 		auto pooled = std::shared_ptr<RenderGraphData>(std::move(graph));
 		m_resources.Register(pooled);
+		if (pooled->members.empty()) pooled->RegisterNodes(m_resources);
 		m_graph = std::move(pooled);
 	}
 	Publish();
@@ -155,10 +159,34 @@ void RenderManager::RegisterShader(const std::shared_ptr<ShaderData>& shader)
 	shader->SetName(m_resources.SetName(uid, shader->GetName()));
 }
 
+std::shared_ptr<RenderGraphNodeData> RenderManager::CreateNode(std::string name)
+{
+	return m_resources.Load<RenderGraphNodeData>(std::move(name));
+}
+
 void RenderManager::DiscardCreation(int uid)
 {
+	if (m_exports)
+		for (const auto& entry : m_exports->entries)
+			if (entry.uid == uid) return;
 	if (m_resources.Get<RenderGraphData>(uid))
 	{
+		// A failed graph creation owns its freshly registered default definitions.
+		// Remove the graph first so no definition is still claimed by its projection.
+		const auto graph = m_resources.Get<RenderGraphData>(uid);
+		std::vector<int> nodeUids;
+		for (const auto& node : graph->nodes) nodeUids.push_back(graph->NodeUid(*node));
+		if (m_graph && m_graph->GetObjectID() == uid) ResetGraph(false);
+		m_resources.Remove(uid);
+		for (int nodeUid : nodeUids) DiscardCreation(nodeUid);
+		return;
+	}
+	if (m_resources.Get<RenderGraphNodeData>(uid))
+	{
+		for (const int id : m_resources.RegisteredIds())
+			if (const auto graph = std::dynamic_pointer_cast<RenderGraphData>(m_resources.GetLive(id)); graph)
+				for (const auto& node : graph->nodes)
+					if (graph->NodeUid(*node) == uid) return;
 		m_resources.Remove(uid);
 		return;
 	}
@@ -175,6 +203,11 @@ void RenderManager::DiscardCreation(int uid)
 		else if (const auto mesh = std::dynamic_pointer_cast<Mesh>(object))
 		{
 			if (mesh->o_shader && mesh->o_shader.id() == uid)
+				return;
+		}
+		else if (const auto node = std::dynamic_pointer_cast<RenderGraphNodeData>(object))
+		{
+			if (node->Pass() && node->Pass()->shader && node->Pass()->shader.id() == uid)
 				return;
 		}
 	}
