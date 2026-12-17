@@ -289,7 +289,7 @@ The scene maps each selected output to a resource key for downstream consumers. 
 
 ## Descriptors and push constants
 
-### Neural pass MVP
+### Neural pass
 
 `NeuralPass` is a scene graph node with a fixed `image` input,
 `outputImage` output and an optional `camera` input of type `CameraUBO`. Both
@@ -319,8 +319,15 @@ camera UBO or GPU resource is allocated. `NeuralExecutor` forwards the matrices
 to the runtime, which builds `Camera` on the target device and passes it
 through `PassExecutor.execute_into`.
 
-The renderer records upstream passes and an image-to-buffer copy, submits that
-command buffer with a timeline signal, then waits for the value on the host.
+`RenderGraph::Execute` records passes in topological order. At each `NeuralPass`
+it records the image-to-buffer copy, ends and submits the current command buffer
+with the graph's neural timeline signal, waits for that value on the host, runs
+the neural pass, then resets and re-begins the frame command buffer for the
+copy-back and downstream passes. A graph may contain any number of
+`NeuralPass` nodes with independent connections; each owns its own pooled
+external buffers and is resolved independently. `DeferredRenderer` only calls
+`RenderGraph::Execute` like any other graph and needs no neural-specific split
+path.
 `VulkanContext` asks Neurus-Bridge for the Vulkan interop plan and enables the
 returned device extensions. `NeuralPass` owns no GPU allocations: `RenderCache`
 provides a keyed external-memory buffer pool exposing either a host-visible
@@ -349,12 +356,11 @@ works without it. A saved GPU choice on an unsupported device uses CPU and
 remains visible in Preferences. Changing the choice restarts scene sampling
 through a render-thread control.
 
-The `PassExecutor` validates the H x W x 4 `float16` result. A second command
-buffer copies the result into `outputImage`, runs downstream passes and
+The `PassExecutor` validates the H x W x 4 `float16` result. The re-begun frame
+command buffer copies the result into `outputImage`, runs downstream passes and
 overlays, and carries the normal frame fence and present signal. CPU execution
 errors are logged and the input image is passed through for that frame. GPU
-transfer errors stop the frame so unsynchronized GPU storage is not reused. One
-active neural node is supported in this MVP.
+transfer errors stop the frame so unsynchronized GPU storage is not reused.
 
 External Vulkan/accelerator timeline semaphore waits and signals are future work;
 the current timeline is waited on by the host. Neurus-Bridge provides stateless

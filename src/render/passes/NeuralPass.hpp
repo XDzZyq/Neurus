@@ -19,7 +19,8 @@ class NeuralPass final : public Pass
 {
 public:
 	NeuralPass(std::shared_ptr<const ShaderGPU> shader,
-	           vk::ExternalMemoryHandleTypeFlagBits externalMemoryHandleType = {});
+	           vk::ExternalMemoryHandleTypeFlagBits externalMemoryHandleType = {},
+	           std::string keyPrefix = "NeuralPass");
 	~NeuralPass() override = default;
 
 	PassIO GetIO() const override { return {"NeuralPass", {}, {}}; }
@@ -51,13 +52,12 @@ public:
 	uint32_t Height() const { return m_height; }
 
 private:
-	static constexpr const char* kInputKey = "NeuralPass::Input";
-	static constexpr const char* kOutputKey = "NeuralPass::Output";
-
 	void ClearPendingState();
 
 	std::shared_ptr<const ShaderGPU> m_shader;
 	vk::ExternalMemoryHandleTypeFlagBits m_externalMemoryHandleType = {};
+	std::string m_inputKey;
+	std::string m_outputKey;
 	Image* m_outputImage = nullptr;
 	RenderCache* m_pendingCache = nullptr;
 	RenderCache::ExternalBufferLease m_inputBuffer;

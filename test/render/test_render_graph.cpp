@@ -11,7 +11,9 @@
 #include <gtest/gtest.h>
 
 #include "render/render_graph/RenderGraph.hpp"
+#include "render/passes/NeuralPass.hpp"
 #include "render/passes/Pass.hpp"
+#include "render/resources/ShaderGPU.hpp"
 #include "render/RenderCache.hpp"
 #include "shared/TestVulkanShared.hpp"
 
@@ -351,6 +353,48 @@ TEST_F(PassCountersTest, RecordReturnsStats)
 	const PassStats stats2 = pass.Record(vk::CommandBuffer{}, cache, ctx);
 	EXPECT_EQ(stats2.drawCalls, 2u);
 	EXPECT_EQ(stats2.dispatches, 1u);
+}
+
+TEST_F(PassCountersTest, ExecuteRequiresNeuralServicesForNeuralPass)
+{
+	if (!m_hasVulkan) GTEST_SKIP() << "No Vulkan-capable GPU found.";
+
+	render::UploadShaderRequest request;
+	request.shaderId = 1;
+	request.version = 1;
+	request.primaryType = ShaderType::NEURAL;
+	render::ShaderStageUpload stage;
+	stage.code = "def run(context):\n    return context\n";
+	request.stages.emplace(ShaderType::NEURAL, std::move(stage));
+	auto shader = std::make_shared<ShaderGPU>(*m_device, request);
+
+	NeuralPass pass(shader);
+	CPUPorts ports;
+	ports.kind = "NeuralPass";
+	ports.ports = {
+		{"image", PortDirection::Input, "sampler2D", 0, 0},
+		{"outputImage", PortDirection::Output, "image2D", 1, 0},
+	};
+	RenderGraph graph;
+	auto* node = graph.AddPass(&pass, ports, {"image"});
+	ASSERT_NE(node, nullptr);
+	graph.Compile();
+
+	RenderCache cache(*m_device, PhysicalDevice());
+	RenderContext ctx;
+	GPUProfiler profiler;
+	FrameProfile profile;
+	try
+	{
+		graph.Execute(vk::CommandBuffer{}, cache, ctx, profiler, profile);
+		FAIL() << "expected a NeuralPass without neural execution services to throw";
+	}
+	catch (const std::runtime_error& error)
+	{
+		const std::string message = error.what();
+		EXPECT_NE(message.find("NeuralPass requires neural execution services"),
+		          std::string::npos) << message;
+	}
 }
 
 // ---------------------------------------------------------------------------

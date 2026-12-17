@@ -17,7 +17,9 @@
 #include "render/render_graph/RenderGraph.hpp"
 #include "render_api/RenderRequests.hpp"
 
+#include "asset/ResourceManager.hpp"
 #include "asset/data/RenderGraphData.hpp"
+#include "asset/data/ShaderData.hpp"
 #include "asset/data/render_graph/CPUPorts.hpp"
 #include "asset/data/render_graph/CPUGraphValidation.hpp"
 #include "shader/BuiltInRenderData.hpp"
@@ -63,6 +65,13 @@ bool HasCPUError(const std::vector<neurus::CPUGraphDiagnostic>& errors,
 			    && error.message.find(fragment) != std::string::npos;
 		});
 }
+
+class NeuralUploadTestShader final : public neurus::ShaderData
+{
+public:
+	NeuralUploadTestShader() : ShaderData("neural upload test") {}
+	neurus::ShaderType GetType() const override { return neurus::ShaderType::NEURAL; }
+};
 
 } // anonymous namespace
 
@@ -463,6 +472,57 @@ void main()
 	ASSERT_NE(m_cache->GetResourceTag("custom/secondaryColor"), nullptr);
 	EXPECT_EQ(m_cache->GetResourceTag("custom/resultColor")->format, neurus::GraphFormat::Rgba16f);
 	EXPECT_EQ(m_cache->GetResourceTag("custom/secondaryColor")->format, neurus::GraphFormat::Rgba8Unorm);
+}
+
+TEST_F(GraphUploaderTest, MultipleNeuralPassesCompile)
+{
+	if (!HasVulkan())
+		GTEST_SKIP() << "No Vulkan-capable GPU found.";
+
+	auto shader = m_resources.Load<NeuralUploadTestShader>();
+	shader->GetStage(neurus::ShaderType::NEURAL).m_compiledCode =
+		"def forward(image):\n    return image\n";
+	shader->BumpVersion();
+	m_cache->UseShader(neurus::UploadManager::UploadShader(
+		*m_device, neurus::render::MakeUploadShaderRequest(*shader)));
+
+	auto document = DefaultDocument();
+	const auto* contract = m_defaults->Ports().FindPassPorts("NeuralPass");
+	ASSERT_NE(contract, nullptr);
+	const auto addNeural = [&](const std::string& name)
+	{
+		auto* node = document->AddNode(name,
+			neurus::CPUNode{neurus::PassNode{"NeuralPass", shader}});
+		for (auto port : contract->Inputs())
+		{
+			port.tag.reset();
+			auto* socket = node->AddInput(port.name);
+			socket->id = port.name;
+			socket->data = port;
+		}
+		for (auto port : contract->Outputs())
+		{
+			port.tag = neurus::BuiltInOutputTag("NeuralPass", port.name);
+			auto* socket = node->AddOutput(port.name);
+			socket->id = port.name;
+			socket->data = port;
+		}
+		return node;
+	};
+	auto* first = addNeural("neural_first");
+	auto* second = addNeural("neural_second");
+	ASSERT_TRUE(document->Connect(FindNode(*document, "fxaa")->outputs.front().get(),
+	                              first->FindInput("image")));
+	ASSERT_TRUE(document->Connect(first->FindOutput("outputImage"),
+	                              second->FindInput("image")));
+	document->sceneOutputs["color"] = {"neural_second", "outputImage"};
+	ASSERT_TRUE(neurus::ValidateCPUGraph(*document, m_defaults->Ports()).empty());
+
+	const auto upload = Compile(std::move(document));
+	ASSERT_TRUE(upload.errors.empty()) << upload.errors.front().message;
+	ASSERT_NE(upload.graph, nullptr);
+	EXPECT_EQ(upload.graph->PassCount(), 9u);
+	EXPECT_EQ(upload.color, "neural_second/outputImage");
 }
 
 TEST_F(GraphUploaderTest, CustomPipelineFailureKeepsPreviousResourcePlan)

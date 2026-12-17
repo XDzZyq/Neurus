@@ -159,7 +159,7 @@ compiled local size (`local_size_z = 1`). See
 [custom compute nodes](../render/render-graph.md#custom-compute-nodes) for the
 resource and validation contract.
 
-For the neural MVP, add `NeuralPass` and connect an RGBA16F producer. The node
+To run a neural pass, add `NeuralPass` and connect an RGBA16F producer. The node
 starts with an identity Python pass. To receive the current camera, also
 connect `g.connect(g.nodes["camera"].outputs["camera"], neural.inputs["camera"])`
 and call `self.def_camera()` in the pass module; `forward(self, image, camera)`
@@ -211,9 +211,9 @@ Use `neural.create_shader()` if the node has no assigned shader.
 preference to a CPU or CUDA backend and maps both through the same
 external-memory API; CUDA runs on the matching accelerator when the current
 Vulkan device and Python environment share memory, and CPU uses a mapped host
-buffer. One active neural node is supported. See
-[Neural pass MVP](../render/render-graph.md#neural-pass-mvp) for the execution
-and synchronization path.
+buffer. A graph may contain multiple neural nodes with independent connections.
+See [Neural pass](../render/render-graph.md#neural-pass) for the
+execution and synchronization path.
 Preferences -> Neural can force CPU or select CUDA; Automatic uses CUDA when
 available and otherwise uses CPU. CUDA is disabled in the selector when the
 current Vulkan device and Python environment cannot share memory.

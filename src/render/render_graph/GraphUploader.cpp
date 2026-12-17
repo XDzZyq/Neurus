@@ -241,13 +241,6 @@ GraphUploadResult GraphUploader::Compile(RenderCache& cache)
 	}
 
 	const auto active = document.ActiveNodes();
-	const size_t neuralCount = std::count_if(document.nodes.begin(), document.nodes.end(),
-		[&](const auto& node) { return active.contains(node->name) && node->data.Kind() == "NeuralPass"; });
-	if (neuralCount > 1)
-	{
-		result.errors.push_back({{}, {}, "only one active NeuralPass is supported"});
-		return result;
-	}
 
 	RenderGraph::GraphT target;
 	try

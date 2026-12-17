@@ -14,9 +14,12 @@
 namespace neurus {
 
 NeuralPass::NeuralPass(std::shared_ptr<const ShaderGPU> shader,
-                       vk::ExternalMemoryHandleTypeFlagBits externalMemoryHandleType)
+                       vk::ExternalMemoryHandleTypeFlagBits externalMemoryHandleType,
+                       std::string keyPrefix)
 	: m_shader(std::move(shader))
 	, m_externalMemoryHandleType(externalMemoryHandleType)
+	, m_inputKey(keyPrefix + "::Input")
+	, m_outputKey(keyPrefix + "::Output")
 {
 	if (!m_shader)
 		throw std::invalid_argument("NeuralPass requires an uploaded neural shader");
@@ -38,7 +41,7 @@ void NeuralPass::UseExternalMemory(const bool enabled)
 
 PassStats NeuralPass::Record(vk::CommandBuffer, const PassFrame&)
 {
-	throw std::logic_error("NeuralPass requires a split graph submission");
+	throw std::logic_error("NeuralPass executes through RenderGraph::Execute");
 }
 
 void NeuralPass::ClearPendingState()
@@ -87,9 +90,9 @@ void NeuralPass::RecordRead(vk::CommandBuffer cmd, const PassFrame& frame)
 		const vk::ExternalMemoryHandleTypeFlagBits handleType =
 			m_useExternalMemory ? m_externalMemoryHandleType : vk::ExternalMemoryHandleTypeFlagBits{};
 		m_inputBuffer = frame.cache.AcquireExternalBuffer(
-			kInputKey, size, hostVisible, handleType, kInputKey);
+			m_inputKey, size, hostVisible, handleType, m_inputKey.c_str());
 		m_outputBuffer = frame.cache.AcquireExternalBuffer(
-			kOutputKey, size, hostVisible, handleType, kOutputKey);
+			m_outputKey, size, hostVisible, handleType, m_outputKey.c_str());
 		if (!m_inputBuffer || !m_outputBuffer ||
 		    m_inputBuffer.size != m_pendingSize || m_outputBuffer.size != m_pendingSize)
 			throw std::runtime_error("NeuralPass failed to acquire matching external buffers");
@@ -192,11 +195,11 @@ void NeuralPass::RecordWrite(vk::CommandBuffer cmd)
 	{
 		if (!m_outputReady || !m_outputImage || !m_pendingCache || !m_outputBuffer.buffer)
 			throw std::logic_error("NeuralPass has no staged output");
-		if (!m_pendingCache->IsExternalBufferCurrent(kOutputKey, m_outputBuffer.generation))
+		if (!m_pendingCache->IsExternalBufferCurrent(m_outputKey, m_outputBuffer.generation))
 			throw std::runtime_error("NeuralPass output buffer changed between RecordRead and RecordWrite");
 
 		const RenderCache::ExternalBufferLease current =
-			m_pendingCache->FindExternalBuffer(kOutputKey);
+			m_pendingCache->FindExternalBuffer(m_outputKey);
 		if (!current ||
 		    current.generation != m_outputBuffer.generation ||
 		    current.buffer != m_outputBuffer.buffer ||

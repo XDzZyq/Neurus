@@ -382,6 +382,7 @@ private:
 	render::NeuralPassExecutor r_neuralExecutor;
 	bridge::VulkanInteropPlan r_vulkanInterop;
 	NeuralBackend r_neuralBackend = NeuralBackend::Automatic;
+	bridge::DeviceUUID r_neuralDeviceUUID{};
 	uint32_t r_queueFamilyIndex;
 
 	// --- Output target (swapchain or headless) ---
@@ -447,7 +448,6 @@ private:
 
 	// --- Command buffers (one per swapchain image, reused each frame) ---
 	std::vector<vk::raii::CommandBuffer> r_commandBuffers;
-	std::vector<vk::raii::CommandBuffer> r_neuralCommandBuffers;
 
 	// --- Synchronization ---
 	/**
@@ -472,8 +472,6 @@ private:
 	 * with the swapchain: the values must keep climbing across a resize.
 	 */
 	TimelineSemaphore r_renderTimeline;
-	TimelineSemaphore r_neuralTimeline;
-	uint64_t r_nextNeuralValue = 0;
 	/// @brief The last value handed to a frame submit (0 = none submitted yet).
 	///
 	/// Pre-incremented before the submit, so this names the value the frame *is

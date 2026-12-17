@@ -11,6 +11,7 @@
 #pragma once
 
 #include "../GPUProfiler.hpp"
+#include "../TimelineSemaphore.hpp"
 #include "render_api/NeuralPassExecutor.hpp"
 #include "render_api/ProfilingData.hpp"
 #include "../RenderCache.hpp"
@@ -32,6 +33,8 @@
 #include <variant>
 
 namespace neurus {
+
+class SharedQueue;
 
 /**
  * @brief Owns render-graph nodes + wires them into an execution DAG.
@@ -170,27 +173,37 @@ public:
 	 */
 	void Compile(const std::set<std::string>* active = nullptr);
 
+	/// @brief Services a neural pass needs to execute its inference in-graph.
+	struct NeuralExecution
+	{
+		const vk::raii::Device* device = nullptr;
+		SharedQueue* queue = nullptr;
+		uint64_t timeoutNs = 5'000'000'000;
+		const render::NeuralPassExecutor* executor = nullptr;
+		bridge::BackendPreference preference = bridge::BackendPreference::Automatic;
+		bridge::DeviceUUID deviceUUID{};
+		bool externalMemorySupported = false;
+	};
+
 	/**
 	 * @brief Walk the compiled order and invoke each pass's Record(), driving
 	 *        GPU + CPU profiling around every pass.
 	 *
 	 * Clears and repopulates @p frameProfile.passes in execution order and
 	 * recomputes its aggregate counters; GPU times are left for the caller.
+	 * Neural passes run their inference between RecordRead and RecordWrite,
+	 * submitting and waiting on the main command buffer through @p neural.
 	 *
 	 * @pre    Compile() has been called since the last topology change.
-	 * @throws std::runtime_error if the graph has not been compiled.
+	 * @throws std::runtime_error if the graph has not been compiled, or if a
+	 *         NeuralPass is present without neural execution services.
 	 */
 	void Execute(vk::CommandBuffer cmd,
 	             RenderCache& cache,
 	             const RenderContext& ctx,
 	             GPUProfiler& profiler,
-	             FrameProfile& frameProfile) const;
-
-	/// @brief Records a contiguous part of the compiled order. The first part
-	/// clears frame counters; later parts append to the same profile.
-	void ExecuteRange(vk::CommandBuffer cmd, RenderCache& cache,
-	                  const RenderContext& ctx, GPUProfiler& profiler,
-	                  FrameProfile& frameProfile, size_t begin, size_t end) const;
+	             FrameProfile& frameProfile,
+	             const NeuralExecution* neural = nullptr) const;
 
 	/**
 	 * @brief Resolves a node's connected CameraUBO input into CPU matrices.
@@ -231,6 +244,10 @@ private:
 	GraphT               m_graph;
 	std::vector<NodeT*>  m_compiled;
 	bool                 m_isCompiled = false;
+
+	/// @brief Timeline semaphore signalled by each neural readback submission.
+	mutable std::unique_ptr<TimelineSemaphore> m_neuralTimeline;
+	mutable uint64_t                           m_nextNeuralTimelineValue = 0;
 };
 
 } // namespace neurus

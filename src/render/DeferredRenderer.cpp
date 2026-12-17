@@ -28,7 +28,6 @@
 
 #include "passes/GeometryPass.hpp"
 #include "passes/LightingPass.hpp"
-#include "passes/NeuralPass.hpp"
 #include "passes/SSAOPass.hpp"
 #include "passes/ShadowDepthPass.hpp"
 #include "passes/ShadowIntensityPass.hpp"
@@ -73,7 +72,6 @@ DeferredRenderer::DeferredRenderer(const vk::raii::Device& device,
 	, r_queueFamilyIndex(queueFamilyIndex)
 	, r_commandPool(createCommandPool(device, queueFamilyIndex))
 	, r_renderTimeline(device, "DeferredRenderer::RenderTimeline")
-	, r_neuralTimeline(device, "DeferredRenderer::NeuralTimeline")
 {
 }
 
@@ -133,6 +131,15 @@ void DeferredRenderer::InitializePipeline(std::shared_ptr<const BuiltInRenderDat
 		r_maxImageExtent = physicalDevice.getProperties().limits.maxImageDimension2D;
 	r_sceneExtent = extent;
 
+	// Device UUID is resolved once: neural backend selection and every neural
+	// pass request carry the same identifier.
+	{
+		const auto properties = physicalDevice.getProperties2<
+			vk::PhysicalDeviceProperties2, vk::PhysicalDeviceIDProperties>();
+		const auto& rawUUID = properties.get<vk::PhysicalDeviceIDProperties>().deviceUUID;
+		std::copy(rawUUID.begin(), rawUUID.end(), r_neuralDeviceUUID.begin());
+	}
+
 	// --- 0. Create the optional GPU timestamp query pool (no-op if unsupported) ---
 	r_profiler.Initialize(device, physicalDevice, queueFamilyIndex, kMaxFramesInFlight);
 
@@ -178,7 +185,6 @@ void DeferredRenderer::InitializePipeline(std::shared_ptr<const BuiltInRenderDat
 
 	vk::CommandBufferAllocateInfo cmdBufAlloc(*r_commandPool, vk::CommandBufferLevel::ePrimary, imageCount);
 	r_commandBuffers = vk::raii::CommandBuffers(device, cmdBufAlloc);
-	r_neuralCommandBuffers = vk::raii::CommandBuffers(device, cmdBufAlloc);
 
 	// --- Set debug names for command buffers ---
 #ifdef _DEBUG
@@ -947,8 +953,6 @@ void DeferredRenderer::recreateTarget()
 		vk::CommandBufferAllocateInfo cmdBufAlloc(
 			*r_commandPool, vk::CommandBufferLevel::ePrimary, newImageCount);
 		r_commandBuffers = vk::raii::CommandBuffers(r_device, cmdBufAlloc);
-		r_neuralCommandBuffers.clear();
-		r_neuralCommandBuffers = vk::raii::CommandBuffers(r_device, cmdBufAlloc);
 
 #ifdef _DEBUG
 		for (uint32_t i = 0; i < newImageCount; ++i)
@@ -994,53 +998,9 @@ void DeferredRenderer::recordFrame(const vk::raii::CommandBuffer& cmdBuf, uint32
 			"DeferredRenderer::recordFrame: Overlay frame before any Sample frame");
 	}
 
-	// Neural inference divides one scene graph into two queue submissions.
-	std::optional<size_t> neuralIndex;
-	NeuralPass* neural = nullptr;
-	if (work == FrameWork::Sample)
-	{
-		const auto& order = r_mainGraph.CompiledOrder();
-		for (size_t i = 0; i < order.size(); ++i)
-		{
-			if (const auto* pass = order[i]->data.Pass())
-				if (auto* candidate = dynamic_cast<NeuralPass*>(pass->pass))
-				{
-					neuralIndex = i;
-					neural = candidate;
-					break;
-				}
-		}
-	}
-	bridge::DeviceUUID deviceUUID{};
-	bridge::BackendSelection neuralSelection{bridge::Backend::CPU, 0, deviceUUID};
-	bool useCUDA = false;
-	if (neural)
-	{
-		const auto properties = r_physicalDevice.getProperties2<
-			vk::PhysicalDeviceProperties2, vk::PhysicalDeviceIDProperties>();
-		const auto& rawUUID = properties.get<vk::PhysicalDeviceIDProperties>().deviceUUID;
-		std::copy(rawUUID.begin(), rawUUID.end(), deviceUUID.begin());
-
-		// Resolve the backend once for the frame. CPU is always available even
-		// without Vulkan external-memory support; CUDA requires both a resolved
-		// CUDA selection and external-memory interop.
-		neuralSelection = {bridge::Backend::CPU, 0, deviceUUID};
-		if (r_neuralExecutor.resolveBackend)
-		{
-			const bridge::BackendSelection resolved =
-				r_neuralExecutor.resolveBackend(r_neuralBackend, deviceUUID);
-			if (resolved.backend == bridge::Backend::CUDA && r_vulkanInterop.externalMemory)
-			{
-				neuralSelection = resolved;
-				useCUDA = true;
-			}
-		}
-		neural->UseExternalMemory(useCUDA);
-	}
-	const vk::raii::CommandBuffer& firstCmd = neural ? r_neuralCommandBuffers[imageIndex] : cmdBuf;
-	firstCmd.reset();
+	cmdBuf.reset();
 	vk::CommandBufferBeginInfo beginInfo(vk::CommandBufferUsageFlagBits::eOneTimeSubmit);
-	firstCmd.begin(beginInfo);
+	cmdBuf.begin(beginInfo);
 
 	// --- Build per-frame render context ---
 	// Fill the render-specific fields into a copy of the caller's context.
@@ -1112,88 +1072,18 @@ void DeferredRenderer::recordFrame(const vk::raii::CommandBuffer& cmdBuf, uint32
 	// timed by the same query pool and land after the scene passes in query and
 	// profile order (OverlayEngine appends them to r_frameProfile). GPU per-pass
 	// ms are back-filled in DrawFrame after Resolve().
-	r_profiler.BeginFrame(firstCmd);
+	r_profiler.BeginFrame(cmdBuf);
 	if (work == FrameWork::Sample && r_mainGraph.PassCount() > 0)
 	{
-		if (neural)
-		{
-			r_mainGraph.ExecuteRange(firstCmd, *r_renderCache, ctx, r_profiler,
-				                         r_frameProfile, 0, *neuralIndex + 1);
-			firstCmd.end();
-			const uint64_t value = ++r_nextNeuralValue;
-			const vk::Semaphore signal = r_neuralTimeline.Handle();
-			const vk::CommandBuffer firstRaw = *firstCmd;
-			const vk::TimelineSemaphoreSubmitInfo timelineInfo(0, nullptr, 1, &value);
-			const vk::SubmitInfo submitInfo(0, nullptr, nullptr, 1, &firstRaw,
-			                                1, &signal, &timelineInfo);
-			r_graphicsQueue->Submit(submitInfo);
-			if (!r_neuralTimeline.Wait(value, kFenceTimeoutNs))
-			{
-				neural->Cancel();
-				throw std::runtime_error("NeuralPass readback submission timed out");
-			}
-
-			render::NeuralImageRequest request;
-			try
-			{
-				request.source = neural->Source();
-				request.input = neural->InputView();
-				request.output = neural->OutputView();
-				request.width = neural->Width();
-				request.height = neural->Height();
-				request.selection = neuralSelection;
-				request.preference = r_neuralBackend;
-				request.deviceUUID = deviceUUID;
-				request.camera = r_mainGraph.ResolveCameraInput(
-					*r_mainGraph.CompiledOrder()[*neuralIndex], *r_renderCache);
-			}
-			catch (...)
-			{
-				neural->Cancel();
-				throw;
-			}
-
-			if (useCUDA)
-			{
-				try
-				{
-					if (!r_neuralExecutor.run)
-						throw std::runtime_error("NeuralPass has no neural executor");
-					r_neuralExecutor.run(request);
-					neural->MarkOutputReady();
-				}
-				catch (const std::exception& error)
-				{
-					NEURUS_ERR("[NeuralPass] external inference failed: " << error.what());
-					neural->Cancel();
-					throw;
-				}
-			}
-			else
-			{
-				try
-				{
-					if (!r_neuralExecutor.run)
-						throw std::runtime_error("NeuralPass has no neural executor");
-					r_neuralExecutor.run(request);
-					neural->MarkOutputReady();
-				}
-				catch (const std::exception& error)
-				{
-					NEURUS_ERR("[NeuralPass] Inference failed: " << error.what());
-					neural->PassThroughInput();
-				}
-			}
-
-			cmdBuf.reset();
-			cmdBuf.begin(beginInfo);
-			neural->RecordWrite(cmdBuf);
-			r_mainGraph.ExecuteRange(cmdBuf, *r_renderCache, ctx, r_profiler,
-				                         r_frameProfile, *neuralIndex + 1,
-				                         r_mainGraph.CompiledOrder().size());
-		}
-		else
-			r_mainGraph.Execute(cmdBuf, *r_renderCache, ctx, r_profiler, r_frameProfile);
+		RenderGraph::NeuralExecution neuralExecution;
+		neuralExecution.device = &r_device;
+		neuralExecution.queue = r_graphicsQueue;
+		neuralExecution.timeoutNs = kFenceTimeoutNs;
+		neuralExecution.preference = r_neuralBackend;
+		neuralExecution.deviceUUID = r_neuralDeviceUUID;
+		neuralExecution.externalMemorySupported = r_vulkanInterop.externalMemory;
+		neuralExecution.executor = &r_neuralExecutor;
+		r_mainGraph.Execute(cmdBuf, *r_renderCache, ctx, r_profiler, r_frameProfile, &neuralExecution);
 	}
 	else
 		r_frameProfile = FrameProfile{};  // Overlay-only, or no document yet.

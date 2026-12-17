@@ -72,7 +72,8 @@ public:
 
 private:
 	void Add(std::string kind, std::unique_ptr<Pass> pass);
-	std::unique_ptr<Pass> Create(std::string_view kind, std::shared_ptr<const ShaderGPU> shader);
+	std::unique_ptr<Pass> Create(std::string_view kind, std::shared_ptr<const ShaderGPU> shader,
+	                             std::string_view node = {});
 
 	RenderCache& m_cache;
 	const vk::raii::Device& m_device;
