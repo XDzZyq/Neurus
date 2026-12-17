@@ -562,6 +562,14 @@ const FrameProfile& DeferredRenderer::DrawFrame(const RenderContext& ctx)
 	signalValues[signalCount] = frameValue;
 	++signalCount;
 
+	// --- Wait semaphores: acquire image (presents) + parallel scene graph completion ---
+	std::vector<vk::Semaphore> waitSemaphores;
+	std::vector<vk::PipelineStageFlags> waitStages;
+	std::vector<uint64_t> waitValues;
+	const size_t waitReserve = (presents ? 1u : 0u) + r_graphCompletionWaits.size();
+	waitSemaphores.reserve(waitReserve);
+	waitStages.reserve(waitReserve);
+	waitValues.reserve(waitReserve);
 	if (presents)
 	{
 		// The swapchain image's first use is a layout transition + blit at the
@@ -569,35 +577,30 @@ const FrameProfile& DeferredRenderer::DrawFrame(const RenderContext& ctx)
 		// must be waited on before transfer as well: waiting only at
 		// eColorAttachmentOutput lets the blit overwrite an image the presentation
 		// engine is still reading.
-		const vk::PipelineStageFlags waitStage = vk::PipelineStageFlagBits::eColorAttachmentOutput |
-		                                         vk::PipelineStageFlagBits::eTransfer;
-		const vk::Semaphore imageAvailableHandle = *imageAvailable;
-		const uint64_t waitValues[] = { 0 };
-		const vk::TimelineSemaphoreSubmitInfo timelineInfo(1, waitValues, signalCount, signalValues);
-
-		const vk::SubmitInfo submitInfo(
-			1, &imageAvailableHandle, &waitStage,
-			1, &cmdBufRaw,
-			signalCount, signalSemaphores,
-			&timelineInfo);
-		r_device.resetFences(*fence);
-		r_graphicsQueue->Submit(submitInfo, *fence);
+		waitSemaphores.push_back(*imageAvailable);
+		waitStages.push_back(vk::PipelineStageFlags(
+			vk::PipelineStageFlagBits::eColorAttachmentOutput | vk::PipelineStageFlagBits::eTransfer));
+		waitValues.push_back(0);
 	}
-	else
+	for (const RenderGraph::CompletionWait& wait : r_graphCompletionWaits)
 	{
-		// Nothing to wait on: the slot fence is the only ordering this frame
-		// needs, which holds because kMaxFramesInFlight is 1. If that ever rises,
-		// the second in-flight frame must wait the previous timeline value.
-		const vk::TimelineSemaphoreSubmitInfo timelineInfo(0, nullptr, signalCount, signalValues);
-
-		const vk::SubmitInfo submitInfo(
-			0, nullptr, nullptr,
-			1, &cmdBufRaw,
-			signalCount, signalSemaphores,
-			&timelineInfo);
-		r_device.resetFences(*fence);
-		r_graphicsQueue->Submit(submitInfo, *fence);
+		waitSemaphores.push_back(wait.semaphore);
+		waitStages.push_back(vk::PipelineStageFlags(vk::PipelineStageFlagBits::eAllCommands));
+		waitValues.push_back(wait.value);
 	}
+	const uint32_t waitCount = static_cast<uint32_t>(waitSemaphores.size());
+	const vk::TimelineSemaphoreSubmitInfo timelineInfo(
+		waitCount, waitCount ? waitValues.data() : nullptr, signalCount, signalValues);
+	const vk::SubmitInfo submitInfo(
+		waitCount,
+		waitCount ? waitSemaphores.data() : nullptr,
+		waitCount ? waitStages.data() : nullptr,
+		1, &cmdBufRaw,
+		signalCount, signalSemaphores,
+		&timelineInfo);
+	r_device.resetFences(*fence);
+	r_graphicsQueue->Submit(submitInfo, *fence);
+	r_graphCompletionWaits.clear();
 
 	// The tables this frame recorded against are now the GPU's to read: hold
 	// them until this slot's fence is seen signalled, so a request that replaces
@@ -982,6 +985,8 @@ void DeferredRenderer::recreateTarget()
 void DeferredRenderer::recordFrame(const vk::raii::CommandBuffer& cmdBuf, uint32_t imageIndex,
                                    vk::Extent2D extent, const RenderContext& editorCtx, const FrameWork work)
 {
+	r_graphCompletionWaits.clear();
+
 	if (work != FrameWork::Sample && work != FrameWork::Overlay)
 	{
 		throw std::logic_error(
@@ -1072,7 +1077,7 @@ void DeferredRenderer::recordFrame(const vk::raii::CommandBuffer& cmdBuf, uint32
 	// timed by the same query pool and land after the scene passes in query and
 	// profile order (OverlayEngine appends them to r_frameProfile). GPU per-pass
 	// ms are back-filled in DrawFrame after Resolve().
-	r_profiler.BeginFrame(cmdBuf);
+	r_profiler.BeginFrame();
 	if (work == FrameWork::Sample && r_mainGraph.PassCount() > 0)
 	{
 		RenderGraph::NeuralExecution neuralExecution;
@@ -1083,10 +1088,16 @@ void DeferredRenderer::recordFrame(const vk::raii::CommandBuffer& cmdBuf, uint32
 		neuralExecution.deviceUUID = r_neuralDeviceUUID;
 		neuralExecution.externalMemorySupported = r_vulkanInterop.externalMemory;
 		neuralExecution.executor = &r_neuralExecutor;
-		r_mainGraph.Execute(cmdBuf, *r_renderCache, ctx, r_profiler, r_frameProfile, &neuralExecution);
+		const RenderGraph::ParallelExecution parallelExecution{
+			&r_device, r_graphicsQueue, r_queueFamilyIndex, nullptr};
+		RenderGraph::ExecutionResult execution = r_mainGraph.Execute(
+			cmdBuf, *r_renderCache, ctx, r_profiler, r_frameProfile,
+			&neuralExecution, &parallelExecution);
+		r_graphCompletionWaits = std::move(execution.waits);
 	}
 	else
 		r_frameProfile = FrameProfile{};  // Overlay-only, or no document yet.
+	r_profiler.WriteFrameBegin(cmdBuf);
 	r_overlayEngine->Execute(cmdBuf, *r_renderCache, ctx, r_profiler, r_frameProfile);
 
 	if (r_target->Presents())

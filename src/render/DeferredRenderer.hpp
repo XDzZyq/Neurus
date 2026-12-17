@@ -544,6 +544,8 @@ private:
 	// once recordFrame has repopulated the pass list (1-2 frame lag by design).
 	GPUProfiler r_profiler;
 	FrameProfile r_frameProfile;
+	/// @brief Timeline waits from the parallel scene graph for this frame's submit.
+	std::vector<RenderGraph::CompletionWait> r_graphCompletionWaits;
 	bool r_gpuResolved = false; ///< Last Resolve() produced fresh GPU sections.
 
 	/// @brief Latches the "no active camera" report so it is logged once, not

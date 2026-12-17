@@ -18,6 +18,7 @@
 #include "../passes/Pass.hpp"
 #include "asset/data/render_graph/CPUPorts.hpp"
 #include "core/Graph.hpp"
+#include "core/ThreadPool.hpp"
 #include "PassBindings.hpp"
 #include "PassResources.hpp"
 
@@ -185,6 +186,28 @@ public:
 		bool externalMemorySupported = false;
 	};
 
+	/// @brief Services needed to execute pass nodes as parallel queue submissions.
+	struct ParallelExecution
+	{
+		const vk::raii::Device* device = nullptr;
+		SharedQueue* queue = nullptr;
+		uint32_t queueFamilyIndex = 0;
+		ThreadPool* threadPool = nullptr; ///< Optional override; graph owns a pool when null.
+	};
+
+	/// @brief One timeline semaphore value the caller's frame submit must wait on.
+	struct CompletionWait
+	{
+		vk::Semaphore semaphore = {};
+		uint64_t value = 0;
+	};
+
+	/// @brief Timeline waits produced by a parallel graph execution.
+	struct ExecutionResult
+	{
+		std::vector<CompletionWait> waits;
+	};
+
 	/**
 	 * @brief Walk the compiled order and invoke each pass's Record(), driving
 	 *        GPU + CPU profiling around every pass.
@@ -193,17 +216,22 @@ public:
 	 * recomputes its aggregate counters; GPU times are left for the caller.
 	 * Neural passes run their inference between RecordRead and RecordWrite,
 	 * submitting and waiting on the main command buffer through @p neural.
+	 * When @p parallel is non-null every pass node records into its own command
+	 * buffer and is submitted through @p parallel->queue, returning the
+	 * completion waits the caller's frame submit must honor.
 	 *
 	 * @pre    Compile() has been called since the last topology change.
-	 * @throws std::runtime_error if the graph has not been compiled, or if a
-	 *         NeuralPass is present without neural execution services.
+	 * @throws std::runtime_error if the graph has not been compiled, if a
+	 *         NeuralPass is present without neural execution services, or if
+	 *         parallel execution lacks a device or queue.
 	 */
-	void Execute(vk::CommandBuffer cmd,
-	             RenderCache& cache,
-	             const RenderContext& ctx,
-	             GPUProfiler& profiler,
-	             FrameProfile& frameProfile,
-	             const NeuralExecution* neural = nullptr) const;
+	ExecutionResult Execute(vk::CommandBuffer cmd,
+	                        RenderCache& cache,
+	                        const RenderContext& ctx,
+	                        GPUProfiler& profiler,
+	                        FrameProfile& frameProfile,
+	                        const NeuralExecution* neural = nullptr,
+	                        const ParallelExecution* parallel = nullptr);
 
 	/**
 	 * @brief Resolves a node's connected CameraUBO input into CPU matrices.
@@ -241,6 +269,20 @@ public:
 	void Clear();
 
 private:
+	ExecutionResult SequentialExecute(vk::CommandBuffer cmd,
+	                                  RenderCache& cache,
+	                                  const RenderContext& ctx,
+	                                  GPUProfiler& profiler,
+	                                  FrameProfile& frameProfile,
+	                                  const NeuralExecution* neural);
+	ExecutionResult ParallelExecute(vk::CommandBuffer cmd,
+	                                RenderCache& cache,
+	                                const RenderContext& ctx,
+	                                GPUProfiler& profiler,
+	                                FrameProfile& frameProfile,
+	                                const NeuralExecution* neural,
+	                                const ParallelExecution& parallel);
+
 	GraphT               m_graph;
 	std::vector<NodeT*>  m_compiled;
 	bool                 m_isCompiled = false;
@@ -248,6 +290,20 @@ private:
 	/// @brief Timeline semaphore signalled by each neural readback submission.
 	mutable std::unique_ptr<TimelineSemaphore> m_neuralTimeline;
 	mutable uint64_t                           m_nextNeuralTimelineValue = 0;
+
+	// --- Parallel execution resources (allocated lazily on first parallel Execute) ---
+	const vk::raii::Device* m_parallelDevice = nullptr;
+	uint32_t m_parallelQueueFamily = 0;
+	vk::raii::CommandPool m_parallelPool = nullptr;
+	std::vector<vk::raii::CommandBuffer> m_parallelCommandBuffers;
+	/// @brief Per-graph-node timelines and the last signalled value on each.
+	std::vector<std::unique_ptr<TimelineSemaphore>> m_nodeTimelines;
+	std::vector<uint64_t> m_nodeTimelineValues;
+	/// @brief Frame-begin pre-command-buffer timeline, used only while profiling.
+	std::unique_ptr<TimelineSemaphore> m_parallelFrameBeginTimeline;
+	uint64_t m_parallelNextFrameBeginValue = 0;
+	/// @brief Default worker pool owned by the graph when the caller supplies none.
+	std::unique_ptr<ThreadPool> m_parallelThreadPool;
 };
 
 } // namespace neurus

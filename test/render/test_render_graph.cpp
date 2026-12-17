@@ -397,6 +397,74 @@ TEST_F(PassCountersTest, ExecuteRequiresNeuralServicesForNeuralPass)
 	}
 }
 
+class RenderGraphParallelTest : public VulkanTestShared
+{
+protected:
+	// VulkanTestShared provides SetUp/TearDown (device, queue).
+};
+
+TEST_F(RenderGraphParallelTest, IndependentPassesSubmitWithCompletionWaits)
+{
+	if (!m_hasVulkan) GTEST_SKIP() << "No Vulkan-capable GPU found.";
+
+	CounterPass a("A", {}, {AttachmentName::Position});
+	CounterPass b("B", {AttachmentName::Position}, {AttachmentName::Normal});
+	CounterPass c("C", {}, {AttachmentName::HDRColor});
+
+	RenderGraph graph;
+	auto* na = graph.AddPass(&a);
+	auto* nb = graph.AddPass(&b);
+	auto* nc = graph.AddPass(&c);
+	ASSERT_TRUE(graph.Connect(na, AttachmentName::Position, nb));
+	ASSERT_NE(nc, nullptr);
+	graph.Compile();
+
+	RenderCache cache(*m_device, PhysicalDevice());
+	RenderContext ctx;
+	GPUProfiler profiler;
+	FrameProfile profile;
+	const RenderGraph::ParallelExecution parallel{
+		&*m_device, m_queue.get(), m_graphicsQueueFamily, nullptr};
+	const RenderGraph::ExecutionResult result =
+		graph.Execute(vk::CommandBuffer{}, cache, ctx, profiler, profile, nullptr, &parallel);
+
+	const auto& order = graph.CompiledOrder();
+	ASSERT_EQ(order.size(), 3u);
+	ASSERT_EQ(profile.passes.size(), order.size());
+	EXPECT_EQ(static_cast<size_t>(profile.passCount), order.size());
+	uint32_t totalDraws = 0;
+	uint32_t totalDispatches = 0;
+	for (size_t i = 0; i < order.size(); ++i)
+	{
+		ASSERT_NE(order[i]->data.Pass(), nullptr);
+		EXPECT_EQ(profile.passes[i].name, order[i]->data.Pass()->io.name);
+		EXPECT_EQ(profile.passes[i].drawCalls, 2u);
+		EXPECT_EQ(profile.passes[i].dispatches, 1u);
+		EXPECT_DOUBLE_EQ(profile.passes[i].gpuMs, 0.0);
+		totalDraws += profile.passes[i].drawCalls;
+		totalDispatches += profile.passes[i].dispatches;
+	}
+	EXPECT_EQ(profile.drawCalls, totalDraws);
+	EXPECT_EQ(profile.dispatches, totalDispatches);
+	EXPECT_GT(profile.cpuRecordMs, 0.0);
+
+	ASSERT_EQ(result.waits.size(), 3u);
+	std::vector<vk::Semaphore> semaphores;
+	std::vector<uint64_t> values;
+	semaphores.reserve(result.waits.size());
+	values.reserve(result.waits.size());
+	for (const RenderGraph::CompletionWait& wait : result.waits)
+	{
+		EXPECT_TRUE(static_cast<bool>(wait.semaphore));
+		EXPECT_GT(wait.value, 0u);
+		semaphores.push_back(wait.semaphore);
+		values.push_back(wait.value);
+	}
+	const vk::SemaphoreWaitInfo waitInfo(
+		{}, static_cast<uint32_t>(semaphores.size()), semaphores.data(), values.data());
+	EXPECT_EQ(m_device->waitSemaphores(waitInfo, 5'000'000'000), vk::Result::eSuccess);
+}
+
 // ---------------------------------------------------------------------------
 // Port-based sockets (Stage 1)
 // ---------------------------------------------------------------------------

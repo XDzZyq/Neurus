@@ -3,12 +3,17 @@
  * @brief Section-based GPU timestamp profiler owned by the RenderGraph.
  *
  * The profiler brackets each frame and each pass with GPU timestamp queries:
- *   BeginFrame → (BeginPass/EndPass)* → EndFrame → Resolve
+ *   BeginFrame → WriteFrameBegin → (BeginPass/EndPass)* → EndFrame → Resolve
  *
- * The RenderGraph drives BeginPass/EndPass around every pass->Record(), so
- * passes stay completely unaware of GPU profiling. DeferredRenderer drives
- * BeginFrame/EndFrame and calls Resolve() once the frame slot's fence has
- * signaled.
+ * BeginFrame() resets the current slot's query range on the host and marks the
+ * frame-begin timestamp pending. WriteFrameBegin(cmd) is idempotent within a
+ * frame and records that timestamp into whichever command buffer is submitted
+ * first. The RenderGraph either drives BeginPass/EndPass sequentially around
+ * every pass->Record(), or reserves sections deterministically on the main
+ * thread with ReservePass() and records the timestamps concurrently from
+ * per-node command buffers with WritePassBegin()/WritePassEnd(). DeferredRenderer
+ * drives BeginFrame/EndFrame and calls Resolve() once the frame slot's fence
+ * has signaled.
  *
  * Query layout per frame slot (queriesPerFrame = 2 + 2 * kMaxPasses):
  *   slotBase + 0            frame begin (eTopOfPipe)
@@ -48,6 +53,9 @@ public:
 	/** @brief Upper bound on instrumented passes per frame slot. */
 	static constexpr uint32_t kMaxPasses = 64;
 
+	/** @brief Reserved-pass index returned when a section cannot be reserved. */
+	static constexpr uint32_t kInvalidSection = UINT32_MAX;
+
 	/** @brief One resolved pass timing (name + GPU ms), returned by Sections(). */
 	struct SectionTime
 	{
@@ -78,16 +86,39 @@ public:
 	bool Available() const { return m_available; }
 
 	/**
-	 * @brief Begins a frame: resets the current slot's query range and writes
-	 *        the frame-begin timestamp. Clears the slot's section list.
+	 * @brief Begins a frame on the host: resets the current slot's query range
+	 *        and clears the slot's section list. Marks the frame-begin
+	 *        timestamp pending; records no commands.
 	 */
-	void BeginFrame(vk::CommandBuffer cmd);
+	void BeginFrame();
 
-	/** @brief Opens a pass section and writes its begin timestamp. */
+	/**
+	 * @brief Writes the pending frame-begin timestamp into @p cmd.
+	 *
+	 * Idempotent within a frame: only the first call records the timestamp.
+	 */
+	void WriteFrameBegin(vk::CommandBuffer cmd);
+
+	/** @brief Opens a pass section and writes its begin timestamp (sequential). */
 	void BeginPass(vk::CommandBuffer cmd, std::string_view name);
 
-	/** @brief Closes the current pass section and writes its end timestamp. */
+	/** @brief Closes the current pass section and writes its end timestamp (sequential). */
 	void EndPass(vk::CommandBuffer cmd);
+
+	/**
+	 * @brief Reserves a pass section for the current frame slot.
+	 *
+	 * Main-thread only. Returns the reserved section index used by
+	 * WritePassBegin()/WritePassEnd(), or kInvalidSection on overflow or when
+	 * profiling is unavailable.
+	 */
+	uint32_t ReservePass(std::string_view name);
+
+	/** @brief Writes a reserved section's begin timestamp (thread-safe). */
+	void WritePassBegin(vk::CommandBuffer cmd, uint32_t section) const;
+
+	/** @brief Writes a reserved section's end timestamp (thread-safe). */
+	void WritePassEnd(vk::CommandBuffer cmd, uint32_t section) const;
 
 	/**
 	 * @brief Ends a frame: writes the frame-end timestamp and advances the
@@ -124,12 +155,15 @@ private:
 	static uint32_t QueriesPerFrame() { return 2 + 2 * kMaxPasses; }
 	uint32_t SlotBase(uint32_t slot) const { return slot * QueriesPerFrame(); }
 
+	vk::Device                           m_device = nullptr;
 	std::unique_ptr<vk::raii::QueryPool> m_pool;
 	bool     m_available = false;
 	double   m_timestampPeriodNs = 1.0;
 	uint32_t m_maxFramesInFlight = 2;
 
 	uint32_t m_currentSlot = 0; ///< Slot used by the frame currently recording.
+	bool     m_frameBeginPending = false;
+	uint32_t m_activeSection = kInvalidSection; ///< Active sequential section.
 
 	std::vector<std::vector<Section>> m_slotSections; ///< Per-slot open/closed sections.
 	std::vector<uint8_t>              m_written;       ///< Per-slot: recorded at least once.

@@ -17,6 +17,7 @@
 #include <cstring>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
 
 namespace neurus {
 
@@ -42,6 +43,32 @@ RenderGraph::SocketInT* FindInput(RenderGraph::NodeT* node, const std::string_vi
 			return input.get();
 	}
 	return nullptr;
+}
+
+/// @brief Resolves the neural backend selection once for a frame.
+struct NeuralBackendChoice
+{
+	bridge::BackendSelection selection;
+	bool useCUDA = false;
+};
+
+NeuralBackendChoice ResolveNeuralBackend(const RenderGraph::NeuralExecution& neural)
+{
+	// CPU is only the fallback: prefer the resolved CUDA selection whenever
+	// Vulkan external-memory interop is available.
+	NeuralBackendChoice choice;
+	choice.selection = bridge::BackendSelection{bridge::Backend::CPU, 0, neural.deviceUUID};
+	if (neural.executor && neural.executor->resolveBackend)
+	{
+		const bridge::BackendSelection resolved =
+			neural.executor->resolveBackend(neural.preference, neural.deviceUUID);
+		if (resolved.backend == bridge::Backend::CUDA && neural.externalMemorySupported)
+		{
+			choice.selection = resolved;
+			choice.useCUDA = true;
+		}
+	}
+	return choice;
 }
 
 } // anonymous namespace
@@ -270,15 +297,18 @@ void RenderGraph::Compile(const std::set<std::string>* active)
 	m_isCompiled = true;
 }
 
-void RenderGraph::Execute(vk::CommandBuffer cmd,
-                          RenderCache& cache,
-                          const RenderContext& ctx,
-                          GPUProfiler& profiler,
-                          FrameProfile& frameProfile,
-                          const NeuralExecution* neural) const
+RenderGraph::ExecutionResult RenderGraph::Execute(vk::CommandBuffer cmd,
+                                                  RenderCache& cache,
+                                                  const RenderContext& ctx,
+                                                  GPUProfiler& profiler,
+                                                  FrameProfile& frameProfile,
+                                                  const NeuralExecution* neural,
+                                                  const ParallelExecution* parallel)
 {
 	if (!m_isCompiled)
 		throw std::runtime_error("RenderGraph::Execute: graph not compiled");
+	if (parallel && (!parallel->device || !parallel->queue))
+		throw std::runtime_error("RenderGraph::Execute: parallel execution requires a device and queue");
 
 	const auto neuralPassOf = [](NodeT* node) -> NeuralPass*
 	{
@@ -299,6 +329,28 @@ void RenderGraph::Execute(vk::CommandBuffer cmd,
 	frameProfile.drawCalls = 0;
 	frameProfile.dispatches = 0;
 	frameProfile.cpuRecordMs = 0.0;
+
+	if (!parallel)
+		return SequentialExecute(cmd, cache, ctx, profiler, frameProfile, neural);
+	else
+		return ParallelExecute(cmd, cache, ctx, profiler, frameProfile, neural, *parallel);
+}
+
+RenderGraph::ExecutionResult RenderGraph::SequentialExecute(vk::CommandBuffer cmd,
+                                                            RenderCache& cache,
+                                                            const RenderContext& ctx,
+                                                            GPUProfiler& profiler,
+                                                            FrameProfile& frameProfile,
+                                                            const NeuralExecution* neural)
+{
+	const auto neuralPassOf = [](NodeT* node) -> NeuralPass*
+	{
+		if (!node->data.Pass()) return nullptr;
+		return dynamic_cast<NeuralPass*>(node->data.Pass()->pass);
+	};
+
+	// --- Sequential path: record every pass into the caller's command buffer ---
+	profiler.WriteFrameBegin(cmd);
 
 	// The backend selection is resolved once per Execute and reused by every
 	// neural pass in the graph; CUDA requires external-memory interop.
@@ -374,17 +426,9 @@ void RenderGraph::Execute(vk::CommandBuffer cmd,
 			if (!neuralResolved)
 			{
 				neuralResolved = true;
-				neuralSelection = {bridge::Backend::CPU, 0, neural->deviceUUID};
-				if (neural->executor && neural->executor->resolveBackend)
-				{
-					const bridge::BackendSelection resolved =
-						neural->executor->resolveBackend(neural->preference, neural->deviceUUID);
-					if (resolved.backend == bridge::Backend::CUDA && neural->externalMemorySupported)
-					{
-						neuralSelection = resolved;
-						useCUDA = true;
-					}
-				}
+				const NeuralBackendChoice choice = ResolveNeuralBackend(*neural);
+				neuralSelection = choice.selection;
+				useCUDA = choice.useCUDA;
 			}
 			neuralPass->UseExternalMemory(useCUDA);
 		}
@@ -512,6 +556,566 @@ void RenderGraph::Execute(vk::CommandBuffer cmd,
 
 	frameProfile.passCount   = static_cast<uint32_t>(frameProfile.passes.size());
 	frameProfile.cpuRecordMs += cpuRecordMs;
+	return {};
+}
+
+RenderGraph::ExecutionResult RenderGraph::ParallelExecute(vk::CommandBuffer cmd,
+                                                          RenderCache& cache,
+                                                          const RenderContext& ctx,
+                                                          GPUProfiler& profiler,
+                                                          FrameProfile& frameProfile,
+                                                          const NeuralExecution* neural,
+                                                          const ParallelExecution& parallel)
+{
+	(void)cmd;
+	const auto neuralPassOf = [](NodeT* node) -> NeuralPass*
+	{
+		if (!node->data.Pass()) return nullptr;
+		return dynamic_cast<NeuralPass*>(node->data.Pass()->pass);
+	};
+
+	// --- Parallel path ---
+	// Plan every active pass node on the main thread, then let
+	// Graph::ParallelTraverse schedule independent nodes across worker threads.
+	struct ParallelEntry
+	{
+		NodeT* node = nullptr;
+		PassBody* body = nullptr;
+		Pass* pass = nullptr;
+		NeuralPass* neuralPass = nullptr;
+		size_t graphIndex = 0;
+		uint32_t sectionIndex = GPUProfiler::kInvalidSection;
+		PassResources resources;
+		std::vector<size_t> conflictPredEntries;
+		std::vector<size_t> waitPredEntries;
+	};
+
+	std::vector<ParallelEntry> entries;
+	entries.reserve(m_compiled.size());
+	std::unordered_map<const NodeT*, size_t> entryByNode;
+	for (NodeT* node : m_compiled)
+	{
+		if (!node->data.Pass()) continue;
+		ParallelEntry entry;
+		entry.node = node;
+		entry.body = node->data.Pass();
+		entry.pass = entry.body->pass;
+		entry.neuralPass = neuralPassOf(node);
+		entry.graphIndex = m_graph.NodeIndex(node);
+		const size_t index = entries.size();
+		entries.push_back(std::move(entry));
+		entryByNode.emplace(node, index);
+	}
+	const size_t activeCount = entries.size();
+	if (activeCount == 0)
+	{
+		frameProfile.passCount = 0;
+		return {};
+	}
+
+	const vk::Extent2D renderExtent{ctx.width, ctx.height};
+	std::unordered_map<const Image*, size_t> imageLast;
+	std::unordered_map<const Pass*, size_t> passLast;
+	std::optional<size_t> lastNeural;
+
+	const auto addWaitPred = [&entries](size_t entryIndex, size_t predecessor)
+	{
+		if (entryIndex == predecessor) return;
+		auto& preds = entries[entryIndex].waitPredEntries;
+		if (std::find(preds.begin(), preds.end(), predecessor) == preds.end())
+			preds.push_back(predecessor);
+	};
+	const auto addConflictPred = [&entries, &addWaitPred](size_t entryIndex, size_t predecessor)
+	{
+		if (entryIndex == predecessor) return;
+		addWaitPred(entryIndex, predecessor);
+		auto& preds = entries[entryIndex].conflictPredEntries;
+		if (std::find(preds.begin(), preds.end(), predecessor) == preds.end())
+			preds.push_back(predecessor);
+	};
+
+	for (size_t index = 0; index < activeCount; ++index)
+	{
+		ParallelEntry& entry = entries[index];
+		NodeT* node = entry.node;
+		PassBody* body = entry.body;
+
+		// Resolve resources exactly like the sequential path, collecting the
+		// images this node touches for conflict serialization.
+		PassResources resources;
+		std::vector<Image*> touchedImages;
+		for (const auto& input : node->inputs)
+		{
+			if (body->legacyExternal || !input->IsConnected())
+				continue;
+
+			if (input->data.type == "CameraUBO")
+			{
+				const auto& producer = *input->incoming.from;
+				const auto buffer = producer.owner->data.Data()->OutputBuffer(producer.data.name, cache);
+				if (!buffer.buffer)
+					throw std::runtime_error("RenderGraph::Execute: camera resource '"
+					                         + producer.owner->data.id + "." + producer.name + "' is unavailable");
+				resources.SetInputBuffer(input->data.name, buffer);
+				continue;
+			}
+
+			const std::string key =
+				ResourceKey(input->incoming.from->owner->data.id, input->incoming.from->name);
+			Image* image = cache.FindPlannedResource(key);
+			if (!image)
+			{
+				const GraphOutputTag* tag = cache.GetResourceTag(key);
+				if (tag && IsLogicalTag(*tag))
+					continue;
+				throw std::runtime_error(
+					"RenderGraph::Execute: missing resource '" + key + "'");
+			}
+			resources.SetInput(input->data.name, image);
+			touchedImages.push_back(image);
+		}
+
+		for (const auto& output : node->outputs)
+		{
+			if (body->legacyExternal)
+				continue;
+
+			const std::string key = ResourceKey(node->data.id, output->name);
+			const GraphOutputTag* tag = cache.GetResourceTag(key);
+			if (!tag)
+				continue;  // An untagged output is unused and carries no image.
+
+			if (IsLogicalTag(*tag))
+				continue;
+
+			Image* image = &cache.GetResource(key, renderExtent);
+			resources.SetOutput(output->data.name, image);
+			touchedImages.push_back(image);
+		}
+
+		if (!body->legacyExternal)
+		{
+			WritePassBindings(*body->pass, cache, ctx, resources,
+			                  body->imageBindings, body->bufferBindings);
+		}
+
+		// Direct active graph producers already order host visits; their GPU
+		// submissions must also wait on the producer's timeline value.
+		for (const auto& input : node->inputs)
+		{
+			if (!input->IsConnected())
+				continue;
+			const auto found = entryByNode.find(input->incoming.from->owner);
+			if (found != entryByNode.end())
+				addWaitPred(index, found->second);
+		}
+
+		// Resource conflicts serialize touching passes in compiled order.
+		for (Image* image : touchedImages)
+		{
+			if (!image) continue;
+			const auto found = imageLast.find(image);
+			if (found == imageLast.end())
+			{
+				imageLast.emplace(image, index);
+			}
+			else if (found->second != index)
+			{
+				addConflictPred(index, found->second);
+				found->second = index;
+			}
+		}
+		{
+			const auto found = passLast.find(entry.pass);
+			if (found == passLast.end())
+			{
+				passLast.emplace(entry.pass, index);
+			}
+			else if (found->second != index)
+			{
+				addConflictPred(index, found->second);
+				found->second = index;
+			}
+		}
+		if (entry.neuralPass)
+		{
+			if (lastNeural && *lastNeural != index)
+				addConflictPred(index, *lastNeural);
+			lastNeural = index;
+		}
+
+		entry.resources = std::move(resources);
+	}
+
+	bool anyNeural = false;
+	for (const ParallelEntry& entry : entries)
+		if (entry.neuralPass)
+		{
+			anyNeural = true;
+			break;
+		}
+	bridge::BackendSelection neuralSelection{bridge::Backend::CPU, 0, bridge::DeviceUUID{}};
+	bool useCUDA = false;
+	if (anyNeural)
+	{
+		const NeuralBackendChoice choice = ResolveNeuralBackend(*neural);
+		neuralSelection = choice.selection;
+		useCUDA = choice.useCUDA;
+		for (const ParallelEntry& entry : entries)
+			if (entry.neuralPass)
+				entry.neuralPass->UseExternalMemory(useCUDA);
+	}
+
+	// Reserve profile sections and slots in compiled order on the main thread.
+	frameProfile.passes.resize(activeCount);
+	for (size_t index = 0; index < activeCount; ++index)
+	{
+		const std::string& name = entries[index].body->io.name;
+		entries[index].sectionIndex = profiler.ReservePass(name);
+		PassProfile& passProfile = frameProfile.passes[index];
+		passProfile.name = name;
+		passProfile.cpuMs = 0.0;
+		passProfile.gpuMs = 0.0;
+		passProfile.drawCalls = 0;
+		passProfile.dispatches = 0;
+	}
+
+	std::vector<std::vector<const NodeT*>> conflictNodes(activeCount);
+	for (size_t index = 0; index < activeCount; ++index)
+		for (const size_t pred : entries[index].conflictPredEntries)
+			conflictNodes[index].push_back(entries[pred].node);
+	const auto& entryLookup = entryByNode;
+
+	// --- Parallel resources: pool, per-node command buffers and timelines ---
+	const size_t nodeCount = m_graph.nodes.size();
+	const bool deviceChanged = m_parallelDevice != parallel.device;
+	if (deviceChanged)
+	{
+		m_parallelCommandBuffers.clear();
+		m_parallelPool.clear();
+		m_nodeTimelines.clear();
+		m_nodeTimelineValues.clear();
+		m_parallelFrameBeginTimeline.reset();
+		m_parallelNextFrameBeginValue = 0;
+		m_parallelDevice = parallel.device;
+		m_parallelQueueFamily = parallel.queueFamilyIndex;
+	}
+	else if (m_parallelQueueFamily != parallel.queueFamilyIndex)
+	{
+		m_parallelCommandBuffers.clear();
+		m_parallelPool.clear();
+		m_parallelQueueFamily = parallel.queueFamilyIndex;
+	}
+
+	const size_t requiredBuffers = nodeCount + 1;
+	if (m_parallelCommandBuffers.size() < requiredBuffers)
+	{
+		m_parallelCommandBuffers.clear();
+		m_parallelPool.clear();
+		const vk::CommandPoolCreateInfo poolInfo(
+			vk::CommandPoolCreateFlagBits::eResetCommandBuffer, parallel.queueFamilyIndex);
+		m_parallelPool = vk::raii::CommandPool(*parallel.device, poolInfo);
+		const vk::CommandBufferAllocateInfo allocInfo(
+			*m_parallelPool, vk::CommandBufferLevel::ePrimary,
+			static_cast<uint32_t>(requiredBuffers));
+		m_parallelCommandBuffers = vk::raii::CommandBuffers(*parallel.device, allocInfo);
+	}
+
+	if (m_nodeTimelines.size() > nodeCount)
+		m_nodeTimelines.resize(nodeCount);
+	while (m_nodeTimelines.size() < nodeCount)
+	{
+		m_nodeTimelines.push_back(std::make_unique<TimelineSemaphore>(
+			*parallel.device, "RenderGraph::NodeTimeline"));
+	}
+	m_nodeTimelineValues.resize(nodeCount, 0);
+
+	ThreadPool* executor = parallel.threadPool;
+	if (!executor)
+	{
+		if (!m_parallelThreadPool)
+			m_parallelThreadPool = std::make_unique<ThreadPool>();
+		executor = m_parallelThreadPool.get();
+	}
+
+	// --- Frame-begin pre-command-buffer (only when GPU timestamps exist) ---
+	bool frameBeginWait = false;
+	vk::Semaphore frameBeginSemaphore = {};
+	uint64_t frameBeginValue = 0;
+	if (profiler.Available())
+	{
+		if (!m_parallelFrameBeginTimeline)
+			m_parallelFrameBeginTimeline = std::make_unique<TimelineSemaphore>(
+				*parallel.device, "RenderGraph::FrameTimeline");
+		frameBeginValue = ++m_parallelNextFrameBeginValue;
+		frameBeginSemaphore = m_parallelFrameBeginTimeline->Handle();
+		const vk::CommandBuffer preCmd = *m_parallelCommandBuffers[nodeCount];
+		preCmd.reset();
+		preCmd.begin(vk::CommandBufferBeginInfo(vk::CommandBufferUsageFlagBits::eOneTimeSubmit));
+		profiler.WriteFrameBegin(preCmd);
+		preCmd.end();
+		const vk::TimelineSemaphoreSubmitInfo timelineInfo(0, nullptr, 1, &frameBeginValue);
+		const vk::SubmitInfo submitInfo(
+			0, nullptr, nullptr, 1, &preCmd, 1, &frameBeginSemaphore, &timelineInfo);
+		parallel.queue->Submit(submitInfo);
+		frameBeginWait = true;
+	}
+
+	std::vector<uint64_t> signaled(nodeCount, 0);
+
+	const auto buildWaits = [&](const ParallelEntry& entry,
+	                            std::vector<vk::Semaphore>& waitSemaphores,
+	                            std::vector<vk::PipelineStageFlags>& waitStages,
+	                            std::vector<uint64_t>& waitValues)
+	{
+		if (frameBeginWait)
+		{
+			waitSemaphores.push_back(frameBeginSemaphore);
+			waitStages.push_back(
+				vk::PipelineStageFlags(vk::PipelineStageFlagBits::eAllCommands));
+			waitValues.push_back(frameBeginValue);
+		}
+		for (const size_t predIndex : entry.waitPredEntries)
+		{
+			const size_t predSlot = entries[predIndex].graphIndex;
+			const uint64_t predValue = signaled[predSlot];
+			if (predValue == 0)
+				throw std::runtime_error(
+					"RenderGraph::Execute: predecessor node has not been submitted");
+			waitSemaphores.push_back(m_nodeTimelines[predSlot]->Handle());
+			waitStages.push_back(
+				vk::PipelineStageFlags(vk::PipelineStageFlagBits::eAllCommands));
+			waitValues.push_back(predValue);
+		}
+	};
+
+	GraphT::TraversalHook hook;
+	hook.shouldVisit = [&entryLookup](const NodeT& node)
+	{
+		return entryLookup.find(&node) != entryLookup.end();
+	};
+	hook.extraPredecessors = [&entryLookup, &conflictNodes](const NodeT& node)
+		-> std::vector<const NodeT*>
+	{
+		const auto found = entryLookup.find(&node);
+		if (found == entryLookup.end())
+			return {};
+		return conflictNodes[found->second];
+	};
+
+	const auto visit = [&](NodeT* node)
+	{
+		const auto foundEntry = entryLookup.find(node);
+		if (foundEntry == entryLookup.end())
+			return;
+		const size_t entryIndex = foundEntry->second;
+		ParallelEntry& entry = entries[entryIndex];
+		const size_t slot = entry.graphIndex;
+		if (slot >= nodeCount)
+			throw std::runtime_error("RenderGraph::Execute: node is not part of the graph");
+		const vk::CommandBuffer nodeCmd = *m_parallelCommandBuffers[slot];
+
+		if (entry.neuralPass)
+		{
+			NeuralPass* neuralPass = entry.neuralPass;
+			nodeCmd.reset();
+			nodeCmd.begin(vk::CommandBufferBeginInfo(vk::CommandBufferUsageFlagBits::eOneTimeSubmit));
+			profiler.WritePassBegin(nodeCmd, entry.sectionIndex);
+			const auto cpuBegin = std::chrono::steady_clock::now();
+			double passCPUMs = 0.0;
+			{
+				const PassFrame frame{cache, ctx, std::move(entry.resources), ctx.frameIndex};
+				neuralPass->RecordRead(nodeCmd, frame);
+				const auto cpuEnd = std::chrono::steady_clock::now();
+				passCPUMs = std::chrono::duration<double, std::milli>(cpuEnd - cpuBegin).count();
+			}
+			profiler.WritePassEnd(nodeCmd, entry.sectionIndex);
+			PassProfile& passProfile = frameProfile.passes[entryIndex];
+			passProfile.cpuMs = passCPUMs;
+			passProfile.gpuMs = 0.0;
+			passProfile.drawCalls = 0;
+			passProfile.dispatches = 0;
+
+			uint64_t readValue = 0;
+			try
+			{
+				readValue = m_nodeTimelineValues[slot] + 1;
+				// Advance the value even if the wait below times out: reusing a
+				// value a pending submission may signal is a validation error.
+				m_nodeTimelineValues[slot] = readValue;
+				std::vector<vk::Semaphore> waitSemaphores;
+				std::vector<vk::PipelineStageFlags> waitStages;
+				std::vector<uint64_t> waitValues;
+				buildWaits(entry, waitSemaphores, waitStages, waitValues);
+				nodeCmd.end();
+				const vk::Semaphore signal = m_nodeTimelines[slot]->Handle();
+				const uint32_t waitCount = static_cast<uint32_t>(waitSemaphores.size());
+				const vk::TimelineSemaphoreSubmitInfo timelineInfo(
+					waitCount, waitValues.empty() ? nullptr : waitValues.data(), 1, &readValue);
+				const vk::SubmitInfo submitInfo(
+					waitCount,
+					waitCount ? waitSemaphores.data() : nullptr,
+					waitCount ? waitStages.data() : nullptr,
+					1, &nodeCmd,
+					1, &signal,
+					&timelineInfo);
+				parallel.queue->Submit(submitInfo);
+				if (!m_nodeTimelines[slot]->Wait(readValue, neural->timeoutNs))
+				{
+					neuralPass->Cancel();
+					throw std::runtime_error("NeuralPass readback submission timed out");
+				}
+			}
+			catch (...)
+			{
+				neuralPass->Cancel();
+				throw;
+			}
+
+			render::NeuralImageRequest request;
+			try
+			{
+				request.source = neuralPass->Source();
+				request.input = neuralPass->InputView();
+				request.output = neuralPass->OutputView();
+				request.width = neuralPass->Width();
+				request.height = neuralPass->Height();
+				request.selection = neuralSelection;
+				request.preference = neural->preference;
+				request.deviceUUID = neural->deviceUUID;
+				request.camera = ResolveCameraInput(*node, cache);
+			}
+			catch (...)
+			{
+				neuralPass->Cancel();
+				throw;
+			}
+
+			if (useCUDA)
+			{
+				try
+				{
+					if (!neural->executor || !neural->executor->run)
+						throw std::runtime_error("NeuralPass has no neural executor");
+					neural->executor->run(request);
+					neuralPass->MarkOutputReady();
+				}
+				catch (const std::exception& error)
+				{
+					NEURUS_ERR("[NeuralPass] external inference failed: " << error.what());
+					neuralPass->Cancel();
+					throw;
+				}
+			}
+			else
+			{
+				try
+				{
+					if (!neural->executor || !neural->executor->run)
+						throw std::runtime_error("NeuralPass has no neural executor");
+					neural->executor->run(request);
+					neuralPass->MarkOutputReady();
+				}
+				catch (const std::exception& error)
+				{
+					NEURUS_ERR("[NeuralPass] Inference failed: " << error.what());
+					neuralPass->PassThroughInput();
+				}
+			}
+
+			try
+			{
+				const uint64_t finalValue = readValue + 1;
+				nodeCmd.reset();
+				nodeCmd.begin(vk::CommandBufferBeginInfo(vk::CommandBufferUsageFlagBits::eOneTimeSubmit));
+				neuralPass->RecordWrite(nodeCmd);
+				nodeCmd.end();
+				const vk::Semaphore signal = m_nodeTimelines[slot]->Handle();
+				const vk::TimelineSemaphoreSubmitInfo timelineInfo(0, nullptr, 1, &finalValue);
+				const vk::SubmitInfo submitInfo(
+					0, nullptr, nullptr, 1, &nodeCmd, 1, &signal, &timelineInfo);
+				parallel.queue->Submit(submitInfo);
+				m_nodeTimelineValues[slot] = finalValue;
+				signaled[slot] = finalValue;
+			}
+			catch (...)
+			{
+				neuralPass->Cancel();
+				throw;
+			}
+			return;
+		}
+
+		nodeCmd.reset();
+		nodeCmd.begin(vk::CommandBufferBeginInfo(vk::CommandBufferUsageFlagBits::eOneTimeSubmit));
+		profiler.WritePassBegin(nodeCmd, entry.sectionIndex);
+		const auto cpuBegin = std::chrono::steady_clock::now();
+		PassStats stats{};
+		{
+			const PassFrame frame{cache, ctx, std::move(entry.resources), ctx.frameIndex};
+			stats = entry.pass->Record(nodeCmd, frame);
+		}
+		const auto cpuEnd = std::chrono::steady_clock::now();
+		profiler.WritePassEnd(nodeCmd, entry.sectionIndex);
+		nodeCmd.end();
+
+		const double passCPUMs =
+			std::chrono::duration<double, std::milli>(cpuEnd - cpuBegin).count();
+		PassProfile& passProfile = frameProfile.passes[entryIndex];
+		passProfile.cpuMs = passCPUMs;
+		passProfile.gpuMs = 0.0;
+		passProfile.drawCalls = stats.drawCalls;
+		passProfile.dispatches = stats.dispatches;
+
+		std::vector<vk::Semaphore> waitSemaphores;
+		std::vector<vk::PipelineStageFlags> waitStages;
+		std::vector<uint64_t> waitValues;
+		buildWaits(entry, waitSemaphores, waitStages, waitValues);
+		const uint64_t signalValue = m_nodeTimelineValues[slot] + 1;
+		const vk::Semaphore signal = m_nodeTimelines[slot]->Handle();
+		const uint32_t waitCount = static_cast<uint32_t>(waitSemaphores.size());
+		const vk::TimelineSemaphoreSubmitInfo timelineInfo(
+			waitCount, waitValues.empty() ? nullptr : waitValues.data(), 1, &signalValue);
+		const vk::SubmitInfo submitInfo(
+			waitCount,
+			waitCount ? waitSemaphores.data() : nullptr,
+			waitCount ? waitStages.data() : nullptr,
+			1, &nodeCmd,
+			1, &signal,
+			&timelineInfo);
+		parallel.queue->Submit(submitInfo);
+		m_nodeTimelineValues[slot] = signalValue;
+		signaled[slot] = signalValue;
+	};
+
+	m_graph.ParallelTraverse(visit, *executor, &hook);
+
+	double cpuRecordMs = 0.0;
+	uint32_t drawCalls = 0;
+	uint32_t dispatches = 0;
+	for (const PassProfile& passProfile : frameProfile.passes)
+	{
+		cpuRecordMs += passProfile.cpuMs;
+		drawCalls += passProfile.drawCalls;
+		dispatches += passProfile.dispatches;
+	}
+	frameProfile.cpuRecordMs = cpuRecordMs;
+	frameProfile.drawCalls = drawCalls;
+	frameProfile.dispatches = dispatches;
+	frameProfile.passCount = static_cast<uint32_t>(frameProfile.passes.size());
+
+	ExecutionResult result;
+	result.waits.reserve(entries.size());
+	for (const ParallelEntry& entry : entries)
+	{
+		const size_t slot = entry.graphIndex;
+		const uint64_t value = signaled[slot];
+		if (value == 0)
+			throw std::runtime_error(
+				"RenderGraph::Execute: active pass did not signal completion");
+		result.waits.push_back(CompletionWait{m_nodeTimelines[slot]->Handle(), value});
+	}
+	return result;
 }
 
 std::optional<render::NeuralCamera> RenderGraph::ResolveCameraInput(const NodeT& node,

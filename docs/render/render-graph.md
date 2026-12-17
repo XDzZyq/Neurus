@@ -356,11 +356,12 @@ works without it. A saved GPU choice on an unsupported device uses CPU and
 remains visible in Preferences. Changing the choice restarts scene sampling
 through a render-thread control.
 
-The `PassExecutor` validates the H x W x 4 `float16` result. The re-begun frame
-command buffer copies the result into `outputImage`, runs downstream passes and
-overlays, and carries the normal frame fence and present signal. CPU execution
-errors are logged and the input image is passed through for that frame. GPU
-transfer errors stop the frame so unsynchronized GPU storage is not reused.
+The `PassExecutor` validates the H x W x 4 `float16` result. The write-half
+command buffer copies the result into `outputImage`; downstream passes and
+overlays follow in graph order and carry the normal frame fence and present
+signal. CPU execution errors are logged and the input image is passed through
+for that frame. GPU transfer errors stop the frame so unsynchronized GPU
+storage is not reused.
 
 External Vulkan/accelerator timeline semaphore waits and signals are future work;
 the current timeline is waited on by the host. Neurus-Bridge provides stateless
@@ -378,6 +379,38 @@ Two exceptions are explicit:
 - `GeometryPass` builds per-mesh pipelines from user shaders with their own layouts; the graph writes its connected camera UBO.
 
 Barriers remain pass-owned: a pass transitions the resources it is about to use and leaves its outputs in its own write state. Graph-owned barriers are out of scope.
+
+## Parallel execution
+
+`RenderGraph::Execute` has a sequential entry (`SequentialExecute`, into the
+caller's command buffer) and a parallel entry (`ParallelExecute`, selected when
+a `RenderGraph::ParallelExecution` service is supplied). The DeferredRenderer
+uses the parallel entry for the scene graph; the overlay graph remains
+sequential into the frame command buffer.
+
+The parallel path plans every active pass node on the render thread: resources
+are resolved, images allocated, descriptors written, and profile sections
+reserved in compiled order. Each pass node then records into its own primary
+command buffer on a worker thread driven by `Graph<>::ParallelTraverse`. Pass
+nodes with shared pass instances or shared image resources are serialized in
+compiled order through the traversal hook's extra-predecessor edges, so
+pass-owned barriers and image layout state stay deterministic; duplicate
+`NeuralPass` nodes are serialized as well. All other independent branches may
+record concurrently.
+
+Each graph node owns a timeline semaphore. A node submission waits on the
+timeline values of its direct graph producers and conflict predecessors, then
+signals its own next value. Independent GPU work may overlap, while dependent
+work retains graph order. `Graph<>::TraversalHook` supplies both node filtering
+(the traversal walks the generic graph, including data and inactive nodes) and
+the extra resource-ordering edges. `NeuralPass` nodes submit their read half,
+wait for host readback, run inference, and submit the write half before
+signalling completion, matching the sequential orchestration.
+
+`RenderGraph::Execute` returns the completion waits (`ExecutionResult::waits`)
+for the active nodes. `DeferredRenderer` appends them to its frame submission
+alongside the swapchain acquire semaphore, so the overlay, final blit and frame
+fence observe every scene pass without stalling the render thread on the GPU.
 
 ## Ownership boundary
 
@@ -402,7 +435,8 @@ invalidates project-specific caches because another file may reuse shader UIDs.
 - `test/render/test_shader_reflection.cpp` - binding and push-range reflection from every main shader.
 - `test/render/test_render_cache_resources.cpp` - tag-planned images, logical resources, legacy aliases.
 - `test/render/test_graph_uploader.cpp` - null resolves the cached default, repeated null requests do not invalidate it, explicit empty graphs remain distinct, a published request survives the source pool and document, and unknown passes and unuploaded or version-mismatched shaders have named failures; stale sockets are rejected by the CPU validator.
-- `test/render/test_render_graph.cpp`, `test_pass_factory.cpp`, `test_pass_bindings.cpp` - port sockets, factory, binding plan.
+- `test/core/test_graph.cpp` - traversal hooks: node filtering and extra-predecessor ordering, validation and cycles.
+- `test/render/test_render_graph.cpp`, `test_pass_factory.cpp`, `test_pass_bindings.cpp` - port sockets, factory, binding plan, and parallel node submission with timeline completion waits.
 - `test/render/test_render_graph_pipeline.cpp` - the first frame without a project document uses the cached graph of seven rendering passes and a Camera resource source; explicit documents remain renderable, edited topology is followed, and a bad upload keeps the last good graph.
 - `test/render/test_pass_*` - direct pass tests now use `RecordPass`, which writes the same graph-owned bindings production writes.
 - `test/asset/test_graph_component.cpp`, `test/editor/test_editor_render_graph.cpp` - persistence, plain published shader identity, topology publication, invalid documents posting nothing, and upload-before-map ordering.
@@ -422,7 +456,7 @@ Per-frame profiling answers whether the renderer is **CPU-bound** (command recor
 **GPU timestamps** (`GPUProfiler`, section-based):
 
 - One `vk::QueryPool` of `kMaxFramesInFlight * (2 + 2 * kMaxPasses)` timestamps; per frame slot: frame begin@0, frame end@1, pass i begin@2+2*i, end@3+2*i.
-- The RenderGraph drives the profiler around each pass: `BeginFrame` then (`BeginPass`/`EndPass`)* then `EndFrame`. Passes stay unaware of GPU profiling. One `BeginFrame`/`EndFrame` pair covers both graphs, so overlay sections follow scene sections in query order and in the profile's pass list; `Resolve()` reads back the slot about to be reused (after its fence signals) non-blockingly, so results lag CPU data by 1-2 frames by design.
+- `GPUProfiler::BeginFrame()` resets the slot's query range on the host and marks the frame-begin timestamp pending; `WriteFrameBegin(cmd)` records that timestamp idempotently into the first command buffer submitted for the frame. Sequential graphs use `BeginPass`/`EndPass`; parallel graphs reserve sections in compiled order on the main thread (`ReservePass`) and write their begin/end timestamps concurrently from per-node command buffers (`WritePassBegin`/`WritePassEnd`). `EndFrame(cmd)` records the frame end in the main command buffer. Passes stay unaware of GPU profiling. One begin/end pair covers both graphs, so overlay sections follow scene sections in query order and in the profile's pass list; `Resolve()` reads back the slot about to be reused (after its fence signals) non-blockingly, so results lag CPU data by 1-2 frames by design.
 - The pool is created only when `timestampComputeAndGraphics` and the graphics queue family's `timestampValidBits` allow it; otherwise `Available()==false` and the Profiling panel/log show CPU data only.
 
 **Counters**: each pass reports its own draw/dispatch counts by returning a `PassStats { drawCalls, dispatches }` from `Record()` - passes are stateless with respect to profiling (no members, no reset). `RenderContext` carries no profiling data - it stays an immutable per-frame snapshot. `RenderGraph::Execute` aggregates the returned `PassStats` into each `PassProfile` and sums them into the frame totals.
