@@ -207,11 +207,13 @@ shader.compile()
 The pass must declare `image` and `outputImage` as H x W x 4 `torch.float16`.
 Use `neural.create_shader()` if the node has no assigned shader.
 `NeuralExecutor` (a separate component that consumes the Script layer's generic
-`PythonRuntime` contract) dispatches neural passes. Neurus-Bridge resolves the
-preference to a CPU or CUDA backend and maps both through the same
-external-memory API; CUDA runs on the matching accelerator when the current
-Vulkan device and Python environment share memory, and CPU uses a mapped host
-buffer. A graph may contain multiple neural nodes with independent connections.
+`PythonRuntime` contract) dispatches neural passes. DeferredRenderer resolves
+the preference eagerly when an Editor render request or preference control
+arrives, and passes the resolved selection into the graph; Neurus-Bridge maps
+both CPU and CUDA backends through the same external-memory API. CUDA runs on
+the matching accelerator when the current Vulkan device and Python environment
+share memory, and CPU uses a mapped host buffer. A graph may contain multiple
+neural nodes with independent connections.
 See [Neural pass](../render/render-graph.md#neural-pass) for the
 execution and synchronization path.
 Preferences -> Neural can force CPU or select CUDA; Automatic uses CUDA when

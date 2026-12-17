@@ -238,6 +238,7 @@ void DeferredRenderer::InitializePipeline(std::shared_ptr<const BuiltInRenderDat
 		[this] { r_iteration = 0; }, [this] { r_overlaysDirty = true; },
 		[this](const render::CompileRenderGraphRequest& request)
 		{
+			ResolveNeuralBackend();
 			r_graphUploader->SetPending(request);
 		}, [this] { return r_passFactory->Geometry(); });
 }
@@ -353,11 +354,34 @@ FrameWork DeferredRenderer::NextWork() const
 	return FrameWork::Idle;
 }
 
+void DeferredRenderer::ResolveNeuralBackend()
+{
+	// TODO: route the backend preference through an Editor render request so
+	// the user can configure it later; resolve eagerly when requests arrive.
+	bridge::BackendSelection selection{bridge::Backend::CPU, 0, r_neuralDeviceUUID};
+	if (r_neuralExecutor.resolveBackend)
+	{
+		const bridge::BackendSelection resolved =
+			r_neuralExecutor.resolveBackend(r_neuralBackend, r_neuralDeviceUUID);
+		if (resolved.backend == bridge::Backend::CUDA && r_vulkanInterop.externalMemory)
+			selection = resolved;
+	}
+	r_neuralSelection = selection;
+}
+
+void DeferredRenderer::SetNeuralExecutor(render::NeuralPassExecutor executor)
+{
+	r_neuralExecutor = std::move(executor);
+	ResolveNeuralBackend();
+}
+
 void DeferredRenderer::HandleNeuralBackend(NeuralBackend backend)
 {
-	if (r_neuralBackend == backend) return;
+	const bool changed = r_neuralBackend != backend;
 	r_neuralBackend = backend;
-	r_iteration = 0;
+	ResolveNeuralBackend();
+	if (changed)
+		r_iteration = 0;
 }
 
 const FrameProfile& DeferredRenderer::DrawFrame(const RenderContext& ctx)
@@ -1085,8 +1109,7 @@ void DeferredRenderer::recordFrame(const vk::raii::CommandBuffer& cmdBuf, uint32
 		neuralExecution.queue = r_graphicsQueue;
 		neuralExecution.timeoutNs = kFenceTimeoutNs;
 		neuralExecution.preference = r_neuralBackend;
-		neuralExecution.deviceUUID = r_neuralDeviceUUID;
-		neuralExecution.externalMemorySupported = r_vulkanInterop.externalMemory;
+		neuralExecution.selection = r_neuralSelection;
 		neuralExecution.executor = &r_neuralExecutor;
 		const RenderGraph::ParallelExecution parallelExecution{
 			&r_device, r_graphicsQueue, r_queueFamilyIndex, nullptr};

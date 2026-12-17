@@ -341,20 +341,23 @@ completion before the second Vulkan submission. On CUDA, pixel data never
 crosses GPU-to-CPU memory, but the host waits between submissions; on CPU the
 same external-memory path uses the permanently mapped host buffer.
 
-The Neural page in Preferences stores `neural_backend`. Neurus resolves that
-preference once per frame through the renderer-owned `NeuralPassExecutor`
-callbacks declared in `render_api/NeuralPassExecutor.hpp`; the Application
-wires them to the separate `NeuralExecutor` component. `NeuralExecutor` calls
-Neurus-Bridge's stateless `SelectBackend` service directly (and caches torch's
-CUDA device capability through the scripting runtime once), then uses the
-Script layer's generic `PythonRuntime` to invoke
-`neurus.render.neural.runtime`. It caches only the `PassExecutor`/model per
-source, backend and device, and runs `PassExecutor.execute_into` on imported
-input/output tensors. Per-call imported tensors synchronize before release.
-CUDA requires Vulkan external-memory support and a matching device UUID; CPU
-works without it. A saved GPU choice on an unsupported device uses CPU and
-remains visible in Preferences. Changing the choice restarts scene sampling
-through a render-thread control.
+The Neural page in Preferences stores `neural_backend`. DeferredRenderer resolves
+that preference eagerly through the renderer-owned `NeuralPassExecutor`
+callbacks declared in `render_api/NeuralPassExecutor.hpp`: when the Editor
+publishes a render graph request or a backend preference control arrives, it
+resolves the concrete CPU/CUDA `BackendSelection` once and stores it; the
+RenderGraph carries that resolved selection into each neural request and never
+queries backend availability itself. The Application wires the callbacks to the
+separate `NeuralExecutor` component. `NeuralExecutor` calls Neurus-Bridge's
+stateless `SelectBackend` service directly (and caches torch's CUDA device
+capability through the scripting runtime once), then uses the Script layer's
+generic `PythonRuntime` to invoke `neurus.render.neural.runtime`. It caches only
+the `PassExecutor`/model per source, backend and device, and runs
+`PassExecutor.execute_into` on imported input/output tensors. Per-call imported
+tensors synchronize before release. CUDA requires Vulkan external-memory support
+and a matching device UUID; CPU works without it. A saved GPU choice on an
+unsupported device uses CPU and remains visible in Preferences. Changing the
+choice restarts scene sampling through a render-thread control.
 
 The `PassExecutor` validates the H x W x 4 `float16` result. The write-half
 command buffer copies the result into `outputImage`; downstream passes and

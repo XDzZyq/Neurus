@@ -115,9 +115,9 @@ void NeuralPass::RecordRead(vk::CommandBuffer cmd, const PassFrame& frame)
 			vk::Offset3D{}, vk::Extent3D(m_width, m_height, 1));
 		cmd.copyImageToBuffer(*input->ImageHandle(), vk::ImageLayout::eTransferSrcOptimal,
 		                      m_inputBuffer.buffer->buffer(), region);
-		// CPU reads the mapped host buffer after the timeline wait. Device
-		// external buffers stay TransferDst for the accelerator consumer.
-		if (!m_useExternalMemory)
+		// Host-visible (HostPointer) views are read by the CPU after the timeline
+		// wait; opaque handles stay TransferDst for the accelerator consumer.
+		if (m_inputBuffer.view.kind == bridge::ExternalMemoryKind::HostPointer)
 			Barrier::Transition(cmd, *m_inputBuffer.buffer, BufferState::HostRead);
 	}
 	catch (...)

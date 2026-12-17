@@ -36,6 +36,7 @@
 namespace neurus {
 
 class SharedQueue;
+class NeuralPass;
 
 /**
  * @brief Owns render-graph nodes + wires them into an execution DAG.
@@ -182,8 +183,7 @@ public:
 		uint64_t timeoutNs = 5'000'000'000;
 		const render::NeuralPassExecutor* executor = nullptr;
 		bridge::BackendPreference preference = bridge::BackendPreference::Automatic;
-		bridge::DeviceUUID deviceUUID{};
-		bool externalMemorySupported = false;
+		bridge::BackendSelection selection{}; ///< Pre-resolved by the caller.
 	};
 
 	/// @brief Services needed to execute pass nodes as parallel queue submissions.
@@ -282,6 +282,11 @@ private:
 	                                FrameProfile& frameProfile,
 	                                const NeuralExecution* neural,
 	                                const ParallelExecution& parallel);
+	render::NeuralImageRequest MakeNeuralRequest(const NodeT& node,
+	                                             const NeuralPass& neuralPass,
+	                                             const bridge::BackendSelection& selection,
+	                                             const NeuralExecution& neural,
+	                                             const RenderCache& cache) const;
 
 	GraphT               m_graph;
 	std::vector<NodeT*>  m_compiled;

@@ -315,7 +315,7 @@ public:
 	void SetUploadManager(UploadManager* uploader);
 
 	/// @brief Renderer-owned neural execution callbacks; supplied by ApplicationCore.
-	void SetNeuralExecutor(render::NeuralPassExecutor executor) { r_neuralExecutor = std::move(executor); }
+	void SetNeuralExecutor(render::NeuralPassExecutor executor);
 	void HandleNeuralBackend(NeuralBackend backend) override;
 
 private:
@@ -371,6 +371,9 @@ private:
 	 */
 	void DrainInFlightFrames();
 
+	/// @brief Resolves the neural backend selection eagerly from the current preference.
+	void ResolveNeuralBackend();
+
 	/** @brief Creates the command pool (static helper for init-list use). */
 	static vk::raii::CommandPool createCommandPool(const vk::raii::Device& device,
 	                                               uint32_t queueFamilyIndex);
@@ -382,6 +385,7 @@ private:
 	render::NeuralPassExecutor r_neuralExecutor;
 	bridge::VulkanInteropPlan r_vulkanInterop;
 	NeuralBackend r_neuralBackend = NeuralBackend::Automatic;
+	bridge::BackendSelection r_neuralSelection{bridge::Backend::CPU, 0, {}};
 	bridge::DeviceUUID r_neuralDeviceUUID{};
 	uint32_t r_queueFamilyIndex;
 
