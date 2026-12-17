@@ -8,9 +8,11 @@
 #include "ResourceTag.hpp"
 #include "asset/data/render_graph/DataKinds.hpp"
 #include "render/passes/NeuralPass.hpp"
+#include "render/resources/CameraGPU.hpp"
 
 #include <algorithm>
 #include <chrono>
+#include <cstring>
 #include <stdexcept>
 #include <string>
 
@@ -273,6 +275,27 @@ void RenderGraph::Execute(vk::CommandBuffer cmd,
                           FrameProfile& frameProfile) const
 {
 	ExecuteRange(cmd, cache, ctx, profiler, frameProfile, 0, m_compiled.size());
+}
+
+std::optional<render::NeuralCamera> RenderGraph::ResolveCameraInput(const NodeT& node,
+                                                                    const RenderCache& cache) const
+{
+	for (const auto& input : node.inputs)
+	{
+		if (!input->IsConnected() || input->data.type != "CameraUBO")
+			continue;
+		const CameraGPU& camera = cache.GetCameraGPU();
+		if (!camera.IsValid())
+			throw std::runtime_error("RenderGraph: camera input is not initialized");
+		const CameraUBOData& data = camera.GetData();
+		render::NeuralCamera result;
+		std::memcpy(result.viewProj.data(), &data.viewProj[0][0],
+		            sizeof(result.viewProj));
+		std::memcpy(result.view.data(), &data.view[0][0],
+		            sizeof(result.view));
+		return result;
+	}
+	return std::nullopt;
 }
 
 void RenderGraph::ExecuteRange(vk::CommandBuffer cmd, RenderCache& cache,

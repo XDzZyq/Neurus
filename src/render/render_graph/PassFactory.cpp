@@ -88,6 +88,12 @@ std::unique_ptr<Pass> PassFactory::Create(std::string_view kind,
 	{
 		return std::make_unique<CustomComputePass>(m_device, m_physicalDevice, m_numSets, std::move(shader));
 	}
+	if (kind == "NeuralPass")
+	{
+		if (!shader || shader->GetType() != ShaderType::NEURAL)
+			throw std::invalid_argument("NeuralPass requires an uploaded neural shader");
+		return std::make_unique<NeuralPass>(std::move(shader), m_externalMemoryHandleType);
+	}
 	if (kind == "GeometryPass")
 	{
 		return std::make_unique<GeometryPass>(m_device, m_physicalDevice, std::move(shader));
@@ -151,11 +157,6 @@ std::shared_ptr<Pass> PassFactory::Acquire(std::string_view kind, std::string_vi
 		m_nodePasses.emplace(key, pass);
 	}
 	return pass;
-}
-
-std::shared_ptr<Pass> PassFactory::AcquireNeural(std::string source)
-{
-	return std::make_shared<NeuralPass>(std::move(source), m_externalMemoryHandleType);
 }
 
 GeometryPass* PassFactory::Geometry()

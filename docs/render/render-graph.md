@@ -296,9 +296,14 @@ The scene maps each selected output to a resource key for downstream consumers. 
 image ports are render-sized, single-layer RGBA16F images. The optional camera
 port connects from a Camera node's `camera` output like Geometry and custom
 compute camera bindings; leaving it unconnected keeps existing graphs valid.
-Its pooled `NeuralShader : ShaderData` stores editable Python and the last
-explicitly published source; the Editor sends an owned source snapshot with the
-graph request. The Shader Editor shows only Python code for this node.
+Its pooled `NeuralShader : ShaderData` stores one `ShaderUnit` under
+`ShaderType::NEURAL`: `code` is the editable draft and `m_compiledCode` is the
+last explicitly published source; `spv` and `graph` are unused for now. The
+Editor uploads it through the same `UploadShaderRequest`/`ShaderGPU` path as
+GLSL shaders, carrying the frozen compiled source as a plain string (no SPIR-V
+or Vulkan module), and the graph request records only `{uid, version}`.
+`NeuralPass` holds the uploaded shader handle rather than copying source. The
+Shader Editor shows only Python code for this node.
 
 A connected camera is opt-in in Python with `self.def_camera()` (the port name
 is fixed to `"camera"`), which makes the module's `forward` receive a
@@ -307,10 +312,12 @@ is fixed to `"camera"`), which makes the module's `forward` receive a
 `viewProj * v` and `camera.view @ v` matches `view * v`; buffers follow
 `.to(device)` and carry no trainable parameters. Connecting the graph camera
 without `def_camera`, or declaring `def_camera()` without a connected graph
-camera, fails explicitly. `NeuralPass` copies `CameraGPU::GetData()` when the
-camera input is connected; no additional camera UBO or GPU resource is
-allocated. `NeuralExecutor` forwards the matrices to the runtime, which builds
-`Camera` on the target device and passes it through `PassExecutor.execute_into`.
+camera, fails explicitly. Render graph execution resolves the connected camera
+input dynamically from `CameraGPU::GetData()` each frame and passes the matrices
+with the neural request; `NeuralPass` owns no camera state and no additional
+camera UBO or GPU resource is allocated. `NeuralExecutor` forwards the matrices
+to the runtime, which builds `Camera` on the target device and passes it
+through `PassExecutor.execute_into`.
 
 The renderer records upstream passes and an image-to-buffer copy, submits that
 command buffer with a timeline signal, then waits for the value on the host.

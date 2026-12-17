@@ -40,6 +40,7 @@
 #include "asset/AssetStore.hpp"
 #include "scene/Mesh.hpp"
 #include "shader/ComputeShader.hpp"
+#include "shader/NeuralShader.hpp"
 #include "shader/ShaderLibrary.hpp"
 #include "shader/ShaderParser.hpp"
 #include "shader/ShaderGraphTranslator.hpp"
@@ -136,6 +137,7 @@ TEST(ShaderDataPersistence, ShaderUnitDoesNotPersistSpvOrVersion)
 	neurus::ShaderUnit unit;
 	unit.path = "res/x.frag.glsl";
 	unit.code = "#version 450\nvoid main() {}\n";
+	unit.m_compiledCode = "print('published')\n";
 	unit.spv = {0x07230203u};
 	unit.BumpVersion();
 
@@ -152,8 +154,102 @@ TEST(ShaderDataPersistence, ShaderUnitDoesNotPersistSpvOrVersion)
 
 	EXPECT_EQ(dst.path, unit.path);
 	EXPECT_EQ(dst.code, unit.code);
+	EXPECT_EQ(dst.m_compiledCode, unit.m_compiledCode);
 	EXPECT_TRUE(dst.spv.empty());
 	EXPECT_EQ(dst.GetVersion(), 0);
+}
+
+TEST(ShaderDataPersistence, AbsentPublishedSourceLoadsEmpty)
+{
+	neurus::ShaderUnit source;
+	source.code = "#version 450\nvoid main() {}\n";
+	std::stringstream saved;
+	{
+		cereal::JSONOutputArchive out(saved);
+		out(cereal::make_nvp("unit", source));
+	}
+	auto document = nlohmann::ordered_json::parse(saved.str());
+	ASSERT_TRUE(document["unit"].contains("m_compiledCode"));
+	document["unit"].erase("m_compiledCode");
+	std::stringstream legacy(document.dump());
+	neurus::ShaderUnit dst;
+	{
+		cereal::JSONInputArchive in(legacy);
+		in(cereal::make_nvp("unit", dst));
+	}
+	EXPECT_TRUE(dst.m_compiledCode.empty());
+}
+
+TEST(ShaderDataPersistence, NeuralShaderRoundTripsSourceAndPublication)
+{
+	neurus::NeuralShader source("Neural", "print('draft')\n");
+	EXPECT_FALSE(source.IsValid());
+	EXPECT_TRUE(source.IsCompileDirty());
+	EXPECT_EQ(source.GetRevision(), 0);
+	ASSERT_TRUE(source.Compile());
+	EXPECT_TRUE(source.IsValid());
+	EXPECT_FALSE(source.IsCompileDirty());
+	EXPECT_EQ(source.GetCompiledCode(), "print('draft')\n");
+	EXPECT_EQ(source.GetRevision(), 1);
+	source.SetCode("print('edited')\n");
+	EXPECT_TRUE(source.IsCompileDirty());
+	EXPECT_EQ(source.GetCompiledCode(), "print('draft')\n");
+	EXPECT_EQ(source.GetRevision(), 2);
+
+	std::stringstream ss;
+	{
+		cereal::JSONOutputArchive out(ss);
+		out(cereal::make_nvp("shader", source));
+	}
+	neurus::NeuralShader restored;
+	{
+		cereal::JSONInputArchive in(ss);
+		in(cereal::make_nvp("shader", restored));
+	}
+	EXPECT_EQ(restored.GetCode(), "print('edited')\n");
+	EXPECT_EQ(restored.GetCompiledCode(), "print('draft')\n");
+	EXPECT_TRUE(restored.IsValid());
+	EXPECT_TRUE(restored.IsCompileDirty());
+	EXPECT_EQ(restored.GetRevision(), 1);
+	const auto* unit = restored.FindStage(neurus::ShaderType::NEURAL);
+	ASSERT_NE(unit, nullptr);
+	EXPECT_EQ(unit->code, "print('edited')\n");
+	EXPECT_EQ(unit->m_compiledCode, "print('draft')\n");
+}
+
+TEST(ShaderDataPersistence, NeuralShaderRecordRoundTripsThroughRegistration)
+{
+	neurus::NeuralShader source("Neural", "print('draft')\n");
+	ASSERT_TRUE(source.Compile());
+	source.SetCode("print('edited')\n");
+	const auto* type = neurus::ResourceTypeRegistration::Find("neurus::NeuralShader");
+	ASSERT_NE(type, nullptr);
+	std::ostringstream saved;
+	{
+		cereal::JSONOutputArchive archive(saved);
+		type->WriteBody(archive, source);
+	}
+	const auto document = nlohmann::ordered_json::parse(saved.str());
+	ASSERT_TRUE(document["data"].contains("stages"));
+	EXPECT_FALSE(document["data"].contains("m_code"));
+	EXPECT_TRUE(type->ValidPayload(document["data"]));
+	auto withoutStages = document["data"];
+	withoutStages.erase("stages");
+	EXPECT_FALSE(type->ValidPayload(withoutStages));
+
+	auto resource = type->Create();
+	std::istringstream input(saved.str());
+	{
+		cereal::JSONInputArchive archive(input);
+		ASSERT_NO_THROW(type->ReadBody(archive, *resource));
+	}
+	auto* restored = dynamic_cast<neurus::NeuralShader*>(resource.get());
+	ASSERT_NE(restored, nullptr);
+	EXPECT_EQ(restored->GetCode(), "print('edited')\n");
+	EXPECT_EQ(restored->GetCompiledCode(), "print('draft')\n");
+	EXPECT_TRUE(restored->IsValid());
+	EXPECT_TRUE(restored->IsCompileDirty());
+	EXPECT_TRUE(type->Usable(*restored));
 }
 
 TEST(ShaderDataPersistence, RenderShaderKeepsEditedContent)

@@ -2,13 +2,14 @@
 
 #include "Pass.hpp"
 #include "neurus_bridge/ExternalMemory.hpp"
-#include "render_api/NeuralPassExecutor.hpp"
 
 #include <cstdint>
-#include <optional>
+#include <memory>
 #include <string>
 
 namespace neurus {
+
+class ShaderGPU;
 
 /// Python neural graph node exchanging RGBA16F images through RenderCache's
 /// external-memory buffer pool. The pass owns no GPU allocations. The renderer
@@ -17,7 +18,7 @@ namespace neurus {
 class NeuralPass final : public Pass
 {
 public:
-	NeuralPass(std::string source,
+	NeuralPass(std::shared_ptr<const ShaderGPU> shader,
 	           vk::ExternalMemoryHandleTypeFlagBits externalMemoryHandleType = {});
 	~NeuralPass() override = default;
 
@@ -45,10 +46,9 @@ public:
 	/// @brief Drops pending split-submission state after an aborted frame.
 	void Cancel();
 
-	const std::string& Source() const { return m_source; }
+	const std::string& Source() const;
 	uint32_t Width() const { return m_width; }
 	uint32_t Height() const { return m_height; }
-	const std::optional<render::NeuralCamera>& CameraData() const { return m_camera; }
 
 private:
 	static constexpr const char* kInputKey = "NeuralPass::Input";
@@ -56,11 +56,10 @@ private:
 
 	void ClearPendingState();
 
-	std::string m_source;
+	std::shared_ptr<const ShaderGPU> m_shader;
 	vk::ExternalMemoryHandleTypeFlagBits m_externalMemoryHandleType = {};
 	Image* m_outputImage = nullptr;
 	RenderCache* m_pendingCache = nullptr;
-	std::optional<render::NeuralCamera> m_camera;
 	RenderCache::ExternalBufferLease m_inputBuffer;
 	RenderCache::ExternalBufferLease m_outputBuffer;
 	vk::DeviceSize m_pendingSize = 0;

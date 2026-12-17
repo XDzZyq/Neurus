@@ -1,6 +1,6 @@
 /**
  * @file ShaderGPU.cpp
- * @brief Shader module construction from uploaded stage bytecode.
+ * @brief Shader module construction from uploaded stage bytecode or neural source.
  */
 
 #include "render/resources/ShaderGPU.hpp"
@@ -16,6 +16,16 @@ ShaderGPU::ShaderGPU(const vk::raii::Device& device, const render::UploadShaderR
 	, m_type(request.primaryType)
 	, m_stages(request.stages)
 {
+	if (m_type == ShaderType::NEURAL)
+	{
+		const auto neural = m_stages.find(ShaderType::NEURAL);
+		if (neural == m_stages.end() || neural->second.code.empty())
+		{
+			throw std::invalid_argument("Neural shader upload has no compiled Python source");
+		}
+		// Neural programs execute from source; no Vulkan module is created.
+		return;
+	}
 	for (const auto& [stage, data] : m_stages)
 	{
 		if (data.spv.empty())

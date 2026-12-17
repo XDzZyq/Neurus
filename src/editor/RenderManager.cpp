@@ -3,7 +3,6 @@
 #include "editor/contexts/RenderGraphView.hpp"
 
 #include "shader/BuiltInRenderData.hpp"
-#include "shader/NeuralShader.hpp"
 #include "asset/data/ShaderData.hpp"
 #include "asset/data/RenderGraphNodeData.hpp"
 #include "asset/data/render_graph/CPUGraphValidation.hpp"
@@ -219,7 +218,7 @@ void RenderManager::DiscardCreation(int uid)
 
 void RenderManager::UploadShader(const ShaderData& shader)
 {
-	if (m_sink && shader.IsValid() && shader.GetType() != ShaderType::NEURAL)
+	if (m_sink && shader.IsValid())
 		m_sink->Post(render::MakeUploadShaderRequest(shader));
 }
 
@@ -304,29 +303,16 @@ void RenderManager::Publish()
 	}
 
 	std::unordered_set<int> uploaded;
-	std::unordered_map<std::string, render::PublishedNeuralShader> neuralShaders;
 	for (const auto& node : graph->nodes)
 	{
 		if (!node->data.Pass()) continue;
-		if (node->data.Kind() == "NeuralPass")
-		{
-			const auto* shader = dynamic_cast<const NeuralShader*>(node->data.Pass()->shader.get());
-			if (!shader || !shader->IsValid())
-			{
-				report(node->name + ": NeuralPass requires compiled Python source");
-				return;
-			}
-			neuralShaders.emplace(node->name, render::PublishedNeuralShader{
-				shader->GetObjectID(), shader->GetVersion(), shader->GetCompiledCode()});
-			continue;
-		}
 		if (const auto& shader = node->data.Pass()->shader;
 		    shader && uploaded.insert(shader->GetObjectID()).second)
 			m_sink->Post(render::MakeUploadShaderRequest(*shader));
 	}
 	// The request strips the clone's shader references and carries their
 	// {uid, version} values; the render thread never reads pooled ShaderData.
-	m_sink->Post(render::MakeCompileRenderGraphRequest(*graph, std::move(neuralShaders)));
+	m_sink->Post(render::MakeCompileRenderGraphRequest(*graph));
 }
 
 bool RenderManager::ReferencesShader(const int uid) const

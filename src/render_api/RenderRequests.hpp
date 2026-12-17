@@ -124,18 +124,25 @@ struct UpdateLightRequest
 	LightSnapshot light;
 };
 
-/** @brief Compiled bytes and reflection metadata for one GPU shader stage. */
+/**
+ * @brief Compiled bytes or source and reflection metadata for one uploaded stage.
+ *
+ * `spv` holds SPIR-V bytecode for GLSL stages. `code` holds the frozen compiled
+ * Python source for a neural stage and is empty for SPIR-V stages, so neural
+ * shaders travel through the same upload path without a Vulkan shader module.
+ */
 struct ShaderStageUpload
 {
 	std::vector<uint32_t> spv;
 	ShaderStruct parsed;
+	std::string code;
 };
 
 /**
  * @brief Upload a shader version before graph mapping or mesh pipeline use.
  *
- * Owns compiled bytes and descriptor metadata, including the uploaded stage
- * reflection. Later CPU edits cannot alter a queued upload.
+ * Owns compiled bytes or neural source and descriptor metadata, including the
+ * uploaded stage reflection. Later CPU edits cannot alter a queued upload.
  */
 struct UploadShaderRequest
 {
@@ -207,14 +214,6 @@ struct PublishedShader
 	int version = 0;
 };
 
-/// Python source frozen by the Editor for one graph node.
-struct PublishedNeuralShader
-{
-	int uid = 0;
-	int version = 0;
-	std::string code;
-};
-
 /**
  * @brief Replace the scene graph document and compile it.
  *
@@ -225,8 +224,9 @@ struct PublishedNeuralShader
  * A null graph selects the cached built-in document; a nonnull empty graph
  * deliberately renders no scene passes. The graph is an owned, unpooled clone
  * whose node shader references have already been stripped; `shaders` records
- * uploaded GLSL shaders by node name, and `neuralShaders` owns frozen Python
- * source and identity for neural nodes.
+ * every uploaded shader by node name, including neural passes, as plain
+ * `PublishedShader {uid, version}` identities resolved against the separately
+ * uploaded `ShaderGPU` entries.
  * `hash` is the original document's topology hash, taken before stripping. A
  * node absent from `shaders` selects a built-in. Shader uploads precede this
  * request in FIFO order.
@@ -235,7 +235,6 @@ struct CompileRenderGraphRequest
 {
 	std::shared_ptr<const RenderGraphData> graph;
 	std::unordered_map<std::string, PublishedShader> shaders;
-	std::unordered_map<std::string, PublishedNeuralShader> neuralShaders;
 	std::uint64_t hash = 0;
 };
 
@@ -243,14 +242,11 @@ struct CompileRenderGraphRequest
  * @brief Builds a render-thread-safe compile request from a CPU document.
  *
  * Called on the thread that owns the pool. Clones the document, records
- * @c shaders for every GLSL node with a selected shader, accepts the Editor's
- * frozen neural source, hashes the original
- * document, then resets every cloned node's shader reference so no
- * `ResourceRef` reaches the render thread.
+ * @c shaders for every pass node with a selected shader, including neural
+ * passes, hashes the original document, then resets every cloned node's shader
+ * reference so no `ResourceRef` reaches the render thread.
  */
-CompileRenderGraphRequest MakeCompileRenderGraphRequest(
-	const RenderGraphData& graph,
-	std::unordered_map<std::string, PublishedNeuralShader> neuralShaders = {});
+CompileRenderGraphRequest MakeCompileRenderGraphRequest(const RenderGraphData& graph);
 
 /** @brief Copies one scene light into an owned request/frame value. */
 LightSnapshot MakeLightSnapshot(const Light& light);

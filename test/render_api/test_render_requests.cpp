@@ -66,6 +66,13 @@ public:
 	ShaderType GetType() const override { return ShaderType::COMPUTE; }
 };
 
+class NeuralUploadTestShader final : public ShaderData
+{
+public:
+	NeuralUploadTestShader() : ShaderData("neural upload test") {}
+	ShaderType GetType() const override { return ShaderType::NEURAL; }
+};
+
 } // namespace
 
 TEST(RenderRequestValues, ShaderUploadOwnsBytesAndMetadataAfterSourceEditsAndDeletion)
@@ -113,6 +120,28 @@ TEST(RenderRequestValues, ShaderUploadOwnsBytesAndMetadataAfterSourceEditsAndDel
 	EXPECT_EQ(uploaded.parsed.local_size_z, 1u);
 }
 
+TEST(RenderRequestValues, NeuralShaderUploadCopiesCompiledSource)
+{
+	ResourceManager resources;
+	auto shader = resources.Load<NeuralUploadTestShader>();
+	auto& stage = shader->GetStage(ShaderType::NEURAL);
+	stage.code = "editable draft";
+	stage.m_compiledCode = "def run(context):\n    return context\n";
+	shader->BumpVersion();
+	const render::UploadShaderRequest upload = render::MakeUploadShaderRequest(*shader);
+
+	stage.m_compiledCode = "edited after upload";
+	shader->BumpVersion();
+	resources.Clear();
+	shader.reset();
+
+	EXPECT_EQ(upload.primaryType, ShaderType::NEURAL);
+	ASSERT_EQ(upload.stages.size(), 1u);
+	const auto& uploaded = upload.stages.at(ShaderType::NEURAL);
+	EXPECT_TRUE(uploaded.spv.empty());
+	EXPECT_EQ(uploaded.code, "def run(context):\n    return context\n");
+}
+
 TEST(RenderRequestValues, CompiledGraphRequestStripsShaderReferencesAndKeepsIdentity)
 {
 	ResourceManager resources;
@@ -145,6 +174,31 @@ TEST(RenderRequestValues, CompiledGraphRequestStripsShaderReferencesAndKeepsIden
 	// Later source edits cannot reach the request clone.
 	shader->BumpVersion();
 	EXPECT_EQ(request.shaders.at("compose").version, version);
+}
+
+TEST(RenderRequestValues, CompiledGraphRequestPublishesNeuralPassShaderIdentity)
+{
+	ResourceManager resources;
+	auto shader = resources.Load<NeuralUploadTestShader>();
+	shader->GetStage(ShaderType::NEURAL).m_compiledCode = "def run(context):\n    return context\n";
+	shader->BumpVersion();
+
+	RenderGraphData document;
+	auto* node = document.AddNode("neural", CPUNode{PassNode{"NeuralPass"}});
+	ASSERT_NE(node, nullptr);
+	node->data.Pass()->shader = shader;
+
+	const int uid = shader->GetObjectID();
+	const int version = shader->GetVersion();
+	const render::CompileRenderGraphRequest request = render::MakeCompileRenderGraphRequest(document);
+
+	ASSERT_TRUE(request.graph);
+	ASSERT_EQ(request.graph->nodes.size(), 1u);
+	EXPECT_FALSE(request.graph->nodes.front()->data.Pass()->shader);
+	ASSERT_EQ(request.shaders.size(), 1u);
+	ASSERT_TRUE(request.shaders.contains("neural"));
+	EXPECT_EQ(request.shaders.at("neural").uid, uid);
+	EXPECT_EQ(request.shaders.at("neural").version, version);
 }
 
 TEST(RenderRequestValues, CompiledGraphRequestReleasesDefinitionShadersEvenWhenProjectionIsEmpty)

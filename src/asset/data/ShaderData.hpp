@@ -27,7 +27,8 @@ class ResourceOutputArchive;
  * `ShaderData` is the UID-tagged document a script addresses. The CPU Shader module's
  * `RenderShader` (vertex + fragment), `ComputeShader` (compute), and
  * `NeuralShader` (Python source) are its concrete leaves. A `ShaderUnit` is a
- * GLSL stage inside a GPU bundle and is never pooled on its own.
+ * stage inside a bundle and is never pooled on its own; the NEURAL unit keeps
+ * Python source and its last published copy in `ShaderUnit::m_compiledCode`.
  *
  * @note Non-copyable, non-movable (UID semantics - held via shared_ptr).
  * @note Editable contents belong to the main thread. Render requests copy upload

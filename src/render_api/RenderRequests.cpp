@@ -17,12 +17,14 @@ UploadShaderRequest MakeUploadShaderRequest(const ShaderData& shader)
 	request.version = shader.GetVersion();
 	request.primaryType = shader.GetType();
 	for (const auto type : {ShaderType::VERTEX, ShaderType::FRAGMENT,
-	                        ShaderType::COMPUTE, ShaderType::GEOMETRY})
+	                        ShaderType::COMPUTE, ShaderType::GEOMETRY,
+	                        ShaderType::NEURAL})
 	{
 		if (const auto* stage = shader.FindStage(type))
 		{
 			ShaderStageUpload upload;
 			upload.spv = stage->spv;
+			upload.code = stage->m_compiledCode;
 			upload.parsed.uniform_list = stage->parsed.uniform_list;
 			upload.parsed.ubuffer_list = stage->parsed.ubuffer_list;
 			upload.parsed.SB_list = stage->parsed.SB_list;
@@ -36,12 +38,9 @@ UploadShaderRequest MakeUploadShaderRequest(const ShaderData& shader)
 	return request;
 }
 
-CompileRenderGraphRequest MakeCompileRenderGraphRequest(
-	const RenderGraphData& graph,
-	std::unordered_map<std::string, PublishedNeuralShader> neuralShaders)
+CompileRenderGraphRequest MakeCompileRenderGraphRequest(const RenderGraphData& graph)
 {
 	CompileRenderGraphRequest request;
-	request.neuralShaders = std::move(neuralShaders);
 	// Hash the original document: the clone below loses the shader references,
 	// and the topology hash must still follow an edited shader selection.
 	request.hash = graph.Hash();
@@ -51,12 +50,9 @@ CompileRenderGraphRequest MakeCompileRenderGraphRequest(
 	{
 		if (auto* pass = node->data.Pass(); pass && pass->shader)
 		{
-			if (node->data.Kind() != "NeuralPass")
-			{
-				request.shaders[node->name] = PublishedShader{
-					pass->shader.id(), pass->shader->GetVersion(),
-				};
-			}
+			request.shaders[node->name] = PublishedShader{
+				pass->shader.id(), pass->shader->GetVersion(),
+			};
 			pass->shader.reset();
 		}
 		// Clone() also owns a standalone definition for each projection. Rebuild

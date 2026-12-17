@@ -1,6 +1,6 @@
 /**
  * @file ShaderGPU.hpp
- * @brief Uploaded shader modules and their owned reflection metadata.
+ * @brief Uploaded shader modules or neural compiled source with owned metadata.
  */
 
 #pragma once
@@ -17,17 +17,19 @@ namespace neurus
 /**
  * @brief Immutable GPU shader resource created by UploadManager.
  *
- * Owns modules and uploaded stage metadata without retaining a live CPU asset.
- * Passes borrow module handles while retaining the shared resource itself.
+ * Owns uploaded stage metadata without retaining a live CPU asset. GLSL uploads
+ * also own one Vulkan module per stage; a neural upload owns the compiled Python
+ * source and creates no modules. Passes borrow module handles while retaining
+ * the shared resource itself.
  */
 class ShaderGPU
 {
 public:
 	/**
-	 * @brief Creates a module per uploaded stage.
+	 * @brief Creates a module per uploaded SPIR-V stage, or holds neural source.
 	 * @param device Device owning the resulting modules; must outlive this resource.
-	 * @param request Validated stage bytecode and reflection metadata.
-	 * @throws std::invalid_argument for empty stages.
+	 * @param request Validated stage bytecode or neural source and reflection metadata.
+	 * @throws std::invalid_argument for empty SPIR-V stages or missing neural source.
 	 */
 	ShaderGPU(const vk::raii::Device& device, const render::UploadShaderRequest& request);
 
@@ -45,7 +47,7 @@ public:
 	/** @brief Primary shader stage identifying graphics or compute behavior. */
 	ShaderType GetType() const { return m_type; }
 
-	/** @brief True when a stage has uploaded metadata and a module. */
+	/** @brief True when a stage has uploaded metadata (and a module for SPIR-V). */
 	bool HasStage(ShaderType stage) const { return m_stages.contains(stage); }
 
 	/** @brief Returns owned stage metadata, or null when that stage is absent. */
@@ -54,7 +56,7 @@ public:
 	/** @brief Returns owned stage metadata; throws std::out_of_range if absent. */
 	const render::ShaderStageUpload& GetStage(ShaderType stage) const { return m_stages.at(stage); }
 
-	/** @brief Borrows a module handle; throws std::out_of_range if absent. */
+	/** @brief Borrows a module handle; throws std::out_of_range if absent (neural uploads own none). */
 	vk::ShaderModule Module(ShaderType stage) const { return *m_modules.at(stage); }
 
 private:

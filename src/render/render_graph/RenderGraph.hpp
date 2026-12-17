@@ -11,6 +11,7 @@
 #pragma once
 
 #include "../GPUProfiler.hpp"
+#include "render_api/NeuralPassExecutor.hpp"
 #include "render_api/ProfilingData.hpp"
 #include "../RenderCache.hpp"
 #include "../passes/Pass.hpp"
@@ -190,6 +191,15 @@ public:
 	void ExecuteRange(vk::CommandBuffer cmd, RenderCache& cache,
 	                  const RenderContext& ctx, GPUProfiler& profiler,
 	                  FrameProfile& frameProfile, size_t begin, size_t end) const;
+
+	/**
+	 * @brief Resolves a node's connected CameraUBO input into CPU matrices.
+	 *
+	 * Returns nullopt when @p node has no connected CameraUBO input.
+	 * @throws std::runtime_error when the camera resource is not initialized.
+	 */
+	std::optional<render::NeuralCamera> ResolveCameraInput(const NodeT& node,
+	                                                      const RenderCache& cache) const;
 
 	/** @return Number of registered passes. */
 	size_t PassCount() const;

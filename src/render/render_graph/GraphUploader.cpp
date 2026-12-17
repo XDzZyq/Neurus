@@ -69,12 +69,11 @@ std::optional<AttachmentName> LegacyAttachmentFor(const std::string& key)
 
 /// @brief Resolves pass instances and socket names during graph compilation.
 RenderGraphMorphism::Policy MakePolicy(PassFactory& factory, const IPortSource& portCatalog,
-                                       const std::unordered_map<std::string, render::PublishedShader>& shaders,
-                                       const std::unordered_map<std::string, render::PublishedNeuralShader>& neuralShaders)
+                                       const std::unordered_map<std::string, render::PublishedShader>& shaders)
 {
 	RenderGraphMorphism::Policy policy;
 
-	policy.createNode = [&factory, &portCatalog, &shaders, &neuralShaders](const RenderGraphData::NodeType& node)
+	policy.createNode = [&factory, &portCatalog, &shaders](const RenderGraphData::NodeType& node)
 		-> std::optional<RenderGraph::NodeBody>
 	{
 		if (node.data.Data())
@@ -86,15 +85,7 @@ RenderGraphMorphism::Policy MakePolicy(PassFactory& factory, const IPortSource& 
 		std::shared_ptr<Pass> owned;
 		try
 		{
-			if (node.data.Kind() == "NeuralPass")
-			{
-				const auto neural = neuralShaders.find(node.name);
-				if (neural == neuralShaders.end() || neural->second.code.empty())
-					throw std::invalid_argument("NeuralPass requires published Python source");
-				owned = factory.AcquireNeural(neural->second.code);
-			}
-			else
-				owned = factory.Acquire(node.data.Kind(), node.name, shaderId);
+			owned = factory.Acquire(node.data.Kind(), node.name, shaderId);
 		}
 		catch (const std::exception& error)
 		{
@@ -160,13 +151,11 @@ void GraphUploader::SetPending(const render::CompileRenderGraphRequest& request)
 	{
 		m_document = request.graph;
 		m_shaders = request.shaders;
-		m_neuralShaders = request.neuralShaders;
 		m_documentHash = request.hash;
 		return;
 	}
 	m_document = m_defaultGraph;
 	m_shaders.clear();
-	m_neuralShaders.clear();
 	m_documentHash = m_defaultHash;
 }
 
@@ -194,10 +183,16 @@ GraphUploadResult GraphUploader::Compile(RenderCache& cache)
 	// descriptor and push-constant contracts are checked before publication.
 	for (const auto& node : document.nodes)
 	{
+		const bool neural = node->data.Kind() == "NeuralPass";
 		const auto published = m_shaders.find(node->name);
 		if (node->data.Data() && published != m_shaders.end())
 		{
 			result.errors.push_back({node->name, {}, "data node carries a published shader"});
+			continue;
+		}
+		if (neural && published == m_shaders.end())
+		{
+			result.errors.push_back({node->name, {}, "NeuralPass requires published Python source"});
 			continue;
 		}
 		if (published == m_shaders.end())
@@ -205,6 +200,20 @@ GraphUploadResult GraphUploader::Compile(RenderCache& cache)
 		try
 		{
 			const auto selected = m_factory.ShaderFor(node->data.Kind(), published->second.uid);
+			if (neural)
+			{
+				if (!selected)
+					throw std::invalid_argument("NeuralPass requires an uploaded neural shader");
+				if (selected->GetType() != ShaderType::NEURAL)
+					throw std::invalid_argument("NeuralPass requires a neural shader");
+				if (selected->GetVersion() != published->second.version)
+					throw std::invalid_argument("published shader version does not match the resident upload");
+				if (!selected->HasStage(ShaderType::NEURAL))
+					throw std::invalid_argument("NeuralPass requires a neural shader stage");
+				if (selected->GetStage(ShaderType::NEURAL).code.empty())
+					throw std::invalid_argument("NeuralPass requires published Python source");
+				continue;
+			}
 			const auto expected = m_factory.ShaderFor(node->data.Kind());
 			if (!selected || !expected)
 			{
@@ -243,7 +252,7 @@ GraphUploadResult GraphUploader::Compile(RenderCache& cache)
 	RenderGraph::GraphT target;
 	try
 	{
-		const RenderGraphMorphism morphism(MakePolicy(m_factory, m_portCatalog, m_shaders, m_neuralShaders));
+		const RenderGraphMorphism morphism(MakePolicy(m_factory, m_portCatalog, m_shaders));
 		auto mapping = morphism.Map(document);
 		for (const auto& problem : mapping.images.Validate(document).problems)
 			result.errors.push_back({{}, {}, problem});

@@ -81,13 +81,14 @@ bool ValidShaderRecord(const nlohmann::ordered_json& data)
 
 bool ValidNeuralRecord(const nlohmann::ordered_json& data)
 {
-	return data.contains("m_code") && data.contains("m_compiledCode") && ValidShaderPayloadTypes(data);
+	return ValidShaderRecord(data);
 }
 
 bool UsableNeuralShader(const neurus::UID& resource)
 {
 	const auto& shader = static_cast<const neurus::NeuralShader&>(resource);
-	return !shader.GetCode().empty() || shader.IsValid();
+	const auto* unit = shader.FindStage(neurus::ShaderType::NEURAL);
+	return unit && (!unit->code.empty() || !unit->m_compiledCode.empty());
 }
 
 using AssetFields = neurus::ResourceTypeRegistration::AssetFields;
@@ -112,7 +113,7 @@ AssetFields StoredShaderAssets(const Json& data)
 void AddStageSources(AssetSources& sources, const neurus::ShaderData& shader)
 {
 	for (const auto stage : {neurus::ShaderType::VERTEX, neurus::ShaderType::FRAGMENT,
-		neurus::ShaderType::COMPUTE, neurus::ShaderType::GEOMETRY})
+		neurus::ShaderType::COMPUTE, neurus::ShaderType::GEOMETRY, neurus::ShaderType::NEURAL})
 		if (const auto* unit = shader.FindStage(stage); unit && !unit->path.empty())
 			sources.emplace("stage:" + std::to_string(static_cast<int>(stage)), unit->path);
 }
