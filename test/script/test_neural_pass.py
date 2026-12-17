@@ -1,3 +1,4 @@
+import struct
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -19,7 +20,7 @@ _neurus.render = _render
 sys.modules["neurus"] = _neurus
 sys.modules["neurus.render"] = _render
 
-from neurus.render.neural import Pass, PassExecutor, TensorSpec
+from neurus.render.neural import Camera, Pass, PassExecutor, TensorSpec
 
 
 class PositionPass(Pass):
@@ -248,6 +249,120 @@ def test_declarations_are_validated_and_externally_readonly():
         TensorSpec((-1,))
 
 
+def test_camera_buffers_validation_and_device_transfer():
+    view_proj = torch.eye(4, dtype=torch.float32)
+    view = torch.arange(16, dtype=torch.float32).reshape(4, 4)
+    camera = Camera(view_proj, view)
+    assert set(dict(camera.named_buffers())) == {"view_proj", "view"}
+    assert list(camera.parameters()) == []
+    assert tuple(camera.view_proj.shape) == (4, 4)
+    assert camera.view.dtype == torch.float32
+    assert camera.view_proj.device.type == "cpu"
+    torch.testing.assert_close(camera.view_proj, view_proj)
+    torch.testing.assert_close(camera.view, view)
+
+    moved = camera.to("meta")
+    assert moved.view_proj.device.type == "meta"
+    assert moved.view.device.type == "meta"
+
+    with pytest.raises(TypeError, match="torch.Tensor"):
+        Camera(torch.eye(4).tolist(), torch.eye(4))
+    with pytest.raises(ValueError, match="shape"):
+        Camera(torch.eye(3), torch.eye(4))
+    with pytest.raises(ValueError, match="dtype"):
+        Camera(torch.eye(4, dtype=torch.float64), torch.eye(4))
+    with pytest.raises(ValueError, match="device"):
+        Camera(torch.eye(4), torch.eye(4, device="meta"))
+
+
+def test_def_camera_declaration_validation():
+    model = Pass()
+    assert model.camera_inputs == frozenset()
+    model.def_camera("camera")
+    assert model.camera_inputs == frozenset({"camera"})
+    with pytest.raises(AttributeError):
+        model.camera_inputs.add("camera")
+    with pytest.raises(ValueError, match="Duplicate"):
+        model.def_camera("camera")
+
+    with pytest.raises(ValueError, match="camera"):
+        Pass().def_camera("view")
+
+    conflict = Pass()
+    conflict.def_input("camera", shape=(1,))
+    with pytest.raises(ValueError, match="conflict"):
+        conflict.def_camera()
+
+    reverse = Pass()
+    reverse.def_camera()
+    with pytest.raises(ValueError, match="conflict"):
+        reverse.def_input("camera", shape=(1,))
+    with pytest.raises(ValueError, match="conflict"):
+        reverse.def_output("camera", shape=(1,))
+
+
+class CameraPass(Pass):
+    def __init__(self):
+        super().__init__()
+        self.def_input("image", shape=("H", "W", 4), dtype=torch.float16)
+        self.def_output("outputImage", like="image")
+        self.def_camera()
+        self.seen_camera = None
+
+    def forward(self, image, camera):
+        self.seen_camera = camera
+        return (image.float() * camera.view_proj[0, 1] + camera.view[1, 0]).half()
+
+
+def test_executor_camera_contract():
+    model = CameraPass()
+    executor = PassExecutor(model)
+    image = torch.ones(2, 3, 4, dtype=torch.float16)
+    view_proj = torch.eye(4)
+    view_proj[0, 1] = 2.0
+    view = torch.eye(4)
+    view[1, 0] = 3.0
+    camera = Camera(view_proj, view)
+    expected = (image.float() * 2.0 + 3.0).half()
+
+    with pytest.raises(ValueError, match="missing camera input"):
+        executor.execute(image=image)
+    with pytest.raises(ValueError, match="not declared"):
+        PassExecutor(PositionPass()).execute(pos=torch.zeros(2, 3, 3), camera=camera)
+    with pytest.raises(TypeError, match="Camera"):
+        executor.execute(image=image, camera=view_proj)
+
+    bad_shape = Camera(torch.eye(4), torch.eye(4))
+    bad_shape.view_proj = torch.eye(3)
+    with pytest.raises(ValueError, match="shape"):
+        executor.execute(image=image, camera=bad_shape)
+    bad_dtype = Camera(torch.eye(4), torch.eye(4))
+    bad_dtype.view = torch.eye(4, dtype=torch.float64)
+    with pytest.raises(ValueError, match="dtype"):
+        executor.execute(image=image, camera=bad_dtype)
+    bad_device = Camera(torch.eye(4, device="meta"), torch.eye(4, device="meta"))
+    with pytest.raises(ValueError, match="device"):
+        executor.execute(image=image, camera=bad_device)
+
+    outputs = executor.execute(image=image, camera=camera)
+    assert model.seen_camera is camera
+    torch.testing.assert_close(torch.from_dlpack(outputs["outputImage"]), expected)
+
+    target = torch.empty_like(image)
+    executor.execute_into(
+        outputs={"outputImage": target}, image=image, camera=camera)
+    assert model.seen_camera is camera
+    torch.testing.assert_close(target, expected)
+    with pytest.raises(ValueError, match="missing camera input"):
+        executor.execute_into(outputs={"outputImage": target}, image=image)
+    with pytest.raises(ValueError, match="not declared"):
+        PassExecutor(PositionPass()).execute_into(
+            outputs={"deep_pos": torch.empty(2, 3, 3)},
+            pos=torch.zeros(2, 3, 3),
+            camera=camera,
+        )
+
+
 from neurus.render.neural import runtime as neural_runtime
 
 _UUID_HEX = "00" * 16
@@ -266,7 +381,8 @@ class NeuralPass(Pass):
 """
 
 
-def _run_cpu_external(source, width=2, height=3):
+def _run_cpu_external(source, width=2, height=3, camera_view_proj_hex="",
+                      camera_view_hex=""):
     source_tensor = torch.randn(height, width, 4, dtype=torch.float16)
     output_tensor = torch.zeros_like(source_tensor)
     size = source_tensor.numel() * 2
@@ -274,7 +390,8 @@ def _run_cpu_external(source, width=2, height=3):
         source, "cpu", "0",
         str(source_tensor.data_ptr()), "host", str(size),
         str(output_tensor.data_ptr()), "host", str(size),
-        str(width), str(height), "cpu", _UUID_HEX)
+        str(width), str(height), "cpu", _UUID_HEX,
+        camera_view_proj_hex, camera_view_hex)
     assert result == ""
     return source_tensor, output_tensor
 
@@ -289,6 +406,83 @@ def test_runtime_cpu_external_execution_and_model_cache():
     other_source = _SCALE_SOURCE.replace("image * 2", "image * 3")
     source3, output3 = _run_cpu_external(other_source)
     torch.testing.assert_close(output3, source3 * 3)
+
+
+_CAMERA_SOURCE = """
+import torch
+from neurus.render.neural import Pass
+
+class NeuralPass(Pass):
+    def __init__(self):
+        super().__init__()
+        self.def_input("image", shape=("H", "W", 4), dtype=torch.float16)
+        self.def_output("outputImage", like="image")
+        self.def_camera()
+
+    def forward(self, image, camera):
+        factor = (
+            camera.view_proj[0, 1] * 2.0
+            + camera.view_proj[1, 0] * 1.0
+            + camera.view[0, 1] * 4.0
+            + camera.view[1, 0] * 8.0
+        )
+        return (image.float() * factor).to(torch.float16)
+"""
+
+
+def _encode_camera_matrix(matrix):
+    # CameraUBO stores GLSL column-major floats; C++ hex-encodes their
+    # little-endian bytes.
+    column_major = matrix.reshape(4, 4).t().contiguous()
+    return struct.pack("<16f", *column_major.flatten().tolist()).hex()
+
+
+def test_runtime_camera_hex_decodes_mathematical_row_major_matrices():
+    view_proj = torch.tensor([
+        [1.0, 2.0, 0.0, 0.0],
+        [3.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ])
+    view = torch.tensor([
+        [1.0, 5.0, 0.0, 0.0],
+        [7.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ])
+    source, output = _run_cpu_external(
+        _CAMERA_SOURCE,
+        camera_view_proj_hex=_encode_camera_matrix(view_proj),
+        camera_view_hex=_encode_camera_matrix(view),
+    )
+    # If transpose were skipped, swapped upper/lower entries would give:
+    # 3*2 + 2*1 + 7*4 + 5*8 = 76 instead of 83.
+    expected_factor = 2.0 * 2.0 + 3.0 * 1.0 + 5.0 * 4.0 + 7.0 * 8.0
+    assert expected_factor == 83.0
+    torch.testing.assert_close(output, (source.float() * expected_factor).half())
+
+
+def test_runtime_camera_argument_validation():
+    source = torch.randn(1, 1, 4, dtype=torch.float16)
+    output = torch.zeros_like(source)
+    size = source.numel() * 2
+    identity_hex = _encode_camera_matrix(torch.eye(4))
+    base = [_SCALE_SOURCE, "cpu", "0", str(source.data_ptr()), "host", str(size),
+            str(output.data_ptr()), "host", str(size), "1", "1", "cpu", _UUID_HEX]
+    with pytest.raises(ValueError, match="both"):
+        neural_runtime.run(*base, identity_hex, "")
+    with pytest.raises(ValueError, match="both"):
+        neural_runtime.run(*base, "", identity_hex)
+    with pytest.raises(ValueError, match="hexadecimal"):
+        neural_runtime.run(*base, "00", identity_hex)
+    with pytest.raises(ValueError, match="hexadecimal"):
+        neural_runtime.run(*base, "zz" * 64, identity_hex)
+    with pytest.raises(ValueError, match="string"):
+        neural_runtime.run(*base, 123, identity_hex)
+    with pytest.raises(ValueError, match="string"):
+        neural_runtime.run(*base, identity_hex, None)
+    with pytest.raises(ValueError, match="not declared"):
+        neural_runtime.run(*base, identity_hex, identity_hex)
 
 
 def test_runtime_argument_validation():

@@ -209,8 +209,12 @@ void RenderGraph::Compile(const std::set<std::string>* active)
 			    || (input->IsConnected() && input->incoming.from->data.type == "CameraUBO"))
 			{
 				if (!input->IsConnected())
+				{
+					if (input->data.optional)
+						continue;
 					throw std::runtime_error("RenderGraph::Compile: camera input '" + node->name
 					                         + "." + input->name + "' must be connected");
+				}
 				const auto& producer = *input->incoming.from;
 				if (producer.data.type != input->data.type
 				    || (!producer.owner->data.Data() || producer.owner->data.Data()->OutputType(producer.data.name) != input->data.type))
@@ -218,6 +222,8 @@ void RenderGraph::Compile(const std::set<std::string>* active)
 					                         + "." + input->name + "' requires a Camera resource output");
 			}
 			if (input->IsConnected())
+				continue;
+			if (input->data.optional)
 				continue;
 
 			const auto& external = node->data.Pass()->externalInputs;

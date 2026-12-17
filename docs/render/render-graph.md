@@ -291,11 +291,26 @@ The scene maps each selected output to a resource key for downstream consumers. 
 
 ### Neural pass MVP
 
-`NeuralPass` is a scene graph node with a fixed `image` input and
-`outputImage` output. Both are render-sized, single-layer RGBA16F images. Its
-pooled `NeuralShader : ShaderData` stores editable Python and the last explicitly
-published source; the Editor sends an owned source snapshot with the graph
-request. The Shader Editor shows only Python code for this node.
+`NeuralPass` is a scene graph node with a fixed `image` input,
+`outputImage` output and an optional `camera` input of type `CameraUBO`. Both
+image ports are render-sized, single-layer RGBA16F images. The optional camera
+port connects from a Camera node's `camera` output like Geometry and custom
+compute camera bindings; leaving it unconnected keeps existing graphs valid.
+Its pooled `NeuralShader : ShaderData` stores editable Python and the last
+explicitly published source; the Editor sends an owned source snapshot with the
+graph request. The Shader Editor shows only Python code for this node.
+
+A connected camera is opt-in in Python with `self.def_camera()` (the port name
+is fixed to `"camera"`), which makes the module's `forward` receive a
+`Camera(nn.Module)` after the image input. `Camera` exposes row-major float32
+4x4 `view_proj` and `view` buffers, so `camera.view_proj @ v` matches GLSL
+`viewProj * v` and `camera.view @ v` matches `view * v`; buffers follow
+`.to(device)` and carry no trainable parameters. Connecting the graph camera
+without `def_camera`, or declaring `def_camera()` without a connected graph
+camera, fails explicitly. `NeuralPass` copies `CameraGPU::GetData()` when the
+camera input is connected; no additional camera UBO or GPU resource is
+allocated. `NeuralExecutor` forwards the matrices to the runtime, which builds
+`Camera` on the target device and passes it through `PassExecutor.execute_into`.
 
 The renderer records upstream passes and an image-to-buffer copy, submits that
 command buffer with a timeline signal, then waits for the value on the host.

@@ -58,6 +58,7 @@ struct CPUPort
 	uint32_t      location = 0;  ///< fragment output location or logical role index; 0 otherwise
 
 	std::optional<GraphOutputTag> tag = std::nullopt;
+	bool          optional = false; ///< Input may remain unconnected.
 
 	bool operator==(const CPUPort&) const = default;
 };

@@ -16,6 +16,7 @@ class Pass(nn.Module):
         super().__init__()
         self._input_specs = {}
         self._output_specs = {}
+        self._camera_inputs = set()
 
     @property
     def input_specs(self):
@@ -24,6 +25,19 @@ class Pass(nn.Module):
     @property
     def output_specs(self):
         return MappingProxyType(self._output_specs)
+
+    @property
+    def camera_inputs(self):
+        return frozenset(self._camera_inputs)
+
+    def def_camera(self, name="camera"):
+        if name != "camera":
+            raise ValueError(f"Unsupported camera input port: {name!r}")
+        if name in self._camera_inputs:
+            raise ValueError(f"Duplicate port: {name}")
+        if name in self._input_specs or name in self._output_specs:
+            raise ValueError(f"Camera input conflicts with port: {name}")
+        self._camera_inputs.add(name)
 
     def def_input(self, name, *, shape, dtype=torch.float32):
         self._declare(self._input_specs, name, TensorSpec(shape, dtype))
@@ -41,10 +55,11 @@ class Pass(nn.Module):
             spec = TensorSpec(shape, torch.float32 if dtype is None else dtype)
         self._declare(self._output_specs, name, spec)
 
-    @staticmethod
-    def _declare(ports, name, spec):
+    def _declare(self, ports, name, spec):
         if not isinstance(name, str) or not name.isidentifier() or keyword.iskeyword(name):
             raise ValueError(f"Invalid port name: {name!r}")
+        if name in self._camera_inputs:
+            raise ValueError(f"Port conflicts with camera input: {name}")
         if name in ports:
             raise ValueError(f"Duplicate port: {name}")
         ports[name] = spec

@@ -3,6 +3,7 @@
 #include "render/Barrier.hpp"
 #include "render/Image.hpp"
 #include "render/RenderCache.hpp"
+#include "render/resources/CameraGPU.hpp"
 #include "core/Log.hpp"
 
 #include <cstddef>
@@ -37,6 +38,7 @@ void NeuralPass::ClearPendingState()
 {
 	m_outputImage = nullptr;
 	m_pendingCache = nullptr;
+	m_camera.reset();
 	m_inputBuffer = {};
 	m_outputBuffer = {};
 	m_pendingSize = 0;
@@ -70,6 +72,20 @@ void NeuralPass::RecordRead(vk::CommandBuffer cmd, const PassFrame& frame)
 			static_cast<vk::DeviceSize>(extent.width) * extent.height * 8;
 		if (size == 0)
 			throw std::runtime_error("NeuralPass requires a non-empty image extent");
+
+		if (frame.resources.InputBuffer("camera"))
+		{
+			const CameraGPU& camera = frame.cache.GetCameraGPU();
+			if (!camera.IsValid())
+				throw std::runtime_error("NeuralPass camera input is not initialized");
+			const CameraUBOData& data = camera.GetData();
+			render::NeuralCamera cameraData;
+			std::memcpy(cameraData.viewProj.data(), &data.viewProj[0][0],
+			            sizeof(cameraData.viewProj));
+			std::memcpy(cameraData.view.data(), &data.view[0][0],
+			            sizeof(cameraData.view));
+			m_camera = cameraData;
+		}
 
 		m_width = extent.width;
 		m_height = extent.height;

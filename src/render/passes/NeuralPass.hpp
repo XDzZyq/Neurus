@@ -2,8 +2,10 @@
 
 #include "Pass.hpp"
 #include "neurus_bridge/ExternalMemory.hpp"
+#include "render_api/NeuralPassExecutor.hpp"
 
 #include <cstdint>
+#include <optional>
 #include <string>
 
 namespace neurus {
@@ -46,6 +48,7 @@ public:
 	const std::string& Source() const { return m_source; }
 	uint32_t Width() const { return m_width; }
 	uint32_t Height() const { return m_height; }
+	const std::optional<render::NeuralCamera>& CameraData() const { return m_camera; }
 
 private:
 	static constexpr const char* kInputKey = "NeuralPass::Input";
@@ -57,6 +60,7 @@ private:
 	vk::ExternalMemoryHandleTypeFlagBits m_externalMemoryHandleType = {};
 	Image* m_outputImage = nullptr;
 	RenderCache* m_pendingCache = nullptr;
+	std::optional<render::NeuralCamera> m_camera;
 	RenderCache::ExternalBufferLease m_inputBuffer;
 	RenderCache::ExternalBufferLease m_outputBuffer;
 	vk::DeviceSize m_pendingSize = 0;

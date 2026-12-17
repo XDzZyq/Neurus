@@ -6,6 +6,7 @@
 #include "neural/NeuralExecutor.hpp"
 
 #include <array>
+#include <bit>
 #include <charconv>
 #include <cstdint>
 #include <exception>
@@ -32,6 +33,24 @@ std::string UUIDHex(const bridge::DeviceUUID& deviceUUID)
 	{
 		text.push_back(kDigits[byte >> 4]);
 		text.push_back(kDigits[byte & 0x0f]);
+	}
+	return text;
+}
+
+std::string MatrixHex(const std::array<float, 16>& matrix)
+{
+	static constexpr char kDigits[] = "0123456789abcdef";
+	std::string text;
+	text.reserve(matrix.size() * 8);
+	for (const float value : matrix)
+	{
+		const std::uint32_t bits = std::bit_cast<std::uint32_t>(value);
+		for (int shift = 0; shift < 32; shift += 8)
+		{
+			const std::uint8_t byte = static_cast<std::uint8_t>(bits >> shift);
+			text.push_back(kDigits[byte >> 4]);
+			text.push_back(kDigits[byte & 0x0f]);
+		}
 	}
 	return text;
 }
@@ -200,7 +219,11 @@ void NeuralExecutor::RunNeuralImage(const render::NeuralImageRequest& request)
 		throw std::invalid_argument("NeuralPass: external memory view is empty");
 	}
 
-	const std::array<std::string, 13> args{
+	const std::string cameraViewProjHex = request.camera
+		? MatrixHex(request.camera->viewProj) : std::string{};
+	const std::string cameraViewHex = request.camera
+		? MatrixHex(request.camera->view) : std::string{};
+	const std::array<std::string, 15> args{
 		std::string(request.source),
 		std::string(bridge::BackendName(request.selection.backend)),
 		std::to_string(request.selection.deviceIndex),
@@ -214,6 +237,8 @@ void NeuralExecutor::RunNeuralImage(const render::NeuralImageRequest& request)
 		std::to_string(request.height),
 		std::string(bridge::BackendPreferenceName(request.preference)),
 		UUIDHex(request.deviceUUID),
+		cameraViewProjHex,
+		cameraViewHex,
 	};
 	std::string result;
 	try

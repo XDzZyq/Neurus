@@ -5,6 +5,8 @@
 
 #include <gtest/gtest.h>
 
+#include "asset/data/RenderGraphData.hpp"
+#include "asset/data/RenderGraphNodeData.hpp"
 #include "asset/data/render_graph/CPUPorts.hpp"
 #include "asset/data/render_graph/DataKinds.hpp"
 #include "asset/data/render_graph/PassKinds.hpp"
@@ -15,9 +17,14 @@
 #include "shader/RenderShader.hpp"
 #include "shader/ShaderLibrary.hpp"
 
+#include <cereal/archives/json.hpp>
+
 #include <algorithm>
 #include <array>
 #include <memory>
+#include <optional>
+#include <sstream>
+#include <utility>
 
 namespace {
 
@@ -379,6 +386,103 @@ TEST(CPUPorts, CustomComputeCameraRequiresExactCPUAndCompiledLayout)
 		ASSERT_NO_THROW(compileBlock(declaration));
 		EXPECT_THROW(neurus::ValidatePassShader("CustomComputePass", *shader, defaults), std::invalid_argument);
 	}
+}
+
+TEST(CPUPorts, NeuralPassCameraPortIsOptional)
+{
+	neurus::BuiltInRenderData defaults;
+	const auto* neural = defaults.Ports().FindPassPorts("NeuralPass");
+	ASSERT_NE(neural, nullptr);
+
+	const auto inputs = neural->Inputs();
+	ASSERT_EQ(inputs.size(), 2u);
+	EXPECT_EQ(inputs[0].name, "image");
+	EXPECT_FALSE(inputs[0].optional);
+	EXPECT_EQ(inputs[1].name, "camera");
+	EXPECT_EQ(inputs[1].type, "CameraUBO");
+	EXPECT_EQ(inputs[1].binding, 0u);
+	EXPECT_TRUE(inputs[1].optional);
+
+	const auto outputs = neural->Outputs();
+	ASSERT_EQ(outputs.size(), 1u);
+	EXPECT_EQ(outputs[0].name, "outputImage");
+	EXPECT_FALSE(outputs[0].optional);
+}
+
+TEST(CPUPorts, OptionalMismatchIsReported)
+{
+	neurus::CPUPorts ports;
+	ports.Add({"camera", neurus::PortDirection::Input, "CameraUBO", 0, 0, std::nullopt, true});
+	ports.Add({"camera", neurus::PortDirection::Input, "CameraUBO", 0, 0, std::nullopt, false});
+	ASSERT_EQ(ports.ports.size(), 1u);
+	ASSERT_EQ(ports.problems.size(), 1u);
+	EXPECT_TRUE(ports.ports[0].optional);
+}
+
+TEST(CPUPorts, NeuralPassFixedInterfaceMatchesOptionalCameraPort)
+{
+	neurus::BuiltInRenderData defaults;
+	const auto* contract = defaults.Ports().FindPassPorts("NeuralPass");
+	ASSERT_NE(contract, nullptr);
+
+	neurus::RenderGraphNodeData definition("neural");
+	definition.payload = neurus::PassNode{"NeuralPass", {}};
+	for (auto input : contract->Inputs())
+	{
+		input.tag.reset();
+		definition.inputs.push_back(std::move(input));
+	}
+	for (auto output : contract->Outputs())
+	{
+		output.tag = neurus::BuiltInOutputTag("NeuralPass", output.name);
+		definition.outputs.push_back(std::move(output));
+	}
+	EXPECT_NO_THROW(neurus::ValidateNodeInterface(definition));
+
+	neurus::RenderGraphNodeData wrongOptional("neural");
+	wrongOptional.payload = definition.payload;
+	wrongOptional.inputs = definition.inputs;
+	wrongOptional.outputs = definition.outputs;
+	wrongOptional.inputs[1].optional = false;
+	EXPECT_THROW(neurus::ValidateNodeInterface(wrongOptional), std::invalid_argument);
+}
+
+TEST(CPUPorts, OptionalFlagRoundTripsAndDefaultsWhenAbsent)
+{
+	neurus::CPUPort camera{"camera", neurus::PortDirection::Input, "CameraUBO", 0, 0,
+	                       std::nullopt, true};
+	std::string saved;
+	{
+		std::ostringstream out;
+		{
+			cereal::JSONOutputArchive archive(out);
+			archive(cereal::make_nvp("port", camera));
+		}
+		saved = out.str();
+	}
+	EXPECT_NE(saved.find("\"optional\":"), std::string::npos);
+
+	neurus::CPUPort loaded;
+	{
+		std::istringstream in(saved);
+		cereal::JSONInputArchive archive(in);
+		archive(cereal::make_nvp("port", loaded));
+	}
+	EXPECT_EQ(loaded, camera);
+
+	const std::string from = "\"optional\":";
+	const auto at = saved.find(from);
+	ASSERT_NE(at, std::string::npos);
+	auto legacy = saved;
+	legacy.replace(at, from.size(), "\"optional_old_build\":");
+	neurus::CPUPort restored;
+	{
+		std::istringstream in(legacy);
+		cereal::JSONInputArchive archive(in);
+		archive(cereal::make_nvp("port", restored));
+	}
+	camera.optional = false;
+	EXPECT_EQ(restored, camera);
 }
 
 TEST(CPUPorts, CameraResourceHasNoShaderAndUsesTypedLogicalOutput)

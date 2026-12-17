@@ -7,6 +7,8 @@ not retain references to the input or output tensors passed to ``execute_into``:
 their imported buffers are released as soon as the call returns.
 """
 
+import struct
+
 _PREFERENCES = frozenset({"auto", "cpu", "cuda"})
 _BACKENDS = frozenset({"cpu", "cuda"})
 _MEMORY_KINDS = frozenset({"opaque", "host"})
@@ -27,6 +29,51 @@ def _parse_uuid(uuid_hex):
     if len(uuid_bytes) != 16:
         raise ValueError(f"device UUID must contain 16 bytes, received {len(uuid_bytes)}")
     return uuid_bytes
+
+
+def _parse_camera_matrix(value, name):
+    if len(value) != 128:
+        raise ValueError(
+            f"{name}: expected 128 hexadecimal characters, received {len(value)}"
+        )
+    try:
+        matrix_bytes = bytes.fromhex(value)
+    except ValueError as error:
+        raise ValueError(f"{name}: invalid hexadecimal matrix") from error
+    if len(matrix_bytes) != 64:
+        raise ValueError(f"{name}: expected 64 bytes, received {len(matrix_bytes)}")
+    return struct.unpack("<16f", matrix_bytes)
+
+
+def _decode_camera(view_proj_hex, view_hex, device):
+    if not isinstance(view_proj_hex, str):
+        raise ValueError(
+            f"camera_view_proj_hex must be a string, received {type(view_proj_hex).__name__}"
+        )
+    if not isinstance(view_hex, str):
+        raise ValueError(
+            f"camera_view_hex must be a string, received {type(view_hex).__name__}"
+        )
+    if not view_proj_hex and not view_hex:
+        return None
+    if not view_proj_hex or not view_hex:
+        raise ValueError("camera matrices must both be empty or both be provided")
+    view_proj_values = _parse_camera_matrix(view_proj_hex, "camera_view_proj_hex")
+    view_values = _parse_camera_matrix(view_hex, "camera_view_hex")
+
+    import torch
+    from .camera import Camera
+
+    def to_matrix(values):
+        return (
+            torch.tensor(values, dtype=torch.float32)
+            .reshape(4, 4)
+            .t()
+            .contiguous()
+            .to(device)
+        )
+
+    return Camera(to_matrix(view_proj_values), to_matrix(view_values))
 
 
 def _parse_int(value, name):
@@ -114,7 +161,7 @@ def _executor_for(source, backend, device_index, device):
 
 def run(source, backend, device_index, input_handle, input_kind, input_size,
         output_handle, output_kind, output_size, width, height, preference,
-        uuid_hex):
+        uuid_hex, camera_view_proj_hex="", camera_view_hex=""):
     """Execute one image request using imported external-memory tensors.
 
     Returns an empty string on success. Any failure raises a Python exception,
@@ -192,6 +239,7 @@ def run(source, backend, device_index, input_handle, input_kind, input_size,
 
     shape = (height_value, width_value, 4)
     try:
+        camera = _decode_camera(camera_view_proj_hex, camera_view_hex, device)
         input_buffer = selection.import_external_memory(
             input_handle_value, input_size_value, shape, "float16", input_kind
         )
@@ -203,10 +251,17 @@ def run(source, backend, device_index, input_handle, input_kind, input_size,
         _validate_image_tensor(input_tensor, device, shape, "image")
         _validate_image_tensor(output_tensor, device, shape, "outputImage")
         executor = _executor_for(source, backend, device_index_value, device)
-        executor.execute_into(
-            outputs={"outputImage": output_tensor},
-            image=input_tensor,
-        )
+        if camera is None:
+            executor.execute_into(
+                outputs={"outputImage": output_tensor},
+                image=input_tensor,
+            )
+        else:
+            executor.execute_into(
+                outputs={"outputImage": output_tensor},
+                image=input_tensor,
+                camera=camera,
+            )
     finally:
         # Drain queued accelerator work before the imported tensors above are
         # released, on both the success and exception paths.

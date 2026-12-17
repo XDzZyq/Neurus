@@ -160,8 +160,14 @@ compiled local size (`local_size_z = 1`). See
 resource and validation contract.
 
 For the neural MVP, add `NeuralPass` and connect an RGBA16F producer. The node
-starts with an identity Python pass. Its shader stores Python source and uses
-Neurus's `Pass`, which inherits `torch.nn.Module`:
+starts with an identity Python pass. To receive the current camera, also
+connect `g.connect(g.nodes["camera"].outputs["camera"], neural.inputs["camera"])`
+and call `self.def_camera()` in the pass module; `forward(self, image, camera)`
+then receives a `Camera(nn.Module)` with row-major float32 4x4 `view_proj` and
+`view` buffers matching the shared `CameraUBO`. Connecting the camera without
+`def_camera()`, or declaring `def_camera()` without a connected camera, fails
+explicitly. Its shader stores Python source and uses Neurus's `Pass`, which
+inherits `torch.nn.Module`:
 
 Install the optional runtime packages into Neurus's managed `lib/.venv` before
 running a neural graph:
@@ -212,8 +218,8 @@ Preferences -> Neural can force CPU or select CUDA; Automatic uses CUDA when
 available and otherwise uses CPU. CUDA is disabled in the selector when the
 current Vulkan device and Python environment cannot share memory.
 
-`Pass`, `TensorSpec`, `PassExecutor`, and the runtime helper live in Neurus's
-`res/python/neurus/render/neural/`. Neurus-Bridge supplies stateless backend
+`Pass`, `Camera`, `TensorSpec`, `PassExecutor`, and the runtime helper live in
+Neurus's `res/python/neurus/render/neural/`. Neurus-Bridge supplies stateless backend
 selection, the native DLPack storage connector, and the Vulkan external-memory
 export and CPU/CUDA import API. The `neural-python` CI job runs the pass
 contract tests in `test/script/test_neural_pass.py` with CPU PyTorch. A full MLP

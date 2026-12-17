@@ -1207,6 +1207,46 @@ TEST(RenderGraphDocument, CameraEdgesAreRequiredAndRejectImages)
 	EXPECT_TRUE(HasDiagnostic(neurus::ValidateCPUGraph(graph, ports), "geometry", "CameraUBO input requires"));
 }
 
+TEST(RenderGraphDocument, NeuralPassCameraEdgeAcceptsOnlyCameraAndCanStayUnconnected)
+{
+	neurus::BuiltInRenderData defaults;
+	const auto* contract = defaults.Ports().FindPassPorts("NeuralPass");
+	ASSERT_NE(contract, nullptr);
+	auto graph = defaults.Graph()->Clone();
+	auto* neural = graph->AddNode("neural", neurus::CPUNode::ForKind("NeuralPass"));
+	for (auto port : contract->Inputs())
+	{
+		port.tag.reset();
+		auto* socket = neural->AddInput(port.name);
+		socket->id = port.name;
+		socket->data = port;
+	}
+	for (auto port : contract->Outputs())
+	{
+		port.tag = neurus::BuiltInOutputTag("NeuralPass", port.name);
+		auto* socket = neural->AddOutput(port.name);
+		socket->id = port.name;
+		socket->data = port;
+	}
+	auto* camera = FindNode(*graph, "camera");
+	ASSERT_NE(camera, nullptr);
+	auto* cameraInput = neural->FindInput("camera");
+	ASSERT_NE(cameraInput, nullptr);
+	EXPECT_TRUE(cameraInput->data.optional);
+	EXPECT_FALSE(cameraInput->IsConnected());
+	EXPECT_TRUE(neurus::ValidateCPUGraph(*graph, defaults.Ports()).empty());
+
+	ASSERT_TRUE(graph->Connect(camera->FindOutput("camera"), cameraInput));
+	EXPECT_TRUE(neurus::ValidateCPUGraph(*graph, defaults.Ports()).empty());
+
+	graph->Disconnect(cameraInput->incoming.from, cameraInput);
+	auto* imageProducer = FindNode(*graph, "fxaa")->FindOutput("outputFXAA");
+	ASSERT_NE(imageProducer, nullptr);
+	ASSERT_TRUE(graph->Connect(imageProducer, cameraInput));
+	EXPECT_TRUE(HasDiagnostic(neurus::ValidateCPUGraph(*graph, defaults.Ports()),
+	                          "neural", "CameraUBO input requires"));
+}
+
 TEST(RenderGraphDocument, RejectsMissingOrUnsupportedVersions)
 {
 	const auto ports = neurus::test::MakeRealPortSource();

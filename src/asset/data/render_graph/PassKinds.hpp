@@ -47,6 +47,7 @@ struct DeclaredPort
 	std::string_view type;   ///< "d32_sfloat", or "logical" for a token.
 	uint32_t location = 0;   ///< Distinguishes logical roles with the same type.
 	PortDirection direction = PortDirection::Output;
+	bool optional = false;   ///< Input may remain unconnected.
 };
 
 /**
@@ -80,6 +81,7 @@ inline constexpr DeclaredPort kShadowIntensityDeclaredInputs[] = {
 
 inline constexpr DeclaredPort kNeuralDeclaredPorts[] = {
 	{"image", "sampler2D", 0, PortDirection::Input},
+	{"camera", "CameraUBO", 0, PortDirection::Input, true},
 	{"outputImage", "image2D", 1, PortDirection::Output},
 };
 

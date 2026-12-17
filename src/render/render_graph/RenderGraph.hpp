@@ -50,10 +50,12 @@ public:
 		uint32_t binding = 0;
 		uint32_t location = 0;
 		std::optional<GraphOutputTag> tag = std::nullopt;
+		bool optional = false; ///< Input may remain unconnected.
 
 		static PassPort FromCPUPort(const CPUPort& port)
 		{
-			return {port.name, port.direction, port.type, port.binding, port.location, port.tag};
+			return {port.name, port.direction, port.type, port.binding, port.location, port.tag,
+			        port.optional};
 		}
 	};
 

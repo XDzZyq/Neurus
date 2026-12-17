@@ -79,8 +79,9 @@ static CPUPorts FixedPassPorts(std::string_view name)
 	// Fixed shader roles are declared here so loading and mounting a node never
 	// compiles shaders or accepts resource-authored roles as their own contract.
 	const auto input = [&ports](std::string_view key, std::string_view type, uint32_t binding,
-	                          uint32_t location = 0) {
-		ports.Add({std::string(key), PortDirection::Input, std::string(type), binding, location});
+	                          uint32_t location = 0, bool optional = false) {
+		ports.Add({std::string(key), PortDirection::Input, std::string(type), binding, location,
+		           std::nullopt, optional});
 	};
 	const auto output = [&ports, name](std::string_view key, std::string_view type, uint32_t binding,
 	                                uint32_t location = 0) {
@@ -149,6 +150,7 @@ static CPUPorts FixedPassPorts(std::string_view name)
 	else if (name == "NeuralPass")
 	{
 		input("image", "sampler2D", 0);
+		input("camera", "CameraUBO", 0, 0, /*optional=*/true);
 		output("outputImage", "image2D", 0, 1);
 	}
 	else throw std::invalid_argument("Unknown fixed pass kind: " + std::string(name));
@@ -189,7 +191,8 @@ void ValidateNodeInterface(const RenderGraphNodeData& definition)
 				const auto& role = contract.ports[i];
 				if (matched[i] || role.direction != direction || role.type != socket.type
 				    || role.binding != socket.binding || role.location != socket.location
-				    || role.tag != socket.tag || (!rename && role.name != socket.name)) continue;
+				    || role.tag != socket.tag || role.optional != socket.optional
+				    || (!rename && role.name != socket.name)) continue;
 				matched[i] = true;
 				return true;
 			}

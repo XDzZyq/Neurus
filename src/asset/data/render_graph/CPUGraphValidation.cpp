@@ -25,7 +25,8 @@ namespace {
 bool Matches(const CPUPort& socket, const CPUPort& port)
 {
 	return socket.name == port.name && socket.direction == port.direction && socket.type == port.type
-	    && socket.binding == port.binding && socket.location == port.location;
+	    && socket.binding == port.binding && socket.location == port.location
+	    && socket.optional == port.optional;
 }
 
 } // anonymous namespace
@@ -211,7 +212,8 @@ std::vector<CPUGraphDiagnostic> ValidateCPUGraph(const RenderGraphData& graph,
 			if (input->IsConnected())
 				for (const auto& problem : CPUEdgeProblems(*input->incoming.from, *input, ports))
 					diagnostics.push_back({node->name, input->name, problem});
-			if (active.contains(node->name) && !input->IsConnected() && !externalInput)
+			if (active.contains(node->name) && !input->IsConnected() && !externalInput
+			    && !input->data.optional)
 			{
 				diagnostics.push_back({node->name, input->name,
 				                       "input port is not connected and is not external"});

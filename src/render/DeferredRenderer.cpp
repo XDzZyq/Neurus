@@ -1144,6 +1144,7 @@ void DeferredRenderer::recordFrame(const vk::raii::CommandBuffer& cmdBuf, uint32
 				request.selection = neuralSelection;
 				request.preference = r_neuralBackend;
 				request.deviceUUID = deviceUUID;
+				request.camera = neural->CameraData();
 			}
 			catch (...)
 			{

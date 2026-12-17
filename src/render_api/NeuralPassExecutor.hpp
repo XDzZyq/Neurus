@@ -3,12 +3,26 @@
 #include "neurus_bridge/Backend.hpp"
 #include "neurus_bridge/ExternalMemory.hpp"
 
+#include <array>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string_view>
 
 namespace neurus::render
 {
+
+/**
+ * @brief Raw camera matrices copied from the shared CameraUBO.
+ *
+ * Both arrays hold the sixteen floats in the column-major layout uploaded to
+ * the GPU, so their bytes match CameraUBOData.viewProj and view.
+ */
+struct NeuralCamera
+{
+	std::array<float, 16> viewProj{}; // raw column-major CameraUBOData.viewProj bytes
+	std::array<float, 16> view{};     // raw column-major CameraUBOData.view bytes
+};
 
 /**
  * @brief One neural pass invocation over external-memory buffers.
@@ -27,6 +41,7 @@ struct NeuralImageRequest
 	bridge::BackendSelection selection;
 	bridge::BackendPreference preference = bridge::BackendPreference::Automatic;
 	bridge::DeviceUUID deviceUUID{};
+	std::optional<NeuralCamera> camera;
 };
 
 /**

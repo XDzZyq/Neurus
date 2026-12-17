@@ -272,7 +272,7 @@ void CPUPorts::Add(const CPUPort& port)
 		ports.push_back(port);
 	}
 	else if (existing->type != port.type || existing->binding != port.binding
-	         || existing->location != port.location)
+	         || existing->location != port.location || existing->optional != port.optional)
 	{
 		problems.push_back("port '" + port.name + "' is declared twice with different descriptor identity");
 	}
@@ -291,7 +291,8 @@ void AddDeclaredPassPorts(CPUPorts& ports, const PassKindInfo& kind)
 {
 	for (const DeclaredPort& port : kind.declaredPorts)
 	{
-		ports.Add({std::string(port.name), port.direction, std::string(port.type), 0, port.location});
+		ports.Add({std::string(port.name), port.direction, std::string(port.type), 0, port.location,
+		           std::nullopt, port.optional});
 	}
 }
 
