@@ -20,7 +20,6 @@ void GPUProfiler::Initialize(const vk::raii::Device& device,
 	m_currentSlot = 0;
 	m_frameBeginPending = false;
 	m_activeSection = kInvalidSection;
-	m_device = *device;
 	m_pool.reset();
 	m_available = false;
 
@@ -62,8 +61,6 @@ void GPUProfiler::BeginFrame()
 	if (!m_available)
 		return;
 
-	const uint32_t base = SlotBase(m_currentSlot);
-	m_device.resetQueryPool(**m_pool, base, QueriesPerFrame());
 	m_slotSections[m_currentSlot].clear();
 	m_activeSection = kInvalidSection;
 	m_frameBeginPending = true;
@@ -74,8 +71,9 @@ void GPUProfiler::WriteFrameBegin(vk::CommandBuffer cmd)
 	if (!m_available || !m_frameBeginPending)
 		return;
 
-	cmd.writeTimestamp(vk::PipelineStageFlagBits::eTopOfPipe,
-	                   **m_pool, SlotBase(m_currentSlot));
+	const uint32_t base = SlotBase(m_currentSlot);
+	cmd.resetQueryPool(**m_pool, base, QueriesPerFrame());
+	cmd.writeTimestamp(vk::PipelineStageFlagBits::eTopOfPipe, **m_pool, base);
 	m_frameBeginPending = false;
 }
 

@@ -786,56 +786,62 @@ RenderGraph::ExecutionResult RenderGraph::ParallelExecute(vk::CommandBuffer cmd,
 			conflictNodes[index].push_back(entries[pred].node);
 	const auto& entryLookup = entryByNode;
 
-	// --- Parallel resources: pool, per-node command buffers and timelines ---
+	// --- Parallel resources: per-slot pools, command buffers and timelines ---
+	if (!m_parallelState)
+		m_parallelState = std::make_unique<ParallelState>();
+	ParallelState& state = *m_parallelState;
 	const size_t nodeCount = m_graph.nodes.size();
-	const bool deviceChanged = m_parallelDevice != parallel.device;
+	const bool deviceChanged = state.device != parallel.device;
 	if (deviceChanged)
 	{
-		m_parallelCommandBuffers.clear();
-		m_parallelPool.clear();
-		m_nodeTimelines.clear();
-		m_nodeTimelineValues.clear();
-		m_parallelFrameBeginTimeline.reset();
-		m_parallelNextFrameBeginValue = 0;
-		m_parallelDevice = parallel.device;
-		m_parallelQueueFamily = parallel.queueFamilyIndex;
+		state.commandBuffers.clear();
+		state.pools.clear();
+		state.nodeTimelines.clear();
+		state.nodeTimelineValues.clear();
+		state.frameBeginTimeline.reset();
+		state.nextFrameBeginValue = 0;
+		state.device = parallel.device;
+		state.queueFamily = parallel.queueFamilyIndex;
 	}
-	else if (m_parallelQueueFamily != parallel.queueFamilyIndex)
+	else if (state.queueFamily != parallel.queueFamilyIndex)
 	{
-		m_parallelCommandBuffers.clear();
-		m_parallelPool.clear();
-		m_parallelQueueFamily = parallel.queueFamilyIndex;
+		state.commandBuffers.clear();
+		state.pools.clear();
+		state.queueFamily = parallel.queueFamilyIndex;
 	}
 
 	const size_t requiredBuffers = nodeCount + 1;
-	if (m_parallelCommandBuffers.size() < requiredBuffers)
+	if (state.commandBuffers.size() < requiredBuffers)
 	{
-		m_parallelCommandBuffers.clear();
-		m_parallelPool.clear();
+		state.commandBuffers.clear();
+		state.pools.clear();
 		const vk::CommandPoolCreateInfo poolInfo(
 			vk::CommandPoolCreateFlagBits::eResetCommandBuffer, parallel.queueFamilyIndex);
-		m_parallelPool = vk::raii::CommandPool(*parallel.device, poolInfo);
-		const vk::CommandBufferAllocateInfo allocInfo(
-			*m_parallelPool, vk::CommandBufferLevel::ePrimary,
-			static_cast<uint32_t>(requiredBuffers));
-		m_parallelCommandBuffers = vk::raii::CommandBuffers(*parallel.device, allocInfo);
+		for (size_t slot = 0; slot < requiredBuffers; ++slot)
+		{
+			auto pool = std::make_unique<vk::raii::CommandPool>(*parallel.device, poolInfo);
+			const vk::CommandBufferAllocateInfo allocInfo(
+				**pool, vk::CommandBufferLevel::ePrimary, 1);
+			state.commandBuffers.emplace_back(*parallel.device, allocInfo);
+			state.pools.push_back(std::move(pool));
+		}
 	}
 
-	if (m_nodeTimelines.size() > nodeCount)
-		m_nodeTimelines.resize(nodeCount);
-	while (m_nodeTimelines.size() < nodeCount)
+	if (state.nodeTimelines.size() > nodeCount)
+		state.nodeTimelines.resize(nodeCount);
+	while (state.nodeTimelines.size() < nodeCount)
 	{
-		m_nodeTimelines.push_back(std::make_unique<TimelineSemaphore>(
+		state.nodeTimelines.push_back(std::make_unique<TimelineSemaphore>(
 			*parallel.device, "RenderGraph::NodeTimeline"));
 	}
-	m_nodeTimelineValues.resize(nodeCount, 0);
+	state.nodeTimelineValues.resize(nodeCount, 0);
 
 	ThreadPool* executor = parallel.threadPool;
 	if (!executor)
 	{
-		if (!m_parallelThreadPool)
-			m_parallelThreadPool = std::make_unique<ThreadPool>();
-		executor = m_parallelThreadPool.get();
+		if (!state.threadPool)
+			state.threadPool = std::make_unique<ThreadPool>();
+		executor = state.threadPool.get();
 	}
 
 	// --- Frame-begin pre-command-buffer (only when GPU timestamps exist) ---
@@ -844,12 +850,13 @@ RenderGraph::ExecutionResult RenderGraph::ParallelExecute(vk::CommandBuffer cmd,
 	uint64_t frameBeginValue = 0;
 	if (profiler.Available())
 	{
-		if (!m_parallelFrameBeginTimeline)
-			m_parallelFrameBeginTimeline = std::make_unique<TimelineSemaphore>(
+		if (!state.frameBeginTimeline)
+			state.frameBeginTimeline = std::make_unique<TimelineSemaphore>(
 				*parallel.device, "RenderGraph::FrameTimeline");
-		frameBeginValue = ++m_parallelNextFrameBeginValue;
-		frameBeginSemaphore = m_parallelFrameBeginTimeline->Handle();
-		const vk::CommandBuffer preCmd = *m_parallelCommandBuffers[nodeCount];
+		frameBeginValue = ++state.nextFrameBeginValue;
+		frameBeginSemaphore = state.frameBeginTimeline->Handle();
+		const vk::CommandBuffer preCmd =
+			*state.commandBuffers[nodeCount].front();
 		preCmd.reset();
 		preCmd.begin(vk::CommandBufferBeginInfo(vk::CommandBufferUsageFlagBits::eOneTimeSubmit));
 		profiler.WriteFrameBegin(preCmd);
@@ -882,7 +889,7 @@ RenderGraph::ExecutionResult RenderGraph::ParallelExecute(vk::CommandBuffer cmd,
 			if (predValue == 0)
 				throw std::runtime_error(
 					"RenderGraph::Execute: predecessor node has not been submitted");
-			waitSemaphores.push_back(m_nodeTimelines[predSlot]->Handle());
+			waitSemaphores.push_back(state.nodeTimelines[predSlot]->Handle());
 			waitStages.push_back(
 				vk::PipelineStageFlags(vk::PipelineStageFlagBits::eAllCommands));
 			waitValues.push_back(predValue);
@@ -913,7 +920,7 @@ RenderGraph::ExecutionResult RenderGraph::ParallelExecute(vk::CommandBuffer cmd,
 		const size_t slot = entry.graphIndex;
 		if (slot >= nodeCount)
 			throw std::runtime_error("RenderGraph::Execute: node is not part of the graph");
-		const vk::CommandBuffer nodeCmd = *m_parallelCommandBuffers[slot];
+		const vk::CommandBuffer nodeCmd = *state.commandBuffers[slot].front();
 
 		if (entry.neuralPass)
 		{
@@ -939,16 +946,16 @@ RenderGraph::ExecutionResult RenderGraph::ParallelExecute(vk::CommandBuffer cmd,
 			uint64_t readValue = 0;
 			try
 			{
-				readValue = m_nodeTimelineValues[slot] + 1;
+				readValue = state.nodeTimelineValues[slot] + 1;
 				// Advance the value even if the wait below times out: reusing a
 				// value a pending submission may signal is a validation error.
-				m_nodeTimelineValues[slot] = readValue;
+				state.nodeTimelineValues[slot] = readValue;
 				std::vector<vk::Semaphore> waitSemaphores;
 				std::vector<vk::PipelineStageFlags> waitStages;
 				std::vector<uint64_t> waitValues;
 				buildWaits(entry, waitSemaphores, waitStages, waitValues);
 				nodeCmd.end();
-				const vk::Semaphore signal = m_nodeTimelines[slot]->Handle();
+				const vk::Semaphore signal = state.nodeTimelines[slot]->Handle();
 				const uint32_t waitCount = static_cast<uint32_t>(waitSemaphores.size());
 				const vk::TimelineSemaphoreSubmitInfo timelineInfo(
 					waitCount, waitValues.empty() ? nullptr : waitValues.data(), 1, &readValue);
@@ -960,7 +967,7 @@ RenderGraph::ExecutionResult RenderGraph::ParallelExecute(vk::CommandBuffer cmd,
 					1, &signal,
 					&timelineInfo);
 				parallel.queue->Submit(submitInfo);
-				if (!m_nodeTimelines[slot]->Wait(readValue, neural->timeoutNs))
+				if (!state.nodeTimelines[slot]->Wait(readValue, neural->timeoutNs))
 				{
 					neuralPass->Cancel();
 					throw std::runtime_error("NeuralPass readback submission timed out");
@@ -1030,12 +1037,12 @@ RenderGraph::ExecutionResult RenderGraph::ParallelExecute(vk::CommandBuffer cmd,
 				nodeCmd.begin(vk::CommandBufferBeginInfo(vk::CommandBufferUsageFlagBits::eOneTimeSubmit));
 				neuralPass->RecordWrite(nodeCmd);
 				nodeCmd.end();
-				const vk::Semaphore signal = m_nodeTimelines[slot]->Handle();
+				const vk::Semaphore signal = state.nodeTimelines[slot]->Handle();
 				const vk::TimelineSemaphoreSubmitInfo timelineInfo(0, nullptr, 1, &finalValue);
 				const vk::SubmitInfo submitInfo(
 					0, nullptr, nullptr, 1, &nodeCmd, 1, &signal, &timelineInfo);
 				parallel.queue->Submit(submitInfo);
-				m_nodeTimelineValues[slot] = finalValue;
+				state.nodeTimelineValues[slot] = finalValue;
 				signaled[slot] = finalValue;
 			}
 			catch (...)
@@ -1071,8 +1078,8 @@ RenderGraph::ExecutionResult RenderGraph::ParallelExecute(vk::CommandBuffer cmd,
 		std::vector<vk::PipelineStageFlags> waitStages;
 		std::vector<uint64_t> waitValues;
 		buildWaits(entry, waitSemaphores, waitStages, waitValues);
-		const uint64_t signalValue = m_nodeTimelineValues[slot] + 1;
-		const vk::Semaphore signal = m_nodeTimelines[slot]->Handle();
+		const uint64_t signalValue = state.nodeTimelineValues[slot] + 1;
+		const vk::Semaphore signal = state.nodeTimelines[slot]->Handle();
 		const uint32_t waitCount = static_cast<uint32_t>(waitSemaphores.size());
 		const vk::TimelineSemaphoreSubmitInfo timelineInfo(
 			waitCount, waitValues.empty() ? nullptr : waitValues.data(), 1, &signalValue);
@@ -1084,7 +1091,7 @@ RenderGraph::ExecutionResult RenderGraph::ParallelExecute(vk::CommandBuffer cmd,
 			1, &signal,
 			&timelineInfo);
 		parallel.queue->Submit(submitInfo);
-		m_nodeTimelineValues[slot] = signalValue;
+		state.nodeTimelineValues[slot] = signalValue;
 		signaled[slot] = signalValue;
 	};
 
@@ -1113,7 +1120,7 @@ RenderGraph::ExecutionResult RenderGraph::ParallelExecute(vk::CommandBuffer cmd,
 		if (value == 0)
 			throw std::runtime_error(
 				"RenderGraph::Execute: active pass did not signal completion");
-		result.waits.push_back(CompletionWait{m_nodeTimelines[slot]->Handle(), value});
+		result.waits.push_back(CompletionWait{state.nodeTimelines[slot]->Handle(), value});
 	}
 	return result;
 }

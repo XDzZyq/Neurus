@@ -5,15 +5,17 @@
  * The profiler brackets each frame and each pass with GPU timestamp queries:
  *   BeginFrame → WriteFrameBegin → (BeginPass/EndPass)* → EndFrame → Resolve
  *
- * BeginFrame() resets the current slot's query range on the host and marks the
- * frame-begin timestamp pending. WriteFrameBegin(cmd) is idempotent within a
- * frame and records that timestamp into whichever command buffer is submitted
- * first. The RenderGraph either drives BeginPass/EndPass sequentially around
- * every pass->Record(), or reserves sections deterministically on the main
- * thread with ReservePass() and records the timestamps concurrently from
- * per-node command buffers with WritePassBegin()/WritePassEnd(). DeferredRenderer
- * drives BeginFrame/EndFrame and calls Resolve() once the frame slot's fence
- * has signaled.
+ * BeginFrame() clears the current slot's section list and marks the frame's
+ * query reset + begin timestamp pending. WriteFrameBegin(cmd) is idempotent
+ * within a frame and records the slot reset and frame-begin timestamp into
+ * whichever command buffer is submitted first; parallel node submissions wait
+ * on that pre-command buffer's timeline so the reset precedes every pass query.
+ * The RenderGraph either drives BeginPass/EndPass sequentially around every
+ * pass->Record(), or reserves sections deterministically on the main thread
+ * with ReservePass() and records the timestamps concurrently from per-node
+ * command buffers with WritePassBegin()/WritePassEnd(). DeferredRenderer drives
+ * BeginFrame/EndFrame and calls Resolve() once the frame slot's fence has
+ * signaled.
  *
  * Query layout per frame slot (queriesPerFrame = 2 + 2 * kMaxPasses):
  *   slotBase + 0            frame begin (eTopOfPipe)
@@ -86,16 +88,16 @@ public:
 	bool Available() const { return m_available; }
 
 	/**
-	 * @brief Begins a frame on the host: resets the current slot's query range
-	 *        and clears the slot's section list. Marks the frame-begin
-	 *        timestamp pending; records no commands.
+	 * @brief Begins a frame: clears the current slot's section list and marks
+	 *        the query reset + frame-begin timestamp pending; records no
+	 *        commands.
 	 */
 	void BeginFrame();
 
 	/**
-	 * @brief Writes the pending frame-begin timestamp into @p cmd.
+	 * @brief Writes the pending query reset and frame-begin timestamp into @p cmd.
 	 *
-	 * Idempotent within a frame: only the first call records the timestamp.
+	 * Idempotent within a frame: only the first call records the commands.
 	 */
 	void WriteFrameBegin(vk::CommandBuffer cmd);
 
@@ -155,7 +157,6 @@ private:
 	static uint32_t QueriesPerFrame() { return 2 + 2 * kMaxPasses; }
 	uint32_t SlotBase(uint32_t slot) const { return slot * QueriesPerFrame(); }
 
-	vk::Device                           m_device = nullptr;
 	std::unique_ptr<vk::raii::QueryPool> m_pool;
 	bool     m_available = false;
 	double   m_timestampPeriodNs = 1.0;

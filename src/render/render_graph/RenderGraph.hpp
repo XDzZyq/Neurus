@@ -291,19 +291,22 @@ private:
 	mutable std::unique_ptr<TimelineSemaphore> m_neuralTimeline;
 	mutable uint64_t                           m_nextNeuralTimelineValue = 0;
 
-	// --- Parallel execution resources (allocated lazily on first parallel Execute) ---
-	const vk::raii::Device* m_parallelDevice = nullptr;
-	uint32_t m_parallelQueueFamily = 0;
-	vk::raii::CommandPool m_parallelPool = nullptr;
-	std::vector<vk::raii::CommandBuffer> m_parallelCommandBuffers;
-	/// @brief Per-graph-node timelines and the last signalled value on each.
-	std::vector<std::unique_ptr<TimelineSemaphore>> m_nodeTimelines;
-	std::vector<uint64_t> m_nodeTimelineValues;
-	/// @brief Frame-begin pre-command-buffer timeline, used only while profiling.
-	std::unique_ptr<TimelineSemaphore> m_parallelFrameBeginTimeline;
-	uint64_t m_parallelNextFrameBeginValue = 0;
-	/// @brief Default worker pool owned by the graph when the caller supplies none.
-	std::unique_ptr<ThreadPool> m_parallelThreadPool;
+	/// @brief Lazily allocated parallel execution resources.
+	struct ParallelState
+	{
+		const vk::raii::Device* device = nullptr;
+		uint32_t queueFamily = 0;
+		// Declare pools before command-buffer batches so reverse destruction
+		// destroys command buffers first while their pools are still alive.
+		std::vector<std::unique_ptr<vk::raii::CommandPool>> pools;
+		std::vector<vk::raii::CommandBuffers> commandBuffers;
+		std::vector<std::unique_ptr<TimelineSemaphore>> nodeTimelines;
+		std::vector<uint64_t> nodeTimelineValues;
+		std::unique_ptr<TimelineSemaphore> frameBeginTimeline;
+		uint64_t nextFrameBeginValue = 0;
+		std::unique_ptr<ThreadPool> threadPool;
+	};
+	std::unique_ptr<ParallelState> m_parallelState;
 };
 
 } // namespace neurus
