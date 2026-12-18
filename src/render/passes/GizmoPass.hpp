@@ -98,8 +98,8 @@ public:
 	 *
 	 * Returns immediately when there is no gesture, leaving every image exactly
 	 * as the previous pass left it. Otherwise binds this frame's set, starts
-	 * rendering with LOAD_OP_LOAD and no depth attachment, draws segments then
-	 * points, and leaves the target in ColorAttachment.
+	 * rendering with LOAD_OP_LOAD and no depth attachment over the
+	 * graph-transitioned target, draws segments then points.
 	 */
 	using Pass::Record;
 	PassStats Record(vk::CommandBuffer cmdBuf, RenderCache& cache, const RenderContext& ctx) override;
@@ -111,6 +111,14 @@ public:
 	 * pass last wrote it.
 	 */
 	PassIO GetIO() const override;
+
+	/**
+	 * @brief Declares the target ColorAttachment access when the pass is active;
+	 *        declares nothing otherwise.
+	 */
+	void CollectGraphAccesses(const PassFrame& frame,
+	                          std::vector<GraphImageAccess>& images,
+	                          std::vector<GraphBufferAccess>& buffers) const override;
 
 private:
 	/// @brief Creates the set-0 layout: camera UBO + segment SSBO + point SSBO.

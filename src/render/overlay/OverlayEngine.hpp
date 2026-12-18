@@ -40,6 +40,7 @@
 #include <vulkan/vulkan_raii.hpp>
 
 #include <memory>
+#include <vector>
 
 namespace neurus {
 
@@ -99,13 +100,22 @@ public:
 	/**
 	 * @brief Records the copy + highlight blend dispatch.
 	 *
-	 * Transitions the source and the mask to ColorShaderRead and OverlayOutput to
-	 * ShaderWrite, then dispatches ceil(w/16) x ceil(h/16) groups.
+	 * Dispatches ceil(w/16) x ceil(h/16) groups over the graph-transitioned
+	 * source, mask and OverlayOutput images.
 	 */
+	using Pass::Record;
 	PassStats Record(vk::CommandBuffer cmdBuf, RenderCache& cache, const RenderContext& ctx) override;
 
 	/** @brief Declares the source + mask reads and the OverlayOutput write. */
 	PassIO GetIO() const override;
+
+	/**
+	 * @brief Declares the source and mask sampled reads (cleared black when
+	 *        Undefined) and the OverlayOutput storage write.
+	 */
+	void CollectGraphAccesses(const PassFrame& frame,
+	                          std::vector<GraphImageAccess>& images,
+	                          std::vector<GraphBufferAccess>& buffers) const override;
 
 	/** @brief Writes the source, mask and OverlayOutput descriptors. */
 	void WriteDescriptors(uint32_t setIndex, vk::Extent2D extent, RenderCache& cache) override;
@@ -213,7 +223,6 @@ private:
 	// --- The overlay DAG ---
 	RenderGraph m_graph;
 
-	std::string m_sceneColor;
 	bool m_hasDepth = true;
 	bool m_hasObjectId = true;
 };

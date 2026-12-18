@@ -8,7 +8,6 @@
 
 #include "../PipelineBuilder.hpp"
 #include "Image.hpp"
-#include "render/Barrier.hpp"
 #include "render/render_graph/DescriptorBinder.hpp"
 #include "render_api/RenderContext.hpp"
 #include "render_api/RenderFrameSnapshot.hpp"
@@ -123,6 +122,30 @@ PassIO SelectionOutlinePass::GetIO() const
 	return io;
 }
 
+void SelectionOutlinePass::CollectGraphAccesses(const PassFrame& frame,
+                                                std::vector<GraphImageAccess>& images,
+                                                std::vector<GraphBufferAccess>& /*buffers*/) const
+{
+	if (!frame.ctx.Frame().HasScene())
+		return;
+
+	const vk::Extent2D extent{frame.ctx.width, frame.ctx.height};
+
+	GraphImageAccess idAccess;
+	idAccess.image = &frame.cache.GetAttachment(AttachmentName::IDBuffer, extent);
+	idAccess.usage = GraphImageUsage::SampledRead;
+	idAccess.phase = GraphAccessPhase::Pass;
+	idAccess.timing = GraphAccessTiming::Before;
+	images.push_back(idAccess);
+
+	GraphImageAccess outlineAccess;
+	outlineAccess.image = &frame.cache.GetAttachment(AttachmentName::SelectionOutline, extent);
+	outlineAccess.usage = GraphImageUsage::StorageWrite;
+	outlineAccess.phase = GraphAccessPhase::Pass;
+	outlineAccess.timing = GraphAccessTiming::Before;
+	images.push_back(outlineAccess);
+}
+
 // ---------------------------------------------------------------------------
 // Descriptor writes
 // ---------------------------------------------------------------------------
@@ -159,14 +182,6 @@ PassStats SelectionOutlinePass::Record(vk::CommandBuffer cmdBuf, RenderCache& ca
 
 	WriteDescriptors(frameIndex, renderExtent, cache);
 
-	{
-		auto& idAtt = cache.GetAttachment(AttachmentName::IDBuffer, renderExtent);
-		Barrier::Transition(cmdBuf, idAtt, ImageState::ColorShaderRead);
-
-		auto& outlineAtt = cache.GetAttachment(AttachmentName::SelectionOutline, renderExtent);
-		Barrier::Transition(cmdBuf, outlineAtt, ImageState::ShaderWrite);
-	}
-
 	cmdBuf.bindPipeline(vk::PipelineBindPoint::eCompute, *p_pipelines[0].pipeline);
 
 	cmdBuf.bindDescriptorSets(vk::PipelineBindPoint::eCompute,
@@ -193,11 +208,8 @@ PassStats SelectionOutlinePass::Record(vk::CommandBuffer cmdBuf, RenderCache& ca
 	++stats.dispatches;
 	cmdBuf.dispatch(groupCountX, groupCountY, 1);
 
-	// Return SelectionOutline to ColorShaderRead for the downstream passes.
-	{
-		auto& outlineAtt = cache.GetAttachment(AttachmentName::SelectionOutline, renderExtent);
-		Barrier::Transition(cmdBuf, outlineAtt, ImageState::ColorShaderRead);
-	}
+	// The planner transitions SelectionOutline from ShaderWrite to ColorShaderRead
+	// before its downstream sampler consumer.
 
 	return stats;
 }

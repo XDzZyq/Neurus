@@ -20,6 +20,7 @@
 #include <vulkan/vulkan_raii.hpp>
 
 #include <memory>
+#include <vector>
 
 namespace neurus {
 
@@ -56,10 +57,9 @@ public:
 	/**
 	 * @brief Records the selection outline compute dispatch into a command buffer.
 	 *
-	 * Writes this frame's descriptors, transitions IDBuffer to ColorShaderRead
-	 * and SelectionOutline to ShaderWrite, pushes the active object ID, then
-	 * dispatches ceil(w/16) x ceil(h/16) groups and returns SelectionOutline to
-	 * ColorShaderRead.
+	 * Writes this frame's descriptors, pushes the active object ID, then
+	 * dispatches ceil(w/16) x ceil(h/16) groups over the graph-transitioned
+	 * IDBuffer and SelectionOutline images.
 	 *
 	 * @param cmdBuf  Command buffer in recording state.
 	 * @param cache   Render cache for attachment access.
@@ -75,6 +75,15 @@ public:
 	 * feed the image writes in WriteDescriptors().
 	 */
 	PassIO GetIO() const override;
+
+	/**
+	 * @brief Declares the IDBuffer sampled read and SelectionOutline storage write.
+	 *
+	 * Declares nothing when the frame has no scene, matching Record().
+	 */
+	void CollectGraphAccesses(const PassFrame& frame,
+	                          std::vector<GraphImageAccess>& images,
+	                          std::vector<GraphBufferAccess>& buffers) const override;
 
 	/**
 	 * @brief Writes all descriptors (image bindings) into the specified set.

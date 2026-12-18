@@ -116,11 +116,10 @@ public:
 	 * @brief Records the debug overlay for this frame.
 	 *
 	 * Returns immediately when there is nothing to draw, leaving every image as
-	 * the previous pass left it. Otherwise binds this frame's set, transitions
-	 * the target to ColorAttachment and Depth to DepthAttachment, begins
-	 * rendering with LOAD_OP_LOAD on both, then draws lines, points and
-	 * wireframes with a depth-test toggle per x-ray range. Leaves the target in
-	 * ColorAttachment.
+	 * the previous pass left it. Otherwise binds this frame's set, begins
+	 * rendering with LOAD_OP_LOAD on the graph-transitioned target and depth,
+	 * then draws lines, points and wireframes with a depth-test toggle per x-ray
+	 * range.
 	 */
 	using Pass::Record;
 	PassStats Record(vk::CommandBuffer cmdBuf, RenderCache& cache, const RenderContext& ctx) override;
@@ -132,6 +131,14 @@ public:
 	 * pass last wrote the target.
 	 */
 	PassIO GetIO() const override;
+
+	/**
+	 * @brief Declares the target ColorAttachment and Depth DepthAttachment
+	 *        accesses when the pass is active; declares nothing otherwise.
+	 */
+	void CollectGraphAccesses(const PassFrame& frame,
+	                          std::vector<GraphImageAccess>& images,
+	                          std::vector<GraphBufferAccess>& buffers) const override;
 
 private:
 	/// @brief Creates the set-0 layout: camera UBO + segment SSBO + point SSBO.

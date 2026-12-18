@@ -163,7 +163,7 @@ protected:
 		if (list) m_cache->UpdateGizmoDraw(ctx.frameIndex, *list);
 
 		auto& c = BeginCmd();
-		PassStats stats = m_pass->Record(*c, *m_cache, ctx);
+		PassStats stats = RecordPass(*m_pass, *c, *m_cache, ctx);
 		EndSubmitWait(c);
 		return stats;
 	}
@@ -331,6 +331,11 @@ TEST_F(GizmoPassTest, NullPayload_LeavesImageAndCacheUntouched)
 	EXPECT_EQ(lit.count, 0) << "No gesture must leave the shaded image alone";
 	EXPECT_EQ(m_cache->GetGizmoCache().GetFrameCount(), 0u)
 		<< "A null payload must not even allocate a ring slot";
+	EXPECT_EQ(m_cache->GetAttachment(AttachmentName::ComposedOutput, Extent()).State(),
+	          ImageState::TransferDst)
+		<< "An inactive pass must declare no accesses and leave the primed state untouched";
+	EXPECT_EQ(m_cache->GetAttachment(AttachmentName::Depth, Extent()).State(),
+	          ImageState::TransferDst);
 }
 
 TEST_F(GizmoPassTest, PointLightWireframe_DrawsBlackCircleOnWhiteThroughNearDepth)
@@ -399,6 +404,9 @@ TEST_F(GizmoPassTest, EmptyList_DrawsNothingAndZeroesTheCounts)
 	EXPECT_EQ(lit.count, 0) << "An empty list must leave the shaded image alone";
 	EXPECT_EQ(frame.segmentCount, 0u) << "The previous frame's segments were not retired";
 	EXPECT_EQ(frame.pointCount, 0u) << "The previous frame's points were not retired";
+	EXPECT_EQ(m_cache->GetAttachment(AttachmentName::ComposedOutput, Extent()).State(),
+	          ImageState::TransferDst)
+		<< "An empty list declares no accesses, leaving the primed state untouched";
 }
 
 // ===========================================================================
@@ -433,6 +441,12 @@ TEST_F(GizmoPassTest, AxisLine_DrawsThroughNearDepth)
 	          << " cols=[" << lit.minCol << "," << lit.maxCol << "]" << std::endl;
 
 	EXPECT_EQ(stats.drawCalls, 1u) << "Segments alone = one draw";
+
+	EXPECT_EQ(m_cache->GetAttachment(AttachmentName::ComposedOutput, Extent()).State(),
+	          ImageState::ColorAttachment);
+	EXPECT_EQ(m_cache->GetAttachment(AttachmentName::Depth, Extent()).State(),
+	          ImageState::TransferDst)
+		<< "GizmoPass declares no depth access, so the primed depth state is untouched";
 
 	// A 5 px line spanning most of the width: at least 4 rows x 40 columns.
 	EXPECT_GT(lit.count, 160)
@@ -659,4 +673,9 @@ TEST_F(GizmoPassTest, SetTarget_RedirectsTheGuidesToFXAAOutput)
 
 	EXPECT_EQ(onComposed.count, 0)
 		<< "The guide leaked into ComposedOutput, which the blit no longer reads";
+	EXPECT_EQ(m_cache->GetAttachment(AttachmentName::FXAAOutput, Extent()).State(),
+	          ImageState::ColorAttachment);
+	EXPECT_EQ(m_cache->GetAttachment(AttachmentName::ComposedOutput, Extent()).State(),
+	          ImageState::TransferDst)
+		<< "The un-targeted attachment must not receive a planned access";
 }

@@ -5,9 +5,7 @@
 
 #include "overlay/OverlayEngine.hpp"
 
-#include "Barrier.hpp"
 #include "GPUProfiler.hpp"
-#include "Image.hpp"
 #include "PipelineBuilder.hpp"
 #include "render_api/ProfilingData.hpp"
 #include "render_api/RenderContext.hpp"
@@ -169,17 +167,6 @@ PassStats OverlayCopyPass::Record(vk::CommandBuffer cmdBuf, RenderCache& cache, 
 
 	WriteDescriptors(frameIndex, renderExtent, cache);
 
-	{
-		auto& tailAtt = Source(cache, renderExtent);
-		Barrier::Transition(cmdBuf, tailAtt, ImageState::ColorShaderRead);
-
-		auto& maskAtt = cache.GetAttachment(AttachmentName::SelectionOutline, renderExtent);
-		Barrier::Transition(cmdBuf, maskAtt, ImageState::ColorShaderRead);
-
-		auto& overlayAtt = cache.GetAttachment(AttachmentName::OverlayOutput, renderExtent);
-		Barrier::Transition(cmdBuf, overlayAtt, ImageState::ShaderWrite);
-	}
-
 	cmdBuf.bindPipeline(vk::PipelineBindPoint::eCompute, *p_pipelines[0].pipeline);
 	cmdBuf.bindDescriptorSets(vk::PipelineBindPoint::eCompute,
 	                          *p_pipelines[0].pipelineLayout,
@@ -192,10 +179,8 @@ PassStats OverlayCopyPass::Record(vk::CommandBuffer cmdBuf, RenderCache& cache, 
 	++stats.dispatches;
 	cmdBuf.dispatch(groupCountX, groupCountY, 1);
 
-	// OverlayOutput is deliberately left in ShaderWrite: the first overlay raster
-	// (DebugPass) transitions it itself, which is what gives its LOAD_OP_LOAD read
-	// a (ComputeShader, ShaderWrite) source dependency. Pre-transitioning here
-	// would swallow this dispatch's writes.
+	// OverlayOutput is left in ShaderWrite for the planner; the first downstream
+	// raster write (DebugPass) transitions it from that state before LOAD_OP_LOAD.
 
 	return stats;
 }
@@ -212,6 +197,37 @@ PassIO OverlayCopyPass::GetIO() const
 		{AttachmentName::OverlayOutput,    2, vk::DescriptorType::eStorageImage, vk::ImageLayout::eGeneral},
 	};
 	return io;
+}
+
+void OverlayCopyPass::CollectGraphAccesses(const PassFrame& frame,
+                                           std::vector<GraphImageAccess>& images,
+                                           std::vector<GraphBufferAccess>& /*buffers*/) const
+{
+	const vk::Extent2D extent{frame.ctx.width, frame.ctx.height};
+	const vk::ClearColorValue black(std::array<float, 4>{0.0f, 0.0f, 0.0f, 0.0f});
+
+	GraphImageAccess sourceAccess;
+	sourceAccess.image = &Source(frame.cache, extent);
+	sourceAccess.usage = GraphImageUsage::SampledRead;
+	sourceAccess.phase = GraphAccessPhase::Pass;
+	sourceAccess.timing = GraphAccessTiming::Before;
+	sourceAccess.clearWhenUndefined = black;
+	images.push_back(sourceAccess);
+
+	GraphImageAccess maskAccess;
+	maskAccess.image = &frame.cache.GetAttachment(AttachmentName::SelectionOutline, extent);
+	maskAccess.usage = GraphImageUsage::SampledRead;
+	maskAccess.phase = GraphAccessPhase::Pass;
+	maskAccess.timing = GraphAccessTiming::Before;
+	maskAccess.clearWhenUndefined = black;
+	images.push_back(maskAccess);
+
+	GraphImageAccess outputAccess;
+	outputAccess.image = &frame.cache.GetAttachment(AttachmentName::OverlayOutput, extent);
+	outputAccess.usage = GraphImageUsage::StorageWrite;
+	outputAccess.phase = GraphAccessPhase::Pass;
+	outputAccess.timing = GraphAccessTiming::Before;
+	images.push_back(outputAccess);
 }
 
 // ---------------------------------------------------------------------------
@@ -243,7 +259,6 @@ OverlayEngine::~OverlayEngine() = default;
 
 void OverlayEngine::SetSceneOutputs(const std::string& color, bool depth, bool objectId)
 {
-	m_sceneColor = color;
 	m_copy->SetResourceKey(color);
 	if (depth != m_hasDepth || objectId != m_hasObjectId)
 	{
@@ -279,21 +294,9 @@ void OverlayEngine::Execute(vk::CommandBuffer cmd,
                             GPUProfiler& profiler,
                             FrameProfile& frameProfile)
 {
-	// Without a scene producer, the copy pass samples a black image or an empty mask.
-	const auto clearFallback = [&](AttachmentName attachment)
-	{
-		Image& image = cache.GetAttachment(attachment, {ctx.width, ctx.height});
-		if (image.State() != ImageState::Undefined)
-			return;
-		Barrier::Transition(cmd, image, ImageState::TransferDst);
-		cmd.clearColorImage(*image.ImageHandle(), vk::ImageLayout::eTransferDstOptimal,
-		                    vk::ClearColorValue(std::array<float, 4>{}),
-		                    vk::ImageSubresourceRange(vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1));
-	};
-	if (m_sceneColor.empty())
-		clearFallback(AttachmentName::ComposedOutput);
-	if (!m_hasObjectId)
-		clearFallback(AttachmentName::SelectionOutline);
+	// The graph plans and clears any Undefined source/mask fallback via the copy
+	// pass's clearWhenUndefined accesses before recording it.
+	//
 	// The graph clears the profile it writes, so it writes to a scratch one and
 	// this appends: the frame keeps the scene passes already recorded in it.
 	FrameProfile overlayProfile;

@@ -17,6 +17,7 @@
 #include "render/RenderCache.hpp"
 #include "shared/TestVulkanShared.hpp"
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <optional>
@@ -573,6 +574,50 @@ TEST(RenderGraphTest, CompileAllowsDeclaredExternalInput)
 
 namespace {
 
+class LegacyOverlayPass : public Pass
+{
+public:
+	PassIO GetIO() const override
+	{
+		PassIO io;
+		io.name = "LegacyOverlayPass";
+		io.reads = {{AttachmentName::ComposedOutput, 0}};
+		io.writes = {{AttachmentName::OverlayOutput, 1}};
+		return io;
+	}
+
+	void CollectGraphAccesses(const PassFrame& frame,
+	                          std::vector<GraphImageAccess>& images,
+	                          std::vector<GraphBufferAccess>&) const override
+	{
+		const vk::Extent2D extent{frame.ctx.width, frame.ctx.height};
+		const vk::ClearColorValue black(std::array<float, 4>{0.0f, 0.0f, 0.0f, 0.0f});
+
+		GraphImageAccess sourceAccess;
+		sourceAccess.image = &frame.cache.GetAttachment(AttachmentName::ComposedOutput, extent);
+		sourceAccess.usage = GraphImageUsage::SampledRead;
+		sourceAccess.phase = GraphAccessPhase::Pass;
+		sourceAccess.timing = GraphAccessTiming::Before;
+		sourceAccess.clearWhenUndefined = black;
+		images.push_back(sourceAccess);
+
+		GraphImageAccess outputAccess;
+		outputAccess.image = &frame.cache.GetAttachment(AttachmentName::OverlayOutput, extent);
+		outputAccess.usage = GraphImageUsage::StorageWrite;
+		outputAccess.phase = GraphAccessPhase::Pass;
+		outputAccess.timing = GraphAccessTiming::Before;
+		images.push_back(outputAccess);
+	}
+
+	PassStats Record(vk::CommandBuffer, RenderCache&, const RenderContext&) override
+	{
+		m_records.fetch_add(1);
+		return {};
+	}
+
+	std::atomic<int> m_records{0};
+};
+
 class PortPass : public Pass
 {
 public:
@@ -782,6 +827,47 @@ TEST_F(RenderGraphExecutionPlanTest, DataNodeOutputsFeedStaticAccesses)
 
 	EXPECT_EQ(fallback->State(), ImageState::ColorShaderRead);
 	EXPECT_EQ(consumer.m_records.load(), 1);
+}
+
+TEST_F(RenderGraphBarrierExecutionTest, LegacyOverlayNodePlansDynamicAccessesAndClear)
+{
+	if (!HasVulkan())
+		GTEST_SKIP() << "No Vulkan-capable GPU found.";
+
+	LegacyOverlayPass pass;
+	RenderGraph graph;
+	auto* node = graph.AddPass(&pass);
+	ASSERT_NE(node, nullptr);
+	ASSERT_TRUE(node->data.Pass()->legacyExternal);
+	graph.Compile();
+
+	RenderCache cache(*m_device, PhysicalDevice());
+	RenderContext ctx;
+	ctx.width = 16;
+	ctx.height = 16;
+	ctx.frameIndex = 0;
+	GPUProfiler profiler;
+	FrameProfile profile;
+	auto& cmd = BeginCmd();
+	graph.Execute(*cmd, cache, ctx, profiler, profile);
+	EndSubmitWait(cmd);
+
+	auto& source = cache.GetAttachment(AttachmentName::ComposedOutput, {16, 16});
+	auto& output = cache.GetAttachment(AttachmentName::OverlayOutput, {16, 16});
+	EXPECT_EQ(source.State(), ImageState::ColorShaderRead);
+	EXPECT_EQ(output.State(), ImageState::ShaderWrite);
+	EXPECT_EQ(pass.m_records.load(), 1);
+
+	const GraphBarrierPlan& plan = graph.LastBarrierPlan();
+	ASSERT_EQ(plan.nodes.size(), 1u);
+	ASSERT_EQ(plan.nodes[0].passBefore.images.size(), 3u);
+	EXPECT_EQ(plan.nodes[0].passBefore.images[0].before, ImageState::Undefined);
+	EXPECT_EQ(plan.nodes[0].passBefore.images[0].after, ImageState::TransferDst);
+	EXPECT_TRUE(plan.nodes[0].passBefore.images[0].clearAfter.has_value());
+	EXPECT_EQ(plan.nodes[0].passBefore.images[1].before, ImageState::TransferDst);
+	EXPECT_EQ(plan.nodes[0].passBefore.images[1].after, ImageState::ColorShaderRead);
+	EXPECT_EQ(plan.nodes[0].passBefore.images[2].before, ImageState::Undefined);
+	EXPECT_EQ(plan.nodes[0].passBefore.images[2].after, ImageState::ShaderWrite);
 }
 
 TEST_F(RenderGraphBarrierExecutionTest, SequentialExecutionEmitsGraphBarriersAndCommitsState)
