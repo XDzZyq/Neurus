@@ -180,6 +180,17 @@ TEST_F(ShadowIntensityTest, ShadowIntensity_MatchesExpectedAndReference)
 		EndSubmitWait(cmd);
 	}
 
+	{
+		LightGPU* lgpu = m_renderCache->GetLightGPU(lightUID);
+		ASSERT_NE(lgpu, nullptr);
+		ASSERT_NE(lgpu->shadowDepthMap, nullptr);
+		ASSERT_NE(lgpu->shadowColorMap, nullptr);
+		EXPECT_EQ(lgpu->shadowDepthMap->State(), ImageState::DepthShaderRead);
+		EXPECT_EQ(lgpu->shadowColorMap->State(), ImageState::ColorAttachment);
+		EXPECT_EQ(m_renderCache->GetShadowIntensityArray(renderExtent).State(),
+		          ImageState::ShaderWrite);
+	}
+
 	// -------------------------------------------------------------------
 	// Step 4: Read back R8 shadow intensity from the layered array
 	// -------------------------------------------------------------------
@@ -303,6 +314,16 @@ TEST_F(ShadowIntensityTest, AreaPlaneSampling_ProducesSoftShadowReference)
 		RecordPass(*m_shadowIntensityPass, *cmd, *m_renderCache, ctx);
 		EndSubmitWait(cmd);
 	}
+	{
+		LightGPU* lgpu = m_renderCache->GetLightGPU(light->GetObjectID());
+		ASSERT_NE(lgpu, nullptr);
+		ASSERT_NE(lgpu->shadowDepthMap, nullptr);
+		ASSERT_NE(lgpu->shadowColorMap, nullptr);
+		EXPECT_EQ(lgpu->shadowDepthMap->State(), ImageState::DepthShaderRead);
+		EXPECT_EQ(lgpu->shadowColorMap->State(), ImageState::ColorAttachment);
+		EXPECT_EQ(m_renderCache->GetShadowIntensityArray({kRes, kRes}).State(),
+		          ImageState::ShaderWrite);
+	}
 	const auto layer = m_renderCache->GetShadowIntensityLayer(light->GetObjectID(), {kRes, kRes});
 	ASSERT_TRUE(layer.has_value());
 	const auto ref = test::ReferencePath::Make("area/AreaPlaneShadow.png");
@@ -353,6 +374,15 @@ TEST_F(ShadowIntensityTest, AreaSingleSampleMatchesTranslatedCubemapSource)
 		RecordPass(*m_shadowDepthPass, *cmd, *m_renderCache, ctx);
 		RecordPass(*m_shadowIntensityPass, *cmd, *m_renderCache, ctx);
 		EndSubmitWait(cmd);
+		if (LightGPU* lgpu = m_renderCache->GetLightGPU(light->GetObjectID()))
+		{
+			EXPECT_NE(lgpu->shadowDepthMap, nullptr);
+			if (lgpu->shadowDepthMap)
+				EXPECT_EQ(lgpu->shadowDepthMap->State(), ImageState::DepthShaderRead);
+			EXPECT_NE(lgpu->shadowColorMap, nullptr);
+			if (lgpu->shadowColorMap)
+				EXPECT_EQ(lgpu->shadowColorMap->State(), ImageState::ColorAttachment);
+		}
 		const auto layer = m_renderCache->GetShadowIntensityLayer(light->GetObjectID(), {kRes, kRes});
 		if (!layer) throw std::runtime_error("Missing single-sample shadow layer");
 		const auto path = test::ReferencePath::Make("area/AreaSingleSample.png.tmp");

@@ -76,12 +76,16 @@ public:
 	ShadowDepthPass(ShadowDepthPass&&) noexcept = default;
 	ShadowDepthPass& operator=(ShadowDepthPass&&) noexcept = default;
 
-	using Pass::Record;
-	PassStats Record(vk::CommandBuffer cmdBuf, RenderCache& /*cache*/, const RenderContext& ctx) override;
+	PassStats Record(vk::CommandBuffer cmdBuf, const PassFrame& frame) override;
 
 	/// Declares the ShadowDepth bundle write; the per-light maps are addressed
 	/// internally and appear as a single ordering token.
 	PassIO GetIO() const override;
+
+	/// Declares the per-light shadow depth and colour attachment writes.
+	void CollectGraphAccesses(const PassFrame& frame,
+	                          std::vector<GraphImageAccess>& images,
+	                          std::vector<GraphBufferAccess>& buffers) const override;
 
 	/// @brief The multiview cubemap and sun 2D depth shaders.
 	std::vector<const ShaderGPU*> GetShaders() const override;

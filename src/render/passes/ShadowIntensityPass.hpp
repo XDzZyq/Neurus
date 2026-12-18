@@ -78,6 +78,11 @@ public:
 	/// per-light layers are addressed internally.
 	PassIO GetIO() const override;
 
+	/// Declares the per-light shadow depth map reads.
+	void CollectGraphAccesses(const PassFrame& frame,
+	                          std::vector<GraphImageAccess>& images,
+	                          std::vector<GraphBufferAccess>& buffers) const override;
+
 	/// @brief Both the point-light cubemap and sun-light 2D eval shaders.
 	std::vector<const ShaderGPU*> GetShaders() const override;
 

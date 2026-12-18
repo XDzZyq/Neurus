@@ -68,6 +68,15 @@ protected:
 		             1);
 	}
 
+	Image makeDepthImage()
+	{
+		return Image(*m_device, PhysicalDevice(), {32, 32}, vk::Format::eD32Sfloat,
+		             vk::ImageUsageFlagBits::eSampled |
+		                 vk::ImageUsageFlagBits::eTransferSrc |
+		                 vk::ImageUsageFlagBits::eDepthStencilAttachment,
+		             1);
+	}
+
 	GPUBuffer makeBuffer()
 	{
 		return GPUBuffer(*m_device, PhysicalDevice(), *m_queue, m_graphicsQueueFamily, 256,
@@ -111,6 +120,43 @@ TEST_F(GraphBarrierPlanner, WriteThenReadTransitionsBeforeReader)
 	const auto finalState = plan.finalImageStates.find(&image);
 	ASSERT_NE(finalState, plan.finalImageStates.end());
 	EXPECT_EQ(finalState->second, ImageState::ColorShaderRead);
+}
+
+TEST_F(GraphBarrierPlanner, ExtraShadowTargetsOrderDepthBeforeIntensity)
+{
+	if (!m_hasVulkan)
+		GTEST_SKIP() << "No Vulkan-capable GPU found.";
+
+	Image shadowMap = makeDepthImage();
+
+	GraphNodeAccess depthPass;
+	depthPass.images.push_back(
+		makeImageAccess(&shadowMap, GraphImageUsage::DepthAttachment));
+	GraphNodeAccess intensityPass;
+	intensityPass.images.push_back(
+		makeImageAccess(&shadowMap, GraphImageUsage::DepthSampledRead));
+
+	const std::vector<GraphNodeAccess> nodes = {depthPass, intensityPass};
+	const GraphBarrierPlan plan = PlanGraphBarriers(nodes);
+
+	ASSERT_EQ(plan.nodes.size(), 2u);
+	ASSERT_EQ(plan.nodes[0].passBefore.images.size(), 1u);
+	EXPECT_EQ(plan.nodes[0].passBefore.images[0].image, &shadowMap);
+	EXPECT_EQ(plan.nodes[0].passBefore.images[0].before, ImageState::Undefined);
+	EXPECT_EQ(plan.nodes[0].passBefore.images[0].after, ImageState::DepthAttachment);
+	EXPECT_FALSE(plan.nodes[0].passBefore.images[0].clearAfter.has_value());
+
+	ASSERT_EQ(plan.nodes[1].passBefore.images.size(), 1u);
+	EXPECT_EQ(plan.nodes[1].passBefore.images[0].image, &shadowMap);
+	EXPECT_EQ(plan.nodes[1].passBefore.images[0].before, ImageState::DepthAttachment);
+	EXPECT_EQ(plan.nodes[1].passBefore.images[0].after, ImageState::DepthShaderRead);
+	EXPECT_TRUE(containsPred(plan.nodes[1].workPredecessors, 0));
+	EXPECT_FALSE(containsPred(plan.nodes[1].workPredecessors, 1));
+	EXPECT_TRUE(plan.nodes[1].barrierPredecessors.empty());
+
+	const auto finalState = plan.finalImageStates.find(&shadowMap);
+	ASSERT_NE(finalState, plan.finalImageStates.end());
+	EXPECT_EQ(finalState->second, ImageState::DepthShaderRead);
 }
 
 TEST_F(GraphBarrierPlanner, ReadFanOutSharesTransition)

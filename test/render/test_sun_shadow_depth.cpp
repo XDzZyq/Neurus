@@ -130,8 +130,15 @@ TEST_F(SunShadowDepthTest, OrthoDepthMap)
 		// Publish the whole frame before recording - the sun path skips its
 		// cascade with no camera, standing in for DeferredRenderer::recordFrame().
 		VulkanTestShared::PublishFrame(*m_cache, ctx, snap, ts.s.get());
-		m_pass->Record(*cmd,*m_cache,ctx);
+		RecordPass(*m_pass, *cmd, *m_cache, ctx);
 		EndSubmitWait(cmd); }
+
+	{
+		auto* lgpu = m_cache->GetLightGPU(uid);
+		ASSERT_NE(lgpu, nullptr);
+		ASSERT_NE(lgpu->shadowDepthMap, nullptr);
+		EXPECT_EQ(lgpu->shadowDepthMap->State(), ImageState::DepthAttachment);
+	}
 
 	std::vector<float> dd;
 	{ auto* lgpu = m_cache->GetLightGPU(uid);

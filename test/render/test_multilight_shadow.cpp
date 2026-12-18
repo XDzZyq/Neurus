@@ -112,6 +112,41 @@ protected:
 		VulkanTestShared::TearDown();
 	}
 
+	void ExpectPointShadowFinalStates(const std::vector<int>& lightUIDs)
+	{
+		for (int uid : lightUIDs)
+		{
+			LightGPU* lgpu = m_renderCache->GetLightGPU(uid);
+			EXPECT_NE(lgpu, nullptr) << "Missing LightGPU for light " << uid;
+			if (!lgpu)
+				continue;
+			EXPECT_NE(lgpu->shadowDepthMap, nullptr) << "light " << uid;
+			if (lgpu->shadowDepthMap)
+				EXPECT_EQ(lgpu->shadowDepthMap->State(), ImageState::DepthShaderRead)
+					<< "light " << uid;
+			EXPECT_NE(lgpu->shadowColorMap, nullptr) << "light " << uid;
+			if (lgpu->shadowColorMap)
+				EXPECT_EQ(lgpu->shadowColorMap->State(), ImageState::ColorAttachment)
+					<< "light " << uid;
+		}
+	}
+
+	void ExpectSunShadowFinalStates(const std::vector<int>& lightUIDs)
+	{
+		for (int uid : lightUIDs)
+		{
+			LightGPU* lgpu = m_renderCache->GetLightGPU(uid);
+			EXPECT_NE(lgpu, nullptr) << "Missing LightGPU for sun light " << uid;
+			if (!lgpu || !lgpu->shadowDepthMap)
+			{
+				ADD_FAILURE() << "Missing shadow depth map for sun light " << uid;
+				continue;
+			}
+			EXPECT_EQ(lgpu->shadowDepthMap->State(), ImageState::DepthShaderRead)
+				<< "sun light " << uid;
+		}
+	}
+
 	std::unique_ptr<RenderCache>         m_renderCache;
 
 	std::unique_ptr<GeometryPass>        m_geometryPass;
@@ -193,6 +228,8 @@ TEST_F(MultiLightShadowTest, TwoShadowLights_HDRColorReference)
 		RecordPass(*m_lightingPass, *cmd, *m_renderCache, ctx);
 		EndSubmitWait(cmd);
 	}
+
+	ExpectPointShadowFinalStates(shadowRes.lightUIDs);
 
 	// -------------------------------------------------------------------
 	// Step 6: Capture HDRColor attachment as PNG
@@ -395,6 +432,18 @@ TEST_F(MultiLightShadowTest, MoreShadowLightsThanLayers_OverflowCastsNoShadow)
 	// No depth pass transitioned or rendered the overflow light's map.
 	EXPECT_EQ(overflow->shadowDepthMap->State(), overflowDepthState);
 
+	for (size_t i = 0; i + 1 < lightUIDs.size(); ++i)
+	{
+		LightGPU* lgpu = m_renderCache->GetLightGPU(lightUIDs[i]);
+		ASSERT_NE(lgpu, nullptr);
+		ASSERT_NE(lgpu->shadowDepthMap, nullptr);
+		EXPECT_EQ(lgpu->shadowDepthMap->State(), ImageState::DepthShaderRead)
+			<< "light " << lightUIDs[i];
+		ASSERT_NE(lgpu->shadowColorMap, nullptr);
+		EXPECT_EQ(lgpu->shadowColorMap->State(), ImageState::ColorAttachment)
+			<< "light " << lightUIDs[i];
+	}
+
 	// The four lights inside the pool keep distinct layers
 	// -------------------------------------------------------------------
 	std::vector<uint32_t> layers;
@@ -475,6 +524,8 @@ TEST_F(MultiLightShadowTest, ShadowIntensityReadback_VerifyNonZero)
 		// NO LightingPass here — pure isolation test
 		EndSubmitWait(cmd);
 	}
+
+	ExpectPointShadowFinalStates(shadowRes.lightUIDs);
 
 	// -------------------------------------------------------------------
 	// Read back every shadow intensity image from the layered array
@@ -617,6 +668,8 @@ TEST_F(MultiLightShadowTest, ShadowIntensityPerLight_ReferenceImage)
 		RecordPass(*m_lightingPass, *cmd, *m_renderCache, ctx);
 		EndSubmitWait(cmd);
 	}
+
+	ExpectPointShadowFinalStates(shadowRes.lightUIDs);
 
 	// -------------------------------------------------------------------
 	// Read back each shadow intensity layer from the layered array
@@ -826,6 +879,8 @@ TEST_F(MultiLightShadowTest, SunLights_HDRColorReference)
 		RecordPass(*m_lightingPass, *cmd, *m_renderCache, ctx);
 		EndSubmitWait(cmd);
 	}
+
+	ExpectSunShadowFinalStates(shadowRes.lightUIDs);
 
 	// -------------------------------------------------------------------
 	// Step 6: Capture HDRColor attachment as PNG

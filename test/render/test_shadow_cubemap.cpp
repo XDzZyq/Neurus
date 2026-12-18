@@ -300,9 +300,18 @@ TEST_F(ShadowCubemapTest, AllFacesDepth)
 		// Point-light-only scene, but ShadowDepthPass still walks its sun path and
 		// reads the viewing camera from the frame; publish it as the frame driver would.
 		VulkanTestShared::PublishFrame(*m_renderCache, ctx, snap, shadowRes.scene.get());
-		m_shadowDepthPass->Record(*cmd, *m_renderCache, ctx);
+		RecordPass(*m_shadowDepthPass, *cmd, *m_renderCache, ctx);
 
 		EndSubmitWait(cmd);
+	}
+
+	{
+		auto* lgpu = m_renderCache->GetLightGPU(lightUID);
+		ASSERT_NE(lgpu, nullptr);
+		ASSERT_NE(lgpu->shadowDepthMap, nullptr);
+		ASSERT_NE(lgpu->shadowColorMap, nullptr);
+		EXPECT_EQ(lgpu->shadowDepthMap->State(), ImageState::DepthAttachment);
+		EXPECT_EQ(lgpu->shadowColorMap->State(), ImageState::ColorAttachment);
 	}
 
 	// -------------------------------------------------------------------

@@ -32,6 +32,8 @@ add_library(neurus_render_passes STATIC
 	ShadowDepthPass.cpp
 	ShadowIntensityPass.hpp
 	ShadowIntensityPass.cpp
+	ShadowTargets.hpp
+	ShadowTargets.cpp
 	SSAOPass.hpp
 	SSAOPass.cpp
 	SyncObjects.hpp

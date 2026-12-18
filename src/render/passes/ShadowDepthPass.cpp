@@ -9,6 +9,7 @@
  */
 
 #include "passes/ShadowDepthPass.hpp"
+#include "passes/ShadowTargets.hpp"
 #include "asset/data/render_graph/PassKinds.hpp"
 #include "render_api/RenderContext.hpp"
 #include "render_api/RenderFrameSnapshot.hpp"
@@ -16,7 +17,6 @@
 #include "../resources/MeshGPU.hpp"
 #include "../PipelineBuilder.hpp"
 #include "DescriptorLayout.hpp"
-#include "render/Barrier.hpp"
 #include "render/ShadowSampling.hpp"
 
 
@@ -238,14 +238,18 @@ void ShadowDepthPass::BuildPipeline(const vk::raii::Device& device,
 // Record
 // ===========================================================================
 
-PassStats ShadowDepthPass::Record(vk::CommandBuffer cmdBuf, RenderCache& cache, const RenderContext& ctx)
+PassStats ShadowDepthPass::Record(vk::CommandBuffer cmdBuf, const PassFrame& passFrame)
 {
 	PassStats stats{};
 
+	RenderCache& cache = passFrame.cache;
+	const RenderContext& ctx = passFrame.ctx;
 	const RenderFrameSnapshot& frame = ctx.Frame();
 
 	// A frame recorded before a scene exists is legal.
 	if (!frame.HasScene()) { NEURUS_LOG("[ShadowDepthPass] No scene, skipping"); return stats; }
+
+	const std::vector<ShadowDepthTarget> targets = CollectShadowDepthTargets(passFrame);
 
 	const vk::Viewport viewport(0.f, 0.f,
 	                            static_cast<float>(p_resolution),
@@ -253,19 +257,11 @@ PassStats ShadowDepthPass::Record(vk::CommandBuffer cmdBuf, RenderCache& cache, 
 	                            0.f, 1.f);
 	const vk::Rect2D scissor({0, 0}, {p_resolution, p_resolution});
 
-	for (const LightSnapshot& ls : frame.lights)
+	for (const ShadowDepthTarget& target : targets)
 	{
-		const int uid = ls.objectId;
+		if (target.isSun) continue;
 
-		// Skip lights that do not cast shadows or are invisible.
-		if (!ls.useShadow) continue;
-		if (!ls.visibleInViewport || !ls.rendered) continue;
-
-		if (ls.type != LightType::POINTLIGHT &&
-		    ls.type != LightType::SPOTLIGHT &&
-		    ls.type != LightType::AREALIGHT) continue;
-		if (!cache.GetShadowIntensityLayer(uid, {ctx.width, ctx.height})) continue;
-
+		const LightSnapshot& ls = *target.light;
 		const glm::vec3 lightPos = ls.type == LightType::AREALIGHT
 			? AreaShadowSamplePosition(ls, ctx.planeJitter) : ls.position;
 		const float farPlane = (ls.type == LightType::SPOTLIGHT || ls.type == LightType::AREALIGHT)
@@ -289,32 +285,18 @@ PassStats ShadowDepthPass::Record(vk::CommandBuffer cmdBuf, RenderCache& cache, 
 		cmdBuf.setViewport(0, viewport);
 		cmdBuf.setScissor(0, scissor);
 
-		// Transition cubemap to depth attachment layout (all faces/layers)
-		{
-			LightGPU* lgpu = cache.GetLightGPU(uid);
-			if (!lgpu || !lgpu->shadowDepthMap) continue;
-			auto& cubemap = *lgpu->shadowDepthMap;
-			Barrier::Transition(cmdBuf, cubemap, ImageState::DepthAttachment);
-		}
-
 		// --- Render all 6 faces in a single multiview pass ---
-	cmdBuf.bindPipeline(vk::PipelineBindPoint::eGraphics, *p_pipelines[0].pipeline);
-	cmdBuf.bindDescriptorSets(vk::PipelineBindPoint::eGraphics,
-	                          *p_pipelines[0].pipelineLayout, 0,
+		cmdBuf.bindPipeline(vk::PipelineBindPoint::eGraphics, *p_pipelines[0].pipeline);
+		cmdBuf.bindDescriptorSets(vk::PipelineBindPoint::eGraphics,
+		                          *p_pipelines[0].pipelineLayout, 0,
 		                          vk::ArrayProxy<const vk::DescriptorSet>(p_ssboSet->handle()), {});
 
-		// --- Transition colour cubemap to ColorAttachment ---
 		{
-			LightGPU* lgpu = cache.GetLightGPU(uid);
-			if (!lgpu || !lgpu->shadowColorMap) continue;
-			auto& colorCube = *lgpu->shadowColorMap;
-			Barrier::Transition(cmdBuf, colorCube, ImageState::ColorAttachment);
-		}
+			Image& depthMap = *target.depthMap;
+			Image& colorMap = *target.colorMap;
 
-		{
-			LightGPU* lgpu = cache.GetLightGPU(uid);
 			vk::RenderingAttachmentInfo depthAtt(
-				lgpu->shadowDepthMap->ArrayView(),
+				depthMap.ArrayView(),
 				vk::ImageLayout::eDepthStencilAttachmentOptimal,
 				vk::ResolveModeFlagBits::eNone, nullptr,
 				vk::ImageLayout::eUndefined,
@@ -322,23 +304,21 @@ PassStats ShadowDepthPass::Record(vk::CommandBuffer cmdBuf, RenderCache& cache, 
 				vk::AttachmentStoreOp::eStore,
 				vk::ClearDepthStencilValue(1.0f, 0));
 
-		// Colour attachment: the cache's colour cubemap
-		vk::ImageView colorView = lgpu->shadowColorMap->ArrayView();
+			// Colour attachment: the light's colour cubemap.
+			vk::RenderingAttachmentInfo colorAtt(
+				colorMap.ArrayView(),
+				vk::ImageLayout::eColorAttachmentOptimal,
+				vk::ResolveModeFlagBits::eNone, nullptr,
+				vk::ImageLayout::eUndefined,
+				vk::AttachmentLoadOp::eClear,
+				vk::AttachmentStoreOp::eStore,
+				vk::ClearColorValue(std::array<float, 4>{1.0f, 1.0f, 1.0f, 1.0f}));
 
-		vk::RenderingAttachmentInfo colorAtt(
-			colorView,
-			vk::ImageLayout::eColorAttachmentOptimal,
-			vk::ResolveModeFlagBits::eNone, nullptr,
-			vk::ImageLayout::eUndefined,
-			vk::AttachmentLoadOp::eClear,
-			vk::AttachmentStoreOp::eStore,
-			vk::ClearColorValue(std::array<float, 4>{1.0f, 1.0f, 1.0f, 1.0f}));
+			vk::RenderingInfo renderInfo(
+				{}, {{0, 0}, {p_resolution, p_resolution}},
+				1u, 0x3Fu, colorAtt, &depthAtt, nullptr);
 
-		vk::RenderingInfo renderInfo(
-			{}, {{0, 0}, {p_resolution, p_resolution}},
-			1u, 0x3Fu, colorAtt, &depthAtt, nullptr);
-
-		cmdBuf.beginRendering(renderInfo);
+			cmdBuf.beginRendering(renderInfo);
 		}
 
 		for (const MeshInstanceSnapshot& inst : frame.meshes)
@@ -368,16 +348,6 @@ PassStats ShadowDepthPass::Record(vk::CommandBuffer cmdBuf, RenderCache& cache, 
 		}
 
 		cmdBuf.endRendering();
-
-		// Return colour cubemap to ColorShaderRead for later sampling.
-		{
-			LightGPU* lgpu = cache.GetLightGPU(uid);
-			if (lgpu && lgpu->shadowColorMap)
-			{
-				auto& colorCube = *lgpu->shadowColorMap;
-				Barrier::Transition(cmdBuf, colorCube, ImageState::ColorShaderRead);
-			}
-		}
 
 	}
 
@@ -413,14 +383,11 @@ PassStats ShadowDepthPass::Record(vk::CommandBuffer cmdBuf, RenderCache& cache, 
 		constexpr glm::vec3 kWorldUp(0.0f, 0.0f, 1.0f);
 		constexpr glm::vec3 kAltUp(1.0f, 0.0f, 0.0f);
 
-		for (const LightSnapshot& ls : frame.lights)
+		for (const ShadowDepthTarget& target : targets)
 		{
-			const int uid = ls.objectId;
-			if (ls.type != LightType::SUNLIGHT) continue;
-			if (!ls.useShadow) continue;
-			if (!ls.visibleInViewport || !ls.rendered) continue;
-			if (!cache.GetShadowIntensityLayer(uid, {ctx.width, ctx.height})) continue;
+			if (!target.isSun) continue;
 
+			const LightSnapshot& ls = *target.light;
 			const glm::vec3 sunDir = glm::normalize(ls.direction);
 			const glm::vec3 eye = center - sunDir * Light::sun_depth_range;
 
@@ -435,10 +402,7 @@ PassStats ShadowDepthPass::Record(vk::CommandBuffer cmdBuf, RenderCache& cache, 
 			                                vk::ShaderStageFlagBits::eVertex,
 			                                0, lightViewProj);
 
-			LightGPU* slgpu = cache.GetLightGPU(uid);
-			if (!slgpu || !slgpu->shadowDepthMap) continue;
-			auto& sunImage = *slgpu->shadowDepthMap;
-			Barrier::Transition(cmdBuf, sunImage, ImageState::DepthAttachment);
+			Image& sunImage = *target.depthMap;
 
 			// --- Depth attachment (2D, not cubemap) ---
 			vk::RenderingAttachmentInfo depthAtt(
@@ -484,8 +448,6 @@ PassStats ShadowDepthPass::Record(vk::CommandBuffer cmdBuf, RenderCache& cache, 
 			}
 
 			cmdBuf.endRendering();
-
-			Barrier::Transition(cmdBuf, sunImage, ImageState::DepthShaderRead);
 		}
 	}
 
@@ -497,6 +459,13 @@ PassIO ShadowDepthPass::GetIO() const
 	PassIO io;
 	io.name = "ShadowDepthPass";
 	return io;
+}
+
+void ShadowDepthPass::CollectGraphAccesses(const PassFrame& frame,
+                                           std::vector<GraphImageAccess>& images,
+                                           std::vector<GraphBufferAccess>& /*buffers*/) const
+{
+	AppendShadowDepthAccesses(frame, images);
 }
 
 std::vector<const ShaderGPU*> ShadowDepthPass::GetShaders() const
