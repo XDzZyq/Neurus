@@ -65,7 +65,8 @@ neurus_test_labels(Scene Critical SceneSerialize)
 neurus_test_labels(Script Low ScriptConsoleBuffer)
 neurus_test_labels(Script Medium ScriptBindings ScriptPreload ScriptContextShape)
 neurus_test_labels(Script High ScriptEditorWrites ScriptEngine ScriptGraphTest
-	ScriptHotReload ScriptShader ScriptWrites ScriptGraphAssets ScriptGraphBindings)
+	ScriptHotReload ScriptShader ScriptWrites ScriptGraphAssets ScriptGraphBindings
+	NeuralExecutor)
 neurus_test_labels(Script Critical ScriptFileRoundTripTest ScriptIsolation ScriptSandbox)
 neurus_test_labels(Shader Medium ShaderParserTest ShaderPorts ShaderUnitImport)
 neurus_test_labels(Shader High BuiltInRenderDataTest ShaderAstBackendTest ShaderGraphTranslatorTest ShaderGraphTypesTest)

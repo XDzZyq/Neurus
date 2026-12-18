@@ -12,10 +12,11 @@
 #include <exception>
 #include <stdexcept>
 #include <string>
-#include <string_view>
 #include <system_error>
+#include <utility>
 
 #include "core/Log.hpp"
+#include "neurus_bridge/Import.hpp"
 
 namespace neurus::neural
 {
@@ -23,19 +24,6 @@ namespace
 {
 
 constexpr const char* kRuntimeModule = "neurus.render.neural.runtime";
-
-std::string UUIDHex(const bridge::DeviceUUID& deviceUUID)
-{
-	static constexpr char kDigits[] = "0123456789abcdef";
-	std::string text;
-	text.reserve(deviceUUID.size() * 2);
-	for (const std::uint8_t byte : deviceUUID)
-	{
-		text.push_back(kDigits[byte >> 4]);
-		text.push_back(kDigits[byte & 0x0f]);
-	}
-	return text;
-}
 
 std::string MatrixHex(const std::array<float, 16>& matrix)
 {
@@ -55,15 +43,34 @@ std::string MatrixHex(const std::array<float, 16>& matrix)
 	return text;
 }
 
-const char* MemoryKindName(bridge::ExternalMemoryKind kind)
+void DestroyManagedTensor(void* tensor)
 {
-	switch (kind)
-	{
-	case bridge::ExternalMemoryKind::OpaqueHandle: return "opaque";
-	case bridge::ExternalMemoryKind::HostPointer: return "host";
-	}
-	throw std::invalid_argument("NeuralPass: unsupported external-memory kind");
+	auto* managed = static_cast<DLManagedTensor*>(tensor);
+	managed->deleter(managed);
 }
+
+/// @brief Temporarily owns an exported DLPack tensor until PythonRuntime takes it.
+class ExportedManagedTensor
+{
+public:
+	explicit ExportedManagedTensor(DLManagedTensor* tensor) : m_tensor(tensor) {}
+	~ExportedManagedTensor()
+	{
+		if (m_tensor)
+			m_tensor->deleter(m_tensor);
+	}
+
+	ExportedManagedTensor(const ExportedManagedTensor&) = delete;
+	ExportedManagedTensor& operator=(const ExportedManagedTensor&) = delete;
+
+	DLManagedTensor* Release()
+	{
+		return std::exchange(m_tensor, nullptr);
+	}
+
+private:
+	DLManagedTensor* m_tensor;
+};
 
 }  // namespace
 
@@ -219,31 +226,54 @@ void NeuralExecutor::RunNeuralImage(const render::NeuralImageRequest& request)
 		throw std::invalid_argument("NeuralPass: external memory view is empty");
 	}
 
-	const std::string cameraViewProjHex = request.camera
-		? MatrixHex(request.camera->viewProj) : std::string{};
-	const std::string cameraViewHex = request.camera
-		? MatrixHex(request.camera->view) : std::string{};
-	const std::array<std::string, 15> args{
-		std::string(request.source),
-		std::string(bridge::BackendName(request.selection.backend)),
-		std::to_string(request.selection.deviceIndex),
-		std::to_string(request.input.nativeHandle),
-		MemoryKindName(request.input.kind),
-		std::to_string(request.input.allocationSize),
-		std::to_string(request.output.nativeHandle),
-		MemoryKindName(request.output.kind),
-		std::to_string(request.output.allocationSize),
-		std::to_string(request.width),
-		std::to_string(request.height),
-		std::string(bridge::BackendPreferenceName(request.preference)),
-		UUIDHex(request.deviceUUID),
-		cameraViewProjHex,
-		cameraViewHex,
-	};
+	const bridge::BackendSelection& selection = request.selection;
+	const bridge::TensorSpec tensorSpec{
+		{static_cast<std::int64_t>(request.height), static_cast<std::int64_t>(request.width), 4},
+		bridge::DType::Float16};
 	std::string result;
 	try
 	{
-		result = m_runtime.Call(kRuntimeModule, "run", args);
+		const bridge::ExternalTensor inputTensor =
+			bridge::ImportExternalMemory(selection, request.input, tensorSpec);
+		const bridge::ExternalTensor outputTensor =
+			bridge::ImportExternalMemory(selection, request.output, tensorSpec);
+		ExportedManagedTensor inputManaged(inputTensor.ExportDLPack());
+		ExportedManagedTensor outputManaged(outputTensor.ExportDLPack());
+
+		const std::string cameraViewProjHex = request.camera
+			? MatrixHex(request.camera->viewProj) : std::string{};
+		const std::string cameraViewHex = request.camera
+			? MatrixHex(request.camera->view) : std::string{};
+		const std::array<std::string, 7> args{
+			std::string(request.source),
+			std::string(bridge::BackendName(selection.backend)),
+			std::to_string(selection.deviceIndex),
+			std::to_string(request.width),
+			std::to_string(request.height),
+			cameraViewProjHex,
+			cameraViewHex,
+		};
+		const std::array<script::PythonDLPackArgument, 2> dlpackArgs{{
+			{inputManaged.Release(), DestroyManagedTensor},
+			{outputManaged.Release(), DestroyManagedTensor},
+		}};
+		result = m_runtime.CallWithDLPack(kRuntimeModule, "run", args, dlpackArgs);
+	}
+	catch (const std::exception& error)
+	{
+		try
+		{
+			bridge::Synchronize(selection);
+		}
+		catch (const std::exception& syncError)
+		{
+			NEURUS_ERR("NeuralPass: backend synchronization failed: " << syncError.what());
+		}
+		throw std::runtime_error(std::string("NeuralPass: ") + error.what());
+	}
+	try
+	{
+		bridge::Synchronize(selection);
 	}
 	catch (const std::exception& error)
 	{

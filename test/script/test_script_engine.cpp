@@ -1,9 +1,12 @@
 #include <gtest/gtest.h>
 
+#include <array>
 #include <cstddef>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <memory>
+#include <stdexcept>
 #include <string>
 
 #include <nlohmann/json.hpp>
@@ -21,6 +24,7 @@
 #include "core/Log.hpp"
 #include "plugin/PluginManager.hpp"
 #include "scene/Mesh.hpp"
+#include "script/PythonRuntime.hpp"
 #include "script/ScriptContext.hpp"
 #include "script/ScriptConsole.hpp"
 #include "script/ScriptEngine.hpp"
@@ -459,4 +463,124 @@ raise RuntimeError("discard mesh and dependent shader unlink")
 	reopened.GetOperations().Redo();
 	ASSERT_EQ(reopened.GetExportState().entries.size(), 1u);
 	EXPECT_EQ(reopened.GetExportState().entries.front().uid, firstUid);
+}
+
+namespace
+{
+struct CapsuleToken
+{
+	CapsuleToken(int tokenValue, int* counter)
+		: value(tokenValue)
+		, destroyCount(counter)
+	{
+	}
+
+	int value = 0;
+	int* destroyCount = nullptr;
+};
+
+void DestroyCapsuleToken(void* managedTensor)
+{
+	if (managedTensor == nullptr)
+		return;
+	auto* token = static_cast<CapsuleToken*>(managedTensor);
+	++*token->destroyCount;
+	delete token;
+}
+}  // namespace
+
+TEST(ScriptEngine, CallWithDLPackTransfersCapsuleOwnership)
+{
+	neurus::ScriptEngine engine;
+	ASSERT_TRUE(engine.Initialize());
+	ASSERT_TRUE(engine.RunStringChecked(R"PY(
+import sys
+import types
+
+_module = types.ModuleType("neurus_test_capsule")
+_module.retained = []
+
+def inspect_args(text, capsule):
+    return f"{text}|{type(capsule).__name__}|{capsule}"
+
+def retain(text, capsule):
+    _module.retained.append(capsule)
+    return f"retained|{text}"
+
+def raise_after_capsule(text, capsule):
+    if type(capsule).__name__ != "PyCapsule" or not text:
+        raise TypeError("missing capsule argument")
+    raise RuntimeError("capsule boom")
+
+_module.inspect_args = inspect_args
+_module.retain = retain
+_module.raise_after_capsule = raise_after_capsule
+sys.modules["neurus_test_capsule"] = _module
+)PY")) << engine.LastRunMessage();
+
+	// String args precede capsules, and an unconsumed capsule destroys its tensor once.
+	int destroyed = 0;
+	const std::array<std::string, 1> stringArgs{"prefix"};
+	auto orderingToken = std::make_unique<CapsuleToken>(1, &destroyed);
+	const std::array<neurus::script::PythonDLPackArgument, 1> orderingCapsules{{
+		{orderingToken.release(), DestroyCapsuleToken},
+	}};
+	const std::string inspected = engine.Runtime().CallWithDLPack(
+		"neurus_test_capsule", "inspect_args", stringArgs, orderingCapsules);
+	EXPECT_EQ(inspected.rfind("prefix|PyCapsule|", 0), 0u) << inspected;
+	EXPECT_NE(inspected.find("\"dltensor\""), std::string::npos) << inspected;
+	EXPECT_EQ(destroyed, 1);
+
+	// A capsule retained by Python stays alive until Python releases it.
+	destroyed = 0;
+	auto retainedToken = std::make_unique<CapsuleToken>(2, &destroyed);
+	const std::array<neurus::script::PythonDLPackArgument, 1> retainedCapsules{{
+		{retainedToken.release(), DestroyCapsuleToken},
+	}};
+	const std::string retained = engine.Runtime().CallWithDLPack(
+		"neurus_test_capsule", "retain", stringArgs, retainedCapsules);
+	EXPECT_EQ(retained, "retained|prefix");
+	EXPECT_EQ(destroyed, 0);
+	ASSERT_TRUE(engine.RunStringChecked(
+		"import sys\nsys.modules['neurus_test_capsule'].retained.clear()"))
+		<< engine.LastRunMessage();
+	EXPECT_EQ(destroyed, 1);
+
+	// A Python exception still destroys the unconsumed capsule exactly once.
+	destroyed = 0;
+	auto failingToken = std::make_unique<CapsuleToken>(3, &destroyed);
+	const std::array<neurus::script::PythonDLPackArgument, 1> failingCapsules{{
+		{failingToken.release(), DestroyCapsuleToken},
+	}};
+	try
+	{
+		(void)engine.Runtime().CallWithDLPack(
+			"neurus_test_capsule", "raise_after_capsule", stringArgs, failingCapsules);
+		FAIL() << "expected the Python raise to propagate";
+	}
+	catch (const std::runtime_error& error)
+	{
+		EXPECT_NE(std::string(error.what()).find("capsule boom"), std::string::npos)
+			<< error.what();
+	}
+	EXPECT_EQ(destroyed, 1);
+
+	// An incomplete managedTensor/destroy pair is rejected before calling Python.
+	destroyed = 0;
+	CapsuleToken localToken(4, &destroyed);
+	const std::array<neurus::script::PythonDLPackArgument, 1> missingDestroy{{
+		{&localToken, nullptr},
+	}};
+	EXPECT_THROW(engine.Runtime().CallWithDLPack(
+		"neurus_test_capsule", "inspect_args", stringArgs, missingDestroy),
+		std::invalid_argument);
+	const std::array<neurus::script::PythonDLPackArgument, 1> missingTensor{{
+		{nullptr, DestroyCapsuleToken},
+	}};
+	EXPECT_THROW(engine.Runtime().CallWithDLPack(
+		"neurus_test_capsule", "inspect_args", stringArgs, missingTensor),
+		std::invalid_argument);
+	EXPECT_EQ(destroyed, 0);
+
+	engine.Shutdown();
 }

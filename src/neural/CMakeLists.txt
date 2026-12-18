@@ -17,4 +17,8 @@ target_link_libraries(neurus_neural PUBLIC
 	neurus_render_api
 )
 
+if(TARGET neurus_bridge_cuda)
+	target_link_libraries(neurus_neural PUBLIC neurus_bridge_cuda)
+endif()
+
 target_compile_features(neurus_neural PUBLIC cxx_std_20)

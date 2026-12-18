@@ -338,38 +338,21 @@ struct ScriptEngine::Impl : script::PythonRuntime
 	std::string Call(std::string_view module, std::string_view function,
 	                 std::span<const std::string> args) override
 	{
-		std::lock_guard interpreterLock(sc_interpreterMutex);
-		if (!sc_ready.load())
-			throw std::runtime_error("ScriptEngine: Python is not initialized");
-		if (module.empty() || function.empty())
-			throw std::invalid_argument("ScriptEngine: module and function must be named");
+		return InvokePython(module, function, args, {});
+	}
 
-		const std::string moduleName(module);
-		const std::string functionName(function);
-		pybind11::gil_scoped_acquire gil;
-		try
-		{
-			pybind11::module_ pythonModule = pybind11::module_::import(moduleName.c_str());
-			pybind11::object callable = pythonModule.attr(functionName.c_str());
-			if (!PyCallable_Check(callable.ptr()))
-				throw std::runtime_error("ScriptEngine: Python attribute is not callable: " +
-				                         moduleName + "." + functionName);
-			pybind11::tuple callArgs(args.size());
-			for (std::size_t index = 0; index < args.size(); ++index)
-				callArgs[index] = pybind11::str(args[index]);
-			PyObject* rawResult = PyObject_CallObject(callable.ptr(), callArgs.ptr());
-			if (rawResult == nullptr)
-				throw pybind11::error_already_set();
-			pybind11::object result = pybind11::reinterpret_steal<pybind11::object>(rawResult);
-			if (result.is_none())
-				return {};
-			return pybind11::str(result).cast<std::string>();
-		}
-		catch (const pybind11::error_already_set& error)
-		{
-			throw std::runtime_error(std::string("ScriptEngine: Python call ") + moduleName + "." +
-			                         functionName + " failed: " + error.what());
-		}
+	/**
+	 * @brief Call a Python function with string args followed by DLPack capsules.
+	 *
+	 * Takes ownership of every non-null managed tensor when the call begins.
+	 * Unconsumed capsules and not-yet-wrapped arguments are destroyed exactly
+	 * once, including on Python call or capsule creation failures.
+	 */
+	std::string CallWithDLPack(std::string_view module, std::string_view function,
+	                           std::span<const std::string> args,
+	                           std::span<const script::PythonDLPackArgument> dlpackArgs) override
+	{
+		return InvokePython(module, function, args, dlpackArgs);
 	}
 
 	/// @brief True between a successful `Init()` and `Shutdown()`.
@@ -868,6 +851,145 @@ struct ScriptEngine::Impl : script::PythonRuntime
 	}
 
 private:
+	/// @brief Heap payload attached to a DLPack capsule for its destructor.
+	struct DLPackCapsuleContext
+	{
+		void* managedTensor = nullptr;
+		void (*destroy)(void* managedTensor) = nullptr;
+	};
+
+	/// @brief Frees a capsule's context and destroys its tensor only if unconsumed.
+	static void DestroyDLPackCapsule(PyObject* capsule)
+	{
+		if (capsule == nullptr || !PyCapsule_CheckExact(capsule))
+			return;
+		auto* context = static_cast<DLPackCapsuleContext*>(PyCapsule_GetContext(capsule));
+		if (context == nullptr)
+			return;
+		PyCapsule_SetContext(capsule, nullptr);
+		if (PyCapsule_IsValid(capsule, "dltensor") && context->destroy != nullptr)
+			context->destroy(context->managedTensor);
+		delete context;
+	}
+
+	/**
+	 * @brief Destroys DLPack tensors that no capsule has taken ownership of.
+	 *
+	 * Constructed before argument validation and capsule creation so every
+	 * early return, validation failure, allocation failure or Python error
+	 * destroys each not-yet-wrapped managed tensor exactly once.
+	 */
+	class DLPackArgumentGuard
+	{
+	public:
+		explicit DLPackArgumentGuard(std::span<const script::PythonDLPackArgument> arguments)
+			: m_arguments(arguments)
+		{
+		}
+
+		~DLPackArgumentGuard()
+		{
+			for (std::size_t index = m_firstWrapped; index < m_arguments.size(); ++index)
+			{
+				const script::PythonDLPackArgument& argument = m_arguments[index];
+				if (argument.managedTensor != nullptr && argument.destroy != nullptr)
+					argument.destroy(argument.managedTensor);
+			}
+		}
+
+		DLPackArgumentGuard(const DLPackArgumentGuard&) = delete;
+		DLPackArgumentGuard& operator=(const DLPackArgumentGuard&) = delete;
+
+		/// @brief Marks every argument before @p count as owned by a capsule.
+		void Release(std::size_t count)
+		{
+			m_firstWrapped = count;
+		}
+
+	private:
+		std::span<const script::PythonDLPackArgument> m_arguments;
+		std::size_t m_firstWrapped = 0;
+	};
+
+	/// @brief Shared call path for Call and CallWithDLPack.
+	std::string InvokePython(std::string_view module, std::string_view function,
+	                         std::span<const std::string> args,
+	                         std::span<const script::PythonDLPackArgument> dlpackArgs)
+	{
+		std::lock_guard interpreterLock(sc_interpreterMutex);
+		DLPackArgumentGuard unwrapped(dlpackArgs);
+		if (!sc_ready.load())
+			throw std::runtime_error("ScriptEngine: Python is not initialized");
+		if (module.empty() || function.empty())
+			throw std::invalid_argument("ScriptEngine: module and function must be named");
+		for (const script::PythonDLPackArgument& argument : dlpackArgs)
+		{
+			const bool hasTensor = argument.managedTensor != nullptr;
+			const bool hasDestroy = argument.destroy != nullptr;
+			if (hasTensor != hasDestroy)
+				throw std::invalid_argument(
+					"ScriptEngine: DLPack argument requires both managedTensor and destroy");
+		}
+
+		const std::string moduleName(module);
+		const std::string functionName(function);
+		pybind11::gil_scoped_acquire gil;
+		try
+		{
+			pybind11::module_ pythonModule = pybind11::module_::import(moduleName.c_str());
+			pybind11::object callable = pythonModule.attr(functionName.c_str());
+			if (!PyCallable_Check(callable.ptr()))
+				throw std::runtime_error("ScriptEngine: Python attribute is not callable: " +
+				                         moduleName + "." + functionName);
+			pybind11::tuple callArgs(args.size() + dlpackArgs.size());
+			for (std::size_t index = 0; index < args.size(); ++index)
+				callArgs[index] = pybind11::str(args[index]);
+			for (std::size_t index = 0; index < dlpackArgs.size(); ++index)
+			{
+				const script::PythonDLPackArgument& argument = dlpackArgs[index];
+				if (argument.managedTensor == nullptr)
+				{
+					// Both fields are null (validated above): keep the slot as None.
+					callArgs[args.size() + index] = pybind11::none();
+					unwrapped.Release(index + 1);
+					continue;
+				}
+				auto* context = new DLPackCapsuleContext{argument.managedTensor, argument.destroy};
+				PyObject* rawCapsule = PyCapsule_New(argument.managedTensor, "dltensor",
+				                                     &DestroyDLPackCapsule);
+				if (rawCapsule == nullptr)
+				{
+					delete context;
+					throw pybind11::error_already_set();
+				}
+				if (PyCapsule_SetContext(rawCapsule, context) != 0)
+				{
+					pybind11::error_already_set error;
+					Py_DECREF(rawCapsule);
+					delete context;
+					throw error;
+				}
+				// The capsule now owns the context and the managed tensor.
+				pybind11::object capsule =
+					pybind11::reinterpret_steal<pybind11::object>(rawCapsule);
+				unwrapped.Release(index + 1);
+				callArgs[args.size() + index] = capsule;
+			}
+			PyObject* rawResult = PyObject_CallObject(callable.ptr(), callArgs.ptr());
+			if (rawResult == nullptr)
+				throw pybind11::error_already_set();
+			pybind11::object result = pybind11::reinterpret_steal<pybind11::object>(rawResult);
+			if (result.is_none())
+				return {};
+			return pybind11::str(result).cast<std::string>();
+		}
+		catch (const pybind11::error_already_set& error)
+		{
+			throw std::runtime_error(std::string("ScriptEngine: Python call ") + moduleName + "." +
+			                         functionName + " failed: " + error.what());
+		}
+	}
+
 	std::string EnsurePluginPackage(const std::string& nameSpace, const std::string& pythonRoot)
 	{
 		pybind11::object mounted = pybind11::none();

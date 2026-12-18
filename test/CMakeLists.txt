@@ -159,6 +159,7 @@ add_executable(neurus_test ${NEURUS_TEST_SOURCES})
 # Scripting engine unit tests. The script layer is always built.
 target_sources(neurus_test PRIVATE
 	script/test_script_engine.cpp
+	script/test_neural_executor.cpp
 	script/test_plugin_entry.cpp
 	command/test_process_capture.cpp
 	script/test_script_bindings.cpp

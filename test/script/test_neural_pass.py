@@ -7,7 +7,7 @@ import pytest
 import torch
 from torch import nn
 
-from neurus_bridge import NeurusBridge
+from neurus_bridge import NeurusBridge, select_backend
 
 # The production host provides these native module roots. Standalone pytest
 # supplies their package paths without starting a renderer or CPython embed.
@@ -365,7 +365,6 @@ def test_executor_camera_contract():
 
 from neurus.render.neural import runtime as neural_runtime
 
-_UUID_HEX = "00" * 16
 _SCALE_SOURCE = """
 import torch
 from neurus.render.neural import Pass
@@ -381,17 +380,26 @@ class NeuralPass(Pass):
 """
 
 
+def _cpu_external(tensor, width, height):
+    return select_backend("cpu", bytes(16)).import_external_memory(
+        tensor.data_ptr(), tensor.numel() * 2,
+        (height, width, 4), "float16", "host"
+    )
+
+
 def _run_cpu_external(source, width=2, height=3, camera_view_proj_hex="",
-                      camera_view_hex=""):
+                      camera_view_hex="", as_capsules=False):
     source_tensor = torch.randn(height, width, 4, dtype=torch.float16)
     output_tensor = torch.zeros_like(source_tensor)
-    size = source_tensor.numel() * 2
+    input_producer = _cpu_external(source_tensor, width, height)
+    output_producer = _cpu_external(output_tensor, width, height)
+    if as_capsules:
+        input_producer = input_producer.__dlpack__()
+        output_producer = output_producer.__dlpack__()
     result = neural_runtime.run(
-        source, "cpu", "0",
-        str(source_tensor.data_ptr()), "host", str(size),
-        str(output_tensor.data_ptr()), "host", str(size),
-        str(width), str(height), "cpu", _UUID_HEX,
-        camera_view_proj_hex, camera_view_hex)
+        source, "cpu", "0", str(width), str(height),
+        camera_view_proj_hex, camera_view_hex,
+        input_producer, output_producer)
     assert result == ""
     return source_tensor, output_tensor
 
@@ -406,6 +414,9 @@ def test_runtime_cpu_external_execution_and_model_cache():
     other_source = _SCALE_SOURCE.replace("image * 2", "image * 3")
     source3, output3 = _run_cpu_external(other_source)
     torch.testing.assert_close(output3, source3 * 3)
+
+    capsule_source, capsule_output = _run_cpu_external(_SCALE_SOURCE, as_capsules=True)
+    torch.testing.assert_close(capsule_output, capsule_source * 2)
 
 
 _CAMERA_SOURCE = """
@@ -465,24 +476,24 @@ def test_runtime_camera_hex_decodes_mathematical_row_major_matrices():
 def test_runtime_camera_argument_validation():
     source = torch.randn(1, 1, 4, dtype=torch.float16)
     output = torch.zeros_like(source)
-    size = source.numel() * 2
+    input_producer = _cpu_external(source, 1, 1)
+    output_producer = _cpu_external(output, 1, 1)
     identity_hex = _encode_camera_matrix(torch.eye(4))
-    base = [_SCALE_SOURCE, "cpu", "0", str(source.data_ptr()), "host", str(size),
-            str(output.data_ptr()), "host", str(size), "1", "1", "cpu", _UUID_HEX]
+    base = [_SCALE_SOURCE, "cpu", "0", "1", "1"]
     with pytest.raises(ValueError, match="both"):
-        neural_runtime.run(*base, identity_hex, "")
+        neural_runtime.run(*base, identity_hex, "", input_producer, output_producer)
     with pytest.raises(ValueError, match="both"):
-        neural_runtime.run(*base, "", identity_hex)
+        neural_runtime.run(*base, "", identity_hex, input_producer, output_producer)
     with pytest.raises(ValueError, match="hexadecimal"):
-        neural_runtime.run(*base, "00", identity_hex)
+        neural_runtime.run(*base, "00", identity_hex, input_producer, output_producer)
     with pytest.raises(ValueError, match="hexadecimal"):
-        neural_runtime.run(*base, "zz" * 64, identity_hex)
+        neural_runtime.run(*base, "zz" * 64, identity_hex, input_producer, output_producer)
     with pytest.raises(ValueError, match="string"):
-        neural_runtime.run(*base, 123, identity_hex)
+        neural_runtime.run(*base, 123, identity_hex, input_producer, output_producer)
     with pytest.raises(ValueError, match="string"):
-        neural_runtime.run(*base, identity_hex, None)
+        neural_runtime.run(*base, identity_hex, None, input_producer, output_producer)
     with pytest.raises(ValueError, match="not declared"):
-        neural_runtime.run(*base, identity_hex, identity_hex)
+        neural_runtime.run(*base, identity_hex, identity_hex, input_producer, output_producer)
 
 
 def test_runtime_argument_validation():
@@ -490,25 +501,39 @@ def test_runtime_argument_validation():
 
     source = torch.randn(1, 1, 4, dtype=torch.float16)
     output = torch.zeros_like(source)
-    size = source.numel() * 2
-    base = [_SCALE_SOURCE, "cpu", "0", str(source.data_ptr()), "host", str(size),
-            str(output.data_ptr()), "host", str(size), "1", "1", "cpu", _UUID_HEX]
+    input_producer = _cpu_external(source, 1, 1)
+    output_producer = _cpu_external(output, 1, 1)
+    base = [_SCALE_SOURCE, "cpu", "0", "1", "1", "", "", input_producer, output_producer]
     mutation_cases = [
         (0, "", "source"),
         (1, "metal", "backend"),
-        (4, "opaque", "host-pointer"),
-        (7, "opaque", "host-pointer"),
         (2, "-2", "device_index"),
         (2, "bogus", "device_index"),
-        (5, "0", "input_size"),
-        (9, "0", "width"),
-        (12, "zz", "UUID"),
+        (3, "0", "width"),
+        (4, "0", "height"),
     ]
     for index, value, match in mutation_cases:
         args = list(base)
         args[index] = value
         with pytest.raises(ValueError, match=match):
             neural_runtime.run(*args)
+
+
+def test_runtime_rejects_tensor_contract_mismatches():
+    source = torch.randn(2, 2, 4, dtype=torch.float16)
+    output = torch.zeros_like(source)
+    input_producer = _cpu_external(source, 2, 2)
+    output_producer = _cpu_external(output, 2, 2)
+    with pytest.raises(ValueError, match="image: expected shape"):
+        neural_runtime.run(
+            _SCALE_SOURCE, "cpu", "0", "1", "1", "", "",
+            input_producer, output_producer)
+    float_output = DLPackProducer(torch.zeros(1, 1, 4, dtype=torch.float32))
+    with pytest.raises(ValueError, match="outputImage: expected dtype"):
+        neural_runtime.run(
+            _SCALE_SOURCE, "cpu", "0", "1", "1", "", "",
+            _cpu_external(torch.zeros(1, 1, 4, dtype=torch.float16), 1, 1),
+            float_output)
 
 
 def test_runtime_propagates_forward_errors_and_recovers():
