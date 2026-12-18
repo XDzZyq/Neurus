@@ -13,6 +13,7 @@
 #include "../RenderCache.hpp"
 #include "render_api/RenderContext.hpp"
 #include "asset/data/render_graph/CPUPorts.hpp"
+#include "render_graph/GraphAccess.hpp"
 #include "render_graph/PassResources.hpp"
 
 #include <vulkan/vulkan_raii.hpp>
@@ -202,6 +203,45 @@ public:
 		(void)cache;
 		(void)ctx;
 		(void)out;
+	}
+
+	/**
+	 * @brief Prepares per-frame graph resources before any node records.
+	 *
+	 * Runs on the render thread during per-frame resource planning, before
+	 * worker recording. The default is a no-op; passes with external buffers
+	 * acquire and validate them here.
+	 */
+	virtual void PrepareGraphFrame(const PassFrame& frame)
+	{
+		(void)frame;
+	}
+
+	/**
+	 * @brief Per-port image access overrides replacing port-derived defaults.
+	 *
+	 * Overrides are keyed by port name. A matching override replaces the
+	 * default usage and phase for that port and may request a clear when the
+	 * image is still Undefined.
+	 */
+	virtual std::vector<GraphPortAccessOverride> GraphPortAccessOverrides() const
+	{
+		return {};
+	}
+
+	/**
+	 * @brief Appends extra accesses for resources outside the pass's ports.
+	 *
+	 * Runs after port-derived accesses are collected. The default appends
+	 * nothing.
+	 */
+	virtual void CollectGraphAccesses(const PassFrame& frame,
+	                                  std::vector<GraphImageAccess>& images,
+	                                  std::vector<GraphBufferAccess>& buffers) const
+	{
+		(void)frame;
+		(void)images;
+		(void)buffers;
 	}
 
 	/**

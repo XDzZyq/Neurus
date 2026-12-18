@@ -179,6 +179,27 @@ void Barrier::Transition(VkCommandBuffer cmd,
 }
 
 // ---------------------------------------------------------------------------
+// Transition (const Image with explicit before/after - no state tracking)
+// ---------------------------------------------------------------------------
+
+void Barrier::Transition(VkCommandBuffer cmd,
+                          const Image& image,
+                          const ImageState before,
+                          const ImageState after)
+{
+	Transition(cmd, *image.ImageHandle(), before, after, image.AllSubresources());
+}
+
+// ---------------------------------------------------------------------------
+// SetState (commit tracked image state without a barrier)
+// ---------------------------------------------------------------------------
+
+void Barrier::SetState(Image& image, const ImageState state)
+{
+	image.im_state = state;
+}
+
+// ---------------------------------------------------------------------------
 // ReleaseToRead (transfer-queue upload release — no graphics dstStage)
 // ---------------------------------------------------------------------------
 
@@ -290,6 +311,38 @@ void Barrier::Transition(VkCommandBuffer cmd,
 	vk::CommandBuffer(cmd).pipelineBarrier2(depInfo);
 
 	buffer.b_state = after;
+}
+
+// ---------------------------------------------------------------------------
+// Buffer transition (const Buffer with explicit before/after - no tracking)
+// ---------------------------------------------------------------------------
+
+void Barrier::Transition(VkCommandBuffer cmd,
+                         const Buffer& buffer,
+                         const BufferState before,
+                         const BufferState after)
+{
+	const auto beforeState = ToVulkanBufferState(before);
+	const auto afterState  = ToVulkanBufferState(after);
+
+	const vk::BufferMemoryBarrier2 barrier(
+		beforeState.stage, beforeState.access,
+		afterState.stage, afterState.access,
+		VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED,
+		buffer.buffer(),
+		0, VK_WHOLE_SIZE);
+
+	const vk::DependencyInfo depInfo({}, {}, barrier, {});
+	vk::CommandBuffer(cmd).pipelineBarrier2(depInfo);
+}
+
+// ---------------------------------------------------------------------------
+// SetState (commit tracked buffer state without a barrier)
+// ---------------------------------------------------------------------------
+
+void Barrier::SetState(Buffer& buffer, const BufferState state)
+{
+	buffer.b_state = state;
 }
 
 } // namespace neurus

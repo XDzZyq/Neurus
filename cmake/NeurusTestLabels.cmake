@@ -43,7 +43,7 @@ neurus_test_labels(Script High PluginEntry)
 neurus_test_labels(Application High PluginDiscovery PluginLifecycleTest)
 neurus_test_labels(Asset High PluginCatalogTest)
 neurus_test_labels(Renderer Medium BufferLayoutTest DebugPassTest
-	DescriptorSetLayoutBuilderTest GizmoPassTest HaltonSequenceTest MaterialTest
+	DescriptorSetLayoutBuilderTest GizmoPassTest GraphAccessMapping HaltonSequenceTest MaterialTest
 	MeshRenderTest OverlayBlendTest PassCountersTest PassTypeTest RenderContextSettings
 	ResourceTag ShadowAlphaTest TextureTest)
 neurus_test_labels(Renderer High ArrayBufferGPUTest BufferGPUTest BufferTest

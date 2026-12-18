@@ -78,6 +78,24 @@ TEST_F(SyncObjectsDeviceTest, Barrier_ToVulkanImageState_DepthShaderRead)
 	EXPECT_EQ(state.layout, vk::ImageLayout::eDepthStencilReadOnlyOptimal);
 }
 
+TEST_F(SyncObjectsDeviceTest, ExplicitTransitionDoesNotMutateTrackedState)
+{
+	if (!m_hasVulkan) GTEST_SKIP() << "No Vulkan-capable GPU found.";
+	auto& pd = PhysicalDevice();
+	Image image(*m_device, pd, {64, 64}, vk::Format::eR8G8B8A8Unorm,
+	            vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst, 1);
+
+	EXPECT_EQ(image.State(), ImageState::Undefined);
+
+	auto& cmd = BeginCmd();
+	Barrier::Transition(*cmd, image, ImageState::Undefined, ImageState::TransferDst);
+	EndSubmitWait(cmd);
+	EXPECT_EQ(image.State(), ImageState::Undefined);
+
+	Barrier::SetState(image, ImageState::TransferDst);
+	EXPECT_EQ(image.State(), ImageState::TransferDst);
+}
+
 /**
  * @test Default-constructed Fence (unsignaled) can be created without error.
  */

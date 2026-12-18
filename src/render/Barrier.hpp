@@ -121,6 +121,45 @@ public:
 	}
 
 	/**
+	 * @brief Records a pipeline barrier for an Image with explicit before/after states.
+	 *
+	 * Unlike the tracking overloads, this does not read or update the image's
+	 * tracked state. Graph execution uses these explicit transitions and commits
+	 * the final states with Barrier::SetState().
+	 *
+	 * @param cmd    Command buffer handle (raw VkCommandBuffer).
+	 * @param image  Image to transition.
+	 * @param before Source logical state.
+	 * @param after  Target logical state.
+	 */
+	static void Transition(VkCommandBuffer cmd,
+	                       const Image& image,
+	                       ImageState before,
+	                       ImageState after);
+
+	/**
+	 * @brief Convenience overload for vk::raii::CommandBuffer.
+	 */
+	static void Transition(const vk::raii::CommandBuffer& cmd,
+	                       const Image& image,
+	                       ImageState before,
+	                       ImageState after)
+	{
+		Transition(*cmd, image, before, after);
+	}
+
+	/**
+	 * @brief Sets an Image's tracked state without recording a barrier.
+	 *
+	 * Intended for committing the final state of a graph barrier plan after
+	 * execution emitted the planned transitions.
+	 *
+	 * @param image Image whose tracked state is updated.
+	 * @param state State to record.
+	 */
+	static void SetState(Image& image, ImageState state);
+
+	/**
 	 * @brief Records a release barrier after a transfer-queue image upload.
 	 *
 	 * Makes transfer writes available to subsequent graphics usage without a
@@ -172,6 +211,47 @@ public:
 	{
 		Transition(*cmd, buffer, after);
 	}
+
+	// --- Buffer barriers (explicit state) ---
+
+	/**
+	 * @brief Records a buffer memory barrier with explicit before/after states.
+	 *
+	 * Unlike the tracking overloads, this does not read or update the buffer's
+	 * tracked state. Graph execution uses these explicit transitions and commits
+	 * the final states with Barrier::SetState().
+	 *
+	 * @param cmd    Command buffer (raw VkCommandBuffer).
+	 * @param buffer Buffer to transition.
+	 * @param before Source logical state.
+	 * @param after  Target logical state.
+	 */
+	static void Transition(VkCommandBuffer cmd,
+	                       const Buffer& buffer,
+	                       BufferState before,
+	                       BufferState after);
+
+	/**
+	 * @brief Convenience overload for vk::raii::CommandBuffer.
+	 */
+	static void Transition(const vk::raii::CommandBuffer& cmd,
+	                       const Buffer& buffer,
+	                       BufferState before,
+	                       BufferState after)
+	{
+		Transition(*cmd, buffer, before, after);
+	}
+
+	/**
+	 * @brief Sets a Buffer's tracked state without recording a barrier.
+	 *
+	 * Intended for committing the final state of a graph barrier plan after
+	 * execution emitted the planned transitions.
+	 *
+	 * @param buffer Buffer whose tracked state is updated.
+	 * @param state  State to record.
+	 */
+	static void SetState(Buffer& buffer, BufferState state);
 };
 
 } // namespace neurus
