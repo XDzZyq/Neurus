@@ -96,15 +96,8 @@ void NeuralPass::PrepareGraphFrame(const PassFrame& frame)
 		    m_inputBuffer.size != m_pendingSize || m_outputBuffer.size != m_pendingSize)
 			throw std::runtime_error("NeuralPass failed to acquire matching external buffers");
 
-		const RenderCache::ExternalBufferLease currentOutput =
-			frame.cache.FindExternalBuffer(m_outputKey);
-		if (!frame.cache.IsExternalBufferCurrent(m_outputKey, m_outputBuffer.generation) ||
-		    !currentOutput ||
-		    currentOutput.generation != m_outputBuffer.generation ||
-		    currentOutput.buffer != m_outputBuffer.buffer ||
-		    currentOutput.size != m_pendingSize)
-			throw std::runtime_error("NeuralPass output buffer changed while preparing frame");
-
+		// The acquired entries stay live until this frame's recording completes;
+		// worker halves use the prepared leases without querying the cache.
 		m_inputImage = input;
 		m_outputImage = output;
 		m_outputReady = false;

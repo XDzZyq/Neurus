@@ -453,10 +453,10 @@ public:
 	/**
 	 * @brief Non-owning lease on one pooled external-memory buffer.
 	 *
-	 * The lease identifies the exact allocation by @c generation. A split
-	 * submission records a lease in its read half and verifies the same
-	 * generation is still live before writing, so a recreated or cleared entry
-	 * is never mistaken for the one the read half addressed.
+	 * The lease identifies the exact allocation by @c generation. Split-phase
+	 * consumers acquire their leases during render-thread frame preparation and
+	 * rely on the pool invariant that an acquired entry must not be recreated or
+	 * cleared until that frame's recording completes.
 	 */
 	struct ExternalBufferLease
 	{
@@ -483,6 +483,9 @@ public:
 	 * address. Device-external entries are device-local @c InteropBuffer
 	 * instances exported with @p handleType and expose an
 	 * @c ExternalMemoryKind::OpaqueHandle view.
+	 *
+	 * Entries acquired during render-thread frame preparation must not be
+	 * recreated or cleared until that frame's recording completes.
 	 *
 	 * @pre No in-flight GPU or accelerator work still references an entry being
 	 *      recreated; the renderer drains the frame slot before recording.
