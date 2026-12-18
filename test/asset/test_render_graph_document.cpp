@@ -97,10 +97,10 @@ TEST(RenderGraphDocument, DefaultGraph)
 	const neurus::test::FakePortSource ports = neurus::test::MakeRealPortSource();
 	const RenderGraphData graph(ports);
 
-	ASSERT_EQ(graph.nodes.size(), 8u);
+	ASSERT_EQ(graph.nodes.size(), 11u);
 	const std::vector<std::string> expected = {
-		"geometry", "shadow_depth", "shadow_intensity", "ssao",
-		"lighting", "compose", "fxaa", "camera",
+		"geometry", "shadow_depth", "shadow_intensity", "ssao", "lighting",
+		"compose", "fxaa", "environment", "area_lut", "lighting_data", "camera",
 	};
 	for (size_t i = 0; i < expected.size(); ++i)
 		EXPECT_EQ(graph.nodes[i]->name, expected[i]);
@@ -138,6 +138,35 @@ TEST(RenderGraphDocument, DefaultGraph)
 		if (!consumed)
 			EXPECT_EQ(node->name, "fxaa") << node->name;
 	}
+
+	const auto* environment = FindNode(graph, "environment");
+	const auto* areaLut = FindNode(graph, "area_lut");
+	const auto* lightingData = FindNode(graph, "lighting_data");
+	ASSERT_NE(environment, nullptr);
+	ASSERT_NE(areaLut, nullptr);
+	ASSERT_NE(lightingData, nullptr);
+	EXPECT_EQ(environment->data.Data()->kind, "Environment");
+	EXPECT_EQ(areaLut->data.Data()->kind, "AreaLightLUT");
+	EXPECT_EQ(lightingData->data.Data()->kind, "LightingData");
+	const auto* lighting = FindNode(graph, "lighting");
+	ASSERT_NE(lighting, nullptr);
+	const auto expectProducer = [&](const std::string& inputPort, const char* producerNode,
+	                                const char* producerPort)
+	{
+		const auto* input = lighting->FindInput(inputPort);
+		ASSERT_NE(input, nullptr) << inputPort;
+		ASSERT_TRUE(input->IsConnected()) << inputPort;
+		EXPECT_EQ(input->incoming.from->owner->name, producerNode) << inputPort;
+		EXPECT_EQ(input->incoming.from->name, producerPort) << inputPort;
+	};
+	expectProducer("U_Irradiance", "environment", "irradiance");
+	expectProducer("U_Prefiltered", "environment", "prefiltered");
+	expectProducer("U_LTC1", "area_lut", "ltc1");
+	expectProducer("U_LTC2", "area_lut", "ltc2");
+	expectProducer("LightBuffer", "lighting_data", "pointLights");
+	expectProducer("SunLightBuffer", "lighting_data", "sunLights");
+	expectProducer("SpotLightBuffer", "lighting_data", "spotLights");
+	expectProducer("AreaLightBuffer", "lighting_data", "areaLights");
 
 	EXPECT_TRUE(neurus::ValidateCPUGraph(graph, ports).empty());
 }
@@ -773,7 +802,7 @@ TEST(RenderGraphDocument, MissingWrongTypeAndInvalidShadersSelectDefaults)
 	std::vector<std::string> problems;
 	const auto restored = neurus::project::FromRecord(Deserialize(Serialize(record)), problems, &resources);
 	EXPECT_TRUE(problems.empty());
-	ASSERT_EQ(restored->nodes.size(), 8u);
+	ASSERT_EQ(restored->nodes.size(), 11u);
 	for (const auto& node : restored->nodes)
 		EXPECT_TRUE(!node->data.Pass() || !node->data.Pass()->shader);
 	EXPECT_EQ(resources.Get<TestShader>(invalid->GetObjectID()), invalid);

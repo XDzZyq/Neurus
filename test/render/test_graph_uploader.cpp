@@ -142,6 +142,40 @@ TEST_F(GraphUploaderTest, DefaultDocumentCompiles)
 	ASSERT_NE(upload.graph, nullptr);
 	EXPECT_EQ(upload.color, "fxaa/outputFXAA");
 	EXPECT_EQ(upload.graph->PassCount(), 7u);
+
+	const auto& compiled = upload.graph->CompiledOrder();
+	ASSERT_EQ(compiled.size(), 11u);
+	const auto findCompiled = [&](const char* name) -> const neurus::RenderGraph::NodeT* {
+		for (const auto* node : compiled)
+			if (node->name == name)
+				return node;
+		return nullptr;
+	};
+	const std::pair<const char*, const char*> providerKinds[] = {
+		{"environment", "Environment"},
+		{"area_lut", "AreaLightLUT"},
+		{"lighting_data", "LightingData"},
+	};
+	for (const auto& [name, kind] : providerKinds)
+	{
+		const auto* node = findCompiled(name);
+		ASSERT_NE(node, nullptr) << name;
+		ASSERT_NE(node->data.Data(), nullptr) << name;
+		EXPECT_EQ(node->data.Data()->kind, kind);
+		EXPECT_EQ(node->data.Pass(), nullptr);
+	}
+	const auto* lighting = findCompiled("lighting");
+	ASSERT_NE(lighting, nullptr);
+	ASSERT_NE(lighting->data.Pass(), nullptr);
+	EXPECT_TRUE(lighting->data.Pass()->externalInputs.empty());
+	for (const char* port : {"U_Irradiance", "U_Prefiltered", "U_LTC1", "U_LTC2",
+	                         "LightBuffer", "SunLightBuffer", "SpotLightBuffer", "AreaLightBuffer"})
+	{
+		const auto input = std::ranges::find_if(lighting->inputs,
+			[&](const auto& socket) { return socket->name == port; });
+		ASSERT_NE(input, lighting->inputs.end()) << port;
+		EXPECT_TRUE((*input)->IsConnected()) << port;
+	}
 }
 
 TEST_F(GraphUploaderTest, DocumentWithoutFxaaKeepsSixPasses)

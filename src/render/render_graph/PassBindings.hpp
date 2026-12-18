@@ -37,6 +37,7 @@ struct GraphBufferPortBinding
 	std::string port;
 	uint32_t binding = 0;
 	vk::DescriptorType type = vk::DescriptorType::eUniformBuffer;
+	bool optional = false; ///< Skip the descriptor when the provider is unavailable.
 };
 
 /// Appends the graph-managed image descriptor for a single port, when applicable.
@@ -48,10 +49,10 @@ void AppendImageBinding(std::vector<GraphImageBinding>& bindings, std::string_vi
 std::optional<vk::DescriptorType> BufferPortDescriptorTypeOf(std::string_view type);
 
 /**
- * @brief Writes image, buffer and external-image descriptors into the pass's set.
+ * @brief Writes image and buffer descriptors into the pass's set.
  *
  * @param pass       Pass whose set is written.
- * @param cache      Resource cache for buffer/external-image collection.
+ * @param cache      Resource cache for pass-owned buffer collection.
  * @param ctx        Per-frame context (frame index).
  * @param resources  Resolved image and buffer resources for this node.
  * @param bindings   Compiled image bindings.

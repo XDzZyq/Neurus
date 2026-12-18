@@ -12,6 +12,7 @@
 #include "editor/events/GraphEvents.hpp"
 #include "editor/events/ShaderEvents.hpp"
 #include "asset/data/RenderGraphData.hpp"
+#include "asset/data/render_graph/CPUGraphValidation.hpp"
 #include "asset/data/ImageData.hpp"
 #include "shader/BuiltInRenderData.hpp"
 #include "shader/ComputeShader.hpp"
@@ -199,6 +200,43 @@ TEST_F(RenderGraphPipelineTest, DefaultDocumentCompilesAndDraws)
 	EXPECT_TRUE(m_renderer->LastGraphReport().diagnostics.empty());
 }
 
+TEST_F(RenderGraphPipelineTest, DefaultDocumentIncludesEnvironmentLutAndLightingDataNodes)
+{
+	if (!HasVulkan())
+		GTEST_SKIP() << "No Vulkan-capable GPU found.";
+
+	ASSERT_NO_FATAL_FAILURE(CreateRenderer());
+	auto document = DefaultDocument();
+	const auto expectDataNode = [&](const char* name, const char* kind)
+	{
+		const auto* node = FindNode(*document, name);
+		ASSERT_NE(node, nullptr) << name;
+		ASSERT_NE(node->data.Data(), nullptr) << name;
+		EXPECT_EQ(node->data.Data()->kind, kind);
+	};
+	expectDataNode("environment", "Environment");
+	expectDataNode("area_lut", "AreaLightLUT");
+	expectDataNode("lighting_data", "LightingData");
+
+	auto* lighting = FindNode(*document, "lighting");
+	ASSERT_NE(lighting, nullptr);
+	for (const char* port : {"U_Irradiance", "U_Prefiltered", "U_LTC1", "U_LTC2",
+	                         "LightBuffer", "SunLightBuffer", "SpotLightBuffer", "AreaLightBuffer"})
+	{
+		const auto* input = FindInput(*lighting, port);
+		ASSERT_NE(input, nullptr) << port;
+		EXPECT_TRUE(input->IsConnected()) << port;
+	}
+	EXPECT_TRUE(m_defaults->Ports().ExternalInputs("LightingPass").empty());
+	EXPECT_TRUE(neurus::ValidateCPUGraph(*document, m_defaults->Ports()).empty());
+
+	ASSERT_NO_FATAL_FAILURE(PostDocument(std::move(document)));
+	ASSERT_NO_FATAL_FAILURE(DrawOneFrame());
+	EXPECT_TRUE(m_renderer->LastGraphReport().compiled);
+	EXPECT_TRUE(m_renderer->LastGraphReport().diagnostics.empty());
+	EXPECT_EQ(m_renderer->ScenePassCount(), 7u);
+}
+
 TEST_F(RenderGraphPipelineTest, FxaaStaysInTheDocumentWhateverTheConfig)
 {
 	if (!HasVulkan())
@@ -243,7 +281,7 @@ TEST_F(RenderGraphPipelineTest, BypassingAndRestoringFxaaChangesActualDispatches
 
 	graph->sceneOutputs["color"] = {"compose", "outputComposed"};
 	ASSERT_NO_FATAL_FAILURE(draw());
-	EXPECT_EQ(graph->nodes.size(), 8u);
+	EXPECT_EQ(graph->nodes.size(), 11u);
 	EXPECT_EQ(m_renderer->ScenePassCount(), 6u);
 	EXPECT_EQ(fxaaDispatches(), 0u);
 	EXPECT_FALSE(m_renderer->GetRenderCache().HasResource("fxaa/outputFXAA"));

@@ -90,6 +90,19 @@ std::vector<std::string> CPUEdgeProblems(const RenderGraphData::SocketOutT& outp
 		problems.push_back("CameraUBO input requires a Camera node output");
 	if (!camera && output.data.type == "CameraUBO")
 		problems.push_back("CameraUBO output cannot supply an image or shadow input");
+	// Data nodes expose provider descriptors without a physical image tag. Their
+	// port type must match the consumer input exactly.
+	if (!camera && output.owner->data.Data())
+	{
+		if (output.data.type != "CameraUBO" && output.data.type != input.data.type)
+			problems.push_back("data output cannot supply input type '" + input.data.type + "'");
+		return problems;
+	}
+	if (!camera && IsBufferPortType(input.data.type))
+	{
+		problems.push_back("buffer input requires a data node output");
+		return problems;
+	}
 	if (node.data.Kind() == "CustomComputePass" && !camera
 	    && (source.extent != GraphExtent::Render || source.layers != GraphLayers::Single
 	        || source.format == GraphFormat::D32Sfloat || source.format == GraphFormat::R32Uint

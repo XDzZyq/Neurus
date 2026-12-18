@@ -7,12 +7,24 @@
 
 #include "core/Log.hpp"
 #include "asset/BuiltInImages.hpp"
+#include "render/Barrier.hpp"
 
 #include <cstdint>
 #include <vector>
 #include <stdexcept>
 
 namespace neurus {
+
+namespace {
+
+/// @brief Leaves a provider-owned light buffer in the shader-readable state.
+void MarkShaderReadable(const GPUBuffer* buffer)
+{
+	if (buffer)
+		Barrier::SetState(*const_cast<GPUBuffer*>(buffer), BufferState::ShaderRead);
+}
+
+} // anonymous namespace
 
 // ---------------------------------------------------------------------------
 // Construction
@@ -62,12 +74,14 @@ LightingCache::LightingCache(const vk::raii::Device& device,
 void LightingCache::UpdatePointLights(const std::vector<PointLightStruct>& lights)
 {
 	m_pointLightSSBO.Upload(lights);
+	MarkShaderReadable(m_pointLightSSBO.gpuBuffer());
 	NEURUS_LOG("[LightingCache] Uploaded " << m_pointLightSSBO.size() << " point lights");
 }
 
 void LightingCache::UpdatePointLight(const PointLightStruct& light, uint32_t index)
 {
 	m_pointLightSSBO.Update(light, index);
+	MarkShaderReadable(m_pointLightSSBO.gpuBuffer());
 }
 
 const GPUBuffer* LightingCache::GetPointLightSSBO() const
@@ -92,12 +106,14 @@ uint32_t LightingCache::GetPointLightCapacity() const
 void LightingCache::UpdateSunLights(const std::vector<SunLightStruct>& lights)
 {
 	m_sunLightSSBO.Upload(lights);
+	MarkShaderReadable(m_sunLightSSBO.gpuBuffer());
 	NEURUS_LOG("[LightingCache] Uploaded " << m_sunLightSSBO.size() << " sun lights");
 }
 
 void LightingCache::UpdateSunLight(const SunLightStruct& light, uint32_t index)
 {
 	m_sunLightSSBO.Update(light, index);
+	MarkShaderReadable(m_sunLightSSBO.gpuBuffer());
 }
 
 const GPUBuffer* LightingCache::GetSunLightSSBO() const
@@ -122,12 +138,14 @@ uint32_t LightingCache::GetSunLightCapacity() const
 void LightingCache::UpdateSpotLights(const std::vector<SpotLightStruct>& lights)
 {
 	m_spotLightSSBO.Upload(lights);
+	MarkShaderReadable(m_spotLightSSBO.gpuBuffer());
 	NEURUS_LOG("[LightingCache] Uploaded " << m_spotLightSSBO.size() << " spot lights");
 }
 
 void LightingCache::UpdateSpotLight(const SpotLightStruct& light, uint32_t index)
 {
 	m_spotLightSSBO.Update(light, index);
+	MarkShaderReadable(m_spotLightSSBO.gpuBuffer());
 }
 
 const GPUBuffer* LightingCache::GetSpotLightSSBO() const
@@ -148,10 +166,12 @@ uint32_t LightingCache::GetSpotLightCapacity() const
 void LightingCache::UpdateAreaLights(const std::vector<AreaLightStruct>& lights)
 {
 	m_areaLightSSBO.Upload(lights);
+	MarkShaderReadable(m_areaLightSSBO.gpuBuffer());
 }
 void LightingCache::UpdateAreaLight(const AreaLightStruct& light, uint32_t index)
 {
 	m_areaLightSSBO.Update(light, index);
+	MarkShaderReadable(m_areaLightSSBO.gpuBuffer());
 }
 const GPUBuffer* LightingCache::GetAreaLightSSBO() const { return m_areaLightSSBO.gpuBuffer(); }
 uint32_t LightingCache::GetAreaLightCount() const { return m_areaLightSSBO.size(); }

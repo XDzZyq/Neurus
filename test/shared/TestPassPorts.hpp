@@ -113,11 +113,11 @@ inline FakePortSource MakeRealPortSource()
 	const std::array<const ShaderData*, 1> fxaaShaders = {fxaa.get()};
 
 	source.Set("SSAOPass", ExtractPassPorts("SSAOPass", ssaoShaders));
-	source.Set("LightingPass", ExtractPassPorts("LightingPass", lightingShaders));
+	auto lightingPorts = ExtractPassPorts("LightingPass", lightingShaders);
+	AddDeclaredPassPorts(lightingPorts, *FindPassKind("LightingPass"));
+	source.Set("LightingPass", std::move(lightingPorts));
 	source.Set("ComposePass", ExtractPassPorts("ComposePass", composeShaders));
 	source.Set("FXAAPass", ExtractPassPorts("FXAAPass", fxaaShaders));
-
-	source.SetExternal("LightingPass", {"U_Irradiance", "U_Prefiltered", "U_LTC1", "U_LTC2"});
 	return source;
 }
 

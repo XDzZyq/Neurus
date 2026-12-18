@@ -75,6 +75,8 @@ PassResources ResolvePassResources(const RenderGraph::NodeT& node,
 				data->ResolveOutput(producer.data.name, cache, ctx);
 			if (!resolved.valid())
 			{
+				if (input->data.optional)
+					continue;
 				throw std::runtime_error("RenderGraph::Execute: data output '"
 				                         + producer.owner->data.id + "."
 				                         + producer.data.name + "' is unavailable");
@@ -450,7 +452,7 @@ void RenderGraph::Compile(const std::set<std::string>* active)
 				if (const auto descriptorType = BufferPortDescriptorTypeOf(port.type))
 				{
 					node->data.Pass()->bufferBindings.push_back(
-						{port.name, port.binding, *descriptorType});
+						{port.name, port.binding, *descriptorType, port.optional});
 					return;
 				}
 			}

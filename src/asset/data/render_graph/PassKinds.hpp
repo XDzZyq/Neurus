@@ -36,18 +36,20 @@ struct PassShaderSource
 };
 
 /**
- * @brief One port a pass declares without a shader declaration.
+ * @brief One port a pass declares without shader port extraction.
  *
- * G-Buffer depth and per-light shadow dependencies have no shader binding.
- * The graph allocates depth and orders the logical shadow tokens.
+ * G-Buffer depth, per-light shadow dependencies and the lighting storage
+ * buffers are fixed roles. The graph allocates depth, orders the logical shadow
+ * tokens and supplies buffer providers through data nodes.
  */
 struct DeclaredPort
 {
 	std::string_view name;
-	std::string_view type;   ///< "d32_sfloat", or "logical" for a token.
+	std::string_view type;   ///< "d32_sfloat", "logical" or "StorageBuffer".
+	uint32_t binding = 0;    ///< Set-0 descriptor binding; 0 for unbuffered roles.
 	uint32_t location = 0;   ///< Distinguishes logical roles with the same type.
 	PortDirection direction = PortDirection::Output;
-	bool optional = false;   ///< Input may remain unconnected.
+	bool optional = false;   ///< Input may remain unconnected or unavailable.
 };
 
 /**
@@ -69,27 +71,27 @@ inline constexpr DeclaredPort kGeometryDeclaredOutputs[] = {
 };
 
 inline constexpr DeclaredPort kShadowDepthDeclaredOutputs[] = {
-	{"point_shadow", "logical", 0},
-	{"sun_shadow", "logical", 1},
-	{"spot_shadow", "logical", 2},
+	{"point_shadow", "logical", 0, 0},
+	{"sun_shadow", "logical", 0, 1},
+	{"spot_shadow", "logical", 0, 2},
 };
 
 inline constexpr DeclaredPort kShadowIntensityDeclaredInputs[] = {
 	// Spot lights share the point-light shader; this is a separate ordering dependency.
-	{"spot_shadow", "logical", 2, PortDirection::Input},
+	{"spot_shadow", "logical", 0, 2, PortDirection::Input},
 };
 
 inline constexpr DeclaredPort kNeuralDeclaredPorts[] = {
-	{"image", "sampler2D", 0, PortDirection::Input},
-	{"camera", "CameraUBO", 0, PortDirection::Input, true},
-	{"outputImage", "image2D", 1, PortDirection::Output},
+	{"image", "sampler2D", 0, 0, PortDirection::Input},
+	{"camera", "CameraUBO", 0, 0, PortDirection::Input, true},
+	{"outputImage", "image2D", 0, 1, PortDirection::Output},
 };
 
-inline constexpr std::string_view kLightingExternalInputs[] = {
-	"U_Irradiance",
-	"U_Prefiltered",
-	"U_LTC1",
-	"U_LTC2",
+inline constexpr DeclaredPort kLightingDeclaredInputs[] = {
+	{"LightBuffer", "StorageBuffer", 5, 0, PortDirection::Input, true},
+	{"SunLightBuffer", "StorageBuffer", 6, 0, PortDirection::Input, true},
+	{"SpotLightBuffer", "StorageBuffer", 11, 0, PortDirection::Input, true},
+	{"AreaLightBuffer", "StorageBuffer", 12, 0, PortDirection::Input, true},
 };
 
 inline constexpr PassShaderSource kGeometryShaders[] = {
@@ -174,8 +176,8 @@ inline constexpr PassKindInfo kPassKinds[] = {
 	{
 		"LightingPass",
 		kLightingShaders,
+		kLightingDeclaredInputs,
 		{},
-		kLightingExternalInputs,
 		kLightingOptionalBindings,
 	},
 	{

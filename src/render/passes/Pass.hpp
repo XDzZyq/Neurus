@@ -41,16 +41,6 @@ struct GraphBufferBinding
 };
 
 /**
- * @brief One image descriptor the pass resolves outside the graph (IBL cubemaps).
- */
-struct GraphExternalImage
-{
-	uint32_t                binding = 0;
-	vk::DescriptorImageInfo info;
-	vk::DescriptorType      type = vk::DescriptorType::eCombinedImageSampler;
-};
-
-/**
  * @brief Everything one node's Record() needs from the graph.
  */
 struct PassFrame
@@ -193,15 +183,6 @@ public:
 	{
 		(void)cache;
 		(void)frameIndex;
-		(void)out;
-	}
-
-	/// @brief Images the pass resolves outside the graph (IBL cubemaps).
-	virtual void CollectGraphExternalImages(RenderCache& cache, const RenderContext& ctx,
-	                                        std::vector<GraphExternalImage>& out) const
-	{
-		(void)cache;
-		(void)ctx;
 		(void)out;
 	}
 

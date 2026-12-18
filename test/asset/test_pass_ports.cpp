@@ -144,10 +144,18 @@ TEST(CPUPorts, LightingPorts)
 	ASSERT_TRUE(shader);
 
 	const std::array<const neurus::ShaderData*, 1> shaders = {shader.get()};
-	const neurus::CPUPorts ports = neurus::ExtractPassPorts("LightingPass", shaders);
+	const neurus::CPUPorts extracted = neurus::ExtractPassPorts("LightingPass", shaders);
+	EXPECT_TRUE(extracted.problems.empty());
+	ASSERT_EQ(extracted.Inputs().size(), 10u);
+	ASSERT_EQ(extracted.Outputs().size(), 1u);
 
+	const neurus::CPUPorts ports = [&] {
+		neurus::CPUPorts result = extracted;
+		neurus::AddDeclaredPassPorts(result, *neurus::FindPassKind("LightingPass"));
+		return result;
+	}();
 	EXPECT_TRUE(ports.problems.empty());
-	ASSERT_EQ(ports.Inputs().size(), 10u);
+	ASSERT_EQ(ports.Inputs().size(), 14u);
 	ASSERT_EQ(ports.Outputs().size(), 1u);
 
 	EXPECT_EQ(ports.Find("gPosition", neurus::PortDirection::Input)->binding, 0u);
@@ -162,10 +170,16 @@ TEST(CPUPorts, LightingPorts)
 	          "sampler2DArray");
 	EXPECT_EQ(ports.Find("outputImage", neurus::PortDirection::Output)->binding, 4u);
 
-	EXPECT_EQ(ports.Find("LightBuffer", neurus::PortDirection::Input), nullptr);
-	EXPECT_EQ(ports.Find("SunLightBuffer", neurus::PortDirection::Input), nullptr);
-	EXPECT_EQ(ports.Find("SpotLightBuffer", neurus::PortDirection::Input), nullptr);
-	EXPECT_EQ(ports.Find("AreaLightBuffer", neurus::PortDirection::Input), nullptr);
+	for (const auto& [name, binding] : {
+		std::pair{"LightBuffer", 5u}, std::pair{"SunLightBuffer", 6u},
+		std::pair{"SpotLightBuffer", 11u}, std::pair{"AreaLightBuffer", 12u}})
+	{
+		const auto* buffer = ports.Find(name, neurus::PortDirection::Input);
+		ASSERT_NE(buffer, nullptr) << name;
+		EXPECT_EQ(buffer->type, "StorageBuffer");
+		EXPECT_EQ(buffer->binding, binding);
+		EXPECT_TRUE(buffer->optional);
+	}
 	EXPECT_EQ(ports.Find("U_LTC1", neurus::PortDirection::Input)->binding, 13u);
 	EXPECT_EQ(ports.Find("U_LTC2", neurus::PortDirection::Input)->binding, 14u);
 }
@@ -246,7 +260,7 @@ TEST(CPUPorts, CustomComputeIdentityHasTypedImageContract)
 	neurus::BuiltInRenderData defaults;
 	const auto shader = defaults.ShaderFor("custom_compute");
 	ASSERT_TRUE(shader);
-	EXPECT_EQ(defaults.Graph()->nodes.size(), 8u);
+	EXPECT_EQ(defaults.Graph()->nodes.size(), 11u);
 	const auto* ports = defaults.Ports().FindPassPorts("CustomComputePass");
 	ASSERT_NE(ports, nullptr);
 	ASSERT_EQ(ports->Inputs().size(), 1u);

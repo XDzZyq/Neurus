@@ -46,6 +46,14 @@ std::optional<GraphOutputTag> BuiltInOutputTag(std::string_view kind, std::strin
 	};
 	static constexpr Output tags[] = {
 		{"Camera", "camera", {GraphFormat::None, GraphUsage::Logical}},
+		{"Environment", "irradiance", {GraphFormat::None, GraphUsage::Logical}},
+		{"Environment", "prefiltered", {GraphFormat::None, GraphUsage::Logical}},
+		{"AreaLightLUT", "ltc1", {GraphFormat::None, GraphUsage::Logical}},
+		{"AreaLightLUT", "ltc2", {GraphFormat::None, GraphUsage::Logical}},
+		{"LightingData", "pointLights", {GraphFormat::None, GraphUsage::Logical}},
+		{"LightingData", "sunLights", {GraphFormat::None, GraphUsage::Logical}},
+		{"LightingData", "spotLights", {GraphFormat::None, GraphUsage::Logical}},
+		{"LightingData", "areaLights", {GraphFormat::None, GraphUsage::Logical}},
 		{"GeometryPass", "gPosition", {GraphFormat::Rgba16f,    GraphUsage::ColorSampled}},
 		{"GeometryPass", "gNormal", {GraphFormat::Rgba16f,    GraphUsage::ColorSampled}},
 		{"GeometryPass", "gAlbedo", {GraphFormat::Rgba8Srgb,  GraphUsage::ColorSampled}},
@@ -128,10 +136,14 @@ static CPUPorts FixedPassPorts(std::string_view name)
 		input("gAlbedo", "sampler2D", 2);
 		input("gMetallicRoughness", "sampler2D", 3);
 		output("outputImage", "image2D", 4);
+		input("LightBuffer", "StorageBuffer", 5, 0, /*optional=*/true);
+		input("SunLightBuffer", "StorageBuffer", 6, 0, /*optional=*/true);
 		input("U_AO", "sampler2D", 7);
 		input("U_Irradiance", "samplerCube", 8);
 		input("U_Prefiltered", "samplerCube", 9);
 		input("U_ShadowArray", "sampler2DArray", 10);
+		input("SpotLightBuffer", "StorageBuffer", 11, 0, /*optional=*/true);
+		input("AreaLightBuffer", "StorageBuffer", 12, 0, /*optional=*/true);
 		input("U_LTC1", "sampler2D", 13);
 		input("U_LTC2", "sampler2D", 14);
 	}
@@ -315,7 +327,9 @@ RenderGraphData::RenderGraphData(const IPortSource& ports)
 		{"gPosition", "Position"}, {"gNormal", "Normal"}, {"gAlbedo", "Base Color"},
 		{"gMetallicRoughness", "Metallic / Roughness"}, {"U_AO", "Occlusion"},
 		{"U_Irradiance", "Diffuse IBL"}, {"U_Prefiltered", "Specular IBL"}, {"U_ShadowArray", "Shadows"},
-		{"U_LTC1", "LTC Matrix"}, {"U_LTC2", "LTC Amplitude"}};
+		{"U_LTC1", "LTC Matrix"}, {"U_LTC2", "LTC Amplitude"},
+		{"LightBuffer", "Point Lights"}, {"SunLightBuffer", "Sun Lights"},
+		{"SpotLightBuffer", "Spot Lights"}, {"AreaLightBuffer", "Area Lights"}};
 	lighting->data.outputAliases = {{"outputImage", "HDR Color"}};
 
 	NodeType* compose = addNode("compose", "ComposePass", 1240, 0);
@@ -328,6 +342,21 @@ RenderGraphData::RenderGraphData(const IPortSource& ports)
 	fxaa->data.alias = "Anti-aliasing (FXAA)";
 	fxaa->data.inputAliases = {{"gInput", "Color"}};
 	fxaa->data.outputAliases = {{"outputFXAA", "Color"}};
+
+	// Provider-owned IBL, LTC and light data endpoints.
+	NodeType* environment = addNode("environment", "Environment", 400, 520);
+	environment->data.alias = "Environment";
+	environment->data.outputAliases = {
+		{"irradiance", "Diffuse IBL"}, {"prefiltered", "Specular IBL"}};
+	NodeType* areaLut = addNode("area_lut", "AreaLightLUT", 820, 260);
+	areaLut->data.alias = "Area Light LUT";
+	areaLut->data.outputAliases = {{"ltc1", "LTC Matrix"}, {"ltc2", "LTC Amplitude"}};
+	NodeType* lightingData = addNode("lighting_data", "LightingData", 820, 520);
+	lightingData->data.alias = "Lighting Data";
+	lightingData->data.outputAliases = {
+		{"pointLights", "Point Lights"}, {"sunLights", "Sun Lights"},
+		{"spotLights", "Spot Lights"}, {"areaLights", "Area Lights"}};
+
 	NodeType* camera = addNode("camera", "Camera", -340, 0);
 	camera->data.alias = "Camera";
 	camera->data.outputAliases = {{"camera", "Camera"}};
@@ -350,6 +379,16 @@ RenderGraphData::RenderGraphData(const IPortSource& ports)
 	connect(*geometry, "gMetallicRoughness", *lighting, "gMetallicRoughness");
 	connect(*ssao, "outputSSAO", *lighting, "U_AO");
 	connect(*shadowIntensity, "outputShadow", *lighting, "U_ShadowArray");
+
+	// External providers feed Lighting through data nodes.
+	connect(*environment, "irradiance", *lighting, "U_Irradiance");
+	connect(*environment, "prefiltered", *lighting, "U_Prefiltered");
+	connect(*areaLut, "ltc1", *lighting, "U_LTC1");
+	connect(*areaLut, "ltc2", *lighting, "U_LTC2");
+	connect(*lightingData, "pointLights", *lighting, "LightBuffer");
+	connect(*lightingData, "sunLights", *lighting, "SunLightBuffer");
+	connect(*lightingData, "spotLights", *lighting, "SpotLightBuffer");
+	connect(*lightingData, "areaLights", *lighting, "AreaLightBuffer");
 
 	connect(*lighting, "outputImage", *compose, "gHDRColor");
 	connect(*geometry, "gEmissionColor", *compose, "gEmissionColor");

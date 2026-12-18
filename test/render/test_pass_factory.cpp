@@ -66,15 +66,11 @@ TEST(BuiltInRenderDataTest, PortsComeFromTheShaders)
 
 	const CPUPorts* lighting = catalog.FindPassPorts("LightingPass");
 	ASSERT_NE(lighting, nullptr);
-	EXPECT_EQ(lighting->Inputs().size(), 10u);
+	EXPECT_EQ(lighting->Inputs().size(), 14u);
 	EXPECT_EQ(lighting->Outputs().size(), 1u);
 
 	const std::vector<std::string> externals = catalog.ExternalInputs("LightingPass");
-	ASSERT_EQ(externals.size(), 4u);
-	EXPECT_EQ(externals[0], "U_Irradiance");
-	EXPECT_EQ(externals[1], "U_Prefiltered");
-	EXPECT_EQ(externals[2], "U_LTC1");
-	EXPECT_EQ(externals[3], "U_LTC2");
+	EXPECT_TRUE(externals.empty());
 
 	const CPUPorts* shadowIntensity = catalog.FindPassPorts("ShadowIntensityPass");
 	ASSERT_NE(shadowIntensity, nullptr);

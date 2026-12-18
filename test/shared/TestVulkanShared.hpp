@@ -380,20 +380,63 @@ protected:
 		const neurus::CPUPorts& ports = declared ? *declared : noPorts;
 		const std::vector<neurus::GraphImageBinding> bindings =
 			neurus::test::BuildTestImageBindings(ports, pass);
-		// Standalone pass tests supply the Camera resource explicitly. Production
-		// only resolves this buffer through the node's actual incoming edge.
+		std::vector<neurus::GraphBufferPortBinding> bufferBindings;
+		// Standalone pass tests supply provider resources explicitly. Production
+		// only resolves these through the node's actual incoming data edges.
+		const auto bindDataImage = [&](const neurus::RenderGraph::DataBody& source,
+		                              const char* portName, const char* outputPort)
+		{
+			const auto* declared = ports.Find(portName, neurus::PortDirection::Input);
+			if (!declared)
+				return;
+			const auto resolved = source.ResolveOutput(outputPort, cache, ctx);
+			if (!resolved.valid() || !resolved.IsImage())
+				return;
+			resources.SetInputImageDescriptor(declared->name, resolved.image, resolved.descriptorType);
+			if (resolved.trackedImage)
+				resources.SetInput(declared->name, resolved.trackedImage);
+		};
+		const neurus::RenderGraph::DataBody environmentSource{"Environment"};
+		bindDataImage(environmentSource, "U_Irradiance", "irradiance");
+		bindDataImage(environmentSource, "U_Prefiltered", "prefiltered");
+		const neurus::RenderGraph::DataBody areaLutSource{"AreaLightLUT"};
+		bindDataImage(areaLutSource, "U_LTC1", "ltc1");
+		bindDataImage(areaLutSource, "U_LTC2", "ltc2");
+
 		const neurus::RenderGraph::DataBody cameraSource{"Camera"};
 		const auto camera = cameraSource.ResolveOutput("camera", cache, ctx);
-		std::vector<neurus::GraphBufferPortBinding> bufferBindings;
 		if (camera.valid() && camera.IsBuffer())
 		{
 			for (const auto& port : ports.Inputs())
 			{
 				if (port.type != "CameraUBO") continue;
 				resources.SetInputBuffer(port.name, camera.buffer, camera.trackedBuffer);
-				bufferBindings.push_back({port.name, port.binding, vk::DescriptorType::eUniformBuffer});
+				bufferBindings.push_back({port.name, port.binding,
+				                          vk::DescriptorType::eUniformBuffer, port.optional});
 			}
 		}
+		const auto bindDataBuffer = [&](const neurus::RenderGraph::DataBody& source,
+		                                const char* portName, const char* outputPort,
+		                                vk::DescriptorType type)
+		{
+			const auto* declared = ports.Find(portName, neurus::PortDirection::Input);
+			if (!declared)
+				return;
+			const auto resolved = source.ResolveOutput(outputPort, cache, ctx);
+			if (!resolved.valid() || !resolved.IsBuffer())
+				return;
+			resources.SetInputBuffer(declared->name, resolved.buffer, resolved.trackedBuffer);
+			bufferBindings.push_back({declared->name, declared->binding, type, declared->optional});
+		};
+		const neurus::RenderGraph::DataBody lightingSource{"LightingData"};
+		bindDataBuffer(lightingSource, "LightBuffer", "pointLights",
+		               vk::DescriptorType::eStorageBuffer);
+		bindDataBuffer(lightingSource, "SunLightBuffer", "sunLights",
+		               vk::DescriptorType::eStorageBuffer);
+		bindDataBuffer(lightingSource, "SpotLightBuffer", "spotLights",
+		               vk::DescriptorType::eStorageBuffer);
+		bindDataBuffer(lightingSource, "AreaLightBuffer", "areaLights",
+		               vk::DescriptorType::eStorageBuffer);
 		neurus::WritePassBindings(pass, cache, ctx, resources, bindings, bufferBindings);
 
 		const neurus::PassFrame frame{cache, ctx, std::move(resources), ctx.frameIndex};

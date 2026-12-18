@@ -97,7 +97,11 @@ void WritePassBindings(Pass& pass,
 	{
 		const auto* buffer = resources.InputBuffer(binding.port);
 		if (!buffer || !buffer->buffer)
+		{
+			if (binding.optional)
+				continue;
 			throw std::runtime_error("Graph buffer input '" + binding.port + "' is unavailable");
+		}
 		set->WriteBuffer(binding.binding, *buffer, binding.type);
 	}
 
@@ -107,14 +111,6 @@ void WritePassBindings(Pass& pass,
 	{
 		if (buffer.info.buffer)
 			set->WriteBuffer(buffer.binding, buffer.info, buffer.type);
-	}
-
-	std::vector<GraphExternalImage> externals;
-	pass.CollectGraphExternalImages(cache, ctx, externals);
-	for (const GraphExternalImage& external : externals)
-	{
-		if (external.info.imageView)
-			set->WriteImage(external.binding, external.info, external.type);
 	}
 }
 

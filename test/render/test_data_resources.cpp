@@ -336,6 +336,7 @@ TEST_F(DataResourcesTest, LightingDataResolvesStorageBuffers)
 	lighting->UpdatePointLights(lights);
 	const GPUBuffer* pointSSBO = lighting->GetPointLightSSBO();
 	ASSERT_NE(pointSSBO, nullptr);
+	EXPECT_EQ(pointSSBO->State(), BufferState::ShaderRead);
 
 	const DataOutputResolution resolved = body.ResolveOutput("pointLights", *m_cache, ctx);
 	ASSERT_TRUE(resolved.valid());

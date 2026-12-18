@@ -291,8 +291,8 @@ void AddDeclaredPassPorts(CPUPorts& ports, const PassKindInfo& kind)
 {
 	for (const DeclaredPort& port : kind.declaredPorts)
 	{
-		ports.Add({std::string(port.name), port.direction, std::string(port.type), 0, port.location,
-		           std::nullopt, port.optional});
+		ports.Add({std::string(port.name), port.direction, std::string(port.type), port.binding,
+		           port.location, std::nullopt, port.optional});
 	}
 }
 
