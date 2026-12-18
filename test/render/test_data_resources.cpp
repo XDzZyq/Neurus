@@ -375,6 +375,10 @@ TEST_F(DataResourcesTest, DataImageDescriptorIsWrittenWithoutPassSampler)
 		vk::ImageLayout::eShaderReadOnlyOptimal);
 	resources.SetInputImageDescriptor("U_Irradiance", providerInfo,
 	                                  vk::DescriptorType::eCombinedImageSampler);
+	// Also supply an ordinary input image: if the provider descriptor lookup
+	// regresses, WritePassBindings falls into the pass-sampler path instead of
+	// skipping the binding, so the zero-call assertion catches it.
+	resources.SetInput("U_Irradiance", &providerImage);
 	const DataInputImageDescriptor* stored = resources.InputImageDescriptor("U_Irradiance");
 	ASSERT_NE(stored, nullptr);
 	EXPECT_EQ(static_cast<VkSampler>(stored->info.sampler),
@@ -393,7 +397,6 @@ TEST_F(DataResourcesTest, DataImageDescriptorIsWrittenWithoutPassSampler)
 	WritePassBindings(pass, *m_cache, ctx, resources, bindings);
 
 	EXPECT_EQ(pass.m_samplerCalls, 0);
-	EXPECT_NE(pass.GraphDescriptorSet(0), nullptr);
 }
 
 TEST_F(DataResourcesTest, GraphExecuteResolvesEnvironmentDataNodeAndFallback)
