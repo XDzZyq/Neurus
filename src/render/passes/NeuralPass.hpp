@@ -25,23 +25,33 @@ public:
 
 	PassIO GetIO() const override { return {"NeuralPass", {}, {}}; }
 	PassStats Record(vk::CommandBuffer, const PassFrame&) override;
-	void RecordRead(vk::CommandBuffer cmd, const PassFrame& frame);
+
+	/// @brief Acquires and validates external buffers and records pending views.
+	///
+	/// Runs on the render thread during graph resource planning before any
+	/// command buffer records. No GPU barriers or copies are staged here.
+	void PrepareGraphFrame(const PassFrame& frame) override;
+
+	std::vector<GraphPortAccessOverride> GraphPortAccessOverrides() const override;
+	void CollectGraphAccesses(const PassFrame& frame,
+	                          std::vector<GraphImageAccess>& images,
+	                          std::vector<GraphBufferAccess>& buffers) const override;
+
+	/// @brief Records the image-to-buffer readback copy using prepared state.
+	void RecordRead(vk::CommandBuffer cmd);
 	void UseExternalMemory(bool enabled);
 	bool UsesExternalMemory() const { return m_useExternalMemory; }
 	bridge::ExternalMemoryView InputView() const;
 	bridge::ExternalMemoryView OutputView() const;
 
 	/// @brief Marks the pooled output buffer as ready for RecordWrite.
-	///
-	/// Host-visible outputs are marked HostWrite here so the following
-	/// HostWrite -> TransferSrc barrier sources Host/HostWrite. Device-external
-	/// outputs keep their tracked state.
 	void MarkOutputReady();
 
 	/// @brief CPU fallback: copies the host-visible input buffer to the output
-	///        buffer, marks it HostWrite and marks the output ready.
+	///        buffer and marks the output ready.
 	void PassThroughInput();
 
+	/// @brief Records the buffer-to-image write copy using prepared state.
 	void RecordWrite(vk::CommandBuffer cmd);
 
 	/// @brief Drops pending split-submission state after an aborted frame.
@@ -58,8 +68,8 @@ private:
 	vk::ExternalMemoryHandleTypeFlagBits m_externalMemoryHandleType = {};
 	std::string m_inputKey;
 	std::string m_outputKey;
+	Image* m_inputImage = nullptr;
 	Image* m_outputImage = nullptr;
-	RenderCache* m_pendingCache = nullptr;
 	RenderCache::ExternalBufferLease m_inputBuffer;
 	RenderCache::ExternalBufferLease m_outputBuffer;
 	vk::DeviceSize m_pendingSize = 0;

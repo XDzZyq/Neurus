@@ -1,6 +1,5 @@
 #include "NeuralPass.hpp"
 
-#include "render/Barrier.hpp"
 #include "render/Image.hpp"
 #include "render/RenderCache.hpp"
 #include "render/resources/ShaderGPU.hpp"
@@ -46,8 +45,8 @@ PassStats NeuralPass::Record(vk::CommandBuffer, const PassFrame&)
 
 void NeuralPass::ClearPendingState()
 {
+	m_inputImage = nullptr;
 	m_outputImage = nullptr;
-	m_pendingCache = nullptr;
 	m_inputBuffer = {};
 	m_outputBuffer = {};
 	m_pendingSize = 0;
@@ -59,7 +58,7 @@ void NeuralPass::Cancel()
 	ClearPendingState();
 }
 
-void NeuralPass::RecordRead(vk::CommandBuffer cmd, const PassFrame& frame)
+void NeuralPass::PrepareGraphFrame(const PassFrame& frame)
 {
 	ClearPendingState();
 	try
@@ -97,7 +96,16 @@ void NeuralPass::RecordRead(vk::CommandBuffer cmd, const PassFrame& frame)
 		    m_inputBuffer.size != m_pendingSize || m_outputBuffer.size != m_pendingSize)
 			throw std::runtime_error("NeuralPass failed to acquire matching external buffers");
 
-		m_pendingCache = &frame.cache;
+		const RenderCache::ExternalBufferLease currentOutput =
+			frame.cache.FindExternalBuffer(m_outputKey);
+		if (!frame.cache.IsExternalBufferCurrent(m_outputKey, m_outputBuffer.generation) ||
+		    !currentOutput ||
+		    currentOutput.generation != m_outputBuffer.generation ||
+		    currentOutput.buffer != m_outputBuffer.buffer ||
+		    currentOutput.size != m_pendingSize)
+			throw std::runtime_error("NeuralPass output buffer changed while preparing frame");
+
+		m_inputImage = input;
 		m_outputImage = output;
 		m_outputReady = false;
 
@@ -107,18 +115,77 @@ void NeuralPass::RecordRead(vk::CommandBuffer cmd, const PassFrame& frame)
 			m_loggedExternalSize = size;
 			m_externalBuffersLogged = true;
 		}
+	}
+	catch (...)
+	{
+		ClearPendingState();
+		throw;
+	}
+}
 
-		Barrier::Transition(cmd, *input, ImageState::TransferSrc);
-		Barrier::Transition(cmd, *m_inputBuffer.buffer, BufferState::TransferDst);
+std::vector<GraphPortAccessOverride> NeuralPass::GraphPortAccessOverrides() const
+{
+	return {
+		{"image", GraphImageUsage::TransferRead, GraphAccessPhase::NeuralRead, std::nullopt},
+		{"outputImage", GraphImageUsage::TransferWrite, GraphAccessPhase::NeuralWrite, std::nullopt},
+	};
+}
+
+void NeuralPass::CollectGraphAccesses(const PassFrame& frame,
+                                      std::vector<GraphImageAccess>& images,
+                                      std::vector<GraphBufferAccess>& buffers) const
+{
+	(void)images;
+	(void)frame;
+	if (!m_inputBuffer.buffer || !m_outputBuffer.buffer)
+		throw std::logic_error("NeuralPass::CollectGraphAccesses called before PrepareGraphFrame");
+
+	GraphBufferAccess inputWrite;
+	inputWrite.buffer = m_inputBuffer.buffer;
+	inputWrite.usage = GraphBufferUsage::TransferWrite;
+	inputWrite.phase = GraphAccessPhase::NeuralRead;
+	inputWrite.timing = GraphAccessTiming::Before;
+	buffers.push_back(inputWrite);
+
+	if (m_inputBuffer.view.kind == bridge::ExternalMemoryKind::HostPointer)
+	{
+		GraphBufferAccess inputHostRead;
+		inputHostRead.buffer = m_inputBuffer.buffer;
+		inputHostRead.usage = GraphBufferUsage::HostRead;
+		inputHostRead.phase = GraphAccessPhase::NeuralRead;
+		inputHostRead.timing = GraphAccessTiming::After;
+		buffers.push_back(inputHostRead);
+	}
+
+	GraphBufferAccess outputExternalWrite;
+	outputExternalWrite.buffer = m_outputBuffer.buffer;
+	outputExternalWrite.usage = m_outputBuffer.hostVisible
+		? GraphBufferUsage::HostWrite
+		: GraphBufferUsage::ExternalWrite;
+	outputExternalWrite.phase = GraphAccessPhase::NeuralWrite;
+	outputExternalWrite.timing = GraphAccessTiming::Before;
+	buffers.push_back(outputExternalWrite);
+
+	GraphBufferAccess outputTransferRead;
+	outputTransferRead.buffer = m_outputBuffer.buffer;
+	outputTransferRead.usage = GraphBufferUsage::TransferRead;
+	outputTransferRead.phase = GraphAccessPhase::NeuralWrite;
+	outputTransferRead.timing = GraphAccessTiming::Before;
+	buffers.push_back(outputTransferRead);
+}
+
+void NeuralPass::RecordRead(vk::CommandBuffer cmd)
+{
+	try
+	{
+		if (!m_inputImage || !m_inputBuffer.buffer || m_pendingSize == 0)
+			throw std::logic_error("NeuralPass::RecordRead called before PrepareGraphFrame");
+
 		const vk::BufferImageCopy region({}, {}, {},
 			vk::ImageSubresourceLayers(vk::ImageAspectFlagBits::eColor, 0, 0, 1),
 			vk::Offset3D{}, vk::Extent3D(m_width, m_height, 1));
-		cmd.copyImageToBuffer(*input->ImageHandle(), vk::ImageLayout::eTransferSrcOptimal,
+		cmd.copyImageToBuffer(*m_inputImage->ImageHandle(), vk::ImageLayout::eTransferSrcOptimal,
 		                      m_inputBuffer.buffer->buffer(), region);
-		// Host-visible (HostPointer) views are read by the CPU after the timeline
-		// wait; opaque handles stay TransferDst for the accelerator consumer.
-		if (m_inputBuffer.view.kind == bridge::ExternalMemoryKind::HostPointer)
-			Barrier::Transition(cmd, *m_inputBuffer.buffer, BufferState::HostRead);
 	}
 	catch (...)
 	{
@@ -130,28 +197,21 @@ void NeuralPass::RecordRead(vk::CommandBuffer cmd, const PassFrame& frame)
 bridge::ExternalMemoryView NeuralPass::InputView() const
 {
 	if (!m_inputBuffer.buffer)
-		throw std::logic_error("NeuralPass input buffer has not been recorded");
+		throw std::logic_error("NeuralPass input buffer has not been prepared");
 	return m_inputBuffer.view;
 }
 
 bridge::ExternalMemoryView NeuralPass::OutputView() const
 {
 	if (!m_outputBuffer.buffer)
-		throw std::logic_error("NeuralPass output buffer has not been recorded");
+		throw std::logic_error("NeuralPass output buffer has not been prepared");
 	return m_outputBuffer.view;
 }
 
 void NeuralPass::MarkOutputReady()
 {
 	if (!m_outputBuffer.buffer || !m_outputImage)
-		throw std::logic_error("NeuralPass has no recorded output buffer");
-	if (m_outputBuffer.hostVisible)
-	{
-		// An accelerator or the CPU pass-through wrote the mapped host memory;
-		// restore HostWrite so RecordWrite's TransferSrc barrier sources
-		// Host/HostWrite instead of the previous frame's TransferSrc.
-		m_outputBuffer.buffer->MarkHostWrite();
-	}
+		throw std::logic_error("NeuralPass has no prepared output buffer");
 	m_outputReady = true;
 	if (m_useExternalMemory && !m_externalExecutionLogged)
 	{
@@ -164,8 +224,8 @@ void NeuralPass::PassThroughInput()
 {
 	try
 	{
-		if (!m_inputBuffer.buffer || !m_outputBuffer.buffer || !m_outputImage)
-			throw std::logic_error("NeuralPass pass-through requires recorded buffers");
+		if (!m_inputBuffer.buffer || !m_outputBuffer.buffer || !m_outputImage || !m_inputImage)
+			throw std::logic_error("NeuralPass pass-through requires prepared buffers");
 		if (!m_inputBuffer.hostVisible || !m_outputBuffer.hostVisible)
 			throw std::logic_error("NeuralPass pass-through requires host-visible buffers");
 		if (m_pendingSize == 0 ||
@@ -178,8 +238,6 @@ void NeuralPass::PassThroughInput()
 		std::memcpy(outputData, inputData, static_cast<std::size_t>(m_pendingSize));
 		m_inputBuffer.buffer->Unmap();
 		m_outputBuffer.buffer->Unmap();
-		// MarkOutputReady() restores HostWrite on the host-visible output so the
-		// following TransferSrc barrier sources Host/HostWrite.
 		MarkOutputReady();
 	}
 	catch (...)
@@ -193,27 +251,13 @@ void NeuralPass::RecordWrite(vk::CommandBuffer cmd)
 {
 	try
 	{
-		if (!m_outputReady || !m_outputImage || !m_pendingCache || !m_outputBuffer.buffer)
+		if (!m_outputReady || !m_outputImage || !m_outputBuffer.buffer)
 			throw std::logic_error("NeuralPass has no staged output");
-		if (!m_pendingCache->IsExternalBufferCurrent(m_outputKey, m_outputBuffer.generation))
-			throw std::runtime_error("NeuralPass output buffer changed between RecordRead and RecordWrite");
 
-		const RenderCache::ExternalBufferLease current =
-			m_pendingCache->FindExternalBuffer(m_outputKey);
-		if (!current ||
-		    current.generation != m_outputBuffer.generation ||
-		    current.buffer != m_outputBuffer.buffer ||
-		    current.size != m_pendingSize)
-			throw std::runtime_error("NeuralPass output buffer changed between RecordRead and RecordWrite");
-
-		// Host path: MarkOutputReady()/PassThroughInput() left HostWrite as the
-		// source state. Device path keeps the state tracked by prior frames.
-		Barrier::Transition(cmd, *current.buffer, BufferState::TransferSrc);
-		Barrier::Transition(cmd, *m_outputImage, ImageState::TransferDst);
 		const vk::BufferImageCopy region({}, {}, {},
 			vk::ImageSubresourceLayers(vk::ImageAspectFlagBits::eColor, 0, 0, 1),
 			vk::Offset3D{}, vk::Extent3D(m_width, m_height, 1));
-		cmd.copyBufferToImage(current.buffer->buffer(), *m_outputImage->ImageHandle(),
+		cmd.copyBufferToImage(m_outputBuffer.buffer->buffer(), *m_outputImage->ImageHandle(),
 		                      vk::ImageLayout::eTransferDstOptimal, region);
 		ClearPendingState();
 	}

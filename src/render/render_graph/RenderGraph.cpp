@@ -594,8 +594,7 @@ RenderGraph::ExecutionResult RenderGraph::SequentialExecute(vk::CommandBuffer cm
 			const auto cpuBegin = std::chrono::steady_clock::now();
 
 			{
-				const PassFrame frame{cache, ctx, std::move(entry.resources), ctx.frameIndex};
-				neuralPass->RecordRead(cmd, frame);
+				neuralPass->RecordRead(cmd);
 				EmitGraphPhaseOps(cmd, nodePlan.neuralReadAfter);
 			}
 
@@ -1121,8 +1120,7 @@ RenderGraph::ExecutionResult RenderGraph::ParallelExecute(vk::CommandBuffer cmd,
 			const auto cpuBegin = std::chrono::steady_clock::now();
 			double passCPUMs = 0.0;
 			{
-				const PassFrame frame{cache, ctx, std::move(entry.resources), ctx.frameIndex};
-				neuralPass->RecordRead(nodeCmd, frame);
+				neuralPass->RecordRead(nodeCmd);
 				EmitGraphPhaseOps(nodeCmd, nodePlan.neuralReadAfter);
 				const auto cpuEnd = std::chrono::steady_clock::now();
 				passCPUMs = std::chrono::duration<double, std::milli>(cpuEnd - cpuBegin).count();
