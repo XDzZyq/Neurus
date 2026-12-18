@@ -174,17 +174,20 @@ TEST_F(LightingPassTest, Constructor_CreatesValidPipeline)
 	}
 
 	const auto overrides = m_lightingPass->GraphPortAccessOverrides();
-	ASSERT_EQ(overrides.size(), 4u);
+	ASSERT_EQ(overrides.size(), 6u);
 	for (const auto& override : overrides)
 	{
 		SCOPED_TRACE(std::string(override.port));
 		EXPECT_EQ(override.usage, GraphImageUsage::SampledRead);
 		EXPECT_EQ(override.phase, GraphAccessPhase::Pass);
-		const bool environment = override.port == "U_Irradiance" || override.port == "U_Prefiltered";
-		EXPECT_EQ(override.clearWhenUndefined.has_value(), environment);
-		if (environment)
+		const bool whiteFallback = override.port == "U_AO";
+		const bool blackFallback = override.port == "U_Irradiance"
+		                        || override.port == "U_Prefiltered"
+		                        || override.port == "U_ShadowArray";
+		EXPECT_EQ(override.clearWhenUndefined.has_value(), whiteFallback || blackFallback);
+		if (whiteFallback || blackFallback)
 			for (const float value : override.clearWhenUndefined->float32)
-				EXPECT_EQ(value, 0.0f);
+				EXPECT_EQ(value, whiteFallback ? 1.0f : 0.0f);
 	}
 }
 

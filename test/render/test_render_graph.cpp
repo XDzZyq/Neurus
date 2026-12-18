@@ -17,8 +17,12 @@
 #include "render/RenderCache.hpp"
 #include "shared/TestVulkanShared.hpp"
 
+#include <atomic>
 #include <cstdint>
+#include <optional>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 using namespace neurus;
@@ -561,4 +565,357 @@ TEST(RenderGraphTest, CompileAllowsDeclaredExternalInput)
 
 	EXPECT_NO_THROW(g.Compile());
 	EXPECT_EQ(g.CompiledOrder().size(), 1u);
+}
+
+// ---------------------------------------------------------------------------
+// Compiled execution plan and graph-owned barrier execution.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+class PortPass : public Pass
+{
+public:
+	explicit PortPass(std::string name) : m_name(std::move(name)) {}
+
+	PassIO GetIO() const override
+	{
+		PassIO io;
+		io.name = m_name;
+		return io;
+	}
+
+	PassStats Record(vk::CommandBuffer, const PassFrame&) override
+	{
+		m_records.fetch_add(1);
+		return {};
+	}
+
+	std::vector<GraphPortAccessOverride> GraphPortAccessOverrides() const override
+	{
+		return m_overrides;
+	}
+
+	std::vector<GraphPortAccessOverride> m_overrides;
+	std::atomic<int> m_records{0};
+
+private:
+	std::string m_name;
+};
+
+GraphOutputTag StorageTag()
+{
+	return GraphOutputTag{GraphFormat::Rgba16f, GraphUsage::StorageSampled};
+}
+
+bool HasPred(const std::vector<size_t>& preds, const size_t value)
+{
+	for (const size_t pred : preds)
+		if (pred == value)
+			return true;
+	return false;
+}
+
+size_t PlanIndex(const RenderExecutionPlan& plan, const std::string_view nodeId)
+{
+	const auto& nodes = plan.Nodes();
+	for (size_t i = 0; i < nodes.size(); ++i)
+		if (nodes[i].nodeId == nodeId)
+			return i;
+	return static_cast<size_t>(-1);
+}
+
+} // anonymous namespace
+
+class RenderGraphExecutionPlanTest : public VulkanTestShared
+{
+};
+
+class RenderGraphBarrierExecutionTest : public VulkanTestShared
+{
+};
+
+TEST_F(RenderGraphExecutionPlanTest, CompileCachesStaticPortAccesses)
+{
+	PortPass writer("WriterPass");
+	PortPass reader("ReaderPass");
+	PortPass third("ThirdWriter");
+	RenderGraph graph;
+
+	auto* writeNode = graph.AddPass(&writer, MakePorts({
+		{"outputImage", PortDirection::Output, "image2D", 1, 0, StorageTag()},
+	}), {}, "write");
+	auto* readNode = graph.AddPass(&reader, MakePorts({
+		{"inputImage", PortDirection::Input, "sampler2D", 0, 0},
+	}), {}, "read");
+	auto* thirdNode = graph.AddPass(&third, MakePorts({
+		{"outputImage", PortDirection::Output, "image2D", 1, 0, StorageTag()},
+	}), {}, "third");
+	ASSERT_TRUE(graph.Connect(writeNode, "outputImage", readNode, "inputImage"));
+
+	graph.Compile();
+	const RenderExecutionPlan& plan = graph.ExecutionPlan();
+	ASSERT_FALSE(plan.Empty());
+	ASSERT_EQ(plan.NodeCount(), 3u);
+
+	const RenderPlanNode* writeEntry = plan.FindNode("write");
+	ASSERT_NE(writeEntry, nullptr);
+	ASSERT_EQ(writeEntry->images.size(), 1u);
+	EXPECT_EQ(writeEntry->images[0].resourceKey, "write/outputImage");
+	EXPECT_EQ(writeEntry->images[0].usage, GraphImageUsage::StorageWrite);
+	EXPECT_TRUE(writeEntry->images[0].ownOutput);
+
+	const RenderPlanNode* readEntry = plan.FindNode("read");
+	ASSERT_NE(readEntry, nullptr);
+	ASSERT_EQ(readEntry->images.size(), 1u);
+	EXPECT_EQ(readEntry->images[0].resourceKey, "write/outputImage");
+	EXPECT_EQ(readEntry->images[0].resourcePort, "outputImage");
+	EXPECT_EQ(readEntry->images[0].usage, GraphImageUsage::SampledRead);
+	EXPECT_EQ(readEntry->images[0].phase, GraphAccessPhase::Pass);
+	EXPECT_TRUE(readEntry->images[0].dataKind.empty());
+	EXPECT_FALSE(readEntry->images[0].ownOutput);
+
+	ASSERT_TRUE(graph.Connect(thirdNode, "outputImage", readNode, "inputImage"));
+	EXPECT_TRUE(graph.ExecutionPlan().Empty());
+
+	graph.Compile();
+	EXPECT_FALSE(graph.ExecutionPlan().Empty());
+	graph.Reset();
+	EXPECT_TRUE(graph.ExecutionPlan().Empty());
+
+	graph.Compile();
+	EXPECT_FALSE(graph.ExecutionPlan().Empty());
+	RenderGraph::GraphT empty;
+	graph.Adopt(std::move(empty));
+	EXPECT_TRUE(graph.ExecutionPlan().Empty());
+}
+
+TEST_F(RenderGraphExecutionPlanTest, CompileAppliesOverridesAndGroupsByPhase)
+{
+	PortPass consumer("ConsumerPass");
+	consumer.m_overrides = {
+		{"inputTexture", GraphImageUsage::SampledRead, GraphAccessPhase::NeuralWrite},
+		{"outputImage", GraphImageUsage::StorageWrite, GraphAccessPhase::NeuralRead},
+	};
+	RenderGraph graph;
+	auto* environment = graph.AddDataSource("Environment", "environment");
+	auto* node = graph.AddPass(&consumer, MakePorts({
+		{"inputTexture", PortDirection::Input, "samplerCube", 0, 0},
+		{"outputImage", PortDirection::Output, "image2D", 1, 0, StorageTag()},
+	}), {}, "consumer");
+	ASSERT_TRUE(graph.Connect(environment, "irradiance", node, "inputTexture"));
+
+	graph.Compile();
+	const RenderPlanNode* entry = graph.ExecutionPlan().FindNode("consumer");
+	ASSERT_NE(entry, nullptr);
+	ASSERT_EQ(entry->overrides.size(), 2u);
+	ASSERT_EQ(entry->images.size(), 2u);
+	EXPECT_EQ(entry->images[0].resourceKey, "consumer/outputImage");
+	EXPECT_EQ(entry->images[0].phase, GraphAccessPhase::NeuralRead);
+	EXPECT_EQ(entry->images[1].resourceKey, "environment/irradiance");
+	EXPECT_EQ(entry->images[1].phase, GraphAccessPhase::NeuralWrite);
+	EXPECT_EQ(entry->images[1].dataKind, "Environment");
+}
+
+TEST_F(RenderGraphExecutionPlanTest, DataNodeBufferOutputsFeedStaticAccesses)
+{
+	PortPass consumer("ConsumerPass");
+	RenderGraph graph;
+	auto* lightingData = graph.AddDataSource("LightingData", "lighting_data");
+	auto* node = graph.AddPass(&consumer, MakePorts({
+		{"LightBuffer", PortDirection::Input, "StorageBuffer", 5, 0, std::nullopt, true},
+	}), {}, "probe");
+	ASSERT_TRUE(graph.Connect(lightingData, "pointLights", node, "LightBuffer"));
+	graph.Compile();
+
+	const RenderPlanNode* entry = graph.ExecutionPlan().FindNode("probe");
+	ASSERT_NE(entry, nullptr);
+	EXPECT_TRUE(entry->images.empty());
+	ASSERT_EQ(entry->buffers.size(), 1u);
+	EXPECT_EQ(entry->buffers[0].resourceKey, "lighting_data/pointLights");
+	EXPECT_EQ(entry->buffers[0].resourcePort, "pointLights");
+	EXPECT_EQ(entry->buffers[0].dataKind, "LightingData");
+	EXPECT_EQ(entry->buffers[0].usage, GraphBufferUsage::ShaderRead);
+	EXPECT_TRUE(entry->buffers[0].optional);
+}
+
+TEST_F(RenderGraphExecutionPlanTest, DataNodeOutputsFeedStaticAccesses)
+{
+	if (!HasVulkan())
+		GTEST_SKIP() << "No Vulkan-capable GPU found.";
+
+	PortPass consumer("ConsumerPass");
+	RenderGraph graph;
+	auto* environment = graph.AddDataSource("Environment", "environment");
+	auto* node = graph.AddPass(&consumer, MakePorts({
+		{"U_Irradiance", PortDirection::Input, "samplerCube", 0, 0},
+		{"U_Prefiltered", PortDirection::Input, "samplerCube", 1, 0},
+	}), {}, "probe");
+	ASSERT_TRUE(graph.Connect(environment, "irradiance", node, "U_Irradiance"));
+	ASSERT_TRUE(graph.Connect(environment, "prefiltered", node, "U_Prefiltered"));
+	graph.Compile();
+
+	const RenderPlanNode* entry = graph.ExecutionPlan().FindNode("probe");
+	ASSERT_NE(entry, nullptr);
+	ASSERT_EQ(entry->images.size(), 2u);
+	EXPECT_EQ(entry->images[0].resourceKey, "environment/irradiance");
+	EXPECT_EQ(entry->images[0].resourcePort, "irradiance");
+	EXPECT_EQ(entry->images[0].dataKind, "Environment");
+	EXPECT_EQ(entry->images[0].usage, GraphImageUsage::SampledRead);
+	EXPECT_EQ(entry->images[1].resourceKey, "environment/prefiltered");
+	EXPECT_FALSE(entry->images[0].ownOutput);
+
+	RenderCache cache(*m_device, PhysicalDevice());
+	RenderContext ctx;
+	ctx.width = 32;
+	ctx.height = 32;
+	ctx.frameIndex = 0;
+	Image* fallback = cache.GetFallbackEnvironmentCube().GetImage();
+	ASSERT_NE(fallback, nullptr);
+	ASSERT_EQ(fallback->State(), ImageState::Undefined);
+
+	GPUProfiler profiler;
+	FrameProfile profile;
+	auto& cmd = BeginCmd();
+	graph.Execute(*cmd, cache, ctx, profiler, profile);
+	EndSubmitWait(cmd);
+
+	EXPECT_EQ(fallback->State(), ImageState::ColorShaderRead);
+	EXPECT_EQ(consumer.m_records.load(), 1);
+}
+
+TEST_F(RenderGraphBarrierExecutionTest, SequentialExecutionEmitsGraphBarriersAndCommitsState)
+{
+	if (!HasVulkan())
+		GTEST_SKIP() << "No Vulkan-capable GPU found.";
+
+	PortPass writer("WriterPass");
+	PortPass reader("ReaderPass");
+	RenderGraph graph;
+	auto* writeNode = graph.AddPass(&writer, MakePorts({
+		{"outputImage", PortDirection::Output, "image2D", 1, 0, StorageTag()},
+	}), {}, "writer");
+	auto* readNode = graph.AddPass(&reader, MakePorts({
+		{"inputImage", PortDirection::Input, "sampler2D", 0, 0},
+	}), {}, "reader");
+	ASSERT_TRUE(graph.Connect(writeNode, "outputImage", readNode, "inputImage"));
+	graph.Compile();
+
+	RenderCache cache(*m_device, PhysicalDevice());
+	cache.PlanResource("writer/outputImage", StorageTag());
+	RenderContext ctx;
+	ctx.width = 32;
+	ctx.height = 32;
+	ctx.frameIndex = 0;
+	GPUProfiler profiler;
+	FrameProfile profile;
+	auto& cmd = BeginCmd();
+	graph.Execute(*cmd, cache, ctx, profiler, profile);
+	EndSubmitWait(cmd);
+
+	Image& image = cache.GetResource("writer/outputImage", {32, 32});
+	EXPECT_EQ(image.State(), ImageState::ColorShaderRead);
+	EXPECT_EQ(writer.m_records.load(), 1);
+	EXPECT_EQ(reader.m_records.load(), 1);
+
+	const RenderExecutionPlan& execution = graph.ExecutionPlan();
+	const size_t writerIndex = PlanIndex(execution, "writer");
+	const size_t readerIndex = PlanIndex(execution, "reader");
+	ASSERT_LT(writerIndex, readerIndex);
+	const GraphBarrierPlan& plan = graph.LastBarrierPlan();
+	ASSERT_EQ(plan.nodes.size(), 2u);
+	ASSERT_EQ(plan.nodes[writerIndex].passBefore.images.size(), 1u);
+	EXPECT_EQ(plan.nodes[writerIndex].passBefore.images[0].before, ImageState::Undefined);
+	EXPECT_EQ(plan.nodes[writerIndex].passBefore.images[0].after, ImageState::ShaderWrite);
+	ASSERT_EQ(plan.nodes[readerIndex].passBefore.images.size(), 1u);
+	EXPECT_EQ(plan.nodes[readerIndex].passBefore.images[0].before, ImageState::ShaderWrite);
+	EXPECT_EQ(plan.nodes[readerIndex].passBefore.images[0].after, ImageState::ColorShaderRead);
+}
+
+TEST_F(RenderGraphBarrierExecutionTest, ParallelReadFanOutSharesTransitionPrelude)
+{
+	if (!HasVulkan())
+		GTEST_SKIP() << "No Vulkan-capable GPU found.";
+
+	PortPass writer("WriterPass");
+	PortPass reader1("Reader1Pass");
+	PortPass reader2("Reader2Pass");
+	PortPass independent("IndependentPass");
+	RenderGraph graph;
+	auto* writeNode = graph.AddPass(&writer, MakePorts({
+		{"outputImage", PortDirection::Output, "image2D", 1, 0, StorageTag()},
+	}), {}, "writer");
+	auto* reader1Node = graph.AddPass(&reader1, MakePorts({
+		{"inputImage", PortDirection::Input, "sampler2D", 0, 0},
+	}), {}, "reader1");
+	auto* reader2Node = graph.AddPass(&reader2, MakePorts({
+		{"inputImage", PortDirection::Input, "sampler2D", 0, 0},
+	}), {}, "reader2");
+	graph.AddPass(&independent, MakePorts({
+		{"outputImage", PortDirection::Output, "image2D", 1, 0, StorageTag()},
+	}), {}, "independent");
+	ASSERT_TRUE(graph.Connect(writeNode, "outputImage", reader1Node, "inputImage"));
+	ASSERT_TRUE(graph.Connect(writeNode, "outputImage", reader2Node, "inputImage"));
+	graph.Compile();
+
+	RenderCache cache(*m_device, PhysicalDevice());
+	cache.PlanResource("writer/outputImage", StorageTag());
+	cache.PlanResource("independent/outputImage", StorageTag());
+	RenderContext ctx;
+	ctx.width = 32;
+	ctx.height = 32;
+	ctx.frameIndex = 0;
+	GPUProfiler profiler;
+	FrameProfile profile;
+	ThreadPool pool(2);
+	const RenderGraph::ParallelExecution parallel{
+		&*m_device, m_queue.get(), m_graphicsQueueFamily, &pool};
+	const RenderGraph::ExecutionResult result =
+		graph.Execute(vk::CommandBuffer{}, cache, ctx, profiler, profile, nullptr, &parallel);
+
+	ASSERT_EQ(result.waits.size(), 4u);
+	std::vector<vk::Semaphore> semaphores;
+	std::vector<uint64_t> values;
+	for (const RenderGraph::CompletionWait& wait : result.waits)
+	{
+		EXPECT_TRUE(static_cast<bool>(wait.semaphore));
+		EXPECT_GT(wait.value, 0u);
+		semaphores.push_back(wait.semaphore);
+		values.push_back(wait.value);
+	}
+	const vk::SemaphoreWaitInfo waitInfo(
+		{}, static_cast<uint32_t>(semaphores.size()), semaphores.data(), values.data());
+	EXPECT_EQ(m_device->waitSemaphores(waitInfo, 5'000'000'000), vk::Result::eSuccess);
+
+	Image& image = cache.GetResource("writer/outputImage", {32, 32});
+	EXPECT_EQ(image.State(), ImageState::ColorShaderRead);
+	EXPECT_EQ(writer.m_records.load(), 1);
+	EXPECT_EQ(reader1.m_records.load(), 1);
+	EXPECT_EQ(reader2.m_records.load(), 1);
+	EXPECT_EQ(independent.m_records.load(), 1);
+
+	const RenderExecutionPlan& execution = graph.ExecutionPlan();
+	const size_t writerIndex = PlanIndex(execution, "writer");
+	const size_t reader1Index = PlanIndex(execution, "reader1");
+	const size_t reader2Index = PlanIndex(execution, "reader2");
+	ASSERT_NE(writerIndex, static_cast<size_t>(-1));
+	ASSERT_NE(reader1Index, static_cast<size_t>(-1));
+	ASSERT_NE(reader2Index, static_cast<size_t>(-1));
+	const GraphBarrierPlan& plan = graph.LastBarrierPlan();
+	ASSERT_EQ(plan.nodes.size(), 4u);
+
+	const bool reader1OwnsTransition =
+		!plan.nodes[reader1Index].passBefore.images.empty();
+	const bool reader2OwnsTransition =
+		!plan.nodes[reader2Index].passBefore.images.empty();
+	EXPECT_NE(reader1OwnsTransition, reader2OwnsTransition)
+		<< "exactly one reader emits the shared transition";
+	const size_t ownerIndex = reader1OwnsTransition ? reader1Index : reader2Index;
+	const size_t fanoutIndex = reader1OwnsTransition ? reader2Index : reader1Index;
+	EXPECT_TRUE(plan.nodes[fanoutIndex].passBefore.images.empty());
+	EXPECT_TRUE(HasPred(plan.nodes[fanoutIndex].barrierPredecessors, ownerIndex));
+	EXPECT_FALSE(HasPred(plan.nodes[fanoutIndex].workPredecessors, ownerIndex));
+	EXPECT_FALSE(HasPred(plan.nodes[reader1Index].workPredecessors, reader2Index));
+	EXPECT_FALSE(HasPred(plan.nodes[reader2Index].workPredecessors, reader1Index));
+	EXPECT_TRUE(HasPred(plan.nodes[fanoutIndex].workPredecessors, writerIndex));
 }

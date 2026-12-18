@@ -93,6 +93,8 @@ add_library(neurus_render STATIC
 	render_graph/GraphAccess.cpp
 	render_graph/GraphBarrierPlan.hpp
 	render_graph/GraphBarrierPlan.cpp
+	render_graph/RenderExecutionPlan.hpp
+	render_graph/RenderExecutionPlan.cpp
 	render_graph/ResourceTag.hpp
 	render_graph/ResourceTag.cpp
 	render_graph/PassResources.hpp

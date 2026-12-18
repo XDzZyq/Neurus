@@ -10,7 +10,6 @@
 #include "../PipelineBuilder.hpp"
 #include "DescriptorLayout.hpp"
 #include "Image.hpp"
-#include "render/Barrier.hpp"
 #include "render_api/RenderContext.hpp"
 #include "render_api/RenderFrameSnapshot.hpp"
 
@@ -292,11 +291,6 @@ PassStats SSAOPass::Record(vk::CommandBuffer cmdBuf, const PassFrame& frame)
 		return stats;
 	}
 
-	Barrier::Transition(cmdBuf, *gPosition, ImageState::ColorShaderRead);
-	Barrier::Transition(cmdBuf, *gNormal,   ImageState::ColorShaderRead);
-	Barrier::Transition(cmdBuf, *gAlpha,    ImageState::ColorShaderRead);
-	Barrier::Transition(cmdBuf, *output,    ImageState::ShaderWrite);
-
 	cmdBuf.bindPipeline(vk::PipelineBindPoint::eCompute, *p_pipelines[0].pipeline);
 
 	cmdBuf.bindDescriptorSets(vk::PipelineBindPoint::eCompute,
@@ -331,9 +325,6 @@ PassStats SSAOPass::Record(vk::CommandBuffer cmdBuf, const PassFrame& frame)
 	const uint32_t groupCountY = (renderExtent.height + 15) / 16;
 	++stats.dispatches;
 	cmdBuf.dispatch(groupCountX, groupCountY, 1);
-
-	// Return SSAO to ColorShaderRead for the lighting pass.
-	Barrier::Transition(cmdBuf, *output, ImageState::ColorShaderRead);
 
 	return stats;
 }

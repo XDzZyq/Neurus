@@ -9,7 +9,6 @@
 #include "passes/Pass.hpp"
 #include "RenderCache.hpp"
 #include "render_api/RenderContext.hpp"
-#include "render/Barrier.hpp"
 #include "PipelineBuilder.hpp"
 #include "DescriptorLayout.hpp"
 
@@ -243,12 +242,8 @@ PassStats GeometryPass::Record(vk::CommandBuffer cmdBuf, const PassFrame& frame)
 	std::vector<vk::ImageView> colorViews;
 	colorViews.reserve(7);
 	for (Image* attachment : gBufferColorAttachments)
-	{
-		Barrier::Transition(cmdBuf, *attachment, ImageState::ColorAttachment);
 		colorViews.push_back(*attachment->ImageViewHandle());
-	}
 
-	Barrier::Transition(cmdBuf, *depth, ImageState::DepthAttachment);
 	vk::ImageView depthView = *depth->ImageViewHandle();
 
 	const auto clearValues = Pass::PresetClearValues(Pass::PassType::G_BUFFER);

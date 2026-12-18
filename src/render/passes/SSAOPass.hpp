@@ -127,9 +127,8 @@ public:
 	 * @brief Records the SSAO compute dispatch into a command buffer.
 	 *
 	 * Uploads the per-frame camera + kernel UBO, writes this frame's
-	 * descriptors, transitions the G-Buffer to ColorShaderRead and SSAO to
-	 * ShaderWrite, dispatches ceil(w/16) x ceil(h/16) groups, then returns SSAO
-	 * to ColorShaderRead.
+	 * descriptors, and dispatches ceil(w/16) x ceil(h/16) groups. The graph
+	 * owns the input/output layout transitions.
 	 *
 	 * @param cmdBuf  Command buffer in recording state.
 	 * @param cache   Render cache for attachment access.

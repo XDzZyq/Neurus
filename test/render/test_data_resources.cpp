@@ -417,7 +417,9 @@ TEST_F(DataResourcesTest, GraphExecuteResolvesEnvironmentDataNodeAndFallback)
 	RenderContext ctx;
 	GPUProfiler profiler;
 	FrameProfile profile;
-	graph.Execute(vk::CommandBuffer{}, *m_cache, ctx, profiler, profile);
+	auto& cmd = BeginCmd();
+	graph.Execute(*cmd, *m_cache, ctx, profiler, profile);
+	EndSubmitWait(cmd);
 
 	Texture& fallback = m_cache->GetFallbackEnvironmentCube();
 	EXPECT_TRUE(pass.recorded);
@@ -455,7 +457,9 @@ TEST_F(DataResourcesTest, GraphExecuteResolvesLightingDataStorageBuffer)
 	RenderContext ctx;
 	GPUProfiler profiler;
 	FrameProfile profile;
-	graph.Execute(vk::CommandBuffer{}, *m_cache, ctx, profiler, profile);
+	auto& cmd = BeginCmd();
+	graph.Execute(*cmd, *m_cache, ctx, profiler, profile);
+	EndSubmitWait(cmd);
 
 	EXPECT_TRUE(pass.recorded);
 	EXPECT_TRUE(pass.hasBuffer);
@@ -480,15 +484,21 @@ TEST_F(DataResourcesTest, GraphExecuteRejectsUnavailableDataOutput)
 	RenderContext ctx;
 	GPUProfiler profiler;
 	FrameProfile profile;
+	bool threw = false;
+	std::string message;
+	auto& cmd = BeginCmd();
 	try
 	{
-		graph.Execute(vk::CommandBuffer{}, *m_cache, ctx, profiler, profile);
-		FAIL() << "expected unavailable data output to throw";
+		graph.Execute(*cmd, *m_cache, ctx, profiler, profile);
 	}
 	catch (const std::runtime_error& error)
 	{
-		const std::string message = error.what();
+		threw = true;
+		message = error.what();
+	}
+	EndSubmitWait(cmd);
+	EXPECT_TRUE(threw) << "expected unavailable data output to throw";
+	if (threw)
 		EXPECT_NE(message.find("data output 'lut.ltc1' is unavailable"),
 		          std::string::npos) << message;
-	}
 }

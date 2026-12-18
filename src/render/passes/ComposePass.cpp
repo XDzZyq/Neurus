@@ -11,7 +11,6 @@
 #include "DescriptorLayout.hpp"
 #include "core/RenderConfig.hpp"
 #include "Image.hpp"
-#include "render/Barrier.hpp"
 #include "render_api/RenderContext.hpp"
 #include "render_api/RenderFrameSnapshot.hpp"
 
@@ -114,11 +113,6 @@ PassStats ComposePass::Record(vk::CommandBuffer cmdBuf, const PassFrame& frame)
 		return stats;
 	}
 
-	Barrier::Transition(cmdBuf, *input, ImageState::ColorShaderRead);
-	Barrier::Transition(cmdBuf, *emissionColor, ImageState::ColorShaderRead);
-	Barrier::Transition(cmdBuf, *emissionStrength, ImageState::ColorShaderRead);
-	Barrier::Transition(cmdBuf, *output, ImageState::ShaderWrite);
-
 	cmdBuf.bindPipeline(vk::PipelineBindPoint::eCompute, *p_pipelines[0].pipeline);
 
 	cmdBuf.bindDescriptorSets(vk::PipelineBindPoint::eCompute,
@@ -143,12 +137,6 @@ PassStats ComposePass::Record(vk::CommandBuffer cmdBuf, const PassFrame& frame)
 	const uint32_t groupCountY = (renderExtent.height + 15) / 16;
 	++stats.dispatches;
 	cmdBuf.dispatch(groupCountX, groupCountY, 1);
-
-	// ComposedOutput is deliberately left in ShaderWrite. Pre-transitioning it
-	// to the state the next consumer expects would swallow this dispatch's
-	// writes: the consumer's own barrier would then name no compute writes and
-	// make none of them visible. Each consumer transitions it itself, so it
-	// gets a real (ComputeShader, ShaderWrite) -> its-own-access dependency.
 
 	return stats;
 }

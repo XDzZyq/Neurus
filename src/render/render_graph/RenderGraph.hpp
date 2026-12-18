@@ -22,6 +22,7 @@
 #include "DataResources.hpp"
 #include "PassBindings.hpp"
 #include "PassResources.hpp"
+#include "RenderExecutionPlan.hpp"
 
 #include <vulkan/vulkan_raii.hpp>
 
@@ -260,6 +261,12 @@ public:
 	/** @return Cached execution order; empty if Compile() has not yet run. */
 	const std::vector<NodeT*>& CompiledOrder() const { return m_compiled; }
 
+	/** @return Static execution plan compiled alongside the execution order. */
+	const RenderExecutionPlan& ExecutionPlan() const { return m_executionPlan; }
+
+	/** @return Barrier plan produced by the most recent successful Execute(). */
+	const GraphBarrierPlan& LastBarrierPlan() const { return m_lastBarrierPlan; }
+
 	/** @brief Drop the cached order (call after edits before the next Compile). */
 	void Reset();
 
@@ -294,6 +301,8 @@ private:
 	GraphT               m_graph;
 	std::vector<NodeT*>  m_compiled;
 	bool                 m_isCompiled = false;
+	RenderExecutionPlan  m_executionPlan;
+	GraphBarrierPlan     m_lastBarrierPlan;
 
 	/// @brief Timeline semaphore signalled by each neural readback submission.
 	mutable std::unique_ptr<TimelineSemaphore> m_neuralTimeline;
@@ -308,6 +317,7 @@ private:
 		// destroys command buffers first while their pools are still alive.
 		std::vector<std::unique_ptr<vk::raii::CommandPool>> pools;
 		std::vector<vk::raii::CommandBuffers> commandBuffers;
+		std::vector<vk::raii::CommandBuffers> preludeCommandBuffers;
 		std::vector<std::unique_ptr<TimelineSemaphore>> nodeTimelines;
 		std::vector<uint64_t> nodeTimelineValues;
 		std::unique_ptr<TimelineSemaphore> frameBeginTimeline;

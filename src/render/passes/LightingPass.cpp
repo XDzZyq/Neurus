@@ -11,7 +11,6 @@
 #include "render_api/RenderContext.hpp"
 #include "render_api/RenderFrameSnapshot.hpp"
 #include "Image.hpp"
-#include "render/Barrier.hpp"
 #include "core/RenderConfig.hpp"
 #include "asset/data/render_graph/PassKinds.hpp"
 
@@ -140,64 +139,6 @@ PassStats LightingPass::Record(vk::CommandBuffer cmdBuf, const PassFrame& frame)
 		return stats;
 	}
 
-	// Temporary until Task 5 wires graph-owned barrier planning: the graph
-	// resolves the fallback cube through the Environment data node, so clear it
-	// here once when it is sampled in its initial undefined state. Task 5
-	// replaces this clear with the graph's clearWhenUndefined access.
-	for (Image* environment : {irradiance, prefiltered})
-	{
-		if (environment->State() != ImageState::Undefined)
-			continue;
-		Barrier::Transition(cmdBuf, *environment, ImageState::TransferDst);
-
-		const vk::ClearColorValue black(std::array<float, 4>{0.0f, 0.0f, 0.0f, 0.0f});
-		cmdBuf.clearColorImage(*environment->ImageHandle(),
-		                       vk::ImageLayout::eTransferDstOptimal,
-		                       black,
-		                       vk::ImageSubresourceRange(vk::ImageAspectFlagBits::eColor,
-		                                                 0, environment->MipLevels(),
-		                                                 0, environment->ArrayLayers()));
-
-		Barrier::Transition(cmdBuf, *environment, ImageState::ColorShaderRead);
-	}
-
-	Barrier::Transition(cmdBuf, *gPosition,          ImageState::ColorShaderRead);
-	Barrier::Transition(cmdBuf, *gNormal,            ImageState::ColorShaderRead);
-	Barrier::Transition(cmdBuf, *gAlbedo,            ImageState::ColorShaderRead);
-	Barrier::Transition(cmdBuf, *gMetallicRoughness, ImageState::ColorShaderRead);
-	Barrier::Transition(cmdBuf, *hdrColor,           ImageState::ShaderWrite);
-
-	// SSAO never written this frame: clear to 1.0 (no occlusion) first.
-	if (ssao->State() == ImageState::Undefined)
-	{
-		Barrier::Transition(cmdBuf, *ssao, ImageState::TransferDst);
-
-		vk::ClearColorValue clearWhite(std::array<float, 4>{1.0f, 1.0f, 1.0f, 1.0f});
-		cmdBuf.clearColorImage(*ssao->ImageHandle(),
-		                       vk::ImageLayout::eTransferDstOptimal,
-		                       clearWhite,
-		                       vk::ImageSubresourceRange(vk::ImageAspectFlagBits::eColor,
-		                                                 0, 1, 0, 1));
-	}
-	Barrier::Transition(cmdBuf, *ssao, ImageState::ColorShaderRead);
-
-	// ShadowIntensity: transition the whole intensity array to ColorShaderRead.
-	if (shadowArray->State() == ImageState::Undefined)
-	{
-		Barrier::Transition(cmdBuf, *shadowArray, ImageState::TransferDst);
-
-		vk::ClearColorValue clearBlack(std::array<float, 4>{0.0f, 0.0f, 0.0f, 0.0f});
-		for (uint32_t layer = 0; layer < RenderCache::MAX_SHADOW_LAYERS; ++layer)
-		{
-			cmdBuf.clearColorImage(*shadowArray->ImageHandle(),
-			                       vk::ImageLayout::eTransferDstOptimal,
-			                       clearBlack,
-			                       vk::ImageSubresourceRange(vk::ImageAspectFlagBits::eColor,
-			                                                 0, 1, layer, 1));
-		}
-	}
-	Barrier::Transition(cmdBuf, *shadowArray, ImageState::ColorShaderRead);
-
 	cmdBuf.bindPipeline(vk::PipelineBindPoint::eCompute, *p_pipelines[0].pipeline);
 
 	cmdBuf.bindDescriptorSets(vk::PipelineBindPoint::eCompute,
@@ -241,18 +182,18 @@ PassStats LightingPass::Record(vk::CommandBuffer cmdBuf, const PassFrame& frame)
 	++stats.dispatches;
 	cmdBuf.dispatch(groupCountX, groupCountY, 1);
 
-	// Return HDRColor to a shader-readable layout for the later passes.
-	Barrier::Transition(cmdBuf, *hdrColor, ImageState::ColorShaderRead);
-
 	return stats;
 }
 
 std::vector<GraphPortAccessOverride> LightingPass::GraphPortAccessOverrides() const
 {
 	const vk::ClearColorValue black(std::array<float, 4>{0.0f, 0.0f, 0.0f, 0.0f});
+	const vk::ClearColorValue white(std::array<float, 4>{1.0f, 1.0f, 1.0f, 1.0f});
 	return {
 		{"U_Irradiance", GraphImageUsage::SampledRead, GraphAccessPhase::Pass, black},
 		{"U_Prefiltered", GraphImageUsage::SampledRead, GraphAccessPhase::Pass, black},
+		{"U_AO", GraphImageUsage::SampledRead, GraphAccessPhase::Pass, white},
+		{"U_ShadowArray", GraphImageUsage::SampledRead, GraphAccessPhase::Pass, black},
 		{"U_LTC1", GraphImageUsage::SampledRead},
 		{"U_LTC2", GraphImageUsage::SampledRead},
 	};

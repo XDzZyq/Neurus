@@ -77,10 +77,10 @@ public:
 	/**
 	 * @brief Records the PBR lighting compute dispatch into a command buffer.
 	 *
-	 * Transitions the G-Buffer, SSAO and shadow-intensity inputs to
-	 * ColorShaderRead and HDRColor to ShaderWrite, writes this frame's
-	 * descriptors, pushes light counts and camera data, dispatches
-	 * ceil(w/16) x ceil(h/16) groups, then returns HDRColor to ColorShaderRead.
+	 * Reads the graph-managed G-Buffer, SSAO, shadow-intensity and environment
+	 * inputs and writes HDRColor, pushes light counts and camera data, and
+	 * dispatches ceil(w/16) x ceil(h/16) groups. Barrier and fallback-clear
+	 * state transitions are owned by RenderGraph.
 	 *
 	 * @param cmdBuf          Command buffer in recording state.
 	 * @param ctx             Per-frame context (camera position, view matrix,
@@ -95,8 +95,8 @@ public:
 	/// @brief The PBR lighting compute shader.
 	std::vector<const ShaderGPU*> GetShaders() const override;
 
-	/// @brief Marks the environment inputs as sampled reads with a black clear
-	///        when their resolved provider image is still undefined.
+	/// @brief Marks the environment, SSAO and shadow-array inputs as sampled
+	///        reads with fallback clears when their image is still undefined.
 	std::vector<GraphPortAccessOverride> GraphPortAccessOverrides() const override;
 
 public:

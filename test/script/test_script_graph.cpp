@@ -445,7 +445,7 @@ pending.compute.code = pending_code + "\n// successful localized draft"
 TEST_F(ScriptGraphTest, BypassAndRestoreUsesSocketViewsAndOneUndoEntry)
 {
 	ASSERT_TRUE(Run(R"PY(
-assert g.uid is None and len(g.nodes) == 8 and len(g.edges) == 18
+assert g.uid is None and len(g.nodes) == 11 and len(g.edges) == 26
 assert g.nodes["camera"].category == "data" and g.nodes["camera"].shader is None
 assert g.nodes["geometry"].category == "pass"
 assert g.outputs["color"].source.node == "fxaa" and not g.validate()
@@ -834,7 +834,7 @@ assert not g.validate()
 )PY")) << engine.LastRunMessage();
 	ASSERT_EQ(editor.GetHistory().undo.size(), 1u);
 	editor.GetOperations().Undo();
-	EXPECT_TRUE(Run("assert g.uid is None and len(g.nodes) == 8")) << engine.LastRunMessage();
+	EXPECT_TRUE(Run("assert g.uid is None and len(g.nodes) == 11")) << engine.LastRunMessage();
 	editor.GetOperations().Redo();
 	EXPECT_TRUE(Run(R"PY(
 assert g.outputs["color"].source.node == "custom"

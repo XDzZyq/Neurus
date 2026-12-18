@@ -381,9 +381,6 @@ PassStats ShadowIntensityPass::Record(vk::CommandBuffer cmdBuf, const PassFrame&
 		return stats;
 	}
 
-	Barrier::Transition(cmdBuf, *position,        ImageState::ColorShaderRead);
-	Barrier::Transition(cmdBuf, *shadowIntensity, ImageState::ShaderWrite);
-
 	cmdBuf.bindPipeline(vk::PipelineBindPoint::eCompute, *p_pipelines[0].pipeline);
 
 	// Each light dispatches against its own descriptor set per frame slot, so
@@ -541,9 +538,6 @@ PassStats ShadowIntensityPass::Record(vk::CommandBuffer cmdBuf, const PassFrame&
 
 		++sunLightIndex;
 	}
-
-	// ShadowIntensity is left in ColorShaderRead for the lighting pass.
-	Barrier::Transition(cmdBuf, *shadowIntensity, ImageState::ColorShaderRead);
 
 	return stats;
 }

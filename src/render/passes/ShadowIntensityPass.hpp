@@ -66,7 +66,7 @@ public:
 	 * Point lights: one dispatch per shadow-casting light, each against its own
 	 * cubemap. Sun lights: one 2D dispatch after the point-light loop, using a
 	 * separate pipeline. Shadow bias and accumulation mode come from the frame
-	 * settings; ShadowIntensity is left in ColorShaderRead.
+	 * settings. The graph owns the port resource transitions.
 	 *
 	 * @param cmdBuf  Command buffer in recording state.
 	 * @param cache   Render cache for attachment/shadow map access.

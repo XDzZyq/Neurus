@@ -34,6 +34,7 @@
 #include <array>
 #include <cstdint>
 #include <fstream>
+#include <span>
 #include <utility>
 #include <memory>
 #include <string>
@@ -439,8 +440,49 @@ protected:
 		               vk::DescriptorType::eStorageBuffer);
 		neurus::WritePassBindings(pass, cache, ctx, resources, bindings, bufferBindings);
 
-		const neurus::PassFrame frame{cache, ctx, std::move(resources), ctx.frameIndex};
-		return pass.Record(cmd, frame);
+		neurus::PassFrame frame{cache, ctx, std::move(resources), ctx.frameIndex};
+		pass.PrepareGraphFrame(frame);
+
+		std::vector<neurus::GraphImageAccess> images;
+		std::vector<neurus::GraphBufferAccess> buffers;
+		const std::vector<neurus::GraphPortAccessOverride> overrides =
+			pass.GraphPortAccessOverrides();
+		for (const neurus::CPUPort& port : ports.Inputs())
+		{
+			neurus::AppendPortImageAccess(port.name, port.direction, port.type,
+			                              frame.resources.Input(port.name), overrides,
+			                              neurus::GraphAccessPhase::Pass, images);
+			if (!neurus::IsBufferPortType(port.type))
+				continue;
+			const auto* tracked = frame.resources.InputBufferResource(port.name);
+			if (!tracked)
+				continue;
+			neurus::GraphBufferAccess access;
+			access.buffer = const_cast<neurus::Buffer*>(tracked);
+			access.usage = neurus::GraphBufferUsage::ShaderRead;
+			access.phase = neurus::GraphAccessPhase::Pass;
+			access.timing = neurus::GraphAccessTiming::Before;
+			buffers.push_back(access);
+		}
+		for (const neurus::CPUPort& port : ports.Outputs())
+		{
+			neurus::AppendPortImageAccess(port.name, port.direction, port.type,
+			                              frame.resources.Output(port.name), overrides,
+			                              neurus::GraphAccessPhase::Pass, images);
+		}
+		pass.CollectGraphAccesses(frame, images, buffers);
+
+		neurus::GraphNodeAccess access;
+		access.images = std::move(images);
+		access.buffers = std::move(buffers);
+		neurus::GroupGraphAccessesByPhase(access);
+		const neurus::GraphBarrierPlan plan =
+			neurus::PlanGraphBarriers(std::span<const neurus::GraphNodeAccess>(&access, 1));
+		neurus::EmitGraphPhaseOps(cmd, plan.nodes[0].passBefore);
+		const neurus::PassStats stats = pass.Record(cmd, frame);
+		neurus::EmitGraphPhaseOps(cmd, plan.nodes[0].passAfter);
+		neurus::CommitGraphBarrierPlan(plan);
+		return stats;
 	}
 
 	/**
