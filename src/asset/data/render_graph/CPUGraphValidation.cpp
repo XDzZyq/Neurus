@@ -85,17 +85,29 @@ std::vector<std::string> CPUEdgeProblems(const RenderGraphData::SocketOutT& outp
 		return problems;
 	const auto& source = *output.data.tag;
 	const bool camera = input.data.type == "CameraUBO";
+	const bool shadow = node.data.Kind() == "ShadowIntensityPass" && role
+	                 && (role->name == "u_ShadowCube" || role->name == "u_SunShadowMap" || role->name == "spot_shadow");
 	if (camera && (!output.owner->data.Data() || output.owner->data.Kind() != "Camera" || output.data.type != "CameraUBO"
 	    || source.format != GraphFormat::None || source.usage != GraphUsage::Logical))
 		problems.push_back("CameraUBO input requires a Camera node output");
 	if (!camera && output.data.type == "CameraUBO")
 		problems.push_back("CameraUBO output cannot supply an image or shadow input");
-	// Data nodes expose provider descriptors without a physical image tag. Their
-	// port type must match the consumer input exactly.
+	// Data nodes expose resolver-backed descriptors tagged Logical rather than
+	// graph-allocated images. Their port type must match the consumer input
+	// exactly, and consumers that require a physical image must reject them.
 	if (!camera && output.owner->data.Data())
 	{
 		if (output.data.type != "CameraUBO" && output.data.type != input.data.type)
+		{
 			problems.push_back("data output cannot supply input type '" + input.data.type + "'");
+			return problems;
+		}
+		if (node.data.Kind() == "CustomComputePass")
+			problems.push_back("custom compute input requires a render-sized 2D color image");
+		if (node.data.Kind() == "NeuralPass")
+			problems.push_back("neural input requires a render-sized RGBA16F image");
+		if (shadow)
+			problems.push_back("incompatible shadow light type");
 		return problems;
 	}
 	if (!camera && IsBufferPortType(input.data.type))
@@ -113,8 +125,6 @@ std::vector<std::string> CPUEdgeProblems(const RenderGraphData::SocketOutT& outp
 	        || source.format != GraphFormat::Rgba16f
 	        || (source.usage != GraphUsage::ColorSampled && source.usage != GraphUsage::StorageSampled)))
 		problems.push_back("neural input requires a render-sized RGBA16F image");
-	const bool shadow = node.data.Kind() == "ShadowIntensityPass" && role
-	                 && (role->name == "u_ShadowCube" || role->name == "u_SunShadowMap" || role->name == "spot_shadow");
 	const bool array = input.data.type.find("Array") != std::string::npos;
 	const bool uintInput = input.data.type.starts_with("usampler");
 	if (!camera && (shadow ? source.usage != GraphUsage::Logical

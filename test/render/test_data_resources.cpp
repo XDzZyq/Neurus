@@ -336,7 +336,7 @@ TEST_F(DataResourcesTest, LightingDataResolvesStorageBuffers)
 	lighting->UpdatePointLights(lights);
 	const GPUBuffer* pointSSBO = lighting->GetPointLightSSBO();
 	ASSERT_NE(pointSSBO, nullptr);
-	EXPECT_EQ(pointSSBO->State(), BufferState::ShaderRead);
+	EXPECT_EQ(pointSSBO->State(), BufferState::TransferDst);
 
 	const DataOutputResolution resolved = body.ResolveOutput("pointLights", *m_cache, ctx);
 	ASSERT_TRUE(resolved.valid());
@@ -444,6 +444,7 @@ TEST_F(DataResourcesTest, GraphExecuteResolvesLightingDataStorageBuffer)
 	lighting->UpdatePointLights(lights);
 	const GPUBuffer* pointSSBO = lighting->GetPointLightSSBO();
 	ASSERT_NE(pointSSBO, nullptr);
+	EXPECT_EQ(pointSSBO->State(), BufferState::TransferDst);
 
 	CPUPorts inputs;
 	inputs.ports = {{"LightBuffer", PortDirection::Input, "StorageBuffer", 5, 0}};
@@ -465,6 +466,13 @@ TEST_F(DataResourcesTest, GraphExecuteResolvesLightingDataStorageBuffer)
 	EXPECT_TRUE(pass.hasBuffer);
 	EXPECT_EQ(pass.bufferInfo.buffer, pointSSBO->buffer());
 	EXPECT_EQ(pass.bufferResource, static_cast<const Buffer*>(pointSSBO));
+	EXPECT_EQ(pointSSBO->State(), BufferState::ShaderRead);
+	const GraphBarrierPlan& plan = graph.LastBarrierPlan();
+	ASSERT_EQ(plan.nodes.size(), 1u);
+	ASSERT_EQ(plan.nodes[0].passBefore.buffers.size(), 1u);
+	EXPECT_EQ(plan.nodes[0].passBefore.buffers[0].buffer, static_cast<const Buffer*>(pointSSBO));
+	EXPECT_EQ(plan.nodes[0].passBefore.buffers[0].before, BufferState::TransferDst);
+	EXPECT_EQ(plan.nodes[0].passBefore.buffers[0].after, BufferState::ShaderRead);
 }
 
 TEST_F(DataResourcesTest, GraphExecuteRejectsUnavailableDataOutput)

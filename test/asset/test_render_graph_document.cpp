@@ -713,6 +713,105 @@ TEST(CPUGraphValidation, ShadowLightKindsCannotBeCrossConnected)
 	EXPECT_EQ(diagnostics.front().port, "u_ShadowCube");
 }
 
+TEST(CPUGraphValidation, ProviderDataOutputsToLightingAreAccepted)
+{
+	auto ports = neurus::test::MakeRealPortSource();
+	RenderGraphData graph(ports);
+	const auto diagnostics = neurus::ValidateCPUGraph(graph, ports);
+	EXPECT_TRUE(diagnostics.empty());
+	auto* lighting = FindNode(graph, "lighting");
+	ASSERT_NE(lighting, nullptr);
+	for (const char* port : {"U_Irradiance", "U_Prefiltered", "U_LTC1", "U_LTC2",
+	                         "LightBuffer", "SunLightBuffer", "SpotLightBuffer", "AreaLightBuffer"})
+	{
+		SCOPED_TRACE(port);
+		const auto* input = lighting->FindInput(port);
+		ASSERT_NE(input, nullptr);
+		ASSERT_TRUE(input->IsConnected());
+		const auto* output = input->incoming.from;
+		ASSERT_NE(output, nullptr);
+		ASSERT_NE(output->owner->data.Data(), nullptr);
+	}
+}
+
+TEST(CPUGraphValidation, DataOutputsToPhysicalImageConsumersAreRejected)
+{
+	neurus::BuiltInRenderData defaults;
+	{
+		auto graph = defaults.Graph()->Clone();
+		auto* environment = FindNode(*graph, "environment");
+		auto* mapping = FindNode(*graph, "shadow_intensity");
+		ASSERT_NE(environment, nullptr);
+		ASSERT_NE(mapping, nullptr);
+		auto* input = mapping->FindInput("u_ShadowCube");
+		auto* output = environment->FindOutput("irradiance");
+		ASSERT_NE(input, nullptr);
+		ASSERT_NE(output, nullptr);
+		ASSERT_TRUE(graph->Connect(output, input));
+		EXPECT_TRUE(HasDiagnostic(neurus::ValidateCPUGraph(*graph, defaults),
+		                          "shadow_intensity", "incompatible shadow light type"));
+	}
+	{
+		auto graph = defaults.Graph()->Clone();
+		auto* lut = FindNode(*graph, "area_lut");
+		auto* mapping = FindNode(*graph, "shadow_intensity");
+		ASSERT_NE(lut, nullptr);
+		ASSERT_NE(mapping, nullptr);
+		auto* input = mapping->FindInput("u_SunShadowMap");
+		auto* output = lut->FindOutput("ltc1");
+		ASSERT_NE(input, nullptr);
+		ASSERT_NE(output, nullptr);
+		ASSERT_TRUE(graph->Connect(output, input));
+		EXPECT_TRUE(HasDiagnostic(neurus::ValidateCPUGraph(*graph, defaults),
+		                          "shadow_intensity", "incompatible shadow light type"));
+	}
+	{
+		auto graph = defaults.Graph()->Clone();
+		neurus::CPUNode data;
+		data.Pass()->kind = "CustomComputePass";
+		auto* custom = graph->AddNode("custom", data);
+		neurus::ReconcilePassPorts(*graph, *custom,
+		                           *defaults.Ports().FindPassPorts(data.Kind()));
+		auto* lut = FindNode(*graph, "area_lut");
+		ASSERT_NE(lut, nullptr);
+		auto* output = lut->FindOutput("ltc1");
+		ASSERT_NE(output, nullptr);
+		ASSERT_FALSE(custom->inputs.empty());
+		ASSERT_TRUE(graph->Connect(output, custom->inputs.front().get()));
+		EXPECT_TRUE(HasDiagnostic(neurus::ValidateCPUGraph(*graph, defaults),
+		                          "custom", "custom compute input requires"));
+	}
+	{
+		auto graph = defaults.Graph()->Clone();
+		const auto* contract = defaults.Ports().FindPassPorts("NeuralPass");
+		ASSERT_NE(contract, nullptr);
+		auto* neural = graph->AddNode("neural", neurus::CPUNode::ForKind("NeuralPass"));
+		for (auto port : contract->Inputs())
+		{
+			port.tag.reset();
+			auto* socket = neural->AddInput(port.name);
+			socket->id = port.name;
+			socket->data = port;
+		}
+		for (auto port : contract->Outputs())
+		{
+			port.tag = neurus::BuiltInOutputTag("NeuralPass", port.name);
+			auto* socket = neural->AddOutput(port.name);
+			socket->id = port.name;
+			socket->data = port;
+		}
+		auto* lut = FindNode(*graph, "area_lut");
+		ASSERT_NE(lut, nullptr);
+		auto* output = lut->FindOutput("ltc1");
+		ASSERT_NE(output, nullptr);
+		auto* input = neural->FindInput("image");
+		ASSERT_NE(input, nullptr);
+		ASSERT_TRUE(graph->Connect(output, input));
+		EXPECT_TRUE(HasDiagnostic(neurus::ValidateCPUGraph(*graph, defaults),
+		                          "neural", "neural input requires"));
+	}
+}
+
 TEST(CPUGraphValidation, StaleOutputPortIsReported)
 {
 	const neurus::test::FakePortSource ports = neurus::test::MakeRealPortSource();
