@@ -49,6 +49,7 @@ set(NEURUS_TEST_SOURCES
 	render/test_shader_reflection.cpp
 	render/test_resource_tag.cpp
 	render/test_graph_access.cpp
+	render/test_graph_barriers.cpp
 	render/test_data_resources.cpp
 	render/test_render_cache_resources.cpp
 	render/test_null_scene_passes.cpp
