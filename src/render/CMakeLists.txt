@@ -97,6 +97,8 @@ add_library(neurus_render STATIC
 	render_graph/PassResources.cpp
 	render_graph/PassBindings.hpp
 	render_graph/PassBindings.cpp
+	render_graph/DataResources.hpp
+	render_graph/DataResources.cpp
 	render_graph/PassFactory.hpp
 	render_graph/PassFactory.cpp
 	render_graph/GraphUploader.hpp

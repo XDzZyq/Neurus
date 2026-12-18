@@ -282,6 +282,10 @@ GraphUploadResult GraphUploader::Compile(RenderCache& cache)
 	RenderCache::ResourcePlan plan;
 	for (const auto* node : graph->CompiledOrder())
 	{
+		// Data nodes resolve provider-owned descriptors; they own no graph-allocated
+		// image to install in the resource plan.
+		if (node->data.Data())
+			continue;
 		for (const auto& output : node->outputs)
 		{
 			if (!output->data.tag)

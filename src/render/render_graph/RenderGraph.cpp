@@ -4,6 +4,7 @@
  */
 
 #include "RenderGraph.hpp"
+#include "DataResources.hpp"
 #include "render_api/RenderContext.hpp"
 #include "ResourceTag.hpp"
 #include "asset/data/render_graph/DataKinds.hpp"
@@ -67,19 +68,42 @@ PassResources ResolvePassResources(const RenderGraph::NodeT& node,
 		if (body.legacyExternal || !input->IsConnected())
 			continue;
 
-		if (input->data.type == "CameraUBO")
+		const auto& producer = *input->incoming.from;
+		if (const auto* data = producer.owner->data.Data())
 		{
-			const auto& producer = *input->incoming.from;
-			const auto buffer = producer.owner->data.Data()->OutputBuffer(producer.data.name, cache);
-			if (!buffer.buffer)
-				throw std::runtime_error("RenderGraph::Execute: camera resource '"
-				                         + producer.owner->data.id + "." + producer.name + "' is unavailable");
-			resources.SetInputBuffer(input->data.name, buffer);
-			continue;
+			const DataOutputResolution resolved =
+				data->ResolveOutput(producer.data.name, cache, ctx);
+			if (!resolved.valid())
+			{
+				throw std::runtime_error("RenderGraph::Execute: data output '"
+				                         + producer.owner->data.id + "."
+				                         + producer.data.name + "' is unavailable");
+			}
+			if (resolved.IsBuffer())
+			{
+				resources.SetInputBuffer(input->data.name, resolved.buffer,
+				                         resolved.trackedBuffer);
+				continue;
+			}
+			if (resolved.IsImage())
+			{
+				resources.SetInputImageDescriptor(input->data.name, resolved.image,
+				                                  resolved.descriptorType);
+				if (resolved.trackedImage)
+				{
+					resources.SetInput(input->data.name, resolved.trackedImage);
+					if (touchedImages)
+						touchedImages->push_back(resolved.trackedImage);
+				}
+				continue;
+			}
+			throw std::runtime_error("RenderGraph::Execute: data output '"
+			                         + producer.owner->data.id + "."
+			                         + producer.data.name + "' is unavailable");
 		}
 
 		const std::string key =
-			ResourceKey(input->incoming.from->owner->data.id, input->incoming.from->name);
+			ResourceKey(producer.owner->data.id, producer.data.name);
 		Image* image = cache.FindPlannedResource(key);
 		if (!image)
 		{
@@ -278,11 +302,11 @@ std::string_view RenderGraph::DataBody::OutputType(std::string_view port) const
 	return output ? std::string_view(output->type) : std::string_view{};
 }
 
-vk::DescriptorBufferInfo RenderGraph::DataBody::OutputBuffer(std::string_view port, const RenderCache& cache) const
+DataOutputResolution RenderGraph::DataBody::ResolveOutput(const std::string_view port,
+                                                          RenderCache& cache,
+                                                          const RenderContext& ctx) const
 {
-	if (kind == "Camera" && port == "camera" && cache.GetCameraGPU().IsValid())
-		return cache.GetCameraGPU().GetDescriptorInfo();
-	return {};
+	return ResolveDataOutput(kind, port, cache, ctx);
 }
 
 RenderGraph::NodeBody RenderGraph::MakeDataBody(std::string kind, std::string id)
@@ -359,8 +383,9 @@ void RenderGraph::Compile(const std::set<std::string>* active)
 
 		for (const auto& input : node->inputs)
 		{
-			if (input->data.type == "CameraUBO"
-			    || (input->IsConnected() && input->incoming.from->data.type == "CameraUBO"))
+			const bool cameraInput = input->data.type == "CameraUBO"
+			    || (input->IsConnected() && input->incoming.from->data.type == "CameraUBO");
+			if (cameraInput)
 			{
 				if (!input->IsConnected())
 				{
@@ -370,10 +395,28 @@ void RenderGraph::Compile(const std::set<std::string>* active)
 					                         + "." + input->name + "' must be connected");
 				}
 				const auto& producer = *input->incoming.from;
+				const auto* data = producer.owner->data.Data();
 				if (producer.data.type != input->data.type
-				    || (!producer.owner->data.Data() || producer.owner->data.Data()->OutputType(producer.data.name) != input->data.type))
+				    || !data || data->OutputType(producer.data.name) != input->data.type)
 					throw std::runtime_error("RenderGraph::Compile: camera input '" + node->name
 					                         + "." + input->name + "' requires a Camera resource output");
+			}
+			else if (input->IsConnected())
+			{
+				const auto& producer = *input->incoming.from;
+				if (const auto* data = producer.owner->data.Data())
+				{
+					const std::string_view outputType = data->OutputType(producer.data.name);
+					if (outputType != input->data.type)
+					{
+						throw std::runtime_error("RenderGraph::Compile: data input '" + node->name
+						                         + "." + input->name + "' requires type '"
+						                         + input->data.type + "' but data output '"
+						                         + producer.owner->data.id + "."
+						                         + producer.data.name + "' provides '"
+						                         + std::string(outputType) + "'");
+					}
+				}
 			}
 			if (input->IsConnected())
 				continue;
@@ -402,10 +445,14 @@ void RenderGraph::Compile(const std::set<std::string>* active)
 		const auto selfManaged = node->data.Pass()->pass->SelfManagedBindings();
 		const auto append = [&](const PassPort& port)
 		{
-			if (port.direction == PortDirection::Input && port.type == "CameraUBO")
+			if (port.direction == PortDirection::Input)
 			{
-				node->data.Pass()->bufferBindings.push_back({port.name, port.binding, vk::DescriptorType::eUniformBuffer});
-				return;
+				if (const auto descriptorType = BufferPortDescriptorTypeOf(port.type))
+				{
+					node->data.Pass()->bufferBindings.push_back(
+						{port.name, port.binding, *descriptorType});
+					return;
+				}
 			}
 			AppendImageBinding(node->data.Pass()->imageBindings, port.name, port.direction, port.type,
 			                   port.binding, selfManaged);

@@ -9,6 +9,7 @@
 
 #include "render/Image.hpp"
 #include "render/RenderCache.hpp"
+#include "render/Texture.hpp"
 
 #include <stdexcept>
 #include <string>
@@ -188,4 +189,25 @@ TEST_F(RenderCacheResourcesTest, ShadowIntensityDelegates)
 
 	EXPECT_EQ(&array, &resource);
 	EXPECT_EQ(array.ArrayLayers(), RenderCache::MAX_SHADOW_LAYERS);
+}
+
+TEST_F(RenderCacheResourcesTest, FallbackEnvironmentCubeIsLazyBlackCube)
+{
+	if (!HasVulkan())
+		GTEST_SKIP() << "No Vulkan-capable GPU found.";
+
+	Texture& cube = m_cache->GetFallbackEnvironmentCube();
+	ASSERT_TRUE(cube.IsValid());
+	ASSERT_NE(cube.GetImage(), nullptr);
+	EXPECT_TRUE(cube.HasSampler());
+	EXPECT_EQ(cube.Format(), vk::Format::eR8G8B8A8Unorm);
+	EXPECT_EQ(cube.Extent(), (vk::Extent2D{1, 1}));
+	EXPECT_EQ(cube.GetImage()->ArrayLayers(), 6u);
+	EXPECT_EQ(cube.GetImage()->Type(), Image::ImageType::eCube);
+	EXPECT_EQ(cube.GetImage()->State(), ImageState::Undefined);
+	EXPECT_EQ(&m_cache->GetFallbackEnvironmentCube(), &cube);
+	EXPECT_EQ(m_cache->GetFallbackEnvironmentCube().GetImage(), cube.GetImage());
+
+	m_cache->CleanScreenSpace();
+	EXPECT_EQ(&m_cache->GetFallbackEnvironmentCube(), &cube);
 }

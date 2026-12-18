@@ -338,6 +338,20 @@ bool IsStorageImagePortType(const std::string_view type)
 	return type.starts_with("image");
 }
 
+bool IsBufferPortType(const std::string_view type)
+{
+	return type == "CameraUBO" || type == "UniformBuffer" || type == "StorageBuffer";
+}
+
+std::optional<BufferPortDescriptor> BufferPortDescriptorFor(const std::string_view type)
+{
+	if (type == "CameraUBO" || type == "UniformBuffer")
+		return BufferPortDescriptor::UniformBuffer;
+	if (type == "StorageBuffer")
+		return BufferPortDescriptor::StorageBuffer;
+	return std::nullopt;
+}
+
 std::optional<GraphOutputTag> CustomComputeOutputTag(const std::string_view imageFormat)
 {
 	if (imageFormat == "rgba16f")

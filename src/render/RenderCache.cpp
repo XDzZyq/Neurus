@@ -530,6 +530,7 @@ void RenderCache::Clean()
 	rc_shadowIntensityArray.reset();
 	rc_resources.clear();
 	rc_graphPlan = {};
+	rc_fallbackEnvironmentCube.reset();
 	// External-memory pool entries own vk::raii allocations and exported
 	// handles; the caller drained the device and synchronized accelerator
 	// consumers before calling Clean().
@@ -592,6 +593,43 @@ const EnvironmentGPU* RenderCache::GetEnvironmentGPU(const int envId) const
 {
 	const auto it = rc_environmentGPUs->find(envId);
 	return (it != rc_environmentGPUs->end()) ? it->second.get() : nullptr;
+}
+
+Texture& RenderCache::GetFallbackEnvironmentCube()
+{
+	if (!rc_fallbackEnvironmentCube)
+	{
+		auto image = std::make_unique<Image>(
+			*rc_device,
+			*rc_physicalDevice,
+			vk::Extent2D{1, 1},
+			vk::Format::eR8G8B8A8Unorm,
+			vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst,
+			1,
+			Image::ImageType::eCube,
+			"RenderCache_FallbackEnvironmentCube");
+		const vk::SamplerCreateInfo samplerInfo(
+			{},
+			vk::Filter::eLinear,
+			vk::Filter::eLinear,
+			vk::SamplerMipmapMode::eNearest,
+			vk::SamplerAddressMode::eClampToEdge,
+			vk::SamplerAddressMode::eClampToEdge,
+			vk::SamplerAddressMode::eClampToEdge,
+			0.0f,
+			VK_FALSE,
+			0.0f,
+			VK_FALSE,
+			vk::CompareOp::eNever,
+			0.0f,
+			0.0f,
+			vk::BorderColor::eFloatOpaqueBlack,
+			VK_FALSE);
+		rc_fallbackEnvironmentCube = std::make_unique<Texture>(
+			Texture::FromImage(std::move(image),
+			                   vk::raii::Sampler(*rc_device, samplerInfo)));
+	}
+	return *rc_fallbackEnvironmentCube;
 }
 
 std::shared_ptr<const EnvironmentTable> RenderCache::Environments() const

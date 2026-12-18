@@ -9,12 +9,6 @@ namespace neurus {
 
 namespace {
 
-/// @brief True for port types that name buffers rather than images.
-bool IsBufferPortType(const std::string_view type)
-{
-	return type == "CameraUBO" || type == "UniformBuffer" || type == "StorageBuffer";
-}
-
 /// @brief True for port types that can never carry a graph image.
 bool IsNonImagePortType(const std::string_view type)
 {

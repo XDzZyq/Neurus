@@ -165,3 +165,53 @@ TEST(PassBindings, CameraInputCannotBypassConnectionRequirementAsExternal)
 	EXPECT_THROW(graph.Compile(), std::runtime_error);
 	EXPECT_TRUE(node->data.Pass()->bufferBindings.empty());
 }
+
+TEST(PassBindings, DataNodeStorageBufferPortBuildsStorageBindingPlan)
+{
+	CPUPorts inputs;
+	inputs.ports = {{"LightBuffer", PortDirection::Input, "StorageBuffer", 5, 0}};
+	PlainPass consumer;
+	RenderGraph graph;
+	auto* source = graph.AddDataSource("LightingData", "lights");
+	auto* node = graph.AddPass(&consumer, inputs, {}, "shading");
+	ASSERT_TRUE(graph.Connect(source, "pointLights", node, "LightBuffer"));
+	ASSERT_NO_THROW(graph.Compile());
+	const auto& bindings = node->data.Pass()->bufferBindings;
+	ASSERT_EQ(bindings.size(), 1u);
+	EXPECT_EQ(bindings[0].port, "LightBuffer");
+	EXPECT_EQ(bindings[0].binding, 5u);
+	EXPECT_EQ(bindings[0].type, vk::DescriptorType::eStorageBuffer);
+	EXPECT_TRUE(node->data.Pass()->imageBindings.empty());
+}
+
+TEST(PassBindings, DataNodeSamplerPortBuildsCombinedImageBindingPlan)
+{
+	CPUPorts inputs;
+	inputs.ports = {{"U_Irradiance", PortDirection::Input, "samplerCube", 8, 0}};
+	PlainPass consumer;
+	RenderGraph graph;
+	auto* source = graph.AddDataSource("Environment", "env");
+	auto* node = graph.AddPass(&consumer, inputs, {}, "lighting");
+	ASSERT_TRUE(graph.Connect(source, "irradiance", node, "U_Irradiance"));
+	ASSERT_NO_THROW(graph.Compile());
+	const auto& bindings = node->data.Pass()->imageBindings;
+	ASSERT_EQ(bindings.size(), 1u);
+	EXPECT_EQ(bindings[0].port, "U_Irradiance");
+	EXPECT_EQ(bindings[0].direction, PortDirection::Input);
+	EXPECT_EQ(bindings[0].binding, 8u);
+	EXPECT_EQ(bindings[0].type, vk::DescriptorType::eCombinedImageSampler);
+	EXPECT_EQ(bindings[0].layout, vk::ImageLayout::eShaderReadOnlyOptimal);
+	EXPECT_TRUE(node->data.Pass()->bufferBindings.empty());
+}
+
+TEST(PassBindings, DataNodeOutputTypeMismatchFailsCompile)
+{
+	CPUPorts inputs;
+	inputs.ports = {{"U_Irradiance", PortDirection::Input, "sampler2D", 8, 0}};
+	PlainPass consumer;
+	RenderGraph graph;
+	auto* source = graph.AddDataSource("Environment", "env");
+	auto* node = graph.AddPass(&consumer, inputs, {}, "lighting");
+	ASSERT_TRUE(graph.Connect(source, "irradiance", node, "U_Irradiance"));
+	EXPECT_THROW(graph.Compile(), std::runtime_error);
+}

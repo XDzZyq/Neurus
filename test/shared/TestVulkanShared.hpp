@@ -383,14 +383,14 @@ protected:
 		// Standalone pass tests supply the Camera resource explicitly. Production
 		// only resolves this buffer through the node's actual incoming edge.
 		const neurus::RenderGraph::DataBody cameraSource{"Camera"};
-		const auto camera = cameraSource.OutputBuffer("camera", cache);
+		const auto camera = cameraSource.ResolveOutput("camera", cache, ctx);
 		std::vector<neurus::GraphBufferPortBinding> bufferBindings;
-		if (camera.buffer)
+		if (camera.valid() && camera.IsBuffer())
 		{
 			for (const auto& port : ports.Inputs())
 			{
 				if (port.type != "CameraUBO") continue;
-				resources.SetInputBuffer(port.name, camera);
+				resources.SetInputBuffer(port.name, camera.buffer, camera.trackedBuffer);
 				bufferBindings.push_back({port.name, port.binding, vk::DescriptorType::eUniformBuffer});
 			}
 		}

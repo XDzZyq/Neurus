@@ -439,6 +439,15 @@ public:
 	/** @brief Returns the live environment table; never null. @see Meshes(). */
 	std::shared_ptr<const EnvironmentTable> Environments() const;
 
+	/**
+	 * @brief Returns (or lazily creates) the fallback environment cube.
+	 *
+	 * A 1x1x6 black cube with sampled and transfer-dst usage. It serves IBL
+	 * bindings when a frame publishes no environment and starts in
+	 * ImageState::Undefined; the graph clears and transitions it when sampled.
+	 */
+	Texture& GetFallbackEnvironmentCube();
+
 	// --- External-memory buffer pool ---
 
 	/**
@@ -794,6 +803,9 @@ private:
 	// Copy on write, for the same reason: a regenerated environment replaces the
 	// table entry without destroying cubemaps a submitted frame still samples.
 	std::shared_ptr<const EnvironmentTable> rc_environmentGPUs = std::make_shared<const EnvironmentTable>();
+
+	// --- Fallback environment cube (lazy, serves Environment data-node fallback) ---
+	std::unique_ptr<Texture> rc_fallbackEnvironmentCube;
 
 	// --- Per-light GPU resources (key = light UID as int) ---
 	std::unordered_map<int, LightGPU> rc_lightGPUs;

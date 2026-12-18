@@ -19,6 +19,7 @@
 #include "asset/data/render_graph/CPUPorts.hpp"
 #include "core/Graph.hpp"
 #include "core/ThreadPool.hpp"
+#include "DataResources.hpp"
 #include "PassBindings.hpp"
 #include "PassResources.hpp"
 
@@ -88,7 +89,9 @@ public:
 	{
 		std::string kind;
 		std::string_view OutputType(std::string_view port) const;
-		vk::DescriptorBufferInfo OutputBuffer(std::string_view port, const RenderCache& cache) const;
+		DataOutputResolution ResolveOutput(std::string_view port,
+		                                   RenderCache& cache,
+		                                   const RenderContext& ctx) const;
 	};
 
 	struct NodeBody

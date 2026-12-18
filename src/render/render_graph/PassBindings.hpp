@@ -11,6 +11,7 @@
 #include "../passes/Pass.hpp"
 #include "asset/data/render_graph/CPUPorts.hpp"
 
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -42,6 +43,9 @@ struct GraphBufferPortBinding
 void AppendImageBinding(std::vector<GraphImageBinding>& bindings, std::string_view name,
                         PortDirection direction, std::string_view type, uint32_t binding,
                         std::span<const uint32_t> selfManaged);
+
+/// @brief Vulkan descriptor type for a buffer port type, or nullopt when not a buffer port.
+std::optional<vk::DescriptorType> BufferPortDescriptorTypeOf(std::string_view type);
 
 /**
  * @brief Writes image, buffer and external-image descriptors into the pass's set.
