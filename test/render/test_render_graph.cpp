@@ -15,9 +15,12 @@
 #include "render/passes/NeuralPass.hpp"
 #include "render/passes/Pass.hpp"
 #include "render/resources/ShaderGPU.hpp"
+#include "render/resources/LightingCache.hpp"
+#include "render/buffers/CPUBuffer.hpp"
 #include "render/RenderCache.hpp"
 #include "shared/TestVulkanShared.hpp"
 #include "asset/data/NeuralManifest.hpp"
+#include "neurus_bridge/VulkanInterop.hpp"
 
 #include <array>
 #include <atomic>
@@ -104,7 +107,8 @@ NeuralPortSpec NeuralCameraPort(std::string name)
 }
 
 NeuralPortSpec NeuralBufferPort(std::string name, std::string type = "StorageBuffer",
-                                std::string dtype = "float32")
+                                std::string dtype = "float32",
+                                std::vector<NeuralDimension> shape = {std::string("N"), std::int64_t{12}})
 {
 	NeuralPortSpec spec;
 	spec.kind = NeuralPortKind::Buffer;
@@ -112,7 +116,7 @@ NeuralPortSpec NeuralBufferPort(std::string name, std::string type = "StorageBuf
 	spec.type = std::move(type);
 	spec.modelDType = dtype;
 	spec.storageDType = dtype;
-	spec.shape = {std::string("N"), std::int64_t{12}};
+	spec.shape = std::move(shape);
 	return spec;
 }
 
@@ -713,6 +717,124 @@ size_t PlanIndex(const RenderExecutionPlan& plan, const std::string_view nodeId)
 			return i;
 	return static_cast<size_t>(-1);
 }
+
+const GraphBufferBarrierOp* FindBufferOp(const GraphPhaseOps& ops, const Buffer* buffer)
+{
+	for (const GraphBufferBarrierOp& op : ops.buffers)
+		if (op.buffer == buffer)
+			return &op;
+	return nullptr;
+}
+
+NeuralManifest LightingBufferManifest()
+{
+	NeuralManifest manifest;
+	manifest.inputs.push_back(NeuralImagePort("image", GraphFormat::Rgba16f,
+	                                          GraphUsage::StorageSampled, "float16", false));
+	manifest.inputs.push_back(NeuralBufferPort("points", "StorageBuffer", "float32",
+	                                           {std::string("N"), std::int64_t{12}}));
+	manifest.inputs.push_back(NeuralBufferPort("spots", "StorageBuffer", "float32",
+	                                           {std::string("N"), std::int64_t{16}}));
+	manifest.outputs.push_back(NeuralImagePort("outputImage", GraphFormat::Rgba16f,
+	                                           GraphUsage::StorageSampled, "float16", true));
+	return manifest;
+}
+
+NeuralManifest LightingPointsManifest()
+{
+	NeuralManifest manifest;
+	manifest.inputs.push_back(NeuralBufferPort("points", "StorageBuffer", "float32",
+	                                           {std::string("N"), std::int64_t{12}}));
+	manifest.outputs.push_back(NeuralImagePort("outputImage", GraphFormat::Rgba16f,
+	                                           GraphUsage::StorageSampled, "float16", true));
+	return manifest;
+}
+
+void BuildLightingBufferGraph(RenderGraph& graph,
+                              PortPass& producer,
+                              NeuralPass& neural,
+                              PortPass& consumer,
+                              const NeuralManifest& manifest)
+{
+	CPUPorts producerPorts;
+	producerPorts.kind = "ProducerPass";
+	producerPorts.ports = {
+		{"image", PortDirection::Output, "image2D", 0, 0, StorageTag()},
+	};
+	CPUPorts consumerPorts;
+	consumerPorts.kind = "ConsumerPass";
+	consumerPorts.ports = {
+		{"outputImage", PortDirection::Input, "sampler2D", 0, 0},
+	};
+	auto* producerNode = graph.AddPass(&producer, producerPorts, {}, "producer");
+	auto* neuralNode = graph.AddPass(&neural, NeuralPassPorts(manifest), {}, "neural");
+	auto* consumerNode = graph.AddPass(&consumer, consumerPorts, {}, "consumer");
+	auto* lightingNode = graph.AddDataSource("LightingData", "lights");
+	ASSERT_NE(producerNode, nullptr);
+	ASSERT_NE(neuralNode, nullptr);
+	ASSERT_NE(consumerNode, nullptr);
+	ASSERT_NE(lightingNode, nullptr);
+	ASSERT_TRUE(graph.Connect(producerNode, "image", neuralNode, "image"));
+	ASSERT_TRUE(graph.Connect(lightingNode, "pointLights", neuralNode, "points"));
+	ASSERT_TRUE(graph.Connect(lightingNode, "spotLights", neuralNode, "spots"));
+	ASSERT_TRUE(graph.Connect(neuralNode, "outputImage", consumerNode, "outputImage"));
+	graph.Compile();
+}
+
+struct ExportableGraphDevice
+{
+	bool Create(const vk::raii::PhysicalDevice& physicalDevice, const uint32_t queueFamily)
+	{
+		const bridge::VulkanInteropPlan plan = bridge::QueryVulkanInterop(
+			static_cast<VkPhysicalDevice>(*physicalDevice));
+		if (!plan.storageBufferExternalMemory || plan.externalHandleType == 0)
+			return false;
+		std::vector<std::string> extensionNames = plan.deviceExtensions;
+		std::vector<const char*> extensions;
+		extensions.reserve(extensionNames.size());
+		for (const std::string& name : extensionNames)
+			extensions.push_back(name.c_str());
+		const auto syncFeatures = physicalDevice.getFeatures2<
+			vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceSynchronization2Features>();
+		if (!syncFeatures.get<vk::PhysicalDeviceSynchronization2Features>().synchronization2)
+			return false;
+		const auto timelineFeatures = physicalDevice.getFeatures2<
+			vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceTimelineSemaphoreFeatures>();
+		if (!timelineFeatures.get<vk::PhysicalDeviceTimelineSemaphoreFeatures>().timelineSemaphore)
+			return false;
+		float priority = 1.0f;
+		vk::DeviceQueueCreateInfo queueInfo({}, queueFamily, 1, &priority);
+		vk::PhysicalDeviceSynchronization2Features sync2;
+		sync2.synchronization2 = VK_TRUE;
+		vk::PhysicalDeviceTimelineSemaphoreFeatures timeline;
+		timeline.timelineSemaphore = VK_TRUE;
+		timeline.pNext = &sync2;
+		vk::DeviceCreateInfo createInfo;
+		createInfo.queueCreateInfoCount = 1;
+		createInfo.pQueueCreateInfos = &queueInfo;
+		createInfo.enabledExtensionCount = static_cast<uint32_t>(extensions.size());
+		createInfo.ppEnabledExtensionNames = extensions.empty() ? nullptr : extensions.data();
+		createInfo.pNext = &timeline;
+		try
+		{
+			device = std::make_unique<vk::raii::Device>(physicalDevice, createInfo);
+			queue = std::make_unique<SharedQueue>(
+				*device, device->getQueue(queueFamily, 0), queueFamily);
+		}
+		catch (...)
+		{
+			device.reset();
+			queue.reset();
+			return false;
+		}
+		handleType = static_cast<vk::ExternalMemoryHandleTypeFlagBits>(plan.externalHandleType);
+		return true;
+	}
+
+	std::unique_ptr<vk::raii::Device> device;
+	std::unique_ptr<SharedQueue> queue;
+	vk::ExternalMemoryHandleTypeFlagBits handleType{};
+};
 
 } // anonymous namespace
 
@@ -2175,6 +2297,630 @@ TEST_F(NeuralPassAccessTest, NeuralBufferInputsSuppressStaticPassBufferAccess)
 	ASSERT_NE(entry, nullptr);
 	EXPECT_TRUE(entry->buffers.empty())
 		<< "NeuralPass buffer inputs must not get a duplicate static ShaderRead access";
+}
+
+TEST_F(NeuralPassAccessTest, BufferInputsBindHostVisibleLightingStorageZeroCopy)
+{
+	if (!m_hasVulkan)
+		GTEST_SKIP() << "No Vulkan-capable GPU found.";
+
+	const NeuralManifest manifest = LightingBufferManifest();
+	const std::shared_ptr<ShaderGPU> shader = MakeNeuralTestShader(*m_device, manifest);
+	PortPass producer("ProducerPass");
+	NeuralPass neural(shader);
+	PortPass consumer("ConsumerPass");
+	RenderGraph graph;
+	BuildLightingBufferGraph(graph, producer, neural, consumer, manifest);
+
+	RenderCache cache(*m_device, PhysicalDevice());
+	auto lightingCache = std::make_unique<LightingCache>(
+		*m_device, PhysicalDevice(), *m_queue, m_graphicsQueueFamily);
+	LightingCache* lighting = lightingCache.get();
+	cache.SetLightingCache(std::move(lightingCache));
+	cache.SetLightingStorageMode(StorageBufferMode::HostVisibleExternal);
+
+	std::vector<PointLightStruct> points(2);
+	points[0].power = 3.5f;
+	points[0].radius = 1.25f;
+	points[0].shadowMapIndex = -1;
+	points[1].power = 7.5f;
+	points[1].radius = 2.75f;
+	points[1].shadowMapIndex = -1;
+	std::vector<SpotLightStruct> spots(1);
+	spots[0].power = 9.0f;
+	spots[0].radius = 4.5f;
+	spots[0].shadowMapIndex = -1;
+	lighting->UpdatePointLights(points);
+	lighting->UpdateSpotLights(spots);
+
+	Buffer* const pointBuffer = lighting->GetPointLightBuffer();
+	Buffer* const spotBuffer = lighting->GetSpotLightBuffer();
+	ASSERT_NE(pointBuffer, nullptr);
+	ASSERT_NE(spotBuffer, nullptr);
+	const auto pointView = pointBuffer->ExternalMemory();
+	const auto spotView = spotBuffer->ExternalMemory();
+	ASSERT_TRUE(pointView.has_value());
+	ASSERT_TRUE(spotView.has_value());
+	EXPECT_EQ(pointView->kind, bridge::ExternalMemoryKind::HostPointer);
+	EXPECT_EQ(spotView->kind, bridge::ExternalMemoryKind::HostPointer);
+
+	cache.PlanResource("producer/image", StorageTag());
+	cache.PlanResource("neural/outputImage", StorageTag());
+	const vk::Extent2D extent{16, 16};
+	Image& source = cache.GetResource("producer/image", extent);
+	Image& output = cache.GetResource("neural/outputImage", extent);
+
+	RenderContext ctx;
+	ctx.width = extent.width;
+	ctx.height = extent.height;
+	ctx.frameIndex = 0;
+	GPUProfiler profiler;
+	FrameProfile profile;
+
+	int executorCalls = 0;
+	std::vector<render::NeuralInputBinding> inputs;
+	std::vector<render::NeuralOutputBinding> outputs;
+	render::NeuralPassExecutor executor;
+	executor.run = [&](const render::NeuralPassRequest& request)
+	{
+		++executorCalls;
+		inputs = request.inputs;
+		outputs = request.outputs;
+	};
+	const RenderGraph::NeuralExecution neuralExecution =
+		MakeCpuNeuralExecution(*m_device, *m_queue, executor);
+
+	auto& cmd = BeginCmd();
+	graph.Execute(*cmd, cache, ctx, profiler, profile, &neuralExecution);
+	EndSubmitWait(cmd);
+
+	ASSERT_EQ(executorCalls, 1);
+	EXPECT_EQ(producer.m_records.load(), 1);
+	EXPECT_EQ(consumer.m_records.load(), 1);
+	EXPECT_EQ(source.State(), ImageState::TransferSrc);
+	EXPECT_EQ(output.State(), ImageState::ColorShaderRead);
+	EXPECT_EQ(pointBuffer->State(), BufferState::HostRead);
+	EXPECT_EQ(spotBuffer->State(), BufferState::HostRead);
+
+	ASSERT_EQ(inputs.size(), 3u);
+	EXPECT_EQ(inputs[0].name, "image");
+	EXPECT_EQ(inputs[0].kind, render::NeuralBindingKind::Image);
+	EXPECT_EQ(inputs[0].modelDType, "float16");
+	EXPECT_EQ(inputs[0].tensor.dtype, bridge::DType::Float16);
+	EXPECT_EQ(inputs[0].tensor.shape, (std::vector<int64_t>{16, 16, 4}));
+
+	EXPECT_EQ(inputs[1].name, "points");
+	EXPECT_EQ(inputs[1].kind, render::NeuralBindingKind::Buffer);
+	EXPECT_EQ(inputs[1].modelDType, "float32");
+	EXPECT_EQ(inputs[1].tensor.dtype, bridge::DType::Float32);
+	EXPECT_EQ(inputs[1].tensor.shape, (std::vector<int64_t>{2, 12}));
+	EXPECT_EQ(inputs[1].view.kind, bridge::ExternalMemoryKind::HostPointer);
+	EXPECT_EQ(inputs[1].view.nativeHandle, pointView->nativeHandle);
+	EXPECT_EQ(inputs[1].view.allocationSize, pointView->allocationSize);
+
+	EXPECT_EQ(inputs[2].name, "spots");
+	EXPECT_EQ(inputs[2].kind, render::NeuralBindingKind::Buffer);
+	EXPECT_EQ(inputs[2].modelDType, "float32");
+	EXPECT_EQ(inputs[2].tensor.dtype, bridge::DType::Float32);
+	EXPECT_EQ(inputs[2].tensor.shape, (std::vector<int64_t>{1, 16}));
+	EXPECT_EQ(inputs[2].view.kind, bridge::ExternalMemoryKind::HostPointer);
+	EXPECT_EQ(inputs[2].view.nativeHandle, spotView->nativeHandle);
+	EXPECT_EQ(inputs[2].view.allocationSize, spotView->allocationSize);
+
+	const auto* pointData = reinterpret_cast<const PointLightStruct*>(
+		static_cast<std::uintptr_t>(inputs[1].view.nativeHandle));
+	ASSERT_NE(pointData, nullptr);
+	EXPECT_FLOAT_EQ(pointData[0].power, 3.5f);
+	EXPECT_FLOAT_EQ(pointData[0].radius, 1.25f);
+	EXPECT_FLOAT_EQ(pointData[1].power, 7.5f);
+	EXPECT_FLOAT_EQ(pointData[1].radius, 2.75f);
+	const auto* spotData = reinterpret_cast<const SpotLightStruct*>(
+		static_cast<std::uintptr_t>(inputs[2].view.nativeHandle));
+	ASSERT_NE(spotData, nullptr);
+	EXPECT_FLOAT_EQ(spotData[0].power, 9.0f);
+	EXPECT_FLOAT_EQ(spotData[0].radius, 4.5f);
+
+	ASSERT_EQ(outputs.size(), 1u);
+	EXPECT_EQ(outputs[0].name, "outputImage");
+	EXPECT_EQ(outputs[0].modelDType, "float16");
+	EXPECT_EQ(outputs[0].tensor.dtype, bridge::DType::Float16);
+	EXPECT_EQ(outputs[0].tensor.shape, (std::vector<int64_t>{16, 16, 4}));
+	EXPECT_EQ(outputs[0].view.kind, bridge::ExternalMemoryKind::HostPointer);
+
+	EXPECT_TRUE(static_cast<bool>(cache.FindExternalBuffer("NeuralPass::Input::image")));
+	EXPECT_TRUE(static_cast<bool>(cache.FindExternalBuffer("NeuralPass::Output::outputImage")));
+	EXPECT_FALSE(static_cast<bool>(cache.FindExternalBuffer("NeuralPass::Input::points")));
+	EXPECT_FALSE(static_cast<bool>(cache.FindExternalBuffer("NeuralPass::Input::spots")));
+
+	const RenderPlanNode* entry = graph.ExecutionPlan().FindNode("neural");
+	ASSERT_NE(entry, nullptr);
+	EXPECT_TRUE(entry->buffers.empty())
+		<< "NeuralPass buffer inputs must not get a duplicate static ShaderRead access";
+
+	const size_t neuralIndex = PlanIndex(graph.ExecutionPlan(), "neural");
+	ASSERT_NE(neuralIndex, static_cast<size_t>(-1));
+	const GraphBarrierPlan& plan = graph.LastBarrierPlan();
+	ASSERT_EQ(plan.nodes.size(), 3u);
+	const GraphNodeBarrierPlan& nodePlan = plan.nodes[neuralIndex];
+	EXPECT_EQ(FindBufferOp(nodePlan.neuralReadBefore, pointBuffer), nullptr);
+	EXPECT_EQ(FindBufferOp(nodePlan.neuralReadBefore, spotBuffer), nullptr);
+	const GraphBufferBarrierOp* pointOp = FindBufferOp(nodePlan.neuralReadAfter, pointBuffer);
+	const GraphBufferBarrierOp* spotOp = FindBufferOp(nodePlan.neuralReadAfter, spotBuffer);
+	ASSERT_NE(pointOp, nullptr);
+	ASSERT_NE(spotOp, nullptr);
+	EXPECT_EQ(pointOp->before, BufferState::HostWrite);
+	EXPECT_EQ(pointOp->after, BufferState::HostRead);
+	EXPECT_EQ(spotOp->before, BufferState::HostWrite);
+	EXPECT_EQ(spotOp->after, BufferState::HostRead);
+	EXPECT_EQ(FindBufferOp(nodePlan.neuralWriteBefore, pointBuffer), nullptr);
+	EXPECT_EQ(FindBufferOp(nodePlan.neuralWriteBefore, spotBuffer), nullptr);
+	EXPECT_EQ(FindBufferOp(nodePlan.neuralWriteAfter, pointBuffer), nullptr);
+	EXPECT_EQ(FindBufferOp(nodePlan.neuralWriteAfter, spotBuffer), nullptr);
+}
+
+TEST_F(NeuralPassAccessTest, BufferInputsRejectInvalidViewShapeAndSize)
+{
+	if (!m_hasVulkan)
+		GTEST_SKIP() << "No Vulkan-capable GPU found.";
+
+	RenderCache cache(*m_device, PhysicalDevice());
+	RenderContext ctx;
+	ctx.width = 8;
+	ctx.height = 8;
+	ctx.frameIndex = 0;
+	CPUBuffer buffer(*m_device, PhysicalDevice(), sizeof(PointLightStruct),
+	                 vk::BufferUsageFlagBits::eStorageBuffer, "NeuralBufferErrorTest");
+	const auto view = buffer.ExternalMemory();
+	ASSERT_TRUE(view.has_value());
+	const std::uint64_t generation = buffer.ExternalGeneration();
+	ASSERT_NE(generation, 0u);
+	const vk::DescriptorBufferInfo info =
+		buffer.GetDescriptorInfo(0, sizeof(PointLightStruct));
+
+	const auto makeManifest = [](std::vector<NeuralDimension> shape,
+	                             std::string dtype = "float32")
+	{
+		NeuralManifest manifest;
+		manifest.inputs.push_back(NeuralBufferPort(
+			"points", "StorageBuffer", std::move(dtype), std::move(shape)));
+		manifest.outputs.push_back(NeuralImagePort(
+			"outputImage", GraphFormat::Rgba16f, GraphUsage::StorageSampled, "float16", true));
+		return manifest;
+	};
+	const auto expectPrepareError = [&](NeuralManifest manifest,
+	                                    PassResources resources,
+	                                    const bool useExternal,
+	                                    const vk::ExternalMemoryHandleTypeFlagBits handleType,
+	                                    const std::string& expected)
+	{
+		const std::shared_ptr<ShaderGPU> shader =
+			MakeNeuralTestShader(*m_device, std::move(manifest));
+		NeuralPass pass(shader, handleType);
+		pass.UseExternalMemory(useExternal);
+		PassFrame frame{cache, ctx, std::move(resources), 0};
+		try
+		{
+			pass.PrepareGraphFrame(frame);
+			FAIL() << "expected buffer prepare error containing '" << expected << "'";
+		}
+		catch (const std::runtime_error& error)
+		{
+			const std::string message = error.what();
+			EXPECT_NE(message.find(expected), std::string::npos) << message;
+		}
+	};
+
+	{
+		PassResources resources;
+		expectPrepareError(makeManifest({std::string("N"), std::int64_t{12}}),
+		                   std::move(resources), false, {},
+		                   "requires connected buffer input 'points'");
+	}
+	{
+		PassResources resources;
+		resources.SetInputBuffer("points", info, nullptr, view, generation);
+		expectPrepareError(makeManifest({std::string("N"), std::int64_t{12}}),
+		                   std::move(resources), false, {},
+		                   "requires a tracked data-node buffer resource");
+	}
+	{
+		PassResources resources;
+		resources.SetInputBuffer("points", info, &buffer);
+		expectPrepareError(makeManifest({std::string("N"), std::int64_t{12}}),
+		                   std::move(resources), false, {},
+		                   "has no external-memory view");
+	}
+	{
+		PassResources resources;
+		resources.SetInputBuffer("points", buffer.GetDescriptorInfo(0, 0), &buffer,
+		                         view, generation);
+		expectPrepareError(makeManifest({std::string("N"), std::int64_t{12}}),
+		                   std::move(resources), false, {},
+		                   "empty buffer");
+	}
+	{
+		PassResources resources;
+		resources.SetInputBuffer("points", info, &buffer, view, generation + 1);
+		expectPrepareError(makeManifest({std::string("N"), std::int64_t{12}}),
+		                   std::move(resources), false, {}, "stale");
+	}
+	{
+		PassResources resources;
+		resources.SetInputBuffer("points", info, &buffer, view, 0);
+		expectPrepareError(makeManifest({std::string("N"), std::int64_t{12}}),
+		                   std::move(resources), false, {},
+		                   "no external-memory allocation generation");
+	}
+	{
+		auto staleView = *view;
+		staleView.nativeHandle += 1;
+		PassResources resources;
+		resources.SetInputBuffer("points", info, &buffer, staleView, generation);
+		expectPrepareError(makeManifest({std::string("N"), std::int64_t{12}}),
+		                   std::move(resources), false, {},
+		                   "allocation changed");
+	}
+	{
+		auto gpuView = *view;
+		gpuView.kind = bridge::ExternalMemoryKind::OpaqueHandle;
+		PassResources resources;
+		resources.SetInputBuffer("points", info, &buffer, gpuView, generation);
+		expectPrepareError(makeManifest({std::string("N"), std::int64_t{12}}),
+		                   std::move(resources), false, {},
+		                   "requires a host-pointer external view");
+	}
+	{
+		PassResources resources;
+		resources.SetInputBuffer("points", info, &buffer, view, generation);
+		expectPrepareError(makeManifest({std::string("N"), std::int64_t{12}}),
+		                   std::move(resources), true,
+		                   vk::ExternalMemoryHandleTypeFlagBits::eOpaqueFd,
+		                   "requires an opaque-handle external view");
+	}
+	{
+		PassResources resources;
+		resources.SetInputBuffer("points", info, &buffer, view, generation);
+		expectPrepareError(makeManifest({std::string("N"), std::int64_t{16}}),
+		                   std::move(resources), false, {}, "not divisible");
+	}
+	{
+		PassResources resources;
+		resources.SetInputBuffer("points", info, &buffer, view, generation);
+		expectPrepareError(makeManifest({std::int64_t{2}, std::int64_t{12}}),
+		                   std::move(resources), false, {},
+		                   "does not match its shape");
+	}
+	{
+		PassResources resources;
+		resources.SetInputBuffer("points", info, &buffer, view, generation);
+		expectPrepareError(makeManifest({std::string("N"), std::string("M")}),
+		                   std::move(resources), false, {},
+		                   "single dynamic symbol");
+	}
+	{
+		PassResources resources;
+		resources.SetInputBuffer("points", buffer.GetDescriptorInfo(0, 48000), &buffer,
+		                         view, generation);
+		expectPrepareError(makeManifest({std::string("N"), std::int64_t{12}}),
+		                   std::move(resources), false, {},
+		                   "is smaller than its tensor size");
+	}
+	{
+		PassResources resources;
+		resources.SetInputBuffer("points", info, &buffer, view, generation);
+		expectPrepareError(makeManifest({std::string("N"), std::int64_t{12}}, "int8"),
+		                   std::move(resources), false, {},
+		                   "unsupported dtype");
+	}
+}
+
+TEST_F(NeuralPassAccessTest, BufferInputsRejectEmptyLightingSource)
+{
+	if (!m_hasVulkan)
+		GTEST_SKIP() << "No Vulkan-capable GPU found.";
+
+	const NeuralManifest manifest = LightingPointsManifest();
+	const std::shared_ptr<ShaderGPU> shader = MakeNeuralTestShader(*m_device, manifest);
+	NeuralPass neural(shader);
+	RenderGraph graph;
+	auto* lightingNode = graph.AddDataSource("LightingData", "lights");
+	auto* neuralNode = graph.AddPass(&neural, NeuralPassPorts(manifest), {}, "neural");
+	ASSERT_NE(lightingNode, nullptr);
+	ASSERT_NE(neuralNode, nullptr);
+	ASSERT_TRUE(graph.Connect(lightingNode, "pointLights", neuralNode, "points"));
+	ASSERT_NO_THROW(graph.Compile());
+
+	RenderCache cache(*m_device, PhysicalDevice());
+	auto lightingCache = std::make_unique<LightingCache>(
+		*m_device, PhysicalDevice(), *m_queue, m_graphicsQueueFamily);
+	cache.SetLightingCache(std::move(lightingCache));
+	cache.SetLightingStorageMode(StorageBufferMode::HostVisibleExternal);
+	cache.PlanResource("neural/outputImage", StorageTag());
+	const vk::Extent2D extent{16, 16};
+	Image& output = cache.GetResource("neural/outputImage", extent);
+	(void)output;
+
+	RenderContext ctx;
+	ctx.width = extent.width;
+	ctx.height = extent.height;
+	ctx.frameIndex = 0;
+	GPUProfiler profiler;
+	FrameProfile profile;
+	render::NeuralPassExecutor executor;
+	executor.run = [](const render::NeuralPassRequest&)
+	{
+		FAIL() << "executor must not run for an empty lighting buffer";
+	};
+	const RenderGraph::NeuralExecution neuralExecution =
+		MakeCpuNeuralExecution(*m_device, *m_queue, executor);
+
+	auto& cmd = BeginCmd();
+	try
+	{
+		graph.Execute(*cmd, cache, ctx, profiler, profile, &neuralExecution);
+		FAIL() << "expected empty lighting data to be rejected";
+	}
+	catch (const std::runtime_error& error)
+	{
+		EXPECT_NE(std::string(error.what()).find("data output 'lights.pointLights' is unavailable"),
+		          std::string::npos) << error.what();
+	}
+	cmd.reset();
+}
+
+TEST_F(NeuralPassAccessTest, BufferInputsUseExportedStorageOnCudaBackend)
+{
+	if (!m_hasVulkan)
+		GTEST_SKIP() << "No Vulkan-capable GPU found.";
+
+	ExportableGraphDevice exportDevice;
+	if (!exportDevice.Create(PhysicalDevice(), m_graphicsQueueFamily))
+		GTEST_SKIP() << "Vulkan storage-buffer external-memory export is unsupported.";
+
+	const NeuralManifest manifest = LightingPointsManifest();
+	const std::shared_ptr<ShaderGPU> shader =
+		MakeNeuralTestShader(*exportDevice.device, manifest);
+	NeuralPass neural(shader, exportDevice.handleType);
+
+	RenderCache cache(*exportDevice.device, PhysicalDevice(),
+	                  std::shared_ptr<const BuiltInRenderData>{},
+	                  exportDevice.handleType);
+	auto lightingCache = std::make_unique<LightingCache>(
+		*exportDevice.device, PhysicalDevice(), *exportDevice.queue, m_graphicsQueueFamily);
+	LightingCache* lighting = lightingCache.get();
+	cache.SetLightingCache(std::move(lightingCache));
+	cache.SetLightingStorageMode(StorageBufferMode::DeviceExportable);
+
+	std::vector<PointLightStruct> points(2);
+	points[0].power = 1.5f;
+	points[0].radius = 2.5f;
+	points[0].shadowMapIndex = -1;
+	points[1].power = 4.0f;
+	points[1].radius = 5.0f;
+	points[1].shadowMapIndex = -1;
+	lighting->UpdatePointLights(points);
+
+	Buffer* const pointBuffer = lighting->GetPointLightBuffer();
+	ASSERT_NE(pointBuffer, nullptr);
+	const auto exportedView = pointBuffer->ExternalMemory();
+	ASSERT_TRUE(exportedView.has_value());
+	EXPECT_EQ(exportedView->kind, bridge::ExternalMemoryKind::OpaqueHandle);
+	ASSERT_NE(exportedView->nativeHandle, 0u);
+
+	RenderGraph graph;
+	auto* lightingNode = graph.AddDataSource("LightingData", "lights");
+	auto* neuralNode = graph.AddPass(&neural, NeuralPassPorts(manifest), {}, "neural");
+	ASSERT_NE(lightingNode, nullptr);
+	ASSERT_NE(neuralNode, nullptr);
+	ASSERT_TRUE(graph.Connect(lightingNode, "pointLights", neuralNode, "points"));
+	ASSERT_NO_THROW(graph.Compile());
+
+	const RenderPlanNode* entry = graph.ExecutionPlan().FindNode("neural");
+	ASSERT_NE(entry, nullptr);
+	EXPECT_TRUE(entry->buffers.empty());
+
+	cache.PlanResource("neural/outputImage", StorageTag());
+	const vk::Extent2D extent{16, 16};
+	Image& output = cache.GetResource("neural/outputImage", extent);
+	(void)output;
+
+	RenderContext ctx;
+	ctx.width = extent.width;
+	ctx.height = extent.height;
+	ctx.frameIndex = 0;
+	GPUProfiler profiler;
+	FrameProfile profile;
+
+	int executorCalls = 0;
+	std::vector<render::NeuralInputBinding> inputs;
+	std::vector<render::NeuralOutputBinding> outputs;
+	render::NeuralPassExecutor executor;
+	executor.run = [&](const render::NeuralPassRequest& request)
+	{
+		++executorCalls;
+		inputs = request.inputs;
+		outputs = request.outputs;
+	};
+	RenderGraph::NeuralExecution neuralExecution;
+	neuralExecution.device = &*exportDevice.device;
+	neuralExecution.queue = exportDevice.queue.get();
+	neuralExecution.timeoutNs = 5'000'000'000;
+	neuralExecution.executor = &executor;
+	neuralExecution.preference = bridge::BackendPreference::Automatic;
+	neuralExecution.selection = bridge::BackendSelection{bridge::Backend::CUDA, 0, {}};
+
+	vk::CommandPoolCreateInfo poolInfo(
+		vk::CommandPoolCreateFlagBits::eResetCommandBuffer, m_graphicsQueueFamily);
+	vk::raii::CommandPool pool(*exportDevice.device, poolInfo);
+	vk::CommandBufferAllocateInfo allocInfo(*pool, vk::CommandBufferLevel::ePrimary, 1);
+	vk::raii::CommandBuffers commandBuffers(*exportDevice.device, allocInfo);
+	vk::raii::CommandBuffer& cmd = commandBuffers[0];
+	cmd.begin(vk::CommandBufferBeginInfo(vk::CommandBufferUsageFlagBits::eOneTimeSubmit));
+	graph.Execute(*cmd, cache, ctx, profiler, profile, &neuralExecution);
+	cmd.end();
+	const vk::SubmitInfo submitInfo({}, {}, {}, 1, &(*cmd));
+	exportDevice.queue->SubmitAndWait(submitInfo);
+	exportDevice.device->waitIdle();
+
+	ASSERT_EQ(executorCalls, 1);
+	ASSERT_EQ(inputs.size(), 1u);
+	EXPECT_EQ(inputs[0].name, "points");
+	EXPECT_EQ(inputs[0].kind, render::NeuralBindingKind::Buffer);
+	EXPECT_EQ(inputs[0].modelDType, "float32");
+	EXPECT_EQ(inputs[0].tensor.dtype, bridge::DType::Float32);
+	EXPECT_EQ(inputs[0].tensor.shape, (std::vector<int64_t>{2, 12}));
+	EXPECT_EQ(inputs[0].view.kind, bridge::ExternalMemoryKind::OpaqueHandle);
+	EXPECT_EQ(inputs[0].view.nativeHandle, exportedView->nativeHandle);
+	EXPECT_EQ(inputs[0].view.allocationSize, exportedView->allocationSize);
+
+	ASSERT_EQ(outputs.size(), 1u);
+	EXPECT_EQ(outputs[0].name, "outputImage");
+	EXPECT_EQ(outputs[0].tensor.shape, (std::vector<int64_t>{16, 16, 4}));
+	EXPECT_EQ(outputs[0].view.kind, bridge::ExternalMemoryKind::OpaqueHandle);
+	EXPECT_EQ(pointBuffer->State(), BufferState::General);
+	const auto outputLease = cache.FindExternalBuffer("NeuralPass::Output::outputImage");
+	ASSERT_TRUE(static_cast<bool>(outputLease));
+	EXPECT_FALSE(outputLease.hostVisible);
+	EXPECT_EQ(outputLease.view.kind, bridge::ExternalMemoryKind::OpaqueHandle);
+	EXPECT_FALSE(static_cast<bool>(cache.FindExternalBuffer("NeuralPass::Input::points")));
+
+	const size_t neuralIndex = PlanIndex(graph.ExecutionPlan(), "neural");
+	ASSERT_NE(neuralIndex, static_cast<size_t>(-1));
+	const GraphBarrierPlan& plan = graph.LastBarrierPlan();
+	ASSERT_EQ(plan.nodes.size(), 1u);
+	const GraphNodeBarrierPlan& nodePlan = plan.nodes[neuralIndex];
+	EXPECT_TRUE(nodePlan.neuralReadAfter.buffers.empty());
+	const GraphBufferBarrierOp* pointOp = FindBufferOp(nodePlan.neuralReadBefore, pointBuffer);
+	ASSERT_NE(pointOp, nullptr);
+	EXPECT_EQ(pointOp->after, BufferState::General);
+	EXPECT_EQ(FindBufferOp(nodePlan.neuralWriteBefore, pointBuffer), nullptr);
+	EXPECT_EQ(FindBufferOp(nodePlan.passBefore, pointBuffer), nullptr);
+}
+
+TEST_F(NeuralPassAccessTest, BackendSwitchAfterDrainRebindsNeuralBufferView)
+{
+	if (!m_hasVulkan)
+		GTEST_SKIP() << "No Vulkan-capable GPU found.";
+
+	const NeuralManifest manifest = LightingPointsManifest();
+	const std::shared_ptr<ShaderGPU> shader = MakeNeuralTestShader(*m_device, manifest);
+	NeuralPass neural(shader);
+	RenderGraph graph;
+	auto* lightingNode = graph.AddDataSource("LightingData", "lights");
+	auto* neuralNode = graph.AddPass(&neural, NeuralPassPorts(manifest), {}, "neural");
+	ASSERT_NE(lightingNode, nullptr);
+	ASSERT_NE(neuralNode, nullptr);
+	ASSERT_TRUE(graph.Connect(lightingNode, "pointLights", neuralNode, "points"));
+	ASSERT_NO_THROW(graph.Compile());
+
+	RenderCache cache(*m_device, PhysicalDevice());
+	auto lightingCache = std::make_unique<LightingCache>(
+		*m_device, PhysicalDevice(), *m_queue, m_graphicsQueueFamily);
+	LightingCache* lighting = lightingCache.get();
+	cache.SetLightingCache(std::move(lightingCache));
+	cache.SetLightingStorageMode(StorageBufferMode::HostVisibleExternal);
+
+	std::vector<PointLightStruct> points(1);
+	points[0].power = 5.25f;
+	points[0].radius = 3.5f;
+	points[0].shadowMapIndex = -1;
+	lighting->UpdatePointLights(points);
+	const Buffer* const firstBuffer = lighting->GetPointLightBuffer();
+	ASSERT_NE(firstBuffer, nullptr);
+	const auto firstView = firstBuffer->ExternalMemory();
+	ASSERT_TRUE(firstView.has_value());
+	EXPECT_EQ(firstView->kind, bridge::ExternalMemoryKind::HostPointer);
+	const std::uint64_t firstGeneration = firstBuffer->ExternalGeneration();
+	ASSERT_NE(firstGeneration, 0u);
+
+	cache.PlanResource("neural/outputImage", StorageTag());
+	const vk::Extent2D extent{16, 16};
+	Image& output = cache.GetResource("neural/outputImage", extent);
+	(void)output;
+
+	RenderContext ctx;
+	ctx.width = extent.width;
+	ctx.height = extent.height;
+	ctx.frameIndex = 0;
+	GPUProfiler profiler;
+	FrameProfile profile;
+
+	int executorCalls = 0;
+	render::NeuralInputBinding captured;
+	render::NeuralPassExecutor executor;
+	executor.run = [&](const render::NeuralPassRequest& request)
+	{
+		++executorCalls;
+		ASSERT_EQ(request.inputs.size(), 1u);
+		captured = request.inputs[0];
+	};
+	const RenderGraph::NeuralExecution neuralExecution =
+		MakeCpuNeuralExecution(*m_device, *m_queue, executor);
+	const auto executeFrame = [&](const uint32_t frameIndex)
+	{
+		ctx.frameIndex = frameIndex;
+		auto& cmd = BeginCmd();
+		graph.Execute(*cmd, cache, ctx, profiler, profile, &neuralExecution);
+		EndSubmitWait(cmd);
+	};
+
+	executeFrame(0);
+	ASSERT_EQ(executorCalls, 1);
+	EXPECT_EQ(captured.name, "points");
+	EXPECT_EQ(captured.kind, render::NeuralBindingKind::Buffer);
+	EXPECT_EQ(captured.view.kind, bridge::ExternalMemoryKind::HostPointer);
+	EXPECT_EQ(captured.view.nativeHandle, firstView->nativeHandle);
+	EXPECT_EQ(captured.tensor.shape, (std::vector<int64_t>{1, 12}));
+	EXPECT_EQ(firstBuffer->State(), BufferState::HostRead);
+
+	cache.SetLightingStorageMode(StorageBufferMode::DeviceLocal);
+	ASSERT_NE(lighting->GetPointLightBuffer(), nullptr);
+	EXPECT_EQ(lighting->GetPointLightBuffer()->ExternalGeneration(), 0u);
+	cache.SetLightingStorageMode(StorageBufferMode::HostVisibleExternal);
+	const Buffer* const secondBuffer = lighting->GetPointLightBuffer();
+	ASSERT_NE(secondBuffer, nullptr);
+	const auto secondView = secondBuffer->ExternalMemory();
+	ASSERT_TRUE(secondView.has_value());
+	EXPECT_EQ(secondView->kind, bridge::ExternalMemoryKind::HostPointer);
+	const std::uint64_t secondGeneration = secondBuffer->ExternalGeneration();
+	ASSERT_NE(secondGeneration, 0u);
+	EXPECT_NE(secondGeneration, firstGeneration);
+	const auto* secondData = reinterpret_cast<const PointLightStruct*>(
+		static_cast<std::uintptr_t>(secondView->nativeHandle));
+	ASSERT_NE(secondData, nullptr);
+	EXPECT_FLOAT_EQ(secondData[0].power, 5.25f);
+
+	// A frame prepared with the stale generation must fail rather than import
+	// the previous allocation's view.
+	{
+		PassResources resources;
+		resources.SetInputBuffer("points",
+		                         secondBuffer->GetDescriptorInfo(0, sizeof(PointLightStruct)),
+		                         const_cast<Buffer*>(secondBuffer), secondView, firstGeneration);
+		PassFrame frame{cache, ctx, std::move(resources), ctx.frameIndex};
+		try
+		{
+			neural.PrepareGraphFrame(frame);
+			FAIL() << "expected stale buffer generation to be rejected";
+		}
+		catch (const std::runtime_error& error)
+		{
+			EXPECT_NE(std::string(error.what()).find("stale"), std::string::npos)
+				<< error.what();
+		}
+	}
+
+	executeFrame(1);
+	ASSERT_EQ(executorCalls, 2);
+	EXPECT_EQ(captured.view.kind, bridge::ExternalMemoryKind::HostPointer);
+	EXPECT_EQ(captured.view.nativeHandle, secondView->nativeHandle);
+	EXPECT_EQ(captured.view.allocationSize, secondView->allocationSize);
+	EXPECT_EQ(captured.tensor.shape, (std::vector<int64_t>{1, 12}));
+	EXPECT_EQ(secondBuffer->State(), BufferState::HostRead);
+	const auto* capturedData = reinterpret_cast<const PointLightStruct*>(
+		static_cast<std::uintptr_t>(captured.view.nativeHandle));
+	ASSERT_NE(capturedData, nullptr);
+	EXPECT_FLOAT_EQ(capturedData[0].power, 5.25f);
 }
 
 TEST_F(NeuralPassAccessTest, BackendSwitchDrainsRecreatesLightingStorageAndUpdatesGeneration)

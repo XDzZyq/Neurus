@@ -362,11 +362,14 @@ TEST(NeuralExecutor, RejectsWrongMemoryKindOrEmptyViewBeforePython)
 TEST(NeuralExecutor, FailureStillDestroysAllCapsules)
 {
 	std::array<std::uint16_t, 4> input{};
+	std::array<std::uint32_t, 4> buffer{};
 	std::array<std::uint16_t, 4> output{};
 	render::NeuralPassRequest request = MakeRequest();
 	request.inputs.push_back(ImageInput("image", HostView(input.data(), sizeof(input)),
 		bridge::TensorSpec{{1, 1, 4}, bridge::DType::Float16}, "float16"));
 	request.inputs.push_back(CameraInput("camera", render::NeuralCamera{}, "float32"));
+	request.inputs.push_back(BufferInput("weights", HostView(buffer.data(), sizeof(buffer)),
+		bridge::TensorSpec{{4}, bridge::DType::UInt32}, "uint32"));
 	request.outputs.push_back(Output("output", HostView(output.data(), sizeof(output)),
 		bridge::TensorSpec{{1, 1, 4}, bridge::DType::Float16}, "float16"));
 
@@ -384,12 +387,61 @@ TEST(NeuralExecutor, FailureStillDestroysAllCapsules)
 		          std::string::npos);
 	}
 	EXPECT_EQ(runtime.calls, 1);
-	ASSERT_EQ(runtime.tensors.size(), 3u);
-	EXPECT_EQ(runtime.destroyedCapsules, 3);
+	ASSERT_EQ(runtime.tensors.size(), 4u);
+	EXPECT_EQ(runtime.destroyedCapsules, 4);
 	EXPECT_EQ(runtime.nullCapsules, 0);
 	EXPECT_NE(runtime.tensors[0].data, nullptr);
 	EXPECT_NE(runtime.tensors[1].data, nullptr);
-	EXPECT_NE(runtime.tensors[2].data, nullptr);
+	EXPECT_EQ(runtime.tensors[2].data, buffer.data());
+	EXPECT_NE(runtime.tensors[3].data, nullptr);
+}
+
+TEST(NeuralExecutor, RejectsZeroSizeTensorSpecsBeforeImport)
+{
+	std::array<std::uint16_t, 4> image{};
+	std::array<std::uint32_t, 4> buffer{};
+	std::array<std::uint16_t, 4> output{};
+	const bridge::TensorSpec imageSpec{{1, 1, 4}, bridge::DType::Float16};
+	const bridge::TensorSpec zeroBufferSpec{{0, 3}, bridge::DType::UInt32};
+	const bridge::TensorSpec zeroOutputSpec{{1, 1, 0}, bridge::DType::Float16};
+
+	RecordingPythonRuntime runtime;
+	neural::NeuralExecutor executor(runtime);
+	const auto expectRejected = [&](const render::NeuralPassRequest& request)
+	{
+		EXPECT_THROW(executor.RunNeuralPass(request), std::invalid_argument);
+		EXPECT_EQ(runtime.calls, 0);
+	};
+
+	{
+		render::NeuralPassRequest request = MakeRequest();
+		request.inputs.push_back(ImageInput("color", HostView(image.data(), sizeof(image)),
+			imageSpec, "float16"));
+		request.inputs.push_back(BufferInput("weights",
+			HostView(buffer.data(), sizeof(buffer)), zeroBufferSpec, "uint32"));
+		request.outputs.push_back(Output("result", HostView(output.data(), sizeof(output)),
+			imageSpec, "float16"));
+		expectRejected(request);
+	}
+	{
+		render::NeuralPassRequest request = MakeRequest();
+		request.selection = bridge::BackendSelection{bridge::Backend::CUDA, 0, {}};
+		request.inputs.push_back(BufferInput("weights",
+			{bridge::ExternalMemoryKind::OpaqueHandle, 1, sizeof(buffer)},
+			zeroBufferSpec, "uint32"));
+		request.outputs.push_back(Output("result",
+			{bridge::ExternalMemoryKind::OpaqueHandle, 1, sizeof(output)},
+			imageSpec, "float16"));
+		expectRejected(request);
+	}
+	{
+		render::NeuralPassRequest request = MakeRequest();
+		request.inputs.push_back(ImageInput("color", HostView(image.data(), sizeof(image)),
+			imageSpec, "float16"));
+		request.outputs.push_back(Output("result", HostView(output.data(), sizeof(output)),
+			zeroOutputSpec, "float16"));
+		expectRejected(request);
+	}
 }
 
 TEST(NeuralExecutor, RejectsDuplicateOrEmptyPortNames)

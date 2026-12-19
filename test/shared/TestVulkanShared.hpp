@@ -426,7 +426,9 @@ protected:
 			const auto resolved = source.ResolveOutput(outputPort, cache, ctx);
 			if (!resolved.valid() || !resolved.IsBuffer())
 				return;
-			resources.SetInputBuffer(declared->name, resolved.buffer, resolved.trackedBuffer);
+			resources.SetInputBuffer(declared->name, resolved.buffer, resolved.trackedBuffer,
+			                         resolved.externalBufferView,
+			                         resolved.externalBufferGeneration);
 			bufferBindings.push_back({declared->name, declared->binding, type, declared->optional});
 		};
 		const neurus::RenderGraph::DataBody lightingSource{"LightingData"};

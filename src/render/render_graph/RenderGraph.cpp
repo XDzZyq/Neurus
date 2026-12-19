@@ -83,7 +83,9 @@ PassResources ResolvePassResources(const RenderGraph::NodeT& node,
 			if (resolved.IsBuffer())
 			{
 				resources.SetInputBuffer(input->data.name, resolved.buffer,
-				                         resolved.trackedBuffer);
+				                         resolved.trackedBuffer,
+				                         resolved.externalBufferView,
+				                         resolved.externalBufferGeneration);
 				continue;
 			}
 			if (resolved.IsImage())

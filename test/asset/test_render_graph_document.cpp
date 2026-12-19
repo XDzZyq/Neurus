@@ -1585,7 +1585,9 @@ TEST(RenderGraphDocument, NeuralPassCamerasAndStorageBuffersAreRequiredAndTyped)
 			{"kind": "camera", "name": "camera", "type": "CameraUBO"},
 			{"kind": "camera", "name": "camera2", "type": "CameraUBO"},
 			{"kind": "buffer", "name": "lights", "type": "StorageBuffer", "dtype": "float32",
-			 "shape": ["N", 12]}
+			 "shape": ["N", 12]},
+			{"kind": "buffer", "name": "suns", "type": "StorageBuffer", "dtype": "float32",
+			 "shape": ["N", 16]}
 		],
 		"outputs": [
 			{"kind": "image", "name": "outputImage", "type": "image2D", "model_dtype": "float16",
@@ -1611,6 +1613,7 @@ TEST(RenderGraphDocument, NeuralPassCamerasAndStorageBuffersAreRequiredAndTyped)
 	EXPECT_TRUE(HasDiagnostic(missing, "neural", "camera", "not connected"));
 	EXPECT_TRUE(HasDiagnostic(missing, "neural", "camera2", "not connected"));
 	EXPECT_TRUE(HasDiagnostic(missing, "neural", "lights", "not connected"));
+	EXPECT_TRUE(HasDiagnostic(missing, "neural", "suns", "not connected"));
 
 	auto* camera = FindNode(*graph, "camera");
 	auto* fxaa = FindNode(*graph, "fxaa");
@@ -1622,6 +1625,7 @@ TEST(RenderGraphDocument, NeuralPassCamerasAndStorageBuffersAreRequiredAndTyped)
 	ASSERT_TRUE(graph->Connect(camera->FindOutput("camera"), cameraInput));
 	ASSERT_TRUE(graph->Connect(camera->FindOutput("camera"), camera2Input));
 	ASSERT_TRUE(graph->Connect(lightingData->FindOutput("pointLights"), neural->FindInput("lights")));
+	ASSERT_TRUE(graph->Connect(lightingData->FindOutput("sunLights"), neural->FindInput("suns")));
 	EXPECT_TRUE(neurus::ValidateCPUGraph(*graph, defaults).empty());
 
 	graph->Disconnect(camera2Input->incoming.from, camera2Input);
@@ -1630,6 +1634,18 @@ TEST(RenderGraphDocument, NeuralPassCamerasAndStorageBuffersAreRequiredAndTyped)
 	ASSERT_TRUE(graph->Connect(fxaa->FindOutput("outputFXAA"), camera2Input));
 	EXPECT_TRUE(HasDiagnostic(neurus::ValidateCPUGraph(*graph, defaults),
 	                          "neural", "camera2", "CameraUBO input requires"));
+	graph->Disconnect(fxaa->FindOutput("outputFXAA"), camera2Input);
+	ASSERT_TRUE(graph->Connect(camera->FindOutput("camera"), camera2Input));
+
+	auto* sunsInput = neural->FindInput("suns");
+	ASSERT_NE(sunsInput, nullptr);
+	graph->Disconnect(sunsInput->incoming.from, sunsInput);
+	ASSERT_TRUE(graph->Connect(fxaa->FindOutput("outputFXAA"), sunsInput));
+	EXPECT_TRUE(HasDiagnostic(neurus::ValidateCPUGraph(*graph, defaults),
+	                          "neural", "suns", "data node buffer output"));
+	graph->Disconnect(fxaa->FindOutput("outputFXAA"), sunsInput);
+	ASSERT_TRUE(graph->Connect(lightingData->FindOutput("sunLights"), sunsInput));
+	EXPECT_TRUE(neurus::ValidateCPUGraph(*graph, defaults).empty());
 }
 
 TEST(RenderGraphDocument, RejectsMissingOrUnsupportedVersions)

@@ -2,13 +2,19 @@
 
 #include "render/Image.hpp"
 #include "render/RenderCache.hpp"
+#include "render/buffers/Buffer.hpp"
 #include "render/render_graph/ResourceTag.hpp"
 #include "render/resources/ShaderGPU.hpp"
 #include "core/Log.hpp"
 
 #include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <optional>
 #include <stdexcept>
+#include <string>
 #include <utility>
+#include <vector>
 
 namespace neurus {
 
@@ -24,6 +30,128 @@ vk::ImageAspectFlags AspectForFormat(const vk::Format format)
 	return format == vk::Format::eD32Sfloat
 		? vk::ImageAspectFlags(vk::ImageAspectFlagBits::eDepth)
 		: vk::ImageAspectFlags(vk::ImageAspectFlagBits::eColor);
+}
+
+[[noreturn]] void BufferError(const NeuralPortSpec& spec, const std::string& detail)
+{
+	throw std::runtime_error("NeuralPass buffer input '" + spec.name + "' " + detail);
+}
+
+/// @brief Integer exponentiation root; returns 0 when @p value is not an exact power.
+std::uint64_t IntegerRoot(const std::uint64_t value, const std::size_t exponent)
+{
+	if (value == 0)
+		return 0;
+	if (exponent <= 1)
+		return value;
+	if (value == 1)
+		return 1;
+
+	std::uint64_t low = 1;
+	std::uint64_t high = value;
+	while (low <= high)
+	{
+		const std::uint64_t middle = low + (high - low) / 2;
+		std::uint64_t power = 1;
+		bool overflow = false;
+		for (std::size_t index = 0; index < exponent; ++index)
+		{
+			if (power > value / middle)
+			{
+				overflow = true;
+				break;
+			}
+			power *= middle;
+		}
+		if (overflow || power > value)
+			high = middle - 1;
+		else if (power < value)
+			low = middle + 1;
+		else
+			return middle;
+	}
+	return 0;
+}
+
+/// @brief Resolves a manifest buffer shape against the logical byte size.
+std::vector<int64_t> ResolveBufferShape(const NeuralPortSpec& spec,
+                                        const bridge::DType dtype,
+                                        const vk::DeviceSize logicalBytes)
+{
+	const std::uint64_t elementBytes = bridge::ToDLPack(dtype).bits / 8;
+	if (elementBytes == 0)
+		BufferError(spec, "requires a dtype with a non-zero element size");
+
+	std::optional<std::string> symbol;
+	std::size_t symbolOccurrences = 0;
+	std::uint64_t staticProduct = 1;
+	for (const NeuralDimension& dimension : spec.shape)
+	{
+		if (const auto* extent = std::get_if<std::int64_t>(&dimension))
+		{
+			if (*extent <= 0)
+				BufferError(spec, "shape dimensions must be positive");
+			const auto value = static_cast<std::uint64_t>(*extent);
+			if (staticProduct > std::numeric_limits<std::uint64_t>::max() / value)
+				BufferError(spec, "shape overflows the supported tensor size");
+			staticProduct *= value;
+		}
+		else
+		{
+			const std::string& name = std::get<std::string>(dimension);
+			if (!symbol)
+				symbol = name;
+			else if (*symbol != name)
+				BufferError(spec, "shape must use a single dynamic symbol (found '"
+				                      + *symbol + "' and '" + name + "')");
+			++symbolOccurrences;
+		}
+	}
+	if (staticProduct > std::numeric_limits<std::uint64_t>::max() / elementBytes)
+		BufferError(spec, "shape overflows the supported tensor size");
+	const std::uint64_t unitBytes = staticProduct * elementBytes;
+	if (unitBytes == 0)
+		BufferError(spec, "shape produces a zero-byte tensor");
+
+	const std::uint64_t bytes = static_cast<std::uint64_t>(logicalBytes);
+	std::uint64_t resolved = 0;
+	if (!symbol)
+	{
+		if (bytes != unitBytes)
+			BufferError(spec, "byte size " + std::to_string(bytes)
+			                      + " does not match its shape (" + std::to_string(unitBytes)
+			                      + " bytes expected)");
+	}
+	else
+	{
+		if (bytes % unitBytes != 0)
+			BufferError(spec, "byte size " + std::to_string(bytes)
+			                      + " is not divisible by its static element size "
+			                      + std::to_string(unitBytes) + " bytes");
+		const std::uint64_t quotient = bytes / unitBytes;
+		if (quotient == 0)
+			BufferError(spec, "byte size " + std::to_string(bytes)
+			                      + " does not resolve a positive dynamic dimension");
+		resolved = symbolOccurrences == 1 ? quotient
+		                                  : IntegerRoot(quotient, symbolOccurrences);
+		if (resolved == 0)
+			BufferError(spec, "byte size " + std::to_string(bytes)
+			                      + " does not resolve a positive integer for dynamic symbol '"
+			                      + *symbol + "'");
+		if (resolved > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()))
+			BufferError(spec, "inferred dynamic dimension exceeds the supported range");
+	}
+
+	std::vector<int64_t> shape;
+	shape.reserve(spec.shape.size());
+	for (const NeuralDimension& dimension : spec.shape)
+	{
+		if (const auto* extent = std::get_if<std::int64_t>(&dimension))
+			shape.push_back(*extent);
+		else
+			shape.push_back(static_cast<std::int64_t>(resolved));
+	}
+	return shape;
 }
 
 } // anonymous namespace
@@ -140,6 +268,11 @@ void NeuralPass::ClearPendingState()
 		port.image.extent = vk::Extent2D{0, 0};
 		port.image.size = 0;
 		port.image.tensor = {};
+		port.buffer.buffer = nullptr;
+		port.buffer.view = {};
+		port.buffer.generation = 0;
+		port.buffer.logicalSize = 0;
+		port.buffer.tensor = {};
 	}
 	for (OutputPortRecord& port : m_outputPorts)
 	{
@@ -230,6 +363,107 @@ void NeuralPass::PrepareImagePort(ImagePortState& state,
 	state.tensor.dtype = state.storageDType;
 }
 
+void NeuralPass::PrepareBufferPort(BufferPortState& state,
+                                   const NeuralPortSpec& spec,
+                                   const PassFrame& frame,
+                                   const bool useExternalMemory)
+{
+	const vk::DescriptorBufferInfo* descriptor = frame.resources.InputBuffer(spec.name);
+	if (!descriptor)
+		throw std::runtime_error("NeuralPass requires connected buffer input '" + spec.name + "'");
+	Buffer* tracked = const_cast<Buffer*>(frame.resources.InputBufferResource(spec.name));
+	if (!tracked)
+		throw std::runtime_error("NeuralPass buffer input '" + spec.name
+		                         + "' requires a tracked data-node buffer resource");
+	const std::optional<bridge::ExternalMemoryView> externalView =
+		frame.resources.InputBufferExternalView(spec.name);
+	if (!externalView)
+		throw std::runtime_error("NeuralPass buffer input '" + spec.name
+		                         + "' has no external-memory view");
+	const bridge::ExternalMemoryView view = *externalView;
+	if (useExternalMemory && view.kind != bridge::ExternalMemoryKind::OpaqueHandle)
+		throw std::runtime_error("NeuralPass buffer input '" + spec.name
+		                         + "' requires an opaque-handle external view on the CUDA backend");
+	if (!useExternalMemory && view.kind != bridge::ExternalMemoryKind::HostPointer)
+		throw std::runtime_error("NeuralPass buffer input '" + spec.name
+		                         + "' requires a host-pointer external view on the CPU backend");
+	if (view.nativeHandle == 0 || view.allocationSize == 0)
+		throw std::runtime_error("NeuralPass buffer input '" + spec.name
+		                         + "' has an empty external-memory view");
+	const std::uint64_t generation = frame.resources.InputBufferExternalGeneration(spec.name);
+	if (generation == 0)
+		throw std::runtime_error("NeuralPass buffer input '" + spec.name
+		                         + "' has no external-memory allocation generation");
+	if (generation != tracked->ExternalGeneration())
+		throw std::runtime_error("NeuralPass buffer input '" + spec.name
+		                         + "' external-memory view is stale (generation mismatch)");
+	const std::optional<bridge::ExternalMemoryView> currentView = tracked->ExternalMemory();
+	if (!currentView || currentView->kind != view.kind
+	    || currentView->nativeHandle != view.nativeHandle
+	    || view.allocationSize > currentView->allocationSize)
+		throw std::runtime_error("NeuralPass buffer input '" + spec.name
+		                         + "' external-memory view is stale (allocation changed)");
+	if (!descriptor->buffer)
+		throw std::runtime_error("NeuralPass buffer input '" + spec.name
+		                         + "' has no buffer descriptor");
+	vk::DeviceSize logicalBytes = descriptor->range;
+	if (logicalBytes == VK_WHOLE_SIZE)
+	{
+		if (descriptor->offset > tracked->size())
+			throw std::runtime_error("NeuralPass buffer input '" + spec.name
+			                         + "' descriptor offset exceeds its buffer size");
+		logicalBytes = tracked->size() - descriptor->offset;
+	}
+	if (logicalBytes == 0)
+		throw std::runtime_error("NeuralPass buffer input '" + spec.name
+		                         + "' has an empty buffer (zero logical bytes)");
+
+	const std::string& dtypeName =
+		!spec.storageDType.empty() ? spec.storageDType : spec.modelDType;
+	if (dtypeName.empty())
+		throw std::runtime_error("NeuralPass buffer input '" + spec.name + "' requires a dtype");
+	bridge::DType dtype = bridge::DType::Float32;
+	try
+	{
+		dtype = bridge::ParseDType(dtypeName);
+	}
+	catch (const std::exception& error)
+	{
+		throw std::runtime_error("NeuralPass buffer input '" + spec.name
+		                         + "' has unsupported dtype '" + dtypeName + "': "
+		                         + error.what());
+	}
+
+	bridge::TensorSpec tensor;
+	tensor.shape = ResolveBufferShape(spec, dtype, logicalBytes);
+	tensor.dtype = dtype;
+	std::size_t tensorBytes = 0;
+	try
+	{
+		tensorBytes = tensor.ByteSize();
+	}
+	catch (const std::exception& error)
+	{
+		throw std::runtime_error("NeuralPass buffer input '" + spec.name
+		                         + "' has an invalid tensor shape: " + error.what());
+	}
+	if (static_cast<std::uint64_t>(tensorBytes) != static_cast<std::uint64_t>(logicalBytes))
+		throw std::runtime_error("NeuralPass buffer input '" + spec.name
+		                         + "' resolved tensor size does not match its byte size");
+	if (view.allocationSize < static_cast<std::uint64_t>(tensorBytes))
+		throw std::runtime_error("NeuralPass buffer input '" + spec.name
+		                         + "' external-memory allocation size "
+		                         + std::to_string(view.allocationSize)
+		                         + " is smaller than its tensor size "
+		                         + std::to_string(tensorBytes) + " bytes");
+
+	state.buffer = tracked;
+	state.view = view;
+	state.generation = generation;
+	state.logicalSize = logicalBytes;
+	state.tensor = std::move(tensor);
+}
+
 void NeuralPass::PrepareGraphFrame(const PassFrame& frame)
 {
 	ClearPendingState();
@@ -269,8 +503,13 @@ void NeuralPass::PrepareGraphFrame(const PassFrame& frame)
 				binding.camera = {};
 				break;
 			case NeuralPortKind::Buffer:
-				throw std::runtime_error(
-					"NeuralPass buffer input '" + spec.name + "' is not supported yet");
+			{
+				PrepareBufferPort(port.buffer, spec, frame, m_useExternalMemory);
+				binding.view = port.buffer.view;
+				binding.tensor = port.buffer.tensor;
+				binding.camera = {};
+				break;
+			}
 			}
 		}
 
@@ -358,8 +597,22 @@ void NeuralPass::CollectGraphAccesses(const PassFrame& frame,
 	(void)frame;
 	for (const InputPortRecord& port : m_inputPorts)
 	{
-		if (port.spec->kind == NeuralPortKind::Image && !port.image.buffer.buffer)
-			throw std::logic_error("NeuralPass::CollectGraphAccesses called before PrepareGraphFrame");
+		switch (port.spec->kind)
+		{
+		case NeuralPortKind::Image:
+			if (!port.image.buffer.buffer)
+				throw std::logic_error(
+					"NeuralPass::CollectGraphAccesses called before PrepareGraphFrame");
+			break;
+		case NeuralPortKind::Buffer:
+			if (!port.buffer.buffer || port.buffer.view.nativeHandle == 0
+			    || port.buffer.generation == 0 || port.buffer.logicalSize == 0)
+				throw std::logic_error(
+					"NeuralPass::CollectGraphAccesses called before PrepareGraphFrame");
+			break;
+		case NeuralPortKind::Camera:
+			break;
+		}
 	}
 	for (const OutputPortRecord& port : m_outputPorts)
 	{
@@ -369,24 +622,48 @@ void NeuralPass::CollectGraphAccesses(const PassFrame& frame,
 
 	for (const InputPortRecord& port : m_inputPorts)
 	{
-		if (port.spec->kind != NeuralPortKind::Image)
-			continue;
-		GraphBufferAccess inputWrite;
-		inputWrite.buffer = port.image.buffer.buffer;
-		inputWrite.usage = GraphBufferUsage::TransferWrite;
-		inputWrite.phase = GraphAccessPhase::NeuralRead;
-		inputWrite.timing = GraphAccessTiming::Before;
-		buffers.push_back(inputWrite);
-
-		if (port.image.buffer.view.kind == bridge::ExternalMemoryKind::HostPointer)
+		if (port.spec->kind == NeuralPortKind::Image)
 		{
-			GraphBufferAccess inputHostRead;
-			inputHostRead.buffer = port.image.buffer.buffer;
-			inputHostRead.usage = GraphBufferUsage::HostRead;
-			inputHostRead.phase = GraphAccessPhase::NeuralRead;
-			inputHostRead.timing = GraphAccessTiming::After;
-			buffers.push_back(inputHostRead);
+			GraphBufferAccess inputWrite;
+			inputWrite.buffer = port.image.buffer.buffer;
+			inputWrite.usage = GraphBufferUsage::TransferWrite;
+			inputWrite.phase = GraphAccessPhase::NeuralRead;
+			inputWrite.timing = GraphAccessTiming::Before;
+			buffers.push_back(inputWrite);
+
+			if (port.image.buffer.view.kind == bridge::ExternalMemoryKind::HostPointer)
+			{
+				GraphBufferAccess inputHostRead;
+				inputHostRead.buffer = port.image.buffer.buffer;
+				inputHostRead.usage = GraphBufferUsage::HostRead;
+				inputHostRead.phase = GraphAccessPhase::NeuralRead;
+				inputHostRead.timing = GraphAccessTiming::After;
+				buffers.push_back(inputHostRead);
+			}
+			continue;
 		}
+		if (port.spec->kind != NeuralPortKind::Buffer)
+			continue;
+
+		GraphBufferAccess inputBuffer;
+		inputBuffer.buffer = port.buffer.buffer;
+		inputBuffer.phase = GraphAccessPhase::NeuralRead;
+		if (port.buffer.view.kind == bridge::ExternalMemoryKind::HostPointer)
+		{
+			inputBuffer.usage = GraphBufferUsage::HostRead;
+			inputBuffer.timing = GraphAccessTiming::After;
+		}
+		else if (port.buffer.view.kind == bridge::ExternalMemoryKind::OpaqueHandle)
+		{
+			inputBuffer.usage = GraphBufferUsage::ExternalRead;
+			inputBuffer.timing = GraphAccessTiming::Before;
+		}
+		else
+		{
+			throw std::logic_error(
+				"NeuralPass::CollectGraphAccesses: unsupported buffer external-memory kind");
+		}
+		buffers.push_back(inputBuffer);
 	}
 
 	for (const OutputPortRecord& port : m_outputPorts)

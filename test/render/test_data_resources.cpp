@@ -119,6 +119,13 @@ public:
 			bufferInfo = *buffer;
 		}
 		bufferResource = frame.resources.InputBufferResource("LightBuffer");
+		const auto externalView =
+			frame.resources.InputBufferExternalView("LightBuffer");
+		hasExternalView = externalView.has_value();
+		if (externalView)
+			externalBufferView = *externalView;
+		externalGeneration =
+			frame.resources.InputBufferExternalGeneration("LightBuffer");
 		return {};
 	}
 
@@ -130,6 +137,9 @@ public:
 	bool hasBuffer = false;
 	vk::DescriptorBufferInfo bufferInfo{};
 	const Buffer* bufferResource = nullptr;
+	bool hasExternalView = false;
+	bridge::ExternalMemoryView externalBufferView{};
+	std::uint64_t externalGeneration = 0;
 };
 
 class DataResourcesTest : public VulkanTestShared
@@ -467,6 +477,8 @@ TEST_F(DataResourcesTest, GraphExecuteResolvesLightingDataStorageBuffer)
 	EXPECT_TRUE(pass.hasBuffer);
 	EXPECT_EQ(pass.bufferInfo.buffer, pointSSBO->buffer());
 	EXPECT_EQ(pass.bufferResource, static_cast<const Buffer*>(pointSSBO));
+	EXPECT_FALSE(pass.hasExternalView);
+	EXPECT_EQ(pass.externalGeneration, 0u);
 	EXPECT_EQ(pointSSBO->State(), BufferState::ShaderRead);
 	const GraphBarrierPlan& plan = graph.LastBarrierPlan();
 	ASSERT_EQ(plan.nodes.size(), 1u);
@@ -474,6 +486,50 @@ TEST_F(DataResourcesTest, GraphExecuteResolvesLightingDataStorageBuffer)
 	EXPECT_EQ(plan.nodes[0].passBefore.buffers[0].buffer, static_cast<const Buffer*>(pointSSBO));
 	EXPECT_EQ(plan.nodes[0].passBefore.buffers[0].before, BufferState::TransferDst);
 	EXPECT_EQ(plan.nodes[0].passBefore.buffers[0].after, BufferState::ShaderRead);
+}
+
+TEST_F(DataResourcesTest, GraphExecuteRetainsLightingDataExternalViewAndGeneration)
+{
+	if (!HasVulkan())
+		GTEST_SKIP() << "No Vulkan-capable GPU found.";
+
+	auto lightingCache = std::make_unique<LightingCache>(
+		*m_device, PhysicalDevice(), *m_queue, m_graphicsQueueFamily);
+	LightingCache* lighting = lightingCache.get();
+	m_cache->SetLightingCache(std::move(lightingCache));
+	m_cache->SetLightingStorageMode(StorageBufferMode::HostVisibleExternal);
+	const std::vector<PointLightStruct> lights(1);
+	lighting->UpdatePointLights(lights);
+	const Buffer* pointBuffer = lighting->GetPointLightBuffer();
+	ASSERT_NE(pointBuffer, nullptr);
+	const auto expectedView = pointBuffer->ExternalMemory();
+	ASSERT_TRUE(expectedView.has_value());
+	const std::uint64_t expectedGeneration = pointBuffer->ExternalGeneration();
+	ASSERT_NE(expectedGeneration, 0u);
+
+	CPUPorts inputs;
+	inputs.ports = {{"LightBuffer", PortDirection::Input, "StorageBuffer", 5, 0}};
+	CapturePass pass;
+	RenderGraph graph;
+	auto* data = graph.AddDataSource("LightingData", "lights");
+	auto* node = graph.AddPass(&pass, inputs, {}, "capture");
+	ASSERT_TRUE(graph.Connect(data, "pointLights", node, "LightBuffer"));
+	ASSERT_NO_THROW(graph.Compile());
+
+	RenderContext ctx;
+	GPUProfiler profiler;
+	FrameProfile profile;
+	auto& cmd = BeginCmd();
+	graph.Execute(*cmd, *m_cache, ctx, profiler, profile);
+	EndSubmitWait(cmd);
+
+	ASSERT_TRUE(pass.recorded);
+	EXPECT_EQ(pass.bufferResource, pointBuffer);
+	EXPECT_TRUE(pass.hasExternalView);
+	EXPECT_EQ(pass.externalBufferView.kind, bridge::ExternalMemoryKind::HostPointer);
+	EXPECT_EQ(pass.externalBufferView.nativeHandle, expectedView->nativeHandle);
+	EXPECT_EQ(pass.externalBufferView.allocationSize, expectedView->allocationSize);
+	EXPECT_EQ(pass.externalGeneration, expectedGeneration);
 }
 
 TEST_F(DataResourcesTest, GraphExecuteRejectsUnavailableDataOutput)

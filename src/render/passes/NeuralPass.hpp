@@ -82,10 +82,20 @@ private:
 		bridge::DType storageDType = bridge::DType::Float32;
 	};
 
+	struct BufferPortState
+	{
+		Buffer* buffer = nullptr;
+		bridge::ExternalMemoryView view;
+		std::uint64_t generation = 0;
+		vk::DeviceSize logicalSize = 0;
+		bridge::TensorSpec tensor;
+	};
+
 	struct InputPortRecord
 	{
 		const NeuralPortSpec* spec = nullptr;
 		ImagePortState image;
+		BufferPortState buffer;
 	};
 
 	struct OutputPortRecord
@@ -103,6 +113,10 @@ private:
 	                      vk::ExternalMemoryHandleTypeFlagBits handleType,
 	                      std::optional<vk::Extent2D>& sharedExtent,
 	                      bool output);
+	void PrepareBufferPort(BufferPortState& state,
+	                       const NeuralPortSpec& spec,
+	                       const PassFrame& frame,
+	                       bool useExternalMemory);
 
 	std::shared_ptr<const ShaderGPU> m_shader;
 	const NeuralManifest* m_manifest = nullptr;

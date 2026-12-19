@@ -19,11 +19,17 @@ void PassResources::SetOutput(std::string name, Image* image)
 	m_outputs.insert_or_assign(std::move(name), image);
 }
 
-void PassResources::SetInputBuffer(std::string name, vk::DescriptorBufferInfo buffer,
-                                   Buffer* tracked)
+void PassResources::SetInputBuffer(const std::string_view name,
+                                   const vk::DescriptorBufferInfo descriptor,
+                                   Buffer* tracked,
+                                   const std::optional<bridge::ExternalMemoryView> externalView,
+                                   const std::uint64_t externalGeneration)
 {
-	m_inputBuffers.insert_or_assign(name, buffer);
-	m_inputBufferResources.insert_or_assign(std::move(name), tracked);
+	std::string key(name);
+	m_inputBuffers.insert_or_assign(key, descriptor);
+	m_inputBufferResources.insert_or_assign(key, tracked);
+	m_inputBufferExternalViews.insert_or_assign(key, externalView);
+	m_inputBufferExternalGenerations.insert_or_assign(std::move(key), externalGeneration);
 }
 
 void PassResources::SetInputImageDescriptor(std::string name, vk::DescriptorImageInfo info,
@@ -50,6 +56,19 @@ const Buffer* PassResources::InputBufferResource(const std::string_view port) co
 {
 	const auto it = m_inputBufferResources.find(std::string(port));
 	return it == m_inputBufferResources.end() ? nullptr : it->second;
+}
+
+std::optional<bridge::ExternalMemoryView> PassResources::InputBufferExternalView(
+	const std::string_view port) const
+{
+	const auto it = m_inputBufferExternalViews.find(std::string(port));
+	return it == m_inputBufferExternalViews.end() ? std::nullopt : it->second;
+}
+
+std::uint64_t PassResources::InputBufferExternalGeneration(const std::string_view port) const
+{
+	const auto it = m_inputBufferExternalGenerations.find(std::string(port));
+	return it == m_inputBufferExternalGenerations.end() ? 0 : it->second;
 }
 
 Image* PassResources::Input(const std::string_view port) const

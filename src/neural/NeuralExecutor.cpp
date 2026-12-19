@@ -9,6 +9,7 @@
 
 #include <array>
 #include <charconv>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <exception>
@@ -86,6 +87,28 @@ const char* BindingKindName(render::NeuralBindingKind kind)
 		return "buffer";
 	}
 	throw std::invalid_argument("NeuralPass: unsupported input binding kind");
+}
+
+void ValidateTensorSpec(const char* role,
+                        const std::string_view name,
+                        const bridge::TensorSpec& tensor)
+{
+	std::size_t bytes = 0;
+	try
+	{
+		bytes = tensor.ByteSize();
+	}
+	catch (const std::exception& error)
+	{
+		throw std::invalid_argument(std::string("NeuralPass: ") + role + " port '"
+		                            + std::string(name) + "' has an invalid tensor spec: "
+		                            + error.what());
+	}
+	if (bytes == 0)
+	{
+		throw std::invalid_argument(std::string("NeuralPass: ") + role + " port '"
+		                            + std::string(name) + "' has a zero-size tensor spec");
+	}
 }
 
 void ValidateExternalView(const bridge::BackendSelection& selection,
@@ -271,6 +294,7 @@ void NeuralExecutor::RunNeuralPass(const render::NeuralPassRequest& request)
 				                            std::string(input.name) +
 				                            "' requires a model dtype");
 			}
+			ValidateTensorSpec("input", input.name, input.tensor);
 			ValidateExternalView(selection, input.view);
 			break;
 		case render::NeuralBindingKind::Camera:
@@ -298,6 +322,7 @@ void NeuralExecutor::RunNeuralPass(const render::NeuralPassRequest& request)
 			                            std::string(output.name) +
 			                            "' requires a model dtype");
 		}
+		ValidateTensorSpec("output", output.name, output.tensor);
 		ValidateExternalView(selection, output.view);
 	}
 
