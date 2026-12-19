@@ -20,14 +20,15 @@ sys.modules["neurus"] = _neurus
 sys.modules["neurus.render"] = _render
 
 from neurus.render.neural import Camera, Pass, PassExecutor, TensorSpec
+from neurus.render.neural.specs import IMAGE_FORMATS
 
 
 class PositionPass(Pass):
     def __init__(self):
         super().__init__()
-        self.def_input("pos", shape=("H", "W", 3))
+        self.def_input("pos", shape=("H", "W", 4), dtype=torch.float32, format="rgba16f")
         self.def_output("deep_pos", like="pos")
-        self.nn = nn.Sequential(nn.Linear(3, 8), nn.ReLU(), nn.Linear(8, 3))
+        self.nn = nn.Sequential(nn.Linear(4, 8), nn.ReLU(), nn.Linear(8, 4))
 
     def forward(self, pos):
         return self.nn(pos)
@@ -50,7 +51,7 @@ def test_module_hooks_parameters_and_model_parity():
     events = []
     model.register_forward_pre_hook(lambda *_: events.append("pre"))
     model.register_forward_hook(lambda *_: events.append("post"))
-    buffer = NeurusBridge().allocate((2, 4, 3))
+    buffer = NeurusBridge().allocate((2, 4, 4))
     tensor = torch.from_dlpack(buffer)
     tensor.normal_()
     outputs = PassExecutor(model).execute(pos=buffer)
@@ -65,11 +66,11 @@ def test_invalid_input_is_rejected_before_forward():
     model.register_forward_pre_hook(lambda *_: pytest.fail("forward should not run"))
     executor = PassExecutor(model)
     with pytest.raises(ValueError, match="input pos.*dtype"):
-        executor.execute(pos=torch.zeros(2, 3, 3, dtype=torch.float64))
+        executor.execute(pos=torch.zeros(2, 3, 4, dtype=torch.float64))
     with pytest.raises(ValueError, match="input pos.*shape"):
-        executor.execute(pos=torch.zeros(2, 3, 4))
+        executor.execute(pos=torch.zeros(2, 3, 5))
     with pytest.raises(ValueError, match="input ports"):
-        executor.execute(other=torch.zeros(2, 3, 3))
+        executor.execute(other=torch.zeros(2, 3, 4))
 
 
 @pytest.mark.parametrize("result,match", [
@@ -85,22 +86,22 @@ def test_invalid_output_diagnostics(result, match):
             return result(pos)
 
     with pytest.raises((TypeError, ValueError), match=match):
-        PassExecutor(Broken()).execute(pos=torch.zeros(2, 3, 3))
+        PassExecutor(Broken()).execute(pos=torch.zeros(2, 3, 4))
 
 
 def test_hook_output_is_validated():
     model = PositionPass()
     model.register_forward_hook(lambda _module, _args, output: output.double())
     with pytest.raises(ValueError, match="output deep_pos.*dtype"):
-        PassExecutor(model).execute(pos=torch.zeros(1, 1, 3))
+        PassExecutor(model).execute(pos=torch.zeros(1, 1, 4))
 
 
 def test_symbols_across_inputs_and_outputs():
     class Pair(Pass):
         def __init__(self):
             super().__init__()
-            self.def_input("a", shape=("N", 3))
-            self.def_input("b", shape=("N", 3))
+            self.def_input("a", shape=("N", "W", 4), dtype=torch.float32, format="rgba16f")
+            self.def_input("b", shape=("N", "W", 4), dtype=torch.float32, format="rgba16f")
             self.def_output("sum", like="a")
             self.def_output("difference", like="a")
 
@@ -109,26 +110,27 @@ def test_symbols_across_inputs_and_outputs():
 
     executor = PassExecutor(Pair())
     with pytest.raises(ValueError, match="input b.*shape"):
-        executor.execute(a=torch.zeros(2, 3), b=torch.zeros(4, 3))
-    outputs = executor.execute(a=torch.ones(2, 3), b=torch.ones(2, 3))
-    torch.testing.assert_close(torch.from_dlpack(outputs["sum"]), torch.full((2, 3), 2.0))
+        executor.execute(a=torch.zeros(2, 3, 4), b=torch.zeros(4, 3, 4))
+    outputs = executor.execute(a=torch.ones(2, 3, 4), b=torch.ones(2, 3, 4))
+    torch.testing.assert_close(torch.from_dlpack(outputs["sum"]), torch.full((2, 3, 4), 2.0))
 
 
 def test_noncontiguous_output_and_retained_generation():
     class Transpose(Pass):
         def __init__(self):
             super().__init__()
-            self.def_input("x", shape=("H", "W"))
-            self.def_output("y", shape=("W", "H"))
+            self.def_input("x", shape=("H", "W", 4), dtype=torch.float32, format="rgba16f")
+            self.def_output("y", shape=("W", "H", 4), dtype=torch.float32, format="rgba16f")
 
         def forward(self, x):
-            return x.T
+            return x.transpose(0, 1)
 
     executor = PassExecutor(Transpose())
-    first = torch.from_dlpack(executor.execute(x=torch.arange(6.0).reshape(2, 3))["y"])
-    second = executor.execute(x=torch.zeros(5, 7))
-    assert tuple(torch.from_dlpack(second["y"]).shape) == (7, 5)
-    torch.testing.assert_close(first, torch.arange(6.0).reshape(2, 3).T)
+    values = torch.arange(24.0).reshape(2, 3, 4)
+    first = torch.from_dlpack(executor.execute(x=values)["y"])
+    second = executor.execute(x=torch.zeros(5, 7, 4))
+    assert tuple(torch.from_dlpack(second["y"]).shape) == (7, 5, 4)
+    torch.testing.assert_close(first, values.transpose(0, 1))
 
 
 def test_exceptions_propagate_and_subsequent_run_works():
@@ -136,7 +138,7 @@ def test_exceptions_propagate_and_subsequent_run_works():
         def __init__(self):
             super().__init__()
             self.fail = True
-            self.def_input("x", shape=(1,))
+            self.def_input("x", shape=("H", "W", 1), format="r32sfloat")
             self.def_output("y", like="x")
 
         def forward(self, x):
@@ -147,18 +149,18 @@ def test_exceptions_propagate_and_subsequent_run_works():
     model = Sometimes()
     executor = PassExecutor(model)
     with pytest.raises(RuntimeError, match="intentional"):
-        executor.execute(x=torch.ones(1))
+        executor.execute(x=torch.ones(1, 1, 1))
     model.fail = False
-    assert torch.from_dlpack(executor.execute(x=torch.ones(1))["y"]).item() == 1
+    assert torch.from_dlpack(executor.execute(x=torch.ones(1, 1, 1))["y"]).item() == 1
 
 
 def test_training_mode_is_not_changed_and_executor_disables_autograd():
     model = PositionPass().train()
-    result = PassExecutor(model).execute(pos=torch.ones(2, 3, 3, requires_grad=True))
+    result = PassExecutor(model).execute(pos=torch.ones(2, 3, 4, requires_grad=True))
     assert model.training
     assert not torch.from_dlpack(result["deep_pos"]).requires_grad
     # Outside the executor it remains a normal differentiable nn.Module.
-    model(torch.ones(2, 3, 3)).sum().backward()
+    model(torch.ones(2, 3, 4)).sum().backward()
     assert model.nn[0].weight.grad is not None
 
 
@@ -166,7 +168,7 @@ def test_training_mode_is_not_changed_and_executor_disables_autograd():
 def test_execute_into_cuda_buffers_keeps_model_and_output_on_gpu():
     device = torch.device("cuda", 0)
     model = PositionPass().to(device).eval()
-    source = torch.randn(2, 4, 3, device=device)
+    source = torch.randn(2, 4, 4, device=device)
     target = torch.empty_like(source)
     with torch.inference_mode():
         expected = model(source)
@@ -184,7 +186,7 @@ def test_execute_into_cuda_buffers_keeps_model_and_output_on_gpu():
 def test_execute_into_cpu_buffers_and_tensor_contracts():
     torch.manual_seed(10)
     model = PositionPass().eval()
-    source = torch.randn(2, 4, 3)
+    source = torch.randn(2, 4, 4)
     target = torch.empty_like(source)
     with torch.inference_mode():
         expected = model(source)
@@ -212,7 +214,7 @@ def test_execute_into_cpu_buffers_and_tensor_contracts():
     with pytest.raises(ValueError, match="input pos.*dtype"):
         executor.execute_into(outputs={"deep_pos": target}, pos=source.double())
     with pytest.raises(ValueError, match="output deep_pos.*shape"):
-        executor.execute_into(outputs={"deep_pos": torch.empty(1, 4, 3)}, pos=source)
+        executor.execute_into(outputs={"deep_pos": torch.empty(1, 4, 4)}, pos=source)
 
 
 def test_execute_into_rejects_invalid_forward_result_before_copy():
@@ -220,7 +222,7 @@ def test_execute_into_rejects_invalid_forward_result_before_copy():
         def forward(self, pos):
             return pos.double()
 
-    target = torch.full((2, 4, 3), 7.0)
+    target = torch.full((2, 4, 4), 7.0)
     with pytest.raises(ValueError, match="output deep_pos.*dtype"):
         PassExecutor(WrongResult()).execute_into(
             outputs={"deep_pos": target}, pos=torch.zeros_like(target))
@@ -229,21 +231,21 @@ def test_execute_into_rejects_invalid_forward_result_before_copy():
 
 def test_meta_device_rejected_without_silent_transfer():
     with pytest.raises(ValueError, match="Model state"):
-        PassExecutor(PositionPass().to("meta")).execute(pos=torch.zeros(1, 1, 3))
+        PassExecutor(PositionPass().to("meta")).execute(pos=torch.zeros(1, 1, 4))
     with pytest.raises(ValueError, match="expected device cpu"):
-        PassExecutor(PositionPass()).execute(pos=torch.empty(1, 1, 3, device="meta"))
+        PassExecutor(PositionPass()).execute(pos=torch.empty(1, 1, 4, device="meta"))
 
 
 def test_declarations_are_validated_and_externally_readonly():
     model = PositionPass()
     with pytest.raises(ValueError, match="Duplicate"):
-        model.def_input("pos", shape=(1,))
+        model.def_input("pos", shape=("H", "W", 4), format="rgba16f")
     with pytest.raises(ValueError, match="Unknown input"):
         model.def_output("other", like="missing")
     with pytest.raises(ValueError, match="cannot be combined"):
         model.def_output("other", like="pos", shape=(1,))
     with pytest.raises(TypeError):
-        model.input_specs["other"] = TensorSpec((1,))
+        model.input_specs["other"] = TensorSpec(("H", "W", 4), torch.float16)
     with pytest.raises(ValueError, match="dimension"):
         TensorSpec((-1,))
 
@@ -283,21 +285,22 @@ def test_def_camera_declaration_validation():
         model.camera_inputs.add("camera")
     with pytest.raises(ValueError, match="Duplicate"):
         model.def_camera("camera")
+    model.def_camera("shadow")
+    assert model.camera_inputs == frozenset({"camera", "shadow"})
 
-    with pytest.raises(ValueError, match="camera"):
-        Pass().def_camera("view")
+    with pytest.raises(ValueError, match="Invalid port name"):
+        Pass().def_camera("not valid")
 
     conflict = Pass()
-    conflict.def_input("camera", shape=(1,))
+    conflict.def_input("camera", shape=("H", "W", 4), format="rgba16f")
     with pytest.raises(ValueError, match="conflict"):
         conflict.def_camera()
 
     reverse = Pass()
     reverse.def_camera()
     with pytest.raises(ValueError, match="conflict"):
-        reverse.def_input("camera", shape=(1,))
-    with pytest.raises(ValueError, match="conflict"):
-        reverse.def_output("camera", shape=(1,))
+        reverse.def_input("camera", shape=("H", "W", 4), format="rgba16f")
+    reverse.def_output("camera", shape=("H", "W", 4), format="rgba16f")
 
 
 class CameraPass(Pass):
@@ -327,7 +330,7 @@ def test_executor_camera_contract():
     with pytest.raises(ValueError, match="missing camera input"):
         executor.execute(image=image)
     with pytest.raises(ValueError, match="not declared"):
-        PassExecutor(PositionPass()).execute(pos=torch.zeros(2, 3, 3), camera=camera)
+        PassExecutor(PositionPass()).execute(pos=torch.zeros(2, 3, 4), camera=camera)
     with pytest.raises(TypeError, match="Camera"):
         executor.execute(image=image, camera=view_proj)
 
@@ -356,10 +359,461 @@ def test_executor_camera_contract():
         executor.execute_into(outputs={"outputImage": target}, image=image)
     with pytest.raises(ValueError, match="not declared"):
         PassExecutor(PositionPass()).execute_into(
-            outputs={"deep_pos": torch.empty(2, 3, 3)},
-            pos=torch.zeros(2, 3, 3),
+            outputs={"deep_pos": torch.empty(2, 3, 4)},
+            pos=torch.zeros(2, 3, 4),
             camera=camera,
         )
+
+
+def test_declares_dynamic_ports_and_format_defaults():
+    class Declarations(Pass):
+        def __init__(self):
+            super().__init__()
+            self.def_input("first", shape=("H", "W", 4), dtype=torch.float32, format="rgba8srgb")
+            self.def_camera("main")
+            self.def_buffer_input("lights", shape=("N", 12), dtype=torch.float32)
+            self.def_input("second", shape=("H", "W", 1), dtype=torch.uint32)
+            self.def_output("copy", like="first")
+            self.def_output("count", shape=("H", "W", 1), format="r32uint")
+
+    model = Declarations()
+    assert list(model.input_specs) == ["first", "second"]
+    assert list(model.buffer_inputs) == ["lights"]
+    assert list(model.output_specs) == ["copy", "count"]
+    manifest = model.describe_ports()
+    assert [entry["name"] for entry in manifest["inputs"]] == ["first", "main", "lights", "second"]
+    assert [entry["kind"] for entry in manifest["inputs"]] == ["image", "camera", "buffer", "image"]
+    assert [entry["name"] for entry in manifest["outputs"]] == ["copy", "count"]
+    first = model.input_specs["first"]
+    assert (first.format, first.dtype, first.storage_dtype, first.channels, first.usage) == (
+        "rgba8srgb", torch.float32, torch.uint8, 4, "color_sampled")
+    copied = model.output_specs["copy"]
+    assert (copied.format, copied.dtype, copied.storage_dtype, copied.usage) == (
+        "rgba8srgb", torch.float32, torch.uint8, "color_sampled")
+    second = model.input_specs["second"]
+    assert (second.format, second.dtype, second.storage_dtype, second.channels, second.usage) == (
+        "r32uint", torch.uint32, torch.uint32, 1, "storage_sampled")
+    assert manifest["inputs"][0] == {
+        "kind": "image", "name": "first", "type": "sampler2D",
+        "model_dtype": "float32", "storage_dtype": "uint8",
+        "shape": ["H", "W", 4], "format": "rgba8srgb", "usage": "color_sampled",
+    }
+    assert manifest["inputs"][1] == {"kind": "camera", "name": "main", "type": "CameraUBO"}
+    assert manifest["inputs"][2] == {
+        "kind": "buffer", "name": "lights", "type": "StorageBuffer",
+        "dtype": "float32", "shape": ["N", 12],
+    }
+    assert manifest["outputs"][1] == {
+        "kind": "image", "name": "count", "type": "image2D",
+        "model_dtype": "uint32", "storage_dtype": "uint32",
+        "shape": ["H", "W", 1], "format": "r32uint", "usage": "storage_sampled",
+    }
+
+    expected_formats = {
+        "rgba16f": ("sampler2D", torch.float16, "float16", 4, "storage_sampled"),
+        "rgba8unorm": ("sampler2D", torch.uint8, "uint8", 4, "storage_sampled"),
+        "rgba8srgb": ("sampler2D", torch.uint8, "uint8", 4, "color_sampled"),
+        "r8unorm": ("sampler2D", torch.uint8, "uint8", 1, "storage_sampled"),
+        "r32uint": ("usampler2D", torch.uint32, "uint32", 1, "storage_sampled"),
+        "r32sfloat": ("sampler2D", torch.float32, "float32", 1, "storage_sampled"),
+        "d32sfloat": ("sampler2D", torch.float32, "float32", 1, "depth_sampled"),
+    }
+    assert set(IMAGE_FORMATS) == set(expected_formats)
+    formats = Pass()
+    for format_name, (input_type, storage_dtype, _, channels, _) in expected_formats.items():
+        formats.def_input(format_name, shape=("H", "W", channels), format=format_name)
+        spec = formats.input_specs[format_name]
+        assert spec.dtype == storage_dtype
+        assert spec.storage_dtype == storage_dtype
+        assert spec.channels == channels
+        assert spec.format == format_name
+        assert spec.format_spec.input_type == input_type
+        assert spec.usage == expected_formats[format_name][4]
+    entries = {entry["name"]: entry for entry in formats.describe_ports()["inputs"]}
+    for format_name, (input_type, _, dtype_name, channels, usage) in expected_formats.items():
+        entry = entries[format_name]
+        assert entry == {
+            "kind": "image", "name": format_name, "type": input_type,
+            "model_dtype": dtype_name, "storage_dtype": dtype_name,
+            "shape": ["H", "W", channels], "format": format_name, "usage": usage,
+        }
+
+    inferred = Pass()
+    inferred.def_input("f16_rgba", shape=("H", "W", 4), dtype=torch.float16)
+    inferred.def_input("u8_rgba", shape=("H", "W", 4), dtype=torch.uint8)
+    inferred.def_input("u8_r", shape=("H", "W", 1), dtype=torch.uint8)
+    inferred.def_input("u32_r", shape=("H", "W", 1), dtype=torch.uint32)
+    inferred.def_input("f32_r", shape=("H", "W", 1), dtype=torch.float32)
+    assert {name: spec.format for name, spec in inferred.input_specs.items()} == {
+        "f16_rgba": "rgba16f",
+        "u8_rgba": "rgba8unorm",
+        "u8_r": "r8unorm",
+        "u32_r": "r32uint",
+        "f32_r": "r32sfloat",
+    }
+
+    explicit = Pass()
+    explicit.def_input("color", shape=("H", "W", 4), dtype=torch.float32,
+                       format="rgba8unorm", usage="color_sampled")
+    explicit.def_output("copied", like="color")
+    out = explicit.output_specs["copied"]
+    assert explicit.input_specs["color"].usage == "color_sampled"
+    assert (out.format, out.dtype, out.storage_dtype, out.usage) == (
+        "rgba8unorm", torch.float32, torch.uint8, "color_sampled")
+
+    elevated = Pass()
+    elevated.def_input("positions", shape=("H", "W", 4), dtype=torch.int16, format="rgba16f")
+    elevated.def_input("complex", shape=("H", "W", 4), dtype=torch.complex64, format="rgba16f")
+    elevated.def_output("projected", shape=("H", "W", 4), dtype=torch.float64, format="rgba16f")
+    assert elevated.input_specs["positions"].dtype == torch.int16
+    assert elevated.input_specs["positions"].storage_dtype == torch.float16
+    assert elevated.input_specs["complex"].dtype == torch.complex64
+    elevated_manifest = elevated.describe_ports()
+    elevated_inputs = {entry["name"]: entry for entry in elevated_manifest["inputs"]}
+    assert elevated_inputs["positions"]["model_dtype"] == "int16"
+    assert elevated_inputs["positions"]["storage_dtype"] == "float16"
+    assert elevated_inputs["complex"]["model_dtype"] == "complex64"
+    assert elevated_manifest["outputs"][0]["model_dtype"] == "float64"
+    assert elevated_manifest["outputs"][0]["storage_dtype"] == "float16"
+
+
+def test_execute_rejects_bridge_unsupported_output_dtype():
+    class Int16Output(Pass):
+        def __init__(self):
+            super().__init__()
+            self.def_input("x", shape=("H", "W", 1), dtype=torch.float32, format="r32sfloat")
+            self.def_output("y", shape=("H", "W", 1), dtype=torch.int16, format="r32sfloat")
+
+        def forward(self, x):
+            return x.to(torch.int16)
+
+    with pytest.raises(ValueError, match="execute_into"):
+        PassExecutor(Int16Output()).execute(x=torch.ones(1, 1, 1))
+
+
+def test_declaration_rejects_invalid_combinations():
+    with pytest.raises(ValueError, match="format"):
+        Pass().def_input("x", shape=("H", "W", 4), format="rgba32f")
+    with pytest.raises(ValueError, match="format"):
+        Pass().def_input("x", shape=("H", "W", 4), dtype=torch.float32)
+    with pytest.raises(ValueError, match="format"):
+        Pass().def_input("x", shape=("H", "W", 2), dtype=torch.float16)
+    with pytest.raises(ValueError, match="format"):
+        Pass().def_input("x", shape=("H", "W", "C"), dtype=torch.float16)
+    with pytest.raises(ValueError, match="dtype"):
+        Pass().def_input("x", shape=("H", "W", 4), format="rgba16f", dtype="float32")
+    with pytest.raises(ValueError, match="dtype"):
+        Pass().def_input("x", shape=("H", "W", 4), format="rgba16f", dtype=torch.qint8)
+    with pytest.raises(ValueError, match="channel"):
+        Pass().def_input("x", shape=("H", "W", 3), format="rgba16f")
+    with pytest.raises(ValueError, match="channel"):
+        Pass().def_input("x", shape=("H", "W", 4), format="r8unorm")
+    with pytest.raises(ValueError, match="channel"):
+        Pass().def_input("x", shape=("H", "W", "C"), format="rgba16f")
+    with pytest.raises(ValueError, match="shape"):
+        Pass().def_input("x", shape=("H", "W"), format="rgba16f")
+    with pytest.raises(ValueError, match="usage"):
+        Pass().def_input("x", shape=("H", "W", 4), format="rgba16f", usage="depth_sampled")
+    with pytest.raises(ValueError, match="usage"):
+        Pass().def_input("x", shape=("H", "W", 4), format="rgba16f", usage="logical")
+    with pytest.raises(ValueError, match="usage"):
+        Pass().def_input("x", shape=("H", "W", 1), format="d32sfloat", usage="storage_sampled")
+    with pytest.raises(ValueError, match="usage"):
+        Pass().def_input("x", shape=("H", "W", 4), format="rgba16f", usage=7)
+
+    duplicate = Pass()
+    duplicate.def_input("image", shape=("H", "W", 4), format="rgba16f")
+    with pytest.raises(ValueError, match="Duplicate"):
+        duplicate.def_input("image", shape=("H", "W", 4), format="rgba16f")
+    with pytest.raises(ValueError, match="Duplicate"):
+        duplicate.def_camera("image")
+    with pytest.raises(ValueError, match="Duplicate"):
+        duplicate.def_buffer_input("image", shape=("N", 4), dtype=torch.float32)
+    duplicate.def_camera("camera")
+    with pytest.raises(ValueError, match="Duplicate"):
+        duplicate.def_input("camera", shape=("H", "W", 4), format="rgba16f")
+    with pytest.raises(ValueError, match="Duplicate"):
+        duplicate.def_buffer_input("camera", shape=("N", 4), dtype=torch.float32)
+    duplicate.def_buffer_input("lights", shape=("N", 4), dtype=torch.float32)
+    with pytest.raises(ValueError, match="Duplicate"):
+        duplicate.def_camera("lights")
+    with pytest.raises(ValueError, match="Duplicate"):
+        duplicate.def_input("lights", shape=("H", "W", 4), format="rgba16f")
+    duplicate.def_output("out", shape=("H", "W", 4), format="rgba16f")
+    with pytest.raises(ValueError, match="Duplicate"):
+        duplicate.def_output("out", shape=("H", "W", 4), format="rgba16f")
+
+    like_source = Pass()
+    like_source.def_input("source", shape=("H", "W", 4), format="rgba16f")
+    for kwargs in (
+        {"shape": ("H", "W", 4)},
+        {"dtype": torch.float16},
+        {"format": "rgba16f"},
+        {"usage": "storage_sampled"},
+    ):
+        with pytest.raises(ValueError, match="cannot be combined"):
+            like_source.def_output("out", like="source", **kwargs)
+    with pytest.raises(ValueError, match="shape"):
+        like_source.def_output("out")
+
+    for declare in (
+        lambda: Pass().def_input("bad-name", shape=("H", "W", 4), format="rgba16f"),
+        lambda: Pass().def_output("bad-name", shape=("H", "W", 4), format="rgba16f"),
+        lambda: Pass().def_camera("class"),
+        lambda: Pass().def_camera("1camera"),
+        lambda: Pass().def_buffer_input("two words", shape=("N", 4), dtype=torch.float32),
+        lambda: Pass().def_buffer_input(7, shape=("N", 4), dtype=torch.float32),
+    ):
+        with pytest.raises(ValueError, match="Invalid port name"):
+            declare()
+
+    with pytest.raises(ValueError, match="type"):
+        Pass().def_buffer_input("b", type="CameraUBO", shape=("N", 4), dtype=torch.float32)
+    with pytest.raises(ValueError, match="dimension"):
+        Pass().def_buffer_input("b", shape=(-1, 4), dtype=torch.float32)
+    with pytest.raises(ValueError, match="dtype"):
+        Pass().def_buffer_input("b", shape=("N", 4), dtype="float32")
+
+
+def test_executor_named_cameras_and_buffers():
+    class NamedInputs(Pass):
+        def __init__(self):
+            super().__init__()
+            self.def_input("image", shape=("H", "W", 4), dtype=torch.float16)
+            self.def_camera("primary")
+            self.def_camera("secondary")
+            self.def_buffer_input("weights", shape=("N", 4), dtype=torch.float32)
+            self.def_output("out", like="image")
+            self.seen = None
+
+        def forward(self, image, primary, secondary, weights):
+            self.seen = (image, primary, secondary, weights)
+            factor = (
+                primary.view_proj[0, 1]
+                + secondary.view[1, 0]
+                + weights[0, 0]
+            )
+            return (image.float() * factor).half()
+
+    model = NamedInputs()
+    executor = PassExecutor(model)
+    image = torch.ones(2, 3, 4, dtype=torch.float16)
+    primary_proj = torch.eye(4)
+    primary_proj[0, 1] = 2.0
+    secondary_view = torch.eye(4)
+    secondary_view[1, 0] = 3.0
+    primary = Camera(primary_proj, torch.eye(4))
+    secondary = Camera(torch.eye(4), secondary_view)
+    weights = torch.arange(20.0).reshape(5, 4)
+    weights[0, 0] = 1.0
+    expected = (image.float() * 6.0).half()
+
+    outputs = executor.execute(
+        image=image, primary=primary, secondary=secondary, weights=weights)
+    _, primary_seen, secondary_seen, weights_seen = model.seen
+    assert primary_seen is primary
+    assert secondary_seen is secondary
+    assert weights_seen is weights
+    torch.testing.assert_close(torch.from_dlpack(outputs["out"]), expected)
+
+    target = torch.zeros_like(image)
+    executor.execute_into(
+        outputs={"out": target},
+        image=image,
+        primary=primary,
+        secondary=secondary,
+        weights=weights,
+    )
+    torch.testing.assert_close(target, expected)
+
+    with pytest.raises(ValueError, match="missing camera input"):
+        executor.execute(image=image, secondary=secondary, weights=weights)
+    with pytest.raises(TypeError, match="Camera"):
+        executor.execute(
+            image=image, primary=torch.eye(4), secondary=secondary, weights=weights)
+    bad_dtype = Camera(torch.eye(4), torch.eye(4))
+    bad_dtype.view_proj = torch.eye(4, dtype=torch.float64)
+    with pytest.raises(ValueError, match="dtype"):
+        executor.execute(
+            image=image, primary=bad_dtype, secondary=secondary, weights=weights)
+    bad_device = Camera(torch.eye(4, device="meta"), torch.eye(4, device="meta"))
+    with pytest.raises(ValueError, match="device"):
+        executor.execute(
+            image=image, primary=bad_device, secondary=secondary, weights=weights)
+    with pytest.raises(ValueError, match="input weights.*shape"):
+        executor.execute(
+            image=image,
+            primary=primary,
+            secondary=secondary,
+            weights=torch.zeros(5, 3, dtype=torch.float32),
+        )
+    with pytest.raises(ValueError, match="input weights.*dtype"):
+        executor.execute(
+            image=image,
+            primary=primary,
+            secondary=secondary,
+            weights=torch.zeros(5, 4, dtype=torch.float16),
+        )
+
+
+def test_execute_into_casts_only_when_output_storage_differs(monkeypatch):
+    class FloatOutput(Pass):
+        def __init__(self):
+            super().__init__()
+            self.def_input("x", shape=("H", "W", 4), dtype=torch.float32, format="rgba16f")
+            self.def_output("y", shape=("H", "W", 4), dtype=torch.float32, format="rgba16f")
+
+        def forward(self, x):
+            return x * 1.5
+
+    model = FloatOutput()
+    executor = PassExecutor(model)
+    x = torch.randn(2, 3, 4, dtype=torch.float32)
+    expected = x * 1.5
+    calls = []
+    original_to = torch.Tensor.to
+
+    def counting_to(tensor, *args, **kwargs):
+        calls.append(args[0] if args else kwargs.get("dtype"))
+        return original_to(tensor, *args, **kwargs)
+
+    target16 = torch.zeros_like(x, dtype=torch.float16)
+    with monkeypatch.context() as patch:
+        patch.setattr(torch.Tensor, "to", counting_to)
+        executor.execute_into(
+            outputs={"y": target16},
+            output_storage_dtypes={"y": torch.float16},
+            x=x,
+        )
+    assert len(calls) == 1
+    torch.testing.assert_close(target16, expected.half())
+
+    target32 = torch.zeros_like(x)
+    calls.clear()
+    with monkeypatch.context() as patch:
+        patch.setattr(torch.Tensor, "to", counting_to)
+        executor.execute_into(
+            outputs={"y": target32},
+            output_storage_dtypes={"y": torch.float32},
+            x=x,
+        )
+    assert calls == []
+    assert torch.equal(target32, expected)
+
+    named16 = torch.zeros_like(x, dtype=torch.float16)
+    executor.execute_into(
+        outputs={"y": named16},
+        output_storage_dtypes={"y": "float16"},
+        x=x,
+    )
+    torch.testing.assert_close(named16, expected.half())
+
+    direct = torch.zeros_like(x)
+    executor.execute_into(outputs={"y": direct}, x=x)
+    assert torch.equal(direct, expected)
+
+    with pytest.raises(ValueError, match="output y.*dtype"):
+        executor.execute_into(
+            outputs={"y": torch.zeros_like(x, dtype=torch.float16)},
+            x=x,
+        )
+    with pytest.raises(ValueError, match="storage dtype"):
+        executor.execute_into(
+            outputs={"y": torch.zeros_like(x, dtype=torch.float16)},
+            output_storage_dtypes={"y": torch.float32},
+            x=x,
+        )
+    with pytest.raises(ValueError, match="storage dtype"):
+        executor.execute_into(
+            outputs={"y": torch.zeros_like(x)},
+            output_storage_dtypes={"y": torch.float16},
+            x=x,
+        )
+    with pytest.raises(ValueError, match="storage dtype"):
+        executor.execute_into(
+            outputs={"y": torch.zeros_like(x)},
+            output_storage_dtypes={"other": torch.float32},
+            x=x,
+        )
+    with pytest.raises(ValueError, match="storage dtype"):
+        executor.execute_into(
+            outputs={"y": torch.zeros_like(x)},
+            output_storage_dtypes={"y": "not_a_dtype"},
+            x=x,
+        )
+    with pytest.raises(ValueError, match="output y.*shape"):
+        executor.execute_into(
+            outputs={"y": torch.zeros(1, 3, 4, dtype=torch.float16)},
+            output_storage_dtypes={"y": torch.float16},
+            x=x,
+        )
+
+    class WrongForward(FloatOutput):
+        def forward(self, x):
+            return x.half()
+
+    with pytest.raises(ValueError, match="output y.*dtype"):
+        PassExecutor(WrongForward()).execute_into(
+            outputs={"y": torch.zeros_like(x, dtype=torch.float16)},
+            output_storage_dtypes={"y": torch.float16},
+            x=x,
+        )
+
+
+def test_symbols_share_across_ports_and_cameras():
+    class SymbolPass(Pass):
+        def __init__(self):
+            super().__init__()
+            self.def_input("a", shape=("H", "W", 4), dtype=torch.float32, format="rgba16f")
+            self.def_input("b", shape=("H", "W", 4), dtype=torch.float32, format="rgba16f")
+            self.def_camera("camera")
+            self.def_buffer_input("weights", shape=("N", 4), dtype=torch.float32)
+            self.def_buffer_input("bias", shape=("N", 4), dtype=torch.float32)
+            self.def_output("transposed", shape=("W", "H", 4), dtype=torch.float32, format="rgba16f")
+            self.def_output("scaled", like="a")
+
+        def forward(self, a, b, camera, weights, bias):
+            factor = camera.view_proj[0, 1] + 1.0
+            total = a + b + (weights.sum() + bias.sum()) * factor
+            return {"transposed": total.transpose(0, 1), "scaled": total}
+
+    model = SymbolPass()
+    executor = PassExecutor(model)
+    camera = Camera(torch.eye(4), torch.eye(4))
+    a = torch.arange(24.0).reshape(2, 3, 4)
+    b = torch.ones(2, 3, 4)
+    weights = torch.ones(5, 4)
+    bias = torch.ones(5, 4)
+    expected = a + b + weights.sum() + bias.sum()
+    outputs = executor.execute(a=a, b=b, camera=camera, weights=weights, bias=bias)
+    torch.testing.assert_close(torch.from_dlpack(outputs["transposed"]), expected.transpose(0, 1))
+    torch.testing.assert_close(torch.from_dlpack(outputs["scaled"]), expected)
+
+    symbols = {}
+    model.buffer_inputs["weights"].validate(torch.zeros(5, 4), symbols, "input weights")
+    assert symbols == {"N": 5}
+    model.input_specs["a"].validate(torch.zeros(2, 3, 4), symbols, "input a")
+    assert symbols == {"N": 5, "H": 2, "W": 3}
+
+    with pytest.raises(ValueError, match="input b.*shape"):
+        executor.execute(
+            a=a, b=torch.ones(2, 4, 4), camera=camera, weights=weights, bias=bias)
+    with pytest.raises(ValueError, match="input bias.*shape"):
+        executor.execute(
+            a=a, b=b, camera=camera, weights=weights, bias=torch.ones(4, 4))
+
+    target_transposed = torch.zeros(3, 2, 4)
+    target_scaled = torch.zeros(2, 3, 4)
+    executor.execute_into(
+        outputs={"transposed": target_transposed, "scaled": target_scaled},
+        a=a,
+        b=b,
+        camera=camera,
+        weights=weights,
+        bias=bias,
+    )
+    torch.testing.assert_close(target_transposed, expected.transpose(0, 1))
+    torch.testing.assert_close(target_scaled, expected)
 
 
 from neurus.render.neural import runtime as neural_runtime
