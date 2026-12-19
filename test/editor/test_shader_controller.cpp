@@ -137,6 +137,9 @@ constexpr const char* kRenamedOutputManifest = R"({
 		 "usage": "storage_sampled"}
 	],
 	"outputs": [
+		{"kind": "image", "name": "outputImage", "type": "image2D", "model_dtype": "float16",
+		 "storage_dtype": "float16", "shape": ["H", "W", 4], "format": "rgba16f",
+		 "usage": "storage_sampled"},
 		{"kind": "image", "name": "nextOut", "type": "image2D", "model_dtype": "float16",
 		 "storage_dtype": "float16", "shape": ["H", "W", 4], "format": "rgba16f",
 		 "usage": "storage_sampled"}
@@ -1703,7 +1706,7 @@ TEST(NeuralShaderGraph, NeuralUndoRedoRestoresProgramAndPorts)
 
 	ConnectGraph(editor, "neural", "nextOut", "", "color");
 	EXPECT_EQ(editor.GetRenderGraph().sceneOutputs.at("color").port, "nextOut");
-	EXPECT_EQ(editor.GetRenderGraph().FindNode(neural.name)->FindOutput("outputImage"), nullptr);
+	ASSERT_NE(editor.GetRenderGraph().FindNode(neural.name)->FindOutput("outputImage"), nullptr);
 	ASSERT_NE(editor.GetRenderGraph().FindNode(neural.name)->FindOutput("nextOut"), nullptr);
 
 	editor.GetOperations().Undo();
@@ -1730,7 +1733,7 @@ TEST(NeuralShaderGraph, NeuralUndoRedoRestoresProgramAndPorts)
 	editor.GetOperations().Redo();
 	EXPECT_EQ(editor.GetRenderGraph().sceneOutputs.at("color").port, "nextOut");
 	ASSERT_NE(editor.GetRenderGraph().FindNode(neural.name)->FindOutput("nextOut"), nullptr);
-	EXPECT_EQ(editor.GetRenderGraph().FindNode(neural.name)->FindOutput("outputImage"), nullptr);
+	ASSERT_NE(editor.GetRenderGraph().FindNode(neural.name)->FindOutput("outputImage"), nullptr);
 	ASSERT_TRUE(editor.GetRenderGraph().FindNode(neural.name)->FindInput("image")->IsConnected());
 }
 
@@ -1839,6 +1842,106 @@ TEST(NeuralShaderGraph, NeuralCompileEmitsShaderCompiledAndPublishesOnce)
 	EXPECT_EQ(editor.GetHistory().undo.size(), history + 1);
 	EXPECT_EQ(sink.Count<render::UploadShaderRequest>(), 1);
 	EXPECT_EQ(sink.Count<render::CompileRenderGraphRequest>(), 1);
+}
+
+TEST(NeuralShaderGraph, InteractiveNeuralInputEditsAreRejectedWithoutCompileDraft)
+{
+	RecordingSink sink;
+	Editor editor(&sink);
+	editor.Initialize();
+	editor.NewScene();
+	auto& events = editor.GetEventQueue();
+	events.Emit(editor::intent::CreateRenderGraph{});
+	const auto neural = AddNeuralNode(editor, "neural");
+	ASSERT_TRUE(neural.shader);
+	ConnectGraph(editor, "compose", "outputComposed", "neural", "image");
+	ConnectGraph(editor, "neural", "outputImage", "", "color");
+	sink.posted.clear();
+	const auto recordBefore = project::ToRecord(editor.GetRenderGraph());
+	const auto history = editor.GetHistory().undo.size();
+
+	std::string error;
+	events.Emit(editor::intent::DisconnectRenderGraph{{"neural", "image"}, &error});
+	EXPECT_FALSE(error.empty());
+	EXPECT_NE(error.find("not connected"), std::string::npos) << error;
+	const auto* node = editor.GetRenderGraph().FindNode(neural.name);
+	ASSERT_NE(node, nullptr);
+	ASSERT_NE(node->FindInput("image"), nullptr);
+	ASSERT_TRUE(node->FindInput("image")->IsConnected());
+	EXPECT_EQ(node->FindInput("image")->incoming.from->owner->name, "compose");
+	EXPECT_EQ(project::ToRecord(editor.GetRenderGraph()), recordBefore);
+	EXPECT_EQ(editor.GetHistory().undo.size(), history);
+
+	error.clear();
+	events.Emit(editor::intent::ConnectRenderGraph{
+		{"geometry", "gObjectID"}, {"neural", "image"}, &error});
+	EXPECT_FALSE(error.empty());
+	EXPECT_NE(error.find("neural input requires"), std::string::npos) << error;
+	node = editor.GetRenderGraph().FindNode(neural.name);
+	ASSERT_NE(node->FindInput("image"), nullptr);
+	ASSERT_TRUE(node->FindInput("image")->IsConnected());
+	EXPECT_EQ(node->FindInput("image")->incoming.from->owner->name, "compose");
+	EXPECT_EQ(project::ToRecord(editor.GetRenderGraph()), recordBefore);
+	EXPECT_EQ(editor.GetHistory().undo.size(), history);
+
+	error.clear();
+	events.Emit(editor::intent::DisconnectRenderGraph{{"", "color"}, &error});
+	EXPECT_FALSE(error.empty());
+	EXPECT_NE(error.find("scene color output is not connected"), std::string::npos) << error;
+	EXPECT_NE(editor.GetRenderGraph().sceneOutputs.find("color"), editor.GetRenderGraph().sceneOutputs.end());
+	EXPECT_EQ(project::ToRecord(editor.GetRenderGraph()), recordBefore);
+	EXPECT_EQ(editor.GetHistory().undo.size(), history);
+	EXPECT_EQ(sink.Count<render::UploadShaderRequest>(), 0);
+	EXPECT_EQ(sink.Count<render::CompileRenderGraphRequest>(), 0);
+}
+
+TEST(NeuralShaderGraph, NeuralCompileRejectsUnrelatedNeuralDraftDiagnostics)
+{
+	RecordingSink sink;
+	Editor editor(&sink);
+	editor.Initialize();
+	editor.NewScene();
+	auto& events = editor.GetEventQueue();
+	events.Emit(editor::intent::CreateRenderGraph{});
+	const auto target = AddNeuralNode(editor, "target");
+	const auto other = AddNeuralNode(editor, "other");
+	ASSERT_TRUE(target.shader);
+	ASSERT_TRUE(other.shader);
+	ConnectGraph(editor, "compose", "outputComposed", "other", "image");
+	ConnectGraph(editor, "other", "outputImage", "", "color");
+
+	editor.SetNeuralManifestExtractor([](std::string_view) {
+		return ParseNeuralManifest(kMaskedInputManifest);
+	});
+	std::string error;
+	events.Emit(editor::intent::SetNeuralShaderCode{other.shaderUid, "other masked source"});
+	events.Emit(editor::intent::CompileNeuralShader{other.shaderUid, &error});
+	ASSERT_TRUE(error.empty()) << error;
+	ASSERT_NE(editor.GetRenderGraph().FindNode("other")->FindInput("mask"), nullptr);
+	ASSERT_TRUE(HasGraphDiagnostic(
+		ValidateCPUGraph(editor.GetRenderGraph(), editor.GetRenderManager().Defaults()),
+		"other", "mask", "not connected"));
+	sink.posted.clear();
+
+	editor.SetNeuralManifestExtractor([](std::string_view) {
+		return ParseNeuralManifest(kSingleInputManifest);
+	});
+	const std::string targetCompiledBefore = target.shader->GetCompiledCode();
+	events.Emit(editor::intent::SetNeuralShaderCode{target.shaderUid, "target new source"});
+	error.clear();
+	events.Emit(editor::intent::CompileNeuralShader{target.shaderUid, &error});
+	EXPECT_FALSE(error.empty());
+	EXPECT_NE(error.find("other"), std::string::npos) << error;
+	EXPECT_NE(error.find("not connected"), std::string::npos) << error;
+	EXPECT_EQ(target.shader->GetCompiledCode(), targetCompiledBefore);
+	EXPECT_EQ(target.shader->GetCode(), "target new source");
+	EXPECT_TRUE(target.shader->IsCompileDirty());
+	ASSERT_NE(editor.GetRenderGraph().FindNode("other")->FindInput("mask"), nullptr);
+	EXPECT_TRUE(HasGraphDiagnostic(
+		ValidateCPUGraph(editor.GetRenderGraph(), editor.GetRenderManager().Defaults()),
+		"other", "mask", "not connected"));
+	EXPECT_EQ(sink.Count<render::UploadShaderRequest>(), 0);
+	EXPECT_EQ(sink.Count<render::CompileRenderGraphRequest>(), 0);
 }
 
 TEST(NeuralCompileOperation, SerializesProgramManifest)

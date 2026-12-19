@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <stdexcept>
+#include <string_view>
 #include <utility>
 
 namespace neurus {
@@ -42,6 +43,25 @@ std::vector<CPUGraphDiagnostic> Diagnostics(const RenderManager& render, bool re
 	return diagnostics;
 }
 
+bool IsNeuralDraftDiagnostic(const CPUGraphDiagnostic& diagnostic)
+{
+	if (diagnostic.message.starts_with("neural input")) return true;
+	static constexpr std::string_view kDraftMessages[] = {
+		"input port is no longer declared",
+		"output port is no longer declared",
+		"socket differs from declared input role",
+		"socket differs from declared output role",
+		"declared input port has no socket",
+		"declared output port has no socket",
+		"input port is not connected and is not external",
+		"CameraUBO input requires a Camera node output",
+		"CameraUBO output cannot supply an image or shadow input",
+	};
+	return std::ranges::any_of(kDraftMessages, [&](const std::string_view message) {
+		return diagnostic.message == message;
+	});
+}
+
 // Interactive edits may wire a dynamic interface before its compiled artifact
 // matches the graph. RenderManager still validates publication independently.
 void AllowDraftDiagnostics(const RenderManager& render, std::vector<CPUGraphDiagnostic>& diagnostics,
@@ -54,24 +74,38 @@ void AllowDraftDiagnostics(const RenderManager& render, std::vector<CPUGraphDiag
 		const bool custom = node->data.Kind() == "CustomComputePass";
 		const bool neural = node->data.Kind() == "NeuralPass";
 		if (!custom && !neural) continue;
-		if (custom && !allowCustom) continue;
-		if (neural && !allowCustom && !artifactShaders.contains(pass->shader->GetObjectID())) continue;
+		if (custom)
+		{
+			if (!allowCustom) continue;
+			try
+			{
+				ValidatePassShader(node->data.Kind(), *pass->shader, render.Defaults());
+			}
+			catch (const std::invalid_argument& failure)
+			{
+				NEURUS_LOG("[GraphEditController] Keeping custom shader draft while editing connections: " << failure.what());
+				std::erase_if(diagnostics, [&](const auto& d) { return d.node == node->name; });
+			}
+			continue;
+		}
+		// Only the neural shader being compiled may carry a draft interface;
+		// unrelated neural nodes keep strict validation.
+		if (!artifactShaders.contains(pass->shader->GetObjectID())) continue;
 		try
 		{
 			ValidatePassShader(node->data.Kind(), *pass->shader, render.Defaults());
 		}
 		catch (const std::invalid_argument& failure)
 		{
-			NEURUS_LOG("[GraphEditController] Keeping custom shader draft while editing connections: " << failure.what());
-			std::erase_if(diagnostics, [&](const auto& d) { return d.node == node->name; });
+			NEURUS_LOG("[GraphEditController] Neural shader manifest is not publishable: " << failure.what());
 			continue;
 		}
-		if (neural)
-		{
-			// Connected obsolete sockets stay wired as diagnostics; publication
-			// still rejects them until the graph is corrected.
-			std::erase_if(diagnostics, [&](const auto& d) { return d.node == node->name; });
-		}
+		// Connected obsolete sockets and newly declared unconnected inputs stay
+		// as drafts while the manifest change is being wired; all unrelated graph
+		// diagnostics remain blocking.
+		std::erase_if(diagnostics, [&](const auto& d) {
+			return d.node == node->name && IsNeuralDraftDiagnostic(d);
+		});
 	}
 }
 
