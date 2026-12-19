@@ -2,7 +2,7 @@
  * @file NeuralExecutor.hpp
  * @brief Python-free neural execution component composed from a Python runtime.
  *
- * Resolves a Bridge backend selection and forwards `NeuralImageRequest`s to the
+ * Resolves a Bridge backend selection and forwards `NeuralPassRequest`s to the
  * `neurus.render.neural.runtime` Python helper through `script::PythonRuntime`.
  * This header is Python-free and only depends on CPU contracts.
  */
@@ -43,11 +43,11 @@ public:
 	bool IsAvailable(bridge::BackendPreference preference, const bridge::DeviceUUID& deviceUUID);
 
 	/**
-	 * @brief Execute one external-memory neural image request.
+	 * @brief Execute one ordered multi-port external-memory neural request.
 	 * @throws std::invalid_argument for malformed requests.
 	 * @throws std::runtime_error when the runtime is not ready or Python fails.
 	 */
-	void RunNeuralImage(const render::NeuralImageRequest& request);
+	void RunNeuralPass(const render::NeuralPassRequest& request);
 
 	/// @brief Build renderer-facing callbacks bound to this executor.
 	render::NeuralPassExecutor MakeHooks();

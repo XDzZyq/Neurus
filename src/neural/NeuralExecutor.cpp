@@ -1,9 +1,11 @@
 /**
  * @file NeuralExecutor.cpp
- * @brief Backend selection and neural image execution over the Python runtime.
+ * @brief Backend selection and neural pass execution over the Python runtime.
  */
 
 #include "neural/NeuralExecutor.hpp"
+
+#include <nlohmann/json.hpp>
 
 #include <array>
 #include <charconv>
@@ -13,7 +15,9 @@
 #include <stdexcept>
 #include <string>
 #include <system_error>
+#include <unordered_set>
 #include <utility>
+#include <vector>
 
 #include "core/Log.hpp"
 #include "neurus_bridge/Import.hpp"
@@ -69,6 +73,48 @@ public:
 private:
 	DLManagedTensor* m_tensor = nullptr;
 };
+
+const char* BindingKindName(render::NeuralBindingKind kind)
+{
+	switch (kind)
+	{
+	case render::NeuralBindingKind::Image:
+		return "image";
+	case render::NeuralBindingKind::Camera:
+		return "camera";
+	case render::NeuralBindingKind::Buffer:
+		return "buffer";
+	}
+	throw std::invalid_argument("NeuralPass: unsupported input binding kind");
+}
+
+void ValidateExternalView(const bridge::BackendSelection& selection,
+                          const bridge::ExternalMemoryView& view)
+{
+	switch (selection.backend)
+	{
+	case bridge::Backend::CPU:
+		if (view.kind != bridge::ExternalMemoryKind::HostPointer)
+		{
+			throw std::invalid_argument(
+				"NeuralPass: CPU execution requires host-pointer external memory");
+		}
+		break;
+	case bridge::Backend::CUDA:
+		if (view.kind != bridge::ExternalMemoryKind::OpaqueHandle)
+		{
+			throw std::invalid_argument(
+				"NeuralPass: CUDA execution requires opaque-handle external memory");
+		}
+		break;
+	default:
+		throw std::invalid_argument("NeuralPass: unsupported execution backend");
+	}
+	if (view.nativeHandle == 0 || view.allocationSize == 0)
+	{
+		throw std::invalid_argument("NeuralPass: external memory view is empty");
+	}
+}
 
 }  // namespace
 
@@ -177,40 +223,24 @@ bool NeuralExecutor::IsAvailable(
 	}
 }
 
-void NeuralExecutor::RunNeuralImage(const render::NeuralImageRequest& request)
+void NeuralExecutor::RunNeuralPass(const render::NeuralPassRequest& request)
 {
 	if (request.source.empty())
 	{
 		throw std::invalid_argument("NeuralPass: Python source is empty");
-	}
-	if (request.width == 0 || request.height == 0)
-	{
-		throw std::invalid_argument("NeuralPass: invalid image dimensions");
 	}
 	if (!m_runtime.IsReady())
 	{
 		throw std::runtime_error("NeuralPass: Python is not initialized");
 	}
 
-	const bridge::Backend backend = request.selection.backend;
-	switch (backend)
+	const bridge::BackendSelection& selection = request.selection;
+	switch (selection.backend)
 	{
 	case bridge::Backend::CPU:
-		if (request.input.kind != bridge::ExternalMemoryKind::HostPointer ||
-		    request.output.kind != bridge::ExternalMemoryKind::HostPointer)
-		{
-			throw std::invalid_argument(
-				"NeuralPass: CPU execution requires host-pointer external memory");
-		}
 		break;
 	case bridge::Backend::CUDA:
-		if (request.input.kind != bridge::ExternalMemoryKind::OpaqueHandle ||
-		    request.output.kind != bridge::ExternalMemoryKind::OpaqueHandle)
-		{
-			throw std::invalid_argument(
-				"NeuralPass: CUDA execution requires opaque-handle external memory");
-		}
-		if (request.selection.deviceIndex < 0)
+		if (selection.deviceIndex < 0)
 		{
 			throw std::invalid_argument("NeuralPass: CUDA execution requires a device index");
 		}
@@ -218,50 +248,132 @@ void NeuralExecutor::RunNeuralImage(const render::NeuralImageRequest& request)
 	default:
 		throw std::invalid_argument("NeuralPass: unsupported execution backend");
 	}
-	if (request.input.nativeHandle == 0 || request.output.nativeHandle == 0 ||
-	    request.input.allocationSize == 0 || request.output.allocationSize == 0)
+
+	std::unordered_set<std::string_view> inputNames;
+	for (const auto& input : request.inputs)
 	{
-		throw std::invalid_argument("NeuralPass: external memory view is empty");
+		if (input.name.empty())
+		{
+			throw std::invalid_argument("NeuralPass: input port name is empty");
+		}
+		if (!inputNames.insert(input.name).second)
+		{
+			throw std::invalid_argument("NeuralPass: duplicate input port name '" +
+			                            std::string(input.name) + "'");
+		}
+		switch (input.kind)
+		{
+		case render::NeuralBindingKind::Image:
+		case render::NeuralBindingKind::Buffer:
+			if (input.modelDType.empty())
+			{
+				throw std::invalid_argument("NeuralPass: input port '" +
+				                            std::string(input.name) +
+				                            "' requires a model dtype");
+			}
+			ValidateExternalView(selection, input.view);
+			break;
+		case render::NeuralBindingKind::Camera:
+			break;
+		default:
+			throw std::invalid_argument("NeuralPass: unsupported input binding kind");
+		}
 	}
 
-	const bridge::BackendSelection& selection = request.selection;
-	const bridge::TensorSpec tensorSpec{
-		{static_cast<std::int64_t>(request.height), static_cast<std::int64_t>(request.width), 4},
-		bridge::DType::Float16};
+	std::unordered_set<std::string_view> outputNames;
+	for (const auto& output : request.outputs)
+	{
+		if (output.name.empty())
+		{
+			throw std::invalid_argument("NeuralPass: output port name is empty");
+		}
+		if (!outputNames.insert(output.name).second)
+		{
+			throw std::invalid_argument("NeuralPass: duplicate output port name '" +
+			                            std::string(output.name) + "'");
+		}
+		if (output.modelDType.empty())
+		{
+			throw std::invalid_argument("NeuralPass: output port '" +
+			                            std::string(output.name) +
+			                            "' requires a model dtype");
+		}
+		ValidateExternalView(selection, output.view);
+	}
+
+	nlohmann::json layout;
+	layout["inputs"] = nlohmann::json::array();
+	for (const auto& input : request.inputs)
+	{
+		nlohmann::json entry{
+			{"name", std::string(input.name)},
+			{"kind", BindingKindName(input.kind)},
+		};
+		if (input.kind != render::NeuralBindingKind::Camera || !input.modelDType.empty())
+		{
+			entry["model_dtype"] = std::string(input.modelDType);
+		}
+		layout["inputs"].push_back(std::move(entry));
+	}
+	layout["outputs"] = nlohmann::json::array();
+	for (const auto& output : request.outputs)
+	{
+		layout["outputs"].push_back(nlohmann::json{
+			{"name", std::string(output.name)},
+			{"model_dtype", std::string(output.modelDType)},
+			{"storage_dtype", std::string(bridge::DTypeName(output.tensor.dtype))},
+		});
+	}
+
+	std::vector<bridge::ExternalTensor> imports;
+	imports.reserve(request.inputs.size() + request.outputs.size());
+	std::vector<bridge::TensorBuffer> cameraBuffers;
+	cameraBuffers.reserve(request.inputs.size());
+	std::vector<ExportedManagedTensor> managedTensors;
+	managedTensors.reserve(request.inputs.size() + request.outputs.size());
+	std::vector<script::PythonDLPackArgument> dlpackArgs;
+	dlpackArgs.reserve(request.inputs.size() + request.outputs.size());
+	std::array<std::string, 4> args;
 	std::string result;
 	try
 	{
-		const bridge::ExternalTensor inputTensor =
-			bridge::ImportExternalMemory(selection, request.input, tensorSpec);
-		const bridge::ExternalTensor outputTensor =
-			bridge::ImportExternalMemory(selection, request.output, tensorSpec);
-		ExportedManagedTensor inputManaged(inputTensor.ExportDLPack());
-		ExportedManagedTensor outputManaged(outputTensor.ExportDLPack());
-		ExportedManagedTensor cameraManaged;
-		if (request.camera)
+		for (const auto& input : request.inputs)
 		{
-			bridge::TensorBuffer cameraBuffer(
-				bridge::TensorSpec{{2, 4, 4}, bridge::DType::Float32});
-			auto* data = static_cast<float*>(cameraBuffer.Data());
-			std::memcpy(data, request.camera->viewProj.data(),
-			            sizeof(request.camera->viewProj));
-			std::memcpy(data + 16, request.camera->view.data(),
-			            sizeof(request.camera->view));
-			cameraManaged = ExportedManagedTensor(cameraBuffer.ExportDLPack());
+			if (input.kind == render::NeuralBindingKind::Camera)
+			{
+				cameraBuffers.emplace_back(
+					bridge::TensorSpec{{2, 4, 4}, bridge::DType::Float32});
+				auto* data = static_cast<float*>(cameraBuffers.back().Data());
+				std::memcpy(data, input.camera.viewProj.data(),
+				            sizeof(input.camera.viewProj));
+				std::memcpy(data + 16, input.camera.view.data(),
+				            sizeof(input.camera.view));
+				managedTensors.emplace_back(cameraBuffers.back().ExportDLPack());
+			}
+			else
+			{
+				imports.push_back(
+					bridge::ImportExternalMemory(selection, input.view, input.tensor));
+				managedTensors.emplace_back(imports.back().ExportDLPack());
+			}
+		}
+		for (const auto& output : request.outputs)
+		{
+			imports.push_back(
+				bridge::ImportExternalMemory(selection, output.view, output.tensor));
+			managedTensors.emplace_back(imports.back().ExportDLPack());
+		}
+		for (auto& managed : managedTensors)
+		{
+			dlpackArgs.push_back({managed.Release(), DestroyManagedTensor});
 		}
 
-		const std::array<std::string, 5> args{
+		args = {
 			std::string(request.source),
 			std::string(bridge::BackendName(selection.backend)),
 			std::to_string(selection.deviceIndex),
-			std::to_string(request.width),
-			std::to_string(request.height),
+			layout.dump(),
 		};
-		const std::array<script::PythonDLPackArgument, 3> dlpackArgs{{
-			{inputManaged.Release(), DestroyManagedTensor},
-			{outputManaged.Release(), DestroyManagedTensor},
-			{cameraManaged.Release(), request.camera ? DestroyManagedTensor : nullptr},
-		}};
 		result = m_runtime.CallWithDLPack(kRuntimeModule, "run", args, dlpackArgs);
 	}
 	catch (const std::exception& error)
@@ -303,9 +415,9 @@ render::NeuralPassExecutor NeuralExecutor::MakeHooks()
 	{
 		return IsAvailable(preference, deviceUUID);
 	};
-	hooks.run = [this](const render::NeuralImageRequest& request)
+	hooks.run = [this](const render::NeuralPassRequest& request)
 	{
-		RunNeuralImage(request);
+		RunNeuralPass(request);
 	};
 	return hooks;
 }
