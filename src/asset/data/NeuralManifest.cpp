@@ -5,6 +5,8 @@
 
 #include "asset/data/NeuralManifest.hpp"
 
+#include "asset/data/ShaderData.hpp"
+
 #include <nlohmann/json.hpp>
 
 #include <array>
@@ -409,6 +411,38 @@ std::string SerializeNeuralManifest(const NeuralManifest& manifest)
 	document["inputs"] = std::move(inputs);
 	document["outputs"] = std::move(outputs);
 	return document.dump();
+}
+
+NeuralManifest IdentityNeuralManifest()
+{
+	NeuralPortSpec input;
+	input.kind = NeuralPortKind::Image;
+	input.name = "image";
+	input.type = "sampler2D";
+	input.modelDType = "float16";
+	input.storageDType = "float16";
+	input.shape = {std::string("H"), std::string("W"), std::int64_t{4}};
+	input.format = GraphFormat::Rgba16f;
+	input.usage = GraphUsage::StorageSampled;
+
+	NeuralPortSpec output = input;
+	output.name = "outputImage";
+	output.type = "image2D";
+
+	NeuralManifest manifest;
+	manifest.inputs.push_back(std::move(input));
+	manifest.outputs.push_back(std::move(output));
+	return manifest;
+}
+
+const NeuralManifest* CompiledNeuralManifest(const ShaderData& shader)
+{
+	if (shader.GetType() != ShaderType::NEURAL)
+		return nullptr;
+	const auto* unit = shader.FindStage(ShaderType::NEURAL);
+	if (!unit || unit->m_compiledCode.empty() || !unit->neuralManifest)
+		return nullptr;
+	return &*unit->neuralManifest;
 }
 
 CPUPorts NeuralPassPorts(const NeuralManifest& manifest)

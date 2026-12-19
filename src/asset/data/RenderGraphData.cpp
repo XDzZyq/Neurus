@@ -6,6 +6,7 @@
 #include "asset/data/RenderGraphData.hpp"
 #include "asset/data/RenderGraphNodeData.hpp"
 #include "asset/ResourceManager.hpp"
+#include "asset/data/NeuralManifest.hpp"
 #include "asset/data/render_graph/PortSource.hpp"
 #include "asset/data/ShaderData.hpp"
 
@@ -72,7 +73,6 @@ std::optional<GraphOutputTag> BuiltInOutputTag(std::string_view kind, std::strin
 		{"ComposePass", "outputComposed", {GraphFormat::Rgba16f, GraphUsage::StorageSampled}},
 		{"FXAAPass", "outputFXAA", {GraphFormat::Rgba16f, GraphUsage::StorageSampled}},
 		{"CustomComputePass", "outputImage", {GraphFormat::Rgba16f, GraphUsage::StorageSampled}},
-		{"NeuralPass", "outputImage", {GraphFormat::Rgba16f, GraphUsage::StorageSampled}},
 	};
 	for (const auto& output : tags)
 		if (output.kind == kind && output.port == port)
@@ -159,12 +159,6 @@ static CPUPorts FixedPassPorts(std::string_view name)
 		input("gInput", "sampler2D", 0);
 		output("outputFXAA", "image2D", 1);
 	}
-	else if (name == "NeuralPass")
-	{
-		input("image", "sampler2D", 0);
-		input("camera", "CameraUBO", 0, 0, /*optional=*/true);
-		output("outputImage", "image2D", 0, 1);
-	}
 	else throw std::invalid_argument("Unknown fixed pass kind: " + std::string(name));
 	return ports;
 }
@@ -190,8 +184,41 @@ void ValidateNodeInterface(const RenderGraphNodeData& definition)
 		return;
 	}
 	const auto* pass = definition.Pass();
-	if (!pass || pass->kind == "CustomComputePass" || !FindPassKind(pass->kind)) return;
-	const auto expected = FixedPassPorts(pass->kind);
+	if (!pass || pass->kind == "CustomComputePass") return;
+	const bool neural = pass->kind == "NeuralPass";
+	const PassKindInfo* kind = neural ? nullptr : FindPassKind(pass->kind);
+	if (!neural && !kind) return;
+	CPUPorts expected;
+	if (neural)
+	{
+		const auto* manifest = CompiledNeuralManifest(pass->shader.get());
+		if (!manifest || manifest->outputs.empty())
+			throw std::invalid_argument("NeuralPass requires a compiled neural shader manifest");
+		expected = NeuralPassPorts(*manifest);
+		// Manifest sockets must all be present and exact. Extra connected draft
+		// sockets remain diagnostics until the graph is repaired or published.
+		const auto matchesNeural = [&](const std::vector<CPUPort>& sockets, PortDirection direction) {
+			for (const auto& socket : sockets)
+			{
+				if (socket.direction != direction) return false;
+				const auto* role = expected.Find(socket.name, direction);
+				if (role && (*role != socket)) return false;
+			}
+			for (const auto& role : expected.ports)
+			{
+				if (role.direction != direction) continue;
+				const auto found = std::ranges::find_if(sockets, [&](const CPUPort& socket) {
+					return socket.name == role.name;
+				});
+				if (found == sockets.end() || *found != role) return false;
+			}
+			return true;
+		};
+		if (matchesNeural(definition.inputs, PortDirection::Input)
+		    && matchesNeural(definition.outputs, PortDirection::Output)) return;
+		throw std::invalid_argument("NeuralPass interface differs from its compiled manifest");
+	}
+	expected = FixedPassPorts(pass->kind);
 	const auto matches = [&](const CPUPorts& contract, bool rename) {
 		if (definition.inputs.size() != contract.Inputs().size()
 		    || definition.outputs.size() != contract.Outputs().size()) return false;
@@ -223,7 +250,7 @@ void ValidateNodeInterface(const RenderGraphNodeData& definition)
 		// sockets as a draft. It cannot authorize arbitrary saved descriptors.
 		const ShaderData* shaders[] = {pass->shader.get()};
 		auto declared = ExtractPassPorts(pass->kind, shaders);
-		AddDeclaredPassPorts(declared, *FindPassKind(pass->kind));
+		AddDeclaredPassPorts(declared, *kind);
 		if (declared.problems.empty())
 		{
 			// A shader has no authority over fixed attachment formats; assign
@@ -947,10 +974,21 @@ CPUPorts EffectivePassPorts(const CPUNode& node, const IPortSource& catalog)
 		return kind->ports;
 	}
 	const auto& pass = *node.Pass();
+	if (pass.kind == "NeuralPass")
+	{
+		CPUPorts result;
+		result.kind = pass.kind;
+		const auto* manifest = CompiledNeuralManifest(pass.shader.get());
+		if (!manifest || manifest->outputs.empty())
+		{
+			result.problems.push_back("NeuralPass requires a compiled neural shader manifest");
+			return result;
+		}
+		return NeuralPassPorts(*manifest);
+	}
 	const auto* builtin = catalog.FindPassPorts(pass.kind);
 	if (!builtin) throw std::invalid_argument("unknown pass kind '" + pass.kind + "'");
 	if (!pass.shader) return *builtin;
-	if (pass.kind == "NeuralPass") return *builtin;
 	const ShaderData* shaders[] = {pass.shader.get()};
 	if (pass.kind == "CustomComputePass") return ExtractPassPorts(pass.kind, shaders);
 	return WithShaderPortNames(*builtin, ExtractPassPorts(pass.kind, shaders));
@@ -960,14 +998,18 @@ void ReconcilePassPorts(RenderGraphData& graph, RenderGraphData::NodeType& node,
 {
 	if (!ports.problems.empty())
 		throw std::invalid_argument(node.name + ": " + ports.problems.front());
-	if (node.data.Kind() == "CustomComputePass")
+	if (node.data.Kind() == "CustomComputePass" || node.data.Kind() == "NeuralPass")
 	{
+		const bool neural = node.data.Kind() == "NeuralPass";
 		// Keep connected obsolete sockets as diagnostics, so draft interface edits
 		// cannot discard user wiring and undo can restore the original contract.
 		const auto findPort = [&](const auto& socket) -> const CPUPort* {
 			if (const auto* named = ports.Find(socket->name, socket->data.direction);
-			    named && named->type == socket->data.type)
+			    named && named->type == socket->data.type
+			    && (!neural || named->tag == socket->data.tag))
 				return named;
+			// Neural ports are dynamic names; several outputs may share one role.
+			if (neural) return nullptr;
 			const auto* role = ports.FindRole(socket->data);
 			if (role && role->name != socket->name
 			    && (role->direction == PortDirection::Input ? node.FindInput(role->name) != nullptr

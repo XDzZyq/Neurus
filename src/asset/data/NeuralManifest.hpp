@@ -27,6 +27,8 @@
 
 namespace neurus {
 
+class ShaderData;
+
 /// @brief Kind of one declared neural pass input (outputs are always images).
 enum class NeuralPortKind
 {
@@ -114,6 +116,16 @@ NeuralManifest ParseNeuralManifest(std::string_view json);
 
 /// @brief Serializes a manifest to the same ordered JSON schema Python emits.
 std::string SerializeNeuralManifest(const NeuralManifest& manifest);
+
+/// @brief Default identity neural pass: image -> outputImage, both rgba16f/float16.
+NeuralManifest IdentityNeuralManifest();
+
+/// @brief Returns the manifest of a compiled neural shader, or null when absent or not neural.
+const NeuralManifest* CompiledNeuralManifest(const ShaderData& shader);
+inline const NeuralManifest* CompiledNeuralManifest(const ShaderData* shader)
+{
+	return shader ? CompiledNeuralManifest(*shader) : nullptr;
+}
 
 /// @brief Builds the graph port contract from a compiled manifest, inputs then outputs.
 CPUPorts NeuralPassPorts(const NeuralManifest& manifest);

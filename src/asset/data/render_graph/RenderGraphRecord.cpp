@@ -2,6 +2,7 @@
 
 #include "asset/data/RenderGraphData.hpp"
 #include "asset/data/RenderGraphNodeData.hpp"
+#include "asset/data/NeuralManifest.hpp"
 #include "asset/data/ShaderData.hpp"
 #include "asset/data/render_graph/PassKinds.hpp"
 #include "core/IResourceLookup.hpp"
@@ -48,10 +49,25 @@ void DiagnoseShader(const RenderGraphNodeData& definition, const NodeType& node,
 {
 	const auto* pass = node.data.Pass();
 	if (!pass || !pass->shader) return;
-	if (pass->kind == "NeuralPass") return;
-	const ShaderData* shaders[] = {pass->shader.get()};
-	auto declared = ExtractPassPorts(pass->kind, shaders);
-	if (const auto* kind = FindPassKind(pass->kind)) AddDeclaredPassPorts(declared, *kind);
+	const bool neural = pass->kind == "NeuralPass";
+	CPUPorts declared;
+	if (neural)
+	{
+		const auto* manifest = CompiledNeuralManifest(pass->shader.get());
+		if (!manifest || manifest->outputs.empty())
+		{
+			NEURUS_ERR("[RenderGraphData] Graph UID " << graphUid << ", node '" << node.name
+			           << "': NeuralPass requires a compiled neural shader manifest");
+			return;
+		}
+		declared = NeuralPassPorts(*manifest);
+	}
+	else
+	{
+		const ShaderData* shaders[] = {pass->shader.get()};
+		declared = ExtractPassPorts(pass->kind, shaders);
+		if (const auto* kind = FindPassKind(pass->kind)) AddDeclaredPassPorts(declared, *kind);
+	}
 	const auto report = [&](const std::string& message) {
 		NEURUS_ERR("[RenderGraphData] Graph UID " << graphUid << ", node '" << node.name
 		           << "': " << message);
@@ -61,8 +77,11 @@ void DiagnoseShader(const RenderGraphNodeData& definition, const NodeType& node,
 		for (const auto& socket : sockets)
 		{
 			const auto* declaredPort = declared.Find(socket.name, socket.direction);
-			if (!declaredPort || declaredPort->type != socket.type
-			    || declaredPort->binding != socket.binding || declaredPort->location != socket.location)
+			const bool differs = !declaredPort || declaredPort->type != socket.type
+			    || declaredPort->binding != socket.binding || declaredPort->location != socket.location
+			    || (neural && (declaredPort->tag != socket.tag
+			                   || declaredPort->optional != socket.optional));
+			if (differs)
 				report("saved socket '" + socket.name + "' differs from the shader declaration");
 		}
 	};

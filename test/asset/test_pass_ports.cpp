@@ -5,15 +5,19 @@
 
 #include <gtest/gtest.h>
 
+#include "asset/ResourceManager.hpp"
+#include "asset/data/NeuralManifest.hpp"
 #include "asset/data/RenderGraphData.hpp"
 #include "asset/data/RenderGraphNodeData.hpp"
 #include "asset/data/render_graph/CPUPorts.hpp"
 #include "asset/data/render_graph/DataKinds.hpp"
 #include "asset/data/render_graph/PassKinds.hpp"
 #include "asset/data/render_graph/CPUGraphValidation.hpp"
+#include "asset/data/render_graph/PortSource.hpp"
 #include "asset/data/shader/ShaderInterface.hpp"
 #include "shader/BuiltInRenderData.hpp"
 #include "shader/ComputeShader.hpp"
+#include "shader/NeuralShader.hpp"
 #include "shader/RenderShader.hpp"
 #include "shader/ShaderLibrary.hpp"
 
@@ -42,6 +46,61 @@ std::unique_ptr<neurus::ComputeShader> LoadCompute(const char* name, const char*
 	auto shader = neurus::ShaderLibrary::LoadComputeShader(name, path);
 	EXPECT_NE(shader, nullptr) << name;
 	return shader;
+}
+
+class EmptyPortSource final : public neurus::IPortSource
+{
+public:
+	const neurus::CPUPorts* FindPassPorts(std::string_view) const override { return nullptr; }
+};
+
+constexpr char kEdgeMatrixManifest[] = R"({
+	"inputs": [
+		{"kind": "image", "name": "in_rgba16f", "type": "sampler2D", "model_dtype": "float16",
+		 "storage_dtype": "float16", "shape": ["H", "W", 4], "format": "rgba16f",
+		 "usage": "storage_sampled"},
+		{"kind": "image", "name": "in_explicit_color", "type": "sampler2D", "model_dtype": "float16",
+		 "storage_dtype": "float16", "shape": ["H", "W", 4], "format": "rgba16f",
+		 "usage": "color_sampled"},
+		{"kind": "image", "name": "in_rgba8", "type": "sampler2D", "model_dtype": "float16",
+		 "storage_dtype": "uint8", "shape": ["H", "W", 4], "format": "rgba8unorm",
+		 "usage": "storage_sampled"},
+		{"kind": "image", "name": "in_srgb8", "type": "sampler2D", "model_dtype": "float16",
+		 "storage_dtype": "uint8", "shape": ["H", "W", 4], "format": "rgba8srgb",
+		 "usage": "color_sampled"},
+		{"kind": "image", "name": "in_r8", "type": "sampler2D", "model_dtype": "float16",
+		 "storage_dtype": "uint8", "shape": ["H", "W", 1], "format": "r8unorm",
+		 "usage": "storage_sampled"},
+		{"kind": "image", "name": "in_r32uint", "type": "usampler2D", "model_dtype": "int32",
+		 "storage_dtype": "uint32", "shape": ["H", "W", 1], "format": "r32uint",
+		 "usage": "storage_sampled"},
+		{"kind": "image", "name": "in_r32sfloat", "type": "sampler2D", "model_dtype": "float32",
+		 "storage_dtype": "float32", "shape": ["H", "W", 1], "format": "r32sfloat",
+		 "usage": "storage_sampled"},
+		{"kind": "image", "name": "in_depth", "type": "sampler2D", "model_dtype": "float32",
+		 "storage_dtype": "float32", "shape": ["H", "W", 1], "format": "d32sfloat",
+		 "usage": "depth_sampled"},
+		{"kind": "camera", "name": "view", "type": "CameraUBO"},
+		{"kind": "buffer", "name": "lights", "type": "StorageBuffer", "dtype": "float32",
+		 "shape": ["N", 12]},
+		{"kind": "buffer", "name": "params", "type": "UniformBuffer", "dtype": "float32",
+		 "shape": ["N", 4]}
+	],
+	"outputs": [
+		{"kind": "image", "name": "mainOut", "type": "image2D", "model_dtype": "float16",
+		 "storage_dtype": "float16", "shape": ["H", "W", 4], "format": "rgba16f",
+		 "usage": "storage_sampled"}
+	]
+})";
+
+bool HasDiagnostic(const std::vector<neurus::CPUGraphDiagnostic>& diagnostics,
+                   const std::string& node, const std::string& port, const std::string& fragment)
+{
+	return std::any_of(diagnostics.begin(), diagnostics.end(),
+		[&](const neurus::CPUGraphDiagnostic& diagnostic) {
+			return diagnostic.node == node && diagnostic.port == port
+			    && diagnostic.message.find(fragment) != std::string::npos;
+		});
 }
 
 } // anonymous namespace
@@ -402,25 +461,74 @@ TEST(CPUPorts, CustomComputeCameraRequiresExactCPUAndCompiledLayout)
 	}
 }
 
-TEST(CPUPorts, NeuralPassCameraPortIsOptional)
+TEST(CPUPorts, NeuralPassPortsComeFromCompiledManifestOnly)
 {
 	neurus::BuiltInRenderData defaults;
-	const auto* neural = defaults.Ports().FindPassPorts("NeuralPass");
-	ASSERT_NE(neural, nullptr);
+	EXPECT_EQ(defaults.Ports().FindPassPorts("NeuralPass"), nullptr);
+	const auto* neuralKind = neurus::FindPassKind("NeuralPass");
+	ASSERT_NE(neuralKind, nullptr);
+	EXPECT_TRUE(neuralKind->shaders.empty());
+	EXPECT_TRUE(neuralKind->declaredPorts.empty());
+	EXPECT_TRUE(neuralKind->externalInputs.empty());
+	EXPECT_TRUE(neuralKind->optionalBindings.empty());
 
-	const auto inputs = neural->Inputs();
-	ASSERT_EQ(inputs.size(), 2u);
-	EXPECT_EQ(inputs[0].name, "image");
-	EXPECT_FALSE(inputs[0].optional);
-	EXPECT_EQ(inputs[1].name, "camera");
-	EXPECT_EQ(inputs[1].type, "CameraUBO");
-	EXPECT_EQ(inputs[1].binding, 0u);
-	EXPECT_TRUE(inputs[1].optional);
+	const EmptyPortSource catalog;
+	neurus::CPUNode node = neurus::CPUNode::ForKind("NeuralPass");
+	const auto missing = neurus::EffectivePassPorts(node, catalog);
+	EXPECT_EQ(missing.kind, "NeuralPass");
+	EXPECT_FALSE(missing.problems.empty());
+	EXPECT_TRUE(missing.ports.empty());
 
-	const auto outputs = neural->Outputs();
-	ASSERT_EQ(outputs.size(), 1u);
-	EXPECT_EQ(outputs[0].name, "outputImage");
-	EXPECT_FALSE(outputs[0].optional);
+	neurus::ResourceManager resources;
+	auto shader = resources.Load<neurus::NeuralShader>("neural", "class NeuralPass:\n    pass\n");
+	node.Pass()->shader = shader;
+	EXPECT_FALSE(neurus::EffectivePassPorts(node, catalog).problems.empty());
+
+	shader->GetStage(neurus::ShaderType::NEURAL).m_compiledCode = "legacy compiled source";
+	EXPECT_FALSE(neurus::EffectivePassPorts(node, catalog).problems.empty());
+
+	const auto manifest = neurus::ParseNeuralManifest(R"({
+		"inputs": [
+			{"kind": "image", "name": "albedo", "type": "sampler2D", "model_dtype": "float16",
+			 "storage_dtype": "float16", "shape": ["H", "W", 4], "format": "rgba16f",
+			 "usage": "storage_sampled"},
+			{"kind": "camera", "name": "view", "type": "CameraUBO"},
+			{"kind": "buffer", "name": "lights", "type": "StorageBuffer", "dtype": "float32",
+			 "shape": ["N", 12]},
+			{"kind": "buffer", "name": "params", "type": "UniformBuffer", "dtype": "float32",
+			 "shape": ["N", 4]}
+		],
+		"outputs": [
+			{"kind": "image", "name": "colorOut", "type": "image2D", "model_dtype": "float16",
+			 "storage_dtype": "float16", "shape": ["H", "W", 4], "format": "rgba16f",
+			 "usage": "storage_sampled"},
+			{"kind": "image", "name": "secondaryOut", "type": "image2D", "model_dtype": "float32",
+			 "storage_dtype": "float16", "shape": ["H", "W", 4], "format": "rgba16f",
+			 "usage": "storage_sampled"}
+		]
+	})");
+	shader->SetCompiledProgram("class NeuralPass:\n    pass\n", manifest);
+	const auto ports = neurus::EffectivePassPorts(node, catalog);
+	EXPECT_TRUE(ports.problems.empty());
+	EXPECT_EQ(ports.kind, "NeuralPass");
+	const auto expected = neurus::NeuralPassPorts(manifest);
+	EXPECT_EQ(ports.ports, expected.ports);
+	ASSERT_EQ(ports.Inputs().size(), 4u);
+	ASSERT_EQ(ports.Outputs().size(), 2u);
+	EXPECT_EQ(ports.Inputs()[1].type, "CameraUBO");
+	EXPECT_FALSE(ports.Inputs()[1].optional);
+	EXPECT_EQ(ports.Outputs()[0].name, "colorOut");
+	EXPECT_EQ(ports.Outputs()[1].name, "secondaryOut");
+	EXPECT_EQ(ports.Outputs()[0].tag, ports.Outputs()[1].tag);
+	EXPECT_EQ(ports.Outputs()[0].tag,
+	          (neurus::GraphOutputTag{neurus::GraphFormat::Rgba16f,
+	                                  neurus::GraphUsage::StorageSampled,
+	                                  neurus::GraphExtent::Render,
+	                                  neurus::GraphLayers::Single}));
+
+	const auto compute = resources.Load<neurus::ComputeShader>("compute");
+	node.Pass()->shader = compute;
+	EXPECT_FALSE(neurus::EffectivePassPorts(node, catalog).problems.empty());
 }
 
 TEST(CPUPorts, OptionalMismatchIsReported)
@@ -433,32 +541,203 @@ TEST(CPUPorts, OptionalMismatchIsReported)
 	EXPECT_TRUE(ports.ports[0].optional);
 }
 
-TEST(CPUPorts, NeuralPassFixedInterfaceMatchesOptionalCameraPort)
+TEST(CPUPorts, NeuralPassEdgeCompatibilityMatrix)
+{
+	const auto manifest = neurus::ParseNeuralManifest(kEdgeMatrixManifest);
+	neurus::ResourceManager resources;
+	auto shader = resources.Load<neurus::NeuralShader>("neural", "class NeuralPass:\n    pass\n");
+	shader->SetCompiledProgram("class NeuralPass:\n    pass\n", manifest);
+	const EmptyPortSource catalog;
+
+	neurus::RenderGraphData graph;
+	auto* neural = graph.AddNode("neural", neurus::CPUNode{neurus::PassNode{"NeuralPass", shader}});
+	neurus::ReconcilePassPorts(graph, *neural, neurus::EffectivePassPorts(neural->data, catalog));
+	ASSERT_EQ(neural->inputs.size(), 11u);
+	ASSERT_EQ(neural->outputs.size(), 1u);
+
+	int producerIndex = 0;
+	const auto addPassOutput = [&](const std::string& portName, std::string type,
+	                               neurus::GraphOutputTag tag) -> neurus::RenderGraphData::SocketOutT* {
+		auto* node = graph.AddNode("producer_" + std::to_string(producerIndex++),
+		                           neurus::CPUNode{neurus::PassNode{"ComposePass", {}}});
+		auto* socket = node->AddOutput(portName);
+		socket->id = portName;
+		socket->data = neurus::CPUPort{portName, neurus::PortDirection::Output,
+		                               std::move(type), 0, 0, tag};
+		return socket;
+	};
+	const auto addDataOutput = [&](const std::string& nodeName, std::string_view dataKind,
+	                               const neurus::CPUPort& port) -> neurus::RenderGraphData::SocketOutT* {
+		auto node = neurus::CPUNode::ForKind(std::string(dataKind));
+		auto* dataNode = graph.AddNode(nodeName, std::move(node));
+		auto* socket = dataNode->AddOutput(port.name);
+		socket->id = port.name;
+		socket->data = port;
+		return socket;
+	};
+	const auto problems = [&](const neurus::RenderGraphData::SocketOutT& output,
+	                          std::string_view inputName) {
+		const auto* input = neural->FindInput(inputName);
+		EXPECT_NE(input, nullptr) << inputName;
+		return neurus::CPUEdgeProblems(output, *input, catalog);
+	};
+
+	constexpr neurus::GraphExtent kRender = neurus::GraphExtent::Render;
+	constexpr neurus::GraphLayers kSingle = neurus::GraphLayers::Single;
+	struct AcceptedCase
+	{
+		const char* input;
+		neurus::GraphFormat format;
+		neurus::GraphUsage usage;
+	};
+	constexpr AcceptedCase accepted[] = {
+		{"in_rgba16f", neurus::GraphFormat::Rgba16f, neurus::GraphUsage::ColorSampled},
+		{"in_rgba16f", neurus::GraphFormat::Rgba16f, neurus::GraphUsage::StorageSampled},
+		{"in_explicit_color", neurus::GraphFormat::Rgba16f, neurus::GraphUsage::ColorSampled},
+		{"in_rgba8", neurus::GraphFormat::Rgba8Unorm, neurus::GraphUsage::ColorSampled},
+		{"in_rgba8", neurus::GraphFormat::Rgba8Unorm, neurus::GraphUsage::StorageSampled},
+		{"in_srgb8", neurus::GraphFormat::Rgba8Srgb, neurus::GraphUsage::ColorSampled},
+		{"in_srgb8", neurus::GraphFormat::Rgba8Srgb, neurus::GraphUsage::StorageSampled},
+		{"in_r8", neurus::GraphFormat::R8Unorm, neurus::GraphUsage::StorageSampled},
+		{"in_r8", neurus::GraphFormat::R8Unorm, neurus::GraphUsage::ColorSampled},
+		{"in_r32uint", neurus::GraphFormat::R32Uint, neurus::GraphUsage::StorageSampled},
+		{"in_r32sfloat", neurus::GraphFormat::R32Sfloat, neurus::GraphUsage::StorageSampled},
+		{"in_depth", neurus::GraphFormat::D32Sfloat, neurus::GraphUsage::DepthSampled},
+	};
+	for (const auto& entry : accepted)
+	{
+		SCOPED_TRACE(entry.input);
+		auto* output = addPassOutput("out", "image2D", {entry.format, entry.usage, kRender, kSingle});
+		EXPECT_TRUE(problems(*output, entry.input).empty());
+	}
+
+	const auto rejectedImage = [&](const char* input, neurus::GraphFormat format,
+	                               neurus::GraphUsage usage, const char* fragment,
+	                               neurus::GraphLayers layers = neurus::GraphLayers::Single) {
+		auto* output = addPassOutput("out", "image2D", {format, usage, kRender, layers});
+		const auto foundProblems = problems(*output, input);
+		EXPECT_TRUE(std::any_of(foundProblems.begin(), foundProblems.end(),
+		                        [&](const std::string& problem) {
+			                        return problem.find(fragment) != std::string::npos;
+		                        }))
+		    << input << " -> " << fragment;
+	};
+	rejectedImage("in_depth", neurus::GraphFormat::D32Sfloat, neurus::GraphUsage::ColorSampled,
+	              "compatible image usage");
+	rejectedImage("in_depth", neurus::GraphFormat::D32Sfloat, neurus::GraphUsage::StorageSampled,
+	              "compatible image usage");
+	rejectedImage("in_rgba16f", neurus::GraphFormat::Rgba8Unorm, neurus::GraphUsage::StorageSampled,
+	              "matching the manifest format");
+	rejectedImage("in_rgba16f", neurus::GraphFormat::Rgba16f, neurus::GraphUsage::StorageSampled,
+	              "single-layer", neurus::GraphLayers::Lights);
+	rejectedImage("in_rgba16f", neurus::GraphFormat::Rgba16f, neurus::GraphUsage::Logical,
+	              "compatible image usage");
+	rejectedImage("in_explicit_color", neurus::GraphFormat::Rgba16f,
+	              neurus::GraphUsage::StorageSampled, "compatible image usage");
+	{
+		auto* output = addPassOutput("out", "image2D", {neurus::GraphFormat::R32Uint,
+		                                                neurus::GraphUsage::StorageSampled, kRender, kSingle});
+		auto* input = neural->FindInput("in_r32uint");
+		ASSERT_NE(input, nullptr);
+		const auto savedType = input->data.type;
+		input->data.type = "sampler2D";
+		const auto foundProblems = problems(*output, "in_r32uint");
+		EXPECT_TRUE(std::any_of(foundProblems.begin(), foundProblems.end(),
+		                        [](const std::string& problem) {
+			                        return problem.find("matching sampler type") != std::string::npos;
+		                        }));
+		input->data.type = savedType;
+	}
+
+	// A matching image output from a data node is still not a physical graph image.
+	const auto ltc1 = neurus::FindDataKind("AreaLightLUT")->ports.Outputs().front();
+	auto* lut = addDataOutput("area_lut", "AreaLightLUT", ltc1);
+	const auto lutProblems = problems(*lut, "in_rgba16f");
+	EXPECT_TRUE(std::any_of(lutProblems.begin(), lutProblems.end(), [](const std::string& problem) {
+		return problem.find("pass-produced physical image") != std::string::npos;
+	}));
+
+	// Camera inputs require a Camera data node output.
+	const auto cameraPort = neurus::FindDataKind("Camera")->ports.Outputs().front();
+	auto* camera = addDataOutput("camera", "Camera", cameraPort);
+	EXPECT_TRUE(problems(*camera, "view").empty());
+	auto* image = addPassOutput("out", "image2D", {neurus::GraphFormat::Rgba16f,
+	                                              neurus::GraphUsage::StorageSampled, kRender, kSingle});
+	const auto cameraProblems = problems(*image, "view");
+	EXPECT_TRUE(std::any_of(cameraProblems.begin(), cameraProblems.end(),
+	                        [](const std::string& problem) {
+		                        return problem.find("CameraUBO input requires") != std::string::npos;
+	                        }));
+
+	// StorageBuffer/UniformBuffer inputs accept only matching data-node outputs.
+	const auto lightsPort = neurus::FindDataKind("LightingData")->ports.Outputs().front();
+	auto* lightsData = addDataOutput("lighting_data", "LightingData", lightsPort);
+	EXPECT_TRUE(problems(*lightsData, "lights").empty());
+	EXPECT_FALSE(problems(*lightsData, "params").empty());
+	const auto passBufferProblems = problems(*image, "lights");
+	EXPECT_TRUE(std::any_of(passBufferProblems.begin(), passBufferProblems.end(),
+	                        [](const std::string& problem) {
+		                        return problem.find("data node buffer output") != std::string::npos;
+	                        }));
+	neurus::CPUPort uniformPort{"uniforms", neurus::PortDirection::Output, "UniformBuffer", 0, 0,
+	                            neurus::GraphOutputTag{}};
+	auto* uniformData = addDataOutput("uniform_data", "LightingData", uniformPort);
+	EXPECT_TRUE(problems(*uniformData, "params").empty());
+	neurus::CPUPort wrongUniform{"uniforms", neurus::PortDirection::Output, "StorageBuffer", 0, 0,
+	                             neurus::GraphOutputTag{}};
+	auto* wrongUniformData = addDataOutput("wrong_uniform_data", "LightingData", wrongUniform);
+	const auto wrongUniformProblems = problems(*wrongUniformData, "params");
+	EXPECT_TRUE(std::any_of(wrongUniformProblems.begin(), wrongUniformProblems.end(),
+	                        [](const std::string& problem) {
+		                        return problem.find("matching type") != std::string::npos;
+	                        }));
+}
+
+TEST(CPUPorts, NeuralPassInputsAreRequiredAndAcceptValidGraphEdges)
 {
 	neurus::BuiltInRenderData defaults;
-	const auto* contract = defaults.Ports().FindPassPorts("NeuralPass");
-	ASSERT_NE(contract, nullptr);
+	const auto manifest = neurus::ParseNeuralManifest(R"({
+		"inputs": [
+			{"kind": "image", "name": "image", "type": "sampler2D", "model_dtype": "float16",
+			 "storage_dtype": "float16", "shape": ["H", "W", 4], "format": "rgba16f",
+			 "usage": "storage_sampled"},
+			{"kind": "camera", "name": "camera", "type": "CameraUBO"},
+			{"kind": "buffer", "name": "lights", "type": "StorageBuffer", "dtype": "float32",
+			 "shape": ["N", 12]}
+		],
+		"outputs": [
+			{"kind": "image", "name": "outputImage", "type": "image2D", "model_dtype": "float16",
+			 "storage_dtype": "float16", "shape": ["H", "W", 4], "format": "rgba16f",
+			 "usage": "storage_sampled"}
+		]
+	})");
+	neurus::ResourceManager resources;
+	auto shader = resources.Load<neurus::NeuralShader>("neural", "class NeuralPass:\n    pass\n");
+	shader->SetCompiledProgram("class NeuralPass:\n    pass\n", manifest);
+	auto graph = defaults.Graph()->Clone();
+	auto* neural = graph->AddNode("neural", neurus::CPUNode{neurus::PassNode{"NeuralPass", shader}});
+	neurus::ReconcilePassPorts(*graph, *neural, neurus::EffectivePassPorts(neural->data, defaults.Ports()));
+	graph->sceneOutputs["color"] = {"neural", "outputImage"};
 
-	neurus::RenderGraphNodeData definition("neural");
-	definition.payload = neurus::PassNode{"NeuralPass", {}};
-	for (auto input : contract->Inputs())
-	{
-		input.tag.reset();
-		definition.inputs.push_back(std::move(input));
-	}
-	for (auto output : contract->Outputs())
-	{
-		output.tag = neurus::BuiltInOutputTag("NeuralPass", output.name);
-		definition.outputs.push_back(std::move(output));
-	}
-	EXPECT_NO_THROW(neurus::ValidateNodeInterface(definition));
+	const auto missing = neurus::ValidateCPUGraph(*graph, defaults);
+	EXPECT_TRUE(HasDiagnostic(missing, "neural", "image", "not connected"));
+	EXPECT_TRUE(HasDiagnostic(missing, "neural", "camera", "not connected"));
+	EXPECT_TRUE(HasDiagnostic(missing, "neural", "lights", "not connected"));
 
-	neurus::RenderGraphNodeData wrongOptional("neural");
-	wrongOptional.payload = definition.payload;
-	wrongOptional.inputs = definition.inputs;
-	wrongOptional.outputs = definition.outputs;
-	wrongOptional.inputs[1].optional = false;
-	EXPECT_THROW(neurus::ValidateNodeInterface(wrongOptional), std::invalid_argument);
+	auto* fxaa = graph->FindNode("fxaa");
+	auto* camera = graph->FindNode("camera");
+	auto* lightingData = graph->FindNode("lighting_data");
+	ASSERT_NE(fxaa, nullptr);
+	ASSERT_NE(camera, nullptr);
+	ASSERT_NE(lightingData, nullptr);
+	ASSERT_TRUE(graph->Connect(fxaa->FindOutput("outputFXAA"), neural->FindInput("image")));
+	ASSERT_TRUE(graph->Connect(camera->FindOutput("camera"), neural->FindInput("camera")));
+	ASSERT_TRUE(graph->Connect(lightingData->FindOutput("pointLights"), neural->FindInput("lights")));
+	EXPECT_TRUE(neurus::ValidateCPUGraph(*graph, defaults).empty());
+
+	graph->Disconnect(neural->FindInput("camera")->incoming.from, neural->FindInput("camera"));
+	EXPECT_TRUE(HasDiagnostic(neurus::ValidateCPUGraph(*graph, defaults),
+	                          "neural", "camera", "not connected"));
 }
 
 TEST(CPUPorts, OptionalFlagRoundTripsAndDefaultsWhenAbsent)

@@ -8,12 +8,15 @@
 #include "shared/TestPassPorts.hpp"
 
 #include "asset/data/render_graph/RenderGraphRecord.hpp"
+#include "asset/data/NeuralManifest.hpp"
 #include "asset/data/RenderGraphData.hpp"
 #include "asset/data/RenderGraphNodeData.hpp"
 #include "asset/data/ShaderData.hpp"
 #include "asset/ResourceManager.hpp"
 #include "asset/data/render_graph/CPUGraphValidation.hpp"
+#include "core/Log.hpp"
 #include "shader/BuiltInRenderData.hpp"
+#include "shader/NeuralShader.hpp"
 
 #include <cereal/archives/json.hpp>
 #include <nlohmann/json.hpp>
@@ -89,6 +92,38 @@ bool HasDiagnostic(const std::vector<CPUGraphDiagnostic>& diagnostics,
 			    && diagnostic.message.find(fragment) != std::string::npos;
 		});
 }
+
+bool HasDiagnostic(const std::vector<CPUGraphDiagnostic>& diagnostics,
+                   const std::string& node, const std::string& port, const std::string& fragment)
+{
+	return std::any_of(diagnostics.begin(), diagnostics.end(),
+		[&](const CPUGraphDiagnostic& diagnostic)
+		{
+			return diagnostic.node == node && diagnostic.port == port
+			    && diagnostic.message.find(fragment) != std::string::npos;
+		});
+}
+
+std::shared_ptr<neurus::NeuralShader> MakeNeuralShader(
+	neurus::ResourceManager& resources, const neurus::NeuralManifest& manifest)
+{
+	auto shader = resources.Load<neurus::NeuralShader>("neural", "class NeuralPass:\n    pass\n");
+	shader->SetCompiledProgram("class NeuralPass:\n    pass\n", manifest);
+	return shader;
+}
+
+constexpr char kNeuralImageManifest[] = R"({
+	"inputs": [
+		{"kind": "image", "name": "image", "type": "sampler2D", "model_dtype": "float16",
+		 "storage_dtype": "float16", "shape": ["H", "W", 4], "format": "rgba16f",
+		 "usage": "storage_sampled"}
+	],
+	"outputs": [
+		{"kind": "image", "name": "outputImage", "type": "image2D", "model_dtype": "float16",
+		 "storage_dtype": "float16", "shape": ["H", "W", 4], "format": "rgba16f",
+		 "usage": "storage_sampled"}
+	]
+})";
 
 } // anonymous namespace
 
@@ -783,23 +818,13 @@ TEST(CPUGraphValidation, DataOutputsToPhysicalImageConsumersAreRejected)
 	}
 	{
 		auto graph = defaults.Graph()->Clone();
-		const auto* contract = defaults.Ports().FindPassPorts("NeuralPass");
-		ASSERT_NE(contract, nullptr);
-		auto* neural = graph->AddNode("neural", neurus::CPUNode::ForKind("NeuralPass"));
-		for (auto port : contract->Inputs())
-		{
-			port.tag.reset();
-			auto* socket = neural->AddInput(port.name);
-			socket->id = port.name;
-			socket->data = port;
-		}
-		for (auto port : contract->Outputs())
-		{
-			port.tag = neurus::BuiltInOutputTag("NeuralPass", port.name);
-			auto* socket = neural->AddOutput(port.name);
-			socket->id = port.name;
-			socket->data = port;
-		}
+		neurus::ResourceManager resources;
+		const auto manifest = neurus::ParseNeuralManifest(kNeuralImageManifest);
+		auto shader = MakeNeuralShader(resources, manifest);
+		auto* neural = graph->AddNode("neural",
+			neurus::CPUNode{neurus::PassNode{"NeuralPass", shader}});
+		neurus::ReconcilePassPorts(*graph, *neural,
+		                           neurus::EffectivePassPorts(neural->data, defaults.Ports()));
 		auto* lut = FindNode(*graph, "area_lut");
 		ASSERT_NE(lut, nullptr);
 		auto* output = lut->FindOutput("ltc1");
@@ -1335,44 +1360,276 @@ TEST(RenderGraphDocument, CameraEdgesAreRequiredAndRejectImages)
 	EXPECT_TRUE(HasDiagnostic(neurus::ValidateCPUGraph(graph, ports), "geometry", "CameraUBO input requires"));
 }
 
-TEST(RenderGraphDocument, NeuralPassCameraEdgeAcceptsOnlyCameraAndCanStayUnconnected)
+TEST(RenderGraphDocument, NeuralPassManifestRoundTripsSocketsAndTags)
 {
 	neurus::BuiltInRenderData defaults;
-	const auto* contract = defaults.Ports().FindPassPorts("NeuralPass");
-	ASSERT_NE(contract, nullptr);
+	neurus::ResourceManager resources;
+	const auto manifest = neurus::ParseNeuralManifest(R"({
+		"inputs": [
+			{"kind": "image", "name": "image", "type": "sampler2D", "model_dtype": "float16",
+			 "storage_dtype": "float16", "shape": ["H", "W", 4], "format": "rgba16f",
+			 "usage": "storage_sampled"},
+			{"kind": "image", "name": "ids", "type": "usampler2D", "model_dtype": "int32",
+			 "storage_dtype": "uint32", "shape": ["H", "W", 1], "format": "r32uint",
+			 "usage": "storage_sampled"}
+		],
+		"outputs": [
+			{"kind": "image", "name": "outputImage", "type": "image2D", "model_dtype": "float16",
+			 "storage_dtype": "float16", "shape": ["H", "W", 4], "format": "rgba16f",
+			 "usage": "storage_sampled"},
+			{"kind": "image", "name": "counts", "type": "image2D", "model_dtype": "int32",
+			 "storage_dtype": "uint32", "shape": ["H", "W", 1], "format": "r32uint",
+			 "usage": "storage_sampled"}
+		]
+	})");
+	auto shader = MakeNeuralShader(resources, manifest);
 	auto graph = defaults.Graph()->Clone();
-	auto* neural = graph->AddNode("neural", neurus::CPUNode::ForKind("NeuralPass"));
-	for (auto port : contract->Inputs())
+	auto* neural = graph->AddNode("neural",
+		neurus::CPUNode{neurus::PassNode{"NeuralPass", shader}});
+	neurus::ReconcilePassPorts(*graph, *neural,
+	                           neurus::EffectivePassPorts(neural->data, defaults.Ports()));
+	auto* fxaa = FindNode(*graph, "fxaa");
+	auto* geometry = FindNode(*graph, "geometry");
+	ASSERT_NE(fxaa, nullptr);
+	ASSERT_NE(geometry, nullptr);
+	ASSERT_TRUE(graph->Connect(fxaa->FindOutput("outputFXAA"), neural->FindInput("image")));
+	ASSERT_TRUE(graph->Connect(geometry->FindOutput("gObjectID"), neural->FindInput("ids")));
+	graph->sceneOutputs["color"] = {"neural", "outputImage"};
+	graph->AssignLocalUid(*neural);
+	graph->SnapshotNode(*neural);
+	ASSERT_TRUE(neurus::ValidateCPUGraph(*graph, defaults).empty());
+
+	const auto record = Deserialize(Serialize(neurus::project::ToRecord(*graph)));
+	std::vector<std::string> problems;
+	const auto restored = neurus::project::FromRecord(record, problems, *graph);
+	ASSERT_TRUE(problems.empty());
+	EXPECT_EQ(neurus::project::ToRecord(*restored), record);
+	EXPECT_EQ(restored->Hash(), graph->Hash());
+	EXPECT_TRUE(neurus::ValidateCPUGraph(*restored, defaults).empty());
+	const auto* restoredNeural = FindNode(*restored, "neural");
+	ASSERT_NE(restoredNeural, nullptr);
+	ASSERT_EQ(restoredNeural->inputs.size(), 2u);
+	ASSERT_EQ(restoredNeural->outputs.size(), 2u);
+	EXPECT_EQ(restoredNeural->inputs[1]->name, "ids");
+	EXPECT_EQ(restoredNeural->inputs[1]->data.type, "usampler2D");
+	EXPECT_EQ(restoredNeural->outputs[1]->name, "counts");
+	EXPECT_EQ(restoredNeural->outputs[1]->data.tag->format, neurus::GraphFormat::R32Uint);
+	EXPECT_EQ(restoredNeural->data.Pass()->shader.get(), shader.get());
+}
+
+TEST(RenderGraphDocument, NeuralPassReconciliationPreservesConnectedObsoleteSockets)
+{
+	neurus::BuiltInRenderData defaults;
+	neurus::ResourceManager resources;
+	const auto initialManifest = neurus::ParseNeuralManifest(kNeuralImageManifest);
+	auto shader = MakeNeuralShader(resources, initialManifest);
+	auto graph = defaults.Graph()->Clone();
+	auto* neural = graph->AddNode("neural",
+		neurus::CPUNode{neurus::PassNode{"NeuralPass", shader}});
+	neurus::ReconcilePassPorts(*graph, *neural,
+	                           neurus::EffectivePassPorts(neural->data, defaults.Ports()));
+	auto* fxaa = FindNode(*graph, "fxaa");
+	ASSERT_NE(fxaa, nullptr);
+	ASSERT_TRUE(graph->Connect(fxaa->FindOutput("outputFXAA"), neural->FindInput("image")));
+	graph->sceneOutputs["color"] = {"neural", "outputImage"};
+	neural->data.outputAliases["outputImage"] = "Result";
+	ASSERT_TRUE(neurus::ValidateCPUGraph(*graph, defaults).empty());
+
+	const auto expandedManifest = neurus::ParseNeuralManifest(R"({
+		"inputs": [
+			{"kind": "image", "name": "image", "type": "sampler2D", "model_dtype": "float16",
+			 "storage_dtype": "float16", "shape": ["H", "W", 4], "format": "rgba16f",
+			 "usage": "storage_sampled"},
+			{"kind": "image", "name": "mask", "type": "sampler2D", "model_dtype": "float16",
+			 "storage_dtype": "uint8", "shape": ["H", "W", 4], "format": "rgba8unorm",
+			 "usage": "storage_sampled"}
+		],
+		"outputs": [
+			{"kind": "image", "name": "outputImage", "type": "image2D", "model_dtype": "float16",
+			 "storage_dtype": "float16", "shape": ["H", "W", 4], "format": "rgba16f",
+			 "usage": "storage_sampled"},
+			{"kind": "image", "name": "extraOut", "type": "image2D", "model_dtype": "float16",
+			 "storage_dtype": "uint8", "shape": ["H", "W", 4], "format": "rgba8unorm",
+			 "usage": "storage_sampled"}
+		]
+	})");
+	shader->SetCompiledProgram("class NeuralPass:\n    pass\n", expandedManifest);
+	neurus::ReconcilePassPorts(*graph, *neural,
+	                           neurus::EffectivePassPorts(neural->data, defaults.Ports()));
+	ASSERT_EQ(neural->inputs.size(), 2u);
+	ASSERT_EQ(neural->outputs.size(), 2u);
+	EXPECT_NE(neural->FindInput("mask"), nullptr);
+	EXPECT_NE(neural->FindOutput("extraOut"), nullptr);
+	auto* geometry = FindNode(*graph, "geometry");
+	ASSERT_NE(geometry, nullptr);
+	ASSERT_TRUE(graph->Connect(geometry->FindOutput("gMetallicRoughness"), neural->FindInput("mask")));
+	ASSERT_TRUE(neurus::ValidateCPUGraph(*graph, defaults).empty());
+
+	// Dropping an unconnected output removes it, while a selected obsolete
+	// output stays wired as a diagnostic until the manifest is restored.
+	const auto replacedManifest = neurus::ParseNeuralManifest(R"({
+		"inputs": [
+			{"kind": "image", "name": "image", "type": "sampler2D", "model_dtype": "float16",
+			 "storage_dtype": "float16", "shape": ["H", "W", 4], "format": "rgba16f",
+			 "usage": "storage_sampled"}
+		],
+		"outputs": [
+			{"kind": "image", "name": "nextOut", "type": "image2D", "model_dtype": "float16",
+			 "storage_dtype": "float16", "shape": ["H", "W", 4], "format": "rgba16f",
+			 "usage": "storage_sampled"}
+		]
+	})");
+	shader->SetCompiledProgram("class NeuralPass:\n    pass\n", replacedManifest);
+	neurus::ReconcilePassPorts(*graph, *neural,
+	                           neurus::EffectivePassPorts(neural->data, defaults.Ports()));
+	EXPECT_NE(neural->FindOutput("outputImage"), nullptr);
+	EXPECT_EQ(neural->FindOutput("extraOut"), nullptr);
+	EXPECT_NE(neural->FindOutput("nextOut"), nullptr);
+	EXPECT_NE(neural->FindInput("mask"), nullptr);
+	EXPECT_TRUE(neural->FindInput("mask")->IsConnected());
+	EXPECT_TRUE(neural->FindOutput("outputImage")->targets.empty());
+	EXPECT_EQ(graph->sceneOutputs.at("color").node, "neural");
+	EXPECT_EQ(graph->sceneOutputs.at("color").port, "outputImage");
+	const auto diagnostics = neurus::ValidateCPUGraph(*graph, defaults);
+	EXPECT_TRUE(HasDiagnostic(diagnostics, "neural", "outputImage", "no longer declared"));
+	EXPECT_TRUE(HasDiagnostic(diagnostics, "neural", "mask", "no longer declared"));
+
+	// Restoring the previous manifest restores names, aliases and validity.
+	shader->SetCompiledProgram("class NeuralPass:\n    pass\n", expandedManifest);
+	neurus::ReconcilePassPorts(*graph, *neural,
+	                           neurus::EffectivePassPorts(neural->data, defaults.Ports()));
+	EXPECT_NE(neural->FindOutput("outputImage"), nullptr);
+	EXPECT_NE(neural->FindOutput("extraOut"), nullptr);
+	EXPECT_EQ(neural->FindOutput("nextOut"), nullptr);
+	EXPECT_EQ(neural->data.outputAliases.at("outputImage"), "Result");
+	EXPECT_TRUE(neurus::ValidateCPUGraph(*graph, defaults).empty());
+}
+
+TEST(RenderGraphDocument, NeuralPassTamperedSocketRejectedByRecordValidation)
+{
+	neurus::ResourceManager resources;
+	const auto manifest = neurus::ParseNeuralManifest(kNeuralImageManifest);
+	auto shader = MakeNeuralShader(resources, manifest);
+	const auto ports = neurus::NeuralPassPorts(manifest);
+	auto definition = resources.Load<neurus::RenderGraphNodeData>("neural");
+	definition->payload = neurus::PassNode{"NeuralPass", shader};
+	definition->inputs = ports.Inputs();
+	definition->outputs = ports.Outputs();
+	RenderGraphRecord record;
+	record.nodes.push_back({.uid = definition->GetObjectID(), .name = "neural"});
+	std::vector<std::string> problems;
+	auto restored = neurus::project::FromRecord(record, problems, &resources);
+	EXPECT_TRUE(problems.empty());
+	ASSERT_NE(restored, nullptr);
+
+	const auto validInputs = definition->inputs;
+	const auto validOutputs = definition->outputs;
+	const auto validPayload = definition->payload;
+	definition->inputs[0].type = "usampler2D";
+	EXPECT_THROW(neurus::project::FromRecord(record, problems, &resources), std::invalid_argument);
+	definition->inputs = validInputs;
+	definition->inputs[0].binding = 7;
+	EXPECT_THROW(neurus::project::FromRecord(record, problems, &resources), std::invalid_argument);
+	definition->inputs = validInputs;
+	definition->outputs[0].tag->usage = neurus::GraphUsage::ColorSampled;
+	EXPECT_THROW(neurus::project::FromRecord(record, problems, &resources), std::invalid_argument);
+	definition->outputs = validOutputs;
+	definition->payload = neurus::PassNode{"NeuralPass", {}};
+	EXPECT_THROW(neurus::project::FromRecord(record, problems, &resources), std::invalid_argument);
+	definition->payload = validPayload;
+	EXPECT_NO_THROW(neurus::project::FromRecord(record, problems, &resources));
+}
+
+TEST(RenderGraphDocument, NeuralPassSavedObsoleteSocketIsDiagnosedOnRestore)
+{
+	neurus::ResourceManager resources;
+	const auto manifest = neurus::ParseNeuralManifest(kNeuralImageManifest);
+	auto shader = MakeNeuralShader(resources, manifest);
+	const auto ports = neurus::NeuralPassPorts(manifest);
+	auto definition = resources.Load<neurus::RenderGraphNodeData>("neural");
+	definition->payload = neurus::PassNode{"NeuralPass", shader};
+	definition->inputs = ports.Inputs();
+	definition->outputs = ports.Outputs();
+	definition->outputs.push_back({"obsolete", neurus::PortDirection::Output, "image2D", 0, 0,
+		neurus::GraphOutputTag{neurus::GraphFormat::Rgba16f,
+		                       neurus::GraphUsage::StorageSampled,
+		                       neurus::GraphExtent::Render,
+		                       neurus::GraphLayers::Single}});
+	RenderGraphRecord record;
+	record.nodes.push_back({.uid = definition->GetObjectID(), .name = "neural"});
+	RenderGraphData target;
+	auto& log = neurus::LogBuffer::instance();
+	const auto first = log.HeadSeq() + 1;
+	EXPECT_TRUE(neurus::project::RestoreGraph(target, record, resources));
+	bool diagnosed = false;
+	for (auto seq = first; seq <= log.HeadSeq(); ++seq)
 	{
-		port.tag.reset();
-		auto* socket = neural->AddInput(port.name);
-		socket->id = port.name;
-		socket->data = port;
+		neurus::LogEntry entry{};
+		if (log.BySeq(seq, entry) && entry.level == neurus::LogLevel::Error
+		    && entry.message.find("saved socket 'obsolete' differs from the shader declaration")
+		           != std::string::npos)
+			diagnosed = true;
 	}
-	for (auto port : contract->Outputs())
-	{
-		port.tag = neurus::BuiltInOutputTag("NeuralPass", port.name);
-		auto* socket = neural->AddOutput(port.name);
-		socket->id = port.name;
-		socket->data = port;
-	}
-	auto* camera = FindNode(*graph, "camera");
-	ASSERT_NE(camera, nullptr);
+	EXPECT_TRUE(diagnosed);
+}
+
+TEST(RenderGraphDocument, NeuralPassCamerasAndStorageBuffersAreRequiredAndTyped)
+{
+	neurus::BuiltInRenderData defaults;
+	neurus::ResourceManager resources;
+	const auto manifest = neurus::ParseNeuralManifest(R"({
+		"inputs": [
+			{"kind": "image", "name": "image", "type": "sampler2D", "model_dtype": "float16",
+			 "storage_dtype": "float16", "shape": ["H", "W", 4], "format": "rgba16f",
+			 "usage": "storage_sampled"},
+			{"kind": "camera", "name": "camera", "type": "CameraUBO"},
+			{"kind": "camera", "name": "camera2", "type": "CameraUBO"},
+			{"kind": "buffer", "name": "lights", "type": "StorageBuffer", "dtype": "float32",
+			 "shape": ["N", 12]}
+		],
+		"outputs": [
+			{"kind": "image", "name": "outputImage", "type": "image2D", "model_dtype": "float16",
+			 "storage_dtype": "float16", "shape": ["H", "W", 4], "format": "rgba16f",
+			 "usage": "storage_sampled"}
+		]
+	})");
+	auto shader = MakeNeuralShader(resources, manifest);
+	auto graph = defaults.Graph()->Clone();
+	auto* neural = graph->AddNode("neural",
+		neurus::CPUNode{neurus::PassNode{"NeuralPass", shader}});
+	neurus::ReconcilePassPorts(*graph, *neural,
+	                           neurus::EffectivePassPorts(neural->data, defaults.Ports()));
+	graph->sceneOutputs["color"] = {"neural", "outputImage"};
 	auto* cameraInput = neural->FindInput("camera");
+	auto* camera2Input = neural->FindInput("camera2");
 	ASSERT_NE(cameraInput, nullptr);
-	EXPECT_TRUE(cameraInput->data.optional);
-	EXPECT_FALSE(cameraInput->IsConnected());
-	EXPECT_TRUE(neurus::ValidateCPUGraph(*graph, defaults.Ports()).empty());
+	ASSERT_NE(camera2Input, nullptr);
+	EXPECT_FALSE(cameraInput->data.optional);
+	EXPECT_FALSE(camera2Input->data.optional);
 
+	const auto missing = neurus::ValidateCPUGraph(*graph, defaults);
+	EXPECT_TRUE(HasDiagnostic(missing, "neural", "camera", "not connected"));
+	EXPECT_TRUE(HasDiagnostic(missing, "neural", "camera2", "not connected"));
+	EXPECT_TRUE(HasDiagnostic(missing, "neural", "lights", "not connected"));
+
+	auto* camera = FindNode(*graph, "camera");
+	auto* fxaa = FindNode(*graph, "fxaa");
+	auto* lightingData = FindNode(*graph, "lighting_data");
+	ASSERT_NE(camera, nullptr);
+	ASSERT_NE(fxaa, nullptr);
+	ASSERT_NE(lightingData, nullptr);
+	ASSERT_TRUE(graph->Connect(fxaa->FindOutput("outputFXAA"), neural->FindInput("image")));
 	ASSERT_TRUE(graph->Connect(camera->FindOutput("camera"), cameraInput));
-	EXPECT_TRUE(neurus::ValidateCPUGraph(*graph, defaults.Ports()).empty());
+	ASSERT_TRUE(graph->Connect(camera->FindOutput("camera"), camera2Input));
+	ASSERT_TRUE(graph->Connect(lightingData->FindOutput("pointLights"), neural->FindInput("lights")));
+	EXPECT_TRUE(neurus::ValidateCPUGraph(*graph, defaults).empty());
 
-	graph->Disconnect(cameraInput->incoming.from, cameraInput);
-	auto* imageProducer = FindNode(*graph, "fxaa")->FindOutput("outputFXAA");
-	ASSERT_NE(imageProducer, nullptr);
-	ASSERT_TRUE(graph->Connect(imageProducer, cameraInput));
-	EXPECT_TRUE(HasDiagnostic(neurus::ValidateCPUGraph(*graph, defaults.Ports()),
-	                          "neural", "CameraUBO input requires"));
+	graph->Disconnect(camera2Input->incoming.from, camera2Input);
+	EXPECT_TRUE(HasDiagnostic(neurus::ValidateCPUGraph(*graph, defaults),
+	                          "neural", "camera2", "not connected"));
+	ASSERT_TRUE(graph->Connect(fxaa->FindOutput("outputFXAA"), camera2Input));
+	EXPECT_TRUE(HasDiagnostic(neurus::ValidateCPUGraph(*graph, defaults),
+	                          "neural", "camera2", "CameraUBO input requires"));
 }
 
 TEST(RenderGraphDocument, RejectsMissingOrUnsupportedVersions)

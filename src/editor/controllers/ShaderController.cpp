@@ -221,7 +221,8 @@ void ValidateStageInterface(const neurus::ControllerContext& ctx, int uid, neuru
 	for (const auto& node : ctx.render->Graph().nodes)
 	{
 		const auto* pass = node->data.Pass();
-		if (!pass || pass->shader.get() != shader.get() || pass->kind == "CustomComputePass") continue;
+		if (!pass || pass->shader.get() != shader.get()
+		    || pass->kind == "CustomComputePass" || pass->kind == "NeuralPass") continue;
 		const auto* kind = FindPassKind(pass->kind);
 		if (!kind || kind->shaders.empty()) throw std::invalid_argument(node->name + ": no shader recipe");
 		const auto expected = ctx.render->Defaults().ShaderFor(kind->shaders.front().name);
@@ -681,7 +682,7 @@ bool ReconcileStagePorts(const ControllerContext& ctx, const ShaderData& shader)
 		auto ports = EffectivePassPorts(node->data, catalog);
 		if (!ports.problems.empty())
 			throw std::invalid_argument(node->name + ": " + ports.problems.front());
-		if (node->data.Kind() == "CustomComputePass")
+		if (node->data.Kind() == "CustomComputePass" || node->data.Kind() == "NeuralPass")
 		{
 			changed.emplace_back(node.get(), std::move(ports));
 			continue;

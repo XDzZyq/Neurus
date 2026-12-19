@@ -81,12 +81,6 @@ inline constexpr DeclaredPort kShadowIntensityDeclaredInputs[] = {
 	{"spot_shadow", "logical", 0, 2, PortDirection::Input},
 };
 
-inline constexpr DeclaredPort kNeuralDeclaredPorts[] = {
-	{"image", "sampler2D", 0, 0, PortDirection::Input},
-	{"camera", "CameraUBO", 0, 0, PortDirection::Input, true},
-	{"outputImage", "image2D", 0, 1, PortDirection::Output},
-};
-
 inline constexpr DeclaredPort kLightingDeclaredInputs[] = {
 	{"LightBuffer", "StorageBuffer", 5, 0, PortDirection::Input, true},
 	{"SunLightBuffer", "StorageBuffer", 6, 0, PortDirection::Input, true},
@@ -204,7 +198,7 @@ inline constexpr PassKindInfo kPassKinds[] = {
 	{
 		"NeuralPass",
 		{},
-		kNeuralDeclaredPorts,
+		{},
 		{},
 		{},
 	},

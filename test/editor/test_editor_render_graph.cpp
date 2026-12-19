@@ -26,6 +26,7 @@
 #include "asset/components/ExportComponent.hpp"
 #include "asset/components/GraphComponent.hpp"
 #include "asset/components/ResourceComponent.hpp"
+#include "asset/data/NeuralManifest.hpp"
 #include "asset/data/RenderGraphData.hpp"
 #include "asset/data/RenderGraphNodeData.hpp"
 #include "asset/data/ShaderData.hpp"
@@ -39,6 +40,7 @@
 #include "script/ScriptContext.hpp"
 #include "shader/BuiltInRenderData.hpp"
 #include "shader/ComputeShader.hpp"
+#include "shader/NeuralShader.hpp"
 #include "shader/RenderShader.hpp"
 #include "shader/ShaderLibrary.hpp"
 #include "shader/registrations/ShaderRegistration.hpp"
@@ -4758,6 +4760,55 @@ TEST(EditorRenderGraph, QueuedCreateUsesDisplayedProjectAndRecordsOneUndoEntry)
 	ASSERT_EQ(editor.GetOperations().GetUndoStack().size(), 1u);
 	editor.GetOperations().Undo();
 	EXPECT_EQ(editor.GetRenderGraphView().graph, nullptr);
+}
+
+TEST(EditorRenderGraph, AddNeuralNodeUsesIdentityManifestAndSockets)
+{
+	neurus::Editor editor(nullptr);
+	editor.Initialize();
+	editor.NewScene();
+	auto& events = editor.GetEventQueue();
+	events.Emit(neurus::editor::intent::CreateRenderGraph{});
+	std::string name;
+	std::string error;
+	events.Emit(neurus::editor::intent::AddRenderGraphNode{
+		"NeuralPass", "neural", &name, &error});
+	ASSERT_TRUE(error.empty()) << error;
+	const auto& graph = editor.GetRenderGraph();
+	const auto* node = graph.FindNode(name);
+	ASSERT_NE(node, nullptr);
+	ASSERT_TRUE(node->data.Pass());
+	ASSERT_TRUE(node->data.Pass()->shader);
+	const auto* neural = dynamic_cast<const neurus::NeuralShader*>(node->data.Pass()->shader.get());
+	ASSERT_NE(neural, nullptr);
+	EXPECT_TRUE(neural->HasCompiledProgram());
+	EXPECT_EQ(neural->GetManifest(), neurus::IdentityNeuralManifest());
+	EXPECT_EQ(neural->GetCompiledCode(), neural->GetCode());
+	EXPECT_FALSE(neural->IsCompileDirty());
+
+	const auto expected = neurus::NeuralPassPorts(neurus::IdentityNeuralManifest());
+	const auto expectedInputs = expected.Inputs();
+	const auto expectedOutputs = expected.Outputs();
+	ASSERT_EQ(node->inputs.size(), expectedInputs.size());
+	ASSERT_EQ(node->outputs.size(), expectedOutputs.size());
+	EXPECT_EQ(node->inputs[0]->name, "image");
+	EXPECT_EQ(node->inputs[0]->data, expectedInputs[0]);
+	EXPECT_FALSE(node->inputs[0]->data.optional);
+	EXPECT_EQ(node->outputs[0]->name, "outputImage");
+	EXPECT_EQ(node->outputs[0]->data, expectedOutputs[0]);
+	EXPECT_EQ(node->outputs[0]->data.tag,
+	          (neurus::GraphOutputTag{neurus::GraphFormat::Rgba16f,
+	                                  neurus::GraphUsage::StorageSampled,
+	                                  neurus::GraphExtent::Render,
+	                                  neurus::GraphLayers::Single}));
+	EXPECT_TRUE(neurus::ValidateCPUGraph(graph, editor.GetRenderManager().Defaults()).empty());
+
+	const auto record = neurus::project::ToRecord(graph);
+	editor.GetOperations().Undo();
+	EXPECT_EQ(editor.GetRenderGraph().FindNode(name), nullptr);
+	editor.GetOperations().Redo();
+	EXPECT_EQ(neurus::project::ToRecord(editor.GetRenderGraph()), record);
+	EXPECT_TRUE(neurus::ValidateCPUGraph(editor.GetRenderGraph(), editor.GetRenderManager().Defaults()).empty());
 }
 
 TEST(EditorRenderGraph, AddCustomNodeMaterializesPositionsAndSelectsInOneUndoStep)

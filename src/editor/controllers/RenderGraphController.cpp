@@ -1,6 +1,7 @@
 #include "editor/controllers/RenderGraphController.hpp"
 
 #include "asset/data/ShaderData.hpp"
+#include "asset/data/NeuralManifest.hpp"
 #include "asset/data/RenderGraphNodeData.hpp"
 #include "asset/data/render_graph/RenderGraphRecord.hpp"
 #include "editor/RenderManager.hpp"
@@ -305,7 +306,7 @@ void PruneObsoleteSocket(const ControllerContext& ctx, const GraphEndpoint& endp
 	if (endpoint.node.empty()) return;
 	const auto& graph = Document(ctx);
 	const auto& node = FindNode(graph, endpoint.node);
-	if (node.data.Kind() != "CustomComputePass") return;
+	if (node.data.Kind() != "CustomComputePass" && node.data.Kind() != "NeuralPass") return;
 	if (ctx.isReadOnly && ctx.isReadOnly(graph.NodeUid(node))) return;
 	const auto ports = EffectivePassPorts(node.data, ctx.render->Defaults().Ports());
 	if (!ports.problems.empty()) return;
@@ -452,7 +453,7 @@ void RemoveNode(const ControllerContext& ctx, const std::string& name)
 
 std::optional<editor::event::GraphShaderSockets> ShaderSockets(const NodeType& node)
 {
-	if (node.data.Kind() != "CustomComputePass") return {};
+	if (node.data.Kind() != "CustomComputePass" && node.data.Kind() != "NeuralPass") return {};
 	editor::event::GraphShaderSockets sockets;
 	for (const auto& input : node.inputs) sockets.inputs.push_back(input->data);
 	for (const auto& output : node.outputs) sockets.outputs.push_back(output->data);
@@ -477,7 +478,7 @@ void ChangeNodeShader(const ControllerContext& ctx, const editor::event::GraphNo
 		if (!data.Pass()->shader)
 			throw std::invalid_argument("Unknown pooled shader UID " + std::to_string(e.shaderUid));
 	}
-	if (e.sockets && data.Kind() == "CustomComputePass")
+	if (e.sockets && (data.Kind() == "CustomComputePass" || data.Kind() == "NeuralPass"))
 	{
 		// History restores authored declarations even when the pooled shader is an invalid draft.
 		CPUPorts ports;
@@ -492,7 +493,7 @@ void ChangeNodeShader(const ControllerContext& ctx, const editor::event::GraphNo
 					return socket->name == declarations[i].name;
 				});
 				if (found == sockets.end() || i >= sockets.size())
-					throw std::invalid_argument("Missing saved custom shader socket");
+					throw std::invalid_argument("Missing saved shader socket");
 				std::iter_swap(sockets.begin() + i, found);
 				sockets[i]->data = declarations[i];
 			}
@@ -661,12 +662,22 @@ void RenderGraphController::Init(ControllerContext& ctx)
 		std::vector<CPUPort> definitionInputs, definitionOutputs;
 		if (e.kind == "CustomComputePass" || e.kind == "NeuralPass")
 		{
-			const auto* ports = ctx.render->Defaults().Ports().FindPassPorts(e.kind);
-			if (!ports)
-				throw std::invalid_argument("Missing authored pass template");
-			node.name = e.kind == "NeuralPass" ? "neural_pass" : "empty_pass";
-			definitionInputs = ports->Inputs();
-			definitionOutputs = ports->Outputs();
+			CPUPorts ports;
+			if (e.kind == "NeuralPass")
+			{
+				node.name = "neural_pass";
+				ports = NeuralPassPorts(IdentityNeuralManifest());
+			}
+			else
+			{
+				const auto* templatePorts = ctx.render->Defaults().Ports().FindPassPorts(e.kind);
+				if (!templatePorts)
+					throw std::invalid_argument("Missing authored pass template");
+				node.name = "empty_pass";
+				ports = *templatePorts;
+			}
+			definitionInputs = ports.Inputs();
+			definitionOutputs = ports.Outputs();
 			for (auto& port : definitionOutputs)
 				if (!port.tag)
 					port.tag = BuiltInOutputTag(e.kind, port.name);
@@ -715,7 +726,7 @@ void RenderGraphController::Init(ControllerContext& ctx)
 				"    def forward(self, image):\n"
 				"        return image\n";
 			auto shader = std::make_shared<NeuralShader>(id + " Shader", source);
-			shader->Compile();
+			shader->SetCompiledProgram(source, IdentityNeuralManifest());
 			ctx.render->RegisterShader(shader);
 			shaderUid = shader->GetObjectID();
 			definition->Pass()->shader = shader;

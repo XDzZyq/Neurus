@@ -87,6 +87,9 @@ BuiltInRenderData::Impl::Impl()
 		{
 			throw std::runtime_error("Invalid port contract for '" + contract.kind + "': " + contract.problems.front());
 		}
+		// A kind without shaders or declared ports has no fixed port contract.
+		if (kind.shaders.empty() && kind.declaredPorts.empty())
+			continue;
 		ports.emplace(std::string(kind.name), std::move(contract));
 	}
 	graph = resources.Load<RenderGraphData>(*this);

@@ -12,6 +12,7 @@
 #include "render/resources/ShaderGPU.hpp"
 #include "render_api/RenderRequests.hpp"
 
+#include "asset/data/NeuralManifest.hpp"
 #include "asset/data/RenderGraphData.hpp"
 #include "asset/data/render_graph/PortSource.hpp"
 
@@ -29,6 +30,29 @@ namespace neurus {
 namespace {
 
 using RenderGraphMorphism = GraphMorphism<RenderGraphData, RenderGraph::GraphT>;
+
+bool MatchesNeuralPorts(const RenderGraphData::NodeType& node, const CPUPorts& ports)
+{
+	const auto matches = [](const auto& sockets, const std::vector<CPUPort>& expected) {
+		if (sockets.size() != expected.size()) return false;
+		std::vector<bool> matched(expected.size(), false);
+		for (const auto& socket : sockets)
+		{
+			bool found = false;
+			for (size_t i = 0; i < expected.size(); ++i)
+			{
+				const auto& port = expected[i];
+				if (matched[i] || socket->name != port.name || socket->data != port) continue;
+				matched[i] = true;
+				found = true;
+				break;
+			}
+			if (!found) return false;
+		}
+		return true;
+	};
+	return matches(node.inputs, ports.Inputs()) && matches(node.outputs, ports.Outputs());
+}
 
 struct PassCreationError : std::runtime_error
 {
@@ -212,6 +236,20 @@ GraphUploadResult GraphUploader::Compile(RenderCache& cache)
 					throw std::invalid_argument("NeuralPass requires a neural shader stage");
 				if (selected->GetStage(ShaderType::NEURAL).code.empty())
 					throw std::invalid_argument("NeuralPass requires published Python source");
+				const auto& manifest = selected->GetNeuralManifest();
+				if (!manifest)
+					throw std::invalid_argument("NeuralPass requires a published neural manifest");
+				try
+				{
+					(void)ParseNeuralManifest(SerializeNeuralManifest(*manifest));
+				}
+				catch (const std::exception& error)
+				{
+					throw std::invalid_argument(std::string("NeuralPass invalid published neural manifest: ")
+					                            + error.what());
+				}
+				if (!MatchesNeuralPorts(*node, NeuralPassPorts(*manifest)))
+					throw std::invalid_argument("NeuralPass authored sockets do not match the published manifest");
 				continue;
 			}
 			const auto expected = m_factory.ShaderFor(node->data.Kind());
