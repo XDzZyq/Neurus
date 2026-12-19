@@ -503,11 +503,16 @@ void ChangeNodeShader(const ControllerContext& ctx, const editor::event::GraphNo
 	}
 	else
 	{
-		if (data.Pass()->shader && data.Kind() != "NeuralPass")
+		if (data.Kind() == "NeuralPass")
+		{
+			if (!data.Pass()->shader)
+				throw std::invalid_argument("NeuralPass requires a compiled NeuralShader");
+			if (data.Pass()->shader->GetType() != ShaderType::NEURAL)
+				throw std::invalid_argument("NeuralPass requires a NeuralShader");
 			ValidatePassShader(data.Kind(), *data.Pass()->shader, ctx.render->Defaults());
-		if (data.Pass()->shader && data.Kind() == "NeuralPass"
-		    && data.Pass()->shader->GetType() != ShaderType::NEURAL)
-			throw std::invalid_argument("NeuralPass requires a NeuralShader");
+		}
+		else if (data.Pass()->shader)
+			ValidatePassShader(data.Kind(), *data.Pass()->shader, ctx.render->Defaults());
 		ReconcilePassPorts(graph, node, EffectivePassPorts(data, ctx.render->Defaults().Ports()));
 	}
 	node.data.Pass()->shader = std::move(data.Pass()->shader);
@@ -901,10 +906,10 @@ void RenderGraphController::Init(ControllerContext& ctx)
 			throw std::invalid_argument("Data source nodes do not have shaders");
 		if (!node.data.Pass()->shader)
 		{
+			if (node.data.Kind() == "NeuralPass")
+				throw std::invalid_argument("NeuralPass requires a compiled neural shader before assignment");
 			const auto beforeSockets = ShaderSockets(node);
-			auto shader = node.data.Kind() == "NeuralPass"
-				? std::shared_ptr<ShaderData>(std::make_shared<NeuralShader>(node.name + " Shader"))
-				: ctx.render->Defaults().CreatePassShader(node.data.Kind(), node.name + " Shader");
+			auto shader = ctx.render->Defaults().CreatePassShader(node.data.Kind(), node.name + " Shader");
 			ctx.render->RegisterShader(shader);
 			const int uid = shader->GetObjectID();
 			try

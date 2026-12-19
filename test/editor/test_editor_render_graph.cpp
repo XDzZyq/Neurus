@@ -4811,6 +4811,85 @@ TEST(EditorRenderGraph, AddNeuralNodeUsesIdentityManifestAndSockets)
 	EXPECT_TRUE(neurus::ValidateCPUGraph(editor.GetRenderGraph(), editor.GetRenderManager().Defaults()).empty());
 }
 
+TEST(EditorRenderGraph, NeuralShaderAssignmentRejectsUncompiledAndRestoresSockets)
+{
+	neurus::Editor editor(nullptr);
+	editor.Initialize();
+	editor.NewScene();
+	auto& events = editor.GetEventQueue();
+	events.Emit(neurus::editor::intent::CreateRenderGraph{});
+	std::string created, error;
+	events.Emit(neurus::editor::intent::AddRenderGraphNode{"NeuralPass", "neural", &created, &error});
+	ASSERT_TRUE(error.empty()) << error;
+	ASSERT_EQ(created, "neural");
+	std::string connectError;
+	events.Emit(neurus::editor::intent::ConnectRenderGraph{{"compose", "outputComposed"}, {"neural", "image"}, &connectError});
+	ASSERT_TRUE(connectError.empty()) << connectError;
+	events.Emit(neurus::editor::intent::ConnectRenderGraph{{"neural", "outputImage"}, {{}, "color"}, &connectError});
+	ASSERT_TRUE(connectError.empty()) << connectError;
+
+	const auto expanded = neurus::ParseNeuralManifest(R"({
+		"inputs": [
+			{"kind": "image", "name": "image", "type": "sampler2D", "model_dtype": "float16",
+			 "storage_dtype": "float16", "shape": ["H", "W", 4], "format": "rgba16f",
+			 "usage": "storage_sampled"},
+			{"kind": "image", "name": "mask", "type": "sampler2D", "model_dtype": "float16",
+			 "storage_dtype": "float16", "shape": ["H", "W", 4], "format": "rgba16f",
+			 "usage": "storage_sampled"}
+		],
+		"outputs": [
+			{"kind": "image", "name": "outputImage", "type": "image2D", "model_dtype": "float16",
+			 "storage_dtype": "float16", "shape": ["H", "W", 4], "format": "rgba16f",
+			 "usage": "storage_sampled"},
+			{"kind": "image", "name": "extraOut", "type": "image2D", "model_dtype": "float16",
+			 "storage_dtype": "float16", "shape": ["H", "W", 4], "format": "rgba16f",
+			 "usage": "storage_sampled"}
+		]
+	})");
+	auto wide = editor.GetResourceManager().Load<neurus::NeuralShader>("wide", "wide source");
+	wide->SetCompiledProgram("wide source", expanded);
+	const int wideUid = wide->GetObjectID();
+	events.Emit(neurus::editor::intent::SetRenderGraphShader{"neural", wideUid, &error});
+	ASSERT_TRUE(error.empty()) << error;
+	const auto* node = editor.GetRenderGraph().FindNode("neural");
+	ASSERT_NE(node, nullptr);
+	ASSERT_NE(node->FindInput("mask"), nullptr);
+	ASSERT_NE(node->FindOutput("extraOut"), nullptr);
+	EXPECT_EQ(node->data.Pass()->shader->GetObjectID(), wideUid);
+
+	editor.GetOperations().Undo();
+	node = editor.GetRenderGraph().FindNode("neural");
+	ASSERT_NE(node, nullptr);
+	EXPECT_EQ(node->FindInput("mask"), nullptr);
+	EXPECT_EQ(node->FindOutput("extraOut"), nullptr);
+	ASSERT_NE(node->FindInput("image"), nullptr);
+	ASSERT_NE(node->FindOutput("outputImage"), nullptr);
+	EXPECT_NE(node->data.Pass()->shader->GetObjectID(), wideUid);
+
+	editor.GetOperations().Redo();
+	node = editor.GetRenderGraph().FindNode("neural");
+	ASSERT_NE(node, nullptr);
+	ASSERT_NE(node->FindInput("mask"), nullptr);
+	ASSERT_NE(node->FindOutput("extraOut"), nullptr);
+	EXPECT_EQ(node->data.Pass()->shader->GetObjectID(), wideUid);
+
+	auto draft = editor.GetResourceManager().Load<neurus::NeuralShader>("draft", "draft source");
+	std::string assignError;
+	events.Emit(neurus::editor::intent::SetRenderGraphShader{"neural", draft->GetObjectID(), &assignError});
+	EXPECT_NE(assignError.find("compiled"), std::string::npos) << assignError;
+	node = editor.GetRenderGraph().FindNode("neural");
+	ASSERT_NE(node, nullptr);
+	EXPECT_EQ(node->data.Pass()->shader->GetObjectID(), wideUid);
+	EXPECT_NE(node->FindInput("mask"), nullptr);
+
+	assignError.clear();
+	events.Emit(neurus::editor::intent::SetRenderGraphShader{"neural", std::nullopt, &assignError});
+	EXPECT_NE(assignError.find("NeuralPass requires a compiled NeuralShader"), std::string::npos) << assignError;
+	node = editor.GetRenderGraph().FindNode("neural");
+	ASSERT_NE(node->data.Pass()->shader, nullptr);
+	EXPECT_EQ(node->data.Pass()->shader->GetObjectID(), wideUid);
+}
+
 TEST(EditorRenderGraph, AddCustomNodeMaterializesPositionsAndSelectsInOneUndoStep)
 {
 	RecordingSink sink;

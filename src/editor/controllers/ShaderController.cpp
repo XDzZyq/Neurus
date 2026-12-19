@@ -36,6 +36,7 @@
 #include "shader/RenderShader.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <memory>
 #include <string>
 #include <variant>
@@ -992,6 +993,152 @@ void SetPassShaderStage(const ControllerContext& ctx, const editor::event::PassS
 		ctx.events.Emit(editor::event::ShaderArtifactChanged{event.shaderUid, event.portsChanged});
 }
 
+void SetNeuralCompileError(NeuralShader& shader, const std::string& message)
+{
+	auto& unit = shader.GetStage(ShaderType::NEURAL);
+	unit.compileError = message;
+	unit.compileDirty = shader.IsCompileDirty();
+	shader.SetErrorMessage(message);
+}
+
+void ClearNeuralCompileError(NeuralShader& shader)
+{
+	auto& unit = shader.GetStage(ShaderType::NEURAL);
+	unit.compileError.clear();
+	unit.compileDirty = shader.IsCompileDirty();
+	shader.SetErrorMessage({});
+}
+
+// Applies one published neural program and reconciles every graph consumer.
+// Forward compile and history replay share this path, including rollback.
+bool ApplyNeuralProgram(const ControllerContext& ctx, NeuralShader& shader, const NeuralProgram& program)
+{
+	const NeuralProgram before{shader.GetCompiledCode(), shader.GetManifest()};
+	const std::string previousError = shader.GetErrorMessage();
+	auto& current = shader.GetStage(ShaderType::NEURAL);
+	const std::string previousUnitError = current.compileError;
+	const bool previousUnitDirty = current.compileDirty;
+	shader.SetCompiledProgram(program.source, program.manifest);
+	ClearNeuralCompileError(shader);
+	bool portsChanged = false;
+	try
+	{
+		portsChanged = ReconcileStagePorts(ctx, shader);
+	}
+	catch (...)
+	{
+		shader.SetCompiledProgram(before.source, before.manifest);
+		shader.SetErrorMessage(previousError);
+		auto& unit = shader.GetStage(ShaderType::NEURAL);
+		unit.compileError = previousUnitError;
+		unit.compileDirty = previousUnitDirty;
+		try
+		{
+			ReconcileStagePorts(ctx, shader);
+		}
+		catch (...)
+		{
+		}
+		throw;
+	}
+	if (portsChanged && ctx.render)
+		ctx.render->InvalidateGraphView();
+	ctx.events.Emit(editor::event::SceneModified{});
+	ctx.events.Emit(editor::event::ShaderArtifactChanged{shader.GetObjectID(), portsChanged});
+	// Controller-only tests have no publication controller to notify.
+	if (!ctx.render)
+		ctx.events.Emit(editor::event::ShaderCompiled{shader.GetObjectID()});
+	return portsChanged;
+}
+
+void CompileNeuralShader(const ControllerContext& ctx, int shaderUid, std::string* error)
+{
+	auto shader = ctx.resources.Get<NeuralShader>(shaderUid);
+	const auto fail = [&](const std::string& message) {
+		if (shader)
+		{
+			SetNeuralCompileError(*shader, message);
+			reportCompileError(shaderUid, ShaderType::NEURAL, message);
+		}
+		if (error)
+			*error = message;
+		else
+			ctx.events.Emit(editor::event::OperationRejected{message});
+	};
+	if (!shader)
+	{
+		fail("Neural shader does not exist");
+		return;
+	}
+	if (ctx.isReadOnly && ctx.isReadOnly(shaderUid))
+	{
+		fail("External shader is read-only; Make Local before editing UID " + std::to_string(shaderUid));
+		return;
+	}
+	const std::string& source = shader->GetCode();
+	if (std::ranges::all_of(source, [](const unsigned char c) { return std::isspace(c); }))
+	{
+		fail("Neural pass source is empty");
+		return;
+	}
+	if (!ctx.neuralManifestExtractor)
+	{
+		fail("Neural manifest extraction is unavailable");
+		return;
+	}
+	NeuralManifest manifest;
+	try
+	{
+		manifest = ctx.neuralManifestExtractor(source);
+		const auto validated = ParseNeuralManifest(SerializeNeuralManifest(manifest));
+		if (validated != manifest)
+			throw std::invalid_argument("Neural manifest failed validation");
+	}
+	catch (const std::exception& failure)
+	{
+		fail(failure.what());
+		return;
+	}
+	const NeuralProgram before{shader->GetCompiledCode(), shader->GetManifest()};
+	const NeuralProgram after{source, manifest};
+	if (before == after)
+	{
+		if (!shader->GetErrorMessage().empty() || !shader->GetStage(ShaderType::NEURAL).compileError.empty())
+			ClearNeuralCompileError(*shader);
+		return;
+	}
+	try
+	{
+		ApplyNeuralProgram(ctx, *shader, after);
+	}
+	catch (const std::exception& failure)
+	{
+		fail(failure.what());
+		return;
+	}
+	try
+	{
+		ctx.ops.Submit(std::make_unique<SetNeuralCompiledProgramOp>(shaderUid, before, after));
+	}
+	catch (const std::exception& failure)
+	{
+		if (shader->GetCompiledCode() != before.source || shader->GetManifest() != before.manifest)
+		{
+			try
+			{
+				ApplyNeuralProgram(ctx, *shader, before);
+			}
+			catch (...)
+			{
+			}
+		}
+		fail(failure.what());
+		return;
+	}
+	NEURUS_LOG("[ShaderController] Neural shader compiled: shader=" << shaderUid
+	           << " inputs=" << manifest.inputs.size() << " outputs=" << manifest.outputs.size());
+}
+
 } // namespace
 
 bool ShaderController::IsEditing(int shaderUid, ShaderType stage) const
@@ -1022,35 +1169,36 @@ void ShaderController::Init(ControllerContext& ctx)
 			throw std::invalid_argument("Neural shader does not exist");
 		ctx.events.Emit(editor::event::NeuralCodeSetRequested{e.shaderUid, e.code});
 	});
-	ctx.events.Subscribe<editor::intent::CompileNeuralShader>([this, ctx](const auto& e) {
-		FinishEditing(ctx);
+	ctx.events.Subscribe<editor::intent::CompileNeuralShader>([ctx](const auto& e) {
 		if (!ctx.resources.Get<NeuralShader>(e.shaderUid))
+		{
+			if (e.error)
+			{
+				*e.error = "Neural shader does not exist";
+				return;
+			}
 			throw std::invalid_argument("Neural shader does not exist");
-		ctx.events.Emit(editor::event::NeuralCompileRequested{e.shaderUid});
+		}
+		ctx.events.Emit(editor::event::NeuralCompileRequested{e.shaderUid, e.error});
 	});
 	ctx.events.Subscribe<editor::event::NeuralCodeSetRequested>([ctx](const auto& e) {
 		auto shader = ctx.resources.Get<NeuralShader>(e.shaderUid);
 		if (!shader || shader->GetCode() == e.code) return;
 		const auto before = shader->GetCode();
+		auto& unit = shader->GetStage(ShaderType::NEURAL);
+		unit.compileError.clear();
+		shader->SetErrorMessage({});
 		shader->SetCode(e.code);
 		ctx.ops.Submit(std::make_unique<SetNeuralCodeOp>(e.shaderUid, before, e.code));
 		ctx.events.Emit(editor::event::SceneModified{});
 	});
-	ctx.events.Subscribe<editor::event::NeuralCompiledCodeSetRequested>([ctx](const auto& e) {
-		auto shader = ctx.resources.Get<NeuralShader>(e.shaderUid);
-		if (!shader || shader->GetCompiledCode() == e.code) return;
-		shader->SetCompiledCode(e.code);
-		ctx.events.Emit(editor::event::SceneModified{});
-		ctx.events.Emit(editor::event::ShaderCompiled{e.shaderUid});
-	});
-	ctx.events.Subscribe<editor::event::NeuralCompileRequested>([ctx](const auto& e) {
+	ctx.events.Subscribe<editor::event::NeuralCompiledProgramSetRequested>([ctx](const auto& e) {
 		auto shader = ctx.resources.Get<NeuralShader>(e.shaderUid);
 		if (!shader) return;
-		const auto before = shader->GetCompiledCode();
-		if (!shader->Compile() || before == shader->GetCompiledCode()) return;
-		ctx.ops.Submit(std::make_unique<SetNeuralCompiledCodeOp>(e.shaderUid, before, shader->GetCompiledCode()));
-		ctx.events.Emit(editor::event::SceneModified{});
-		ctx.events.Emit(editor::event::ShaderCompiled{e.shaderUid});
+		ApplyNeuralProgram(ctx, *shader, NeuralProgram{e.code, e.manifest});
+	});
+	ctx.events.Subscribe<editor::event::NeuralCompileRequested>([ctx](const auto& e) {
+		CompileNeuralShader(ctx, e.shaderUid, e.error);
 	});
 	ctx.events.Subscribe<editor::event::ShaderEditingFinishRequested>([this, ctx](const auto&) { FinishEditing(ctx); });
 	ctx.events.Subscribe<editor::event::ShaderEditingCancelRequested>([this](const auto&) { m_gesture.reset(); });

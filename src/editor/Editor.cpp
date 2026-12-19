@@ -220,12 +220,22 @@ Editor::Editor(render::RenderRequestSink* renderer, std::shared_ptr<const BuiltI
 	};
 	ed_ctx.isReadOnly = [this](int uid) { return ed_resources->IsReadOnly(uid); };
 	ed_ctx.isTransientDependency = [this](int uid) { return ed_resources->IsTransientDependency(uid); };
+	ed_ctx.neuralManifestExtractor = [this](const std::string_view source) {
+		if (!ed_neuralManifestExtractor)
+			throw std::runtime_error("Neural manifest extraction is unavailable");
+		return ed_neuralManifestExtractor(source);
+	};
 	ed_graphEdits = std::make_unique<GraphEditController>(ed_ctx);
 }
 
 Editor::~Editor()
 {
 	// Nothing owned here needs a manual release.
+}
+
+void Editor::SetNeuralManifestExtractor(NeuralManifestExtractor extractor)
+{
+	ed_neuralManifestExtractor = std::move(extractor);
 }
 
 void Editor::Initialize()

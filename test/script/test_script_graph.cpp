@@ -7,7 +7,10 @@
 #include <fstream>
 
 #include "asset/ResourceManager.hpp"
+#include "asset/data/NeuralManifest.hpp"
 #include "asset/data/ShaderData.hpp"
+#include "asset/data/render_graph/CPUGraphValidation.hpp"
+#include "asset/data/render_graph/RenderGraphRecord.hpp"
 #include "editor/Editor.hpp"
 #include "editor/RenderManager.hpp"
 #include "editor/events/ExportEvents.hpp"
@@ -16,9 +19,13 @@
 #include "editor/events/ScriptEvents.hpp"
 #include "editor/events/ShaderEvents.hpp"
 #include "plugin/PluginManager.hpp"
+#include "render_api/RenderRequestSink.hpp"
+#include "render_api/RenderRequests.hpp"
 #include "script/ScriptContext.hpp"
 #include "script/ScriptEngine.hpp"
 #include "script/proxies/ProxyBase.hpp"
+#include "shader/BuiltInRenderData.hpp"
+#include "shader/NeuralShader.hpp"
 
 namespace neurus {
 namespace {
@@ -32,6 +39,63 @@ concept CanEmitCheckedEvent = requires(const script::ProxyBase& proxy, Event eve
 static_assert(CanEmitCheckedEvent<editor::intent::CreateRenderGraph>);
 static_assert(!CanEmitCheckedEvent<editor::intent::Undo>);      // No error slot.
 static_assert(!CanEmitCheckedEvent<editor::event::OperationRejected>); // Owns its error string.
+
+class CountingSink final : public render::RenderRequestSink
+{
+public:
+	void Post(render::RenderRequest&& request) override { posted.push_back(std::move(request)); }
+
+	template<class T>
+	int Count() const
+	{
+		int count = 0;
+		for (const auto& request : posted)
+			if (std::holds_alternative<T>(request)) ++count;
+		return count;
+	}
+
+	const render::CompileRenderGraphRequest* LastGraphRequest() const
+	{
+		for (auto it = posted.rbegin(); it != posted.rend(); ++it)
+			if (const auto* graph = std::get_if<render::CompileRenderGraphRequest>(&*it))
+				return graph;
+		return nullptr;
+	}
+
+	std::vector<render::RenderRequest> posted;
+};
+
+constexpr const char* kNeuralScriptDynamicManifest = R"({
+	"inputs": [
+		{"kind": "image", "name": "image", "type": "sampler2D", "model_dtype": "float16",
+		 "storage_dtype": "float16", "shape": ["H", "W", 4], "format": "rgba16f",
+		 "usage": "storage_sampled"},
+		{"kind": "image", "name": "mask", "type": "sampler2D", "model_dtype": "float16",
+		 "storage_dtype": "float16", "shape": ["H", "W", 4], "format": "rgba16f",
+		 "usage": "storage_sampled"}
+	],
+	"outputs": [
+		{"kind": "image", "name": "outputImage", "type": "image2D", "model_dtype": "float16",
+		 "storage_dtype": "float16", "shape": ["H", "W", 4], "format": "rgba16f",
+		 "usage": "storage_sampled"},
+		{"kind": "image", "name": "details", "type": "image2D", "model_dtype": "float16",
+		 "storage_dtype": "float16", "shape": ["H", "W", 4], "format": "rgba16f",
+		 "usage": "storage_sampled"}
+	]
+})";
+
+constexpr const char* kNeuralScriptIdentityManifest = R"({
+	"inputs": [
+		{"kind": "image", "name": "image", "type": "sampler2D", "model_dtype": "float16",
+		 "storage_dtype": "float16", "shape": ["H", "W", 4], "format": "rgba16f",
+		 "usage": "storage_sampled"}
+	],
+	"outputs": [
+		{"kind": "image", "name": "outputImage", "type": "image2D", "model_dtype": "float16",
+		 "storage_dtype": "float16", "shape": ["H", "W", 4], "format": "rgba16f",
+		 "usage": "storage_sampled"}
+	]
+})";
 
 class ScriptGraphTest : public ::testing::Test
 {
@@ -48,7 +112,8 @@ protected:
 
 	bool Run(const std::string& code) { return engine.RunStringChecked(code, &context); }
 
-	Editor editor{nullptr};
+	CountingSink sink;
+	Editor editor{&sink};
 	ScriptEngine engine;
 	ScriptContext context;
 };
@@ -939,6 +1004,131 @@ assert g.outputs["color"].source.node == "custom"
 	EXPECT_TRUE(Run("assert shader.compute.code == source_b and set(node.inputs) == {'inputImage', 'inputB'}"))
 		<< engine.LastRunMessage();
 	EXPECT_EQ(passShader->GetStage(ShaderType::COMPUTE).spv, bytes);
+}
+
+TEST_F(ScriptGraphTest, ScriptNeuralCompilePublishesDynamicPortsOnce)
+{
+	editor.SetNeuralManifestExtractor([](std::string_view) {
+		return ParseNeuralManifest(kNeuralScriptDynamicManifest);
+	});
+	int shaderCompiled = 0;
+	bool uploaded = false;
+	editor.GetEventQueue().Subscribe<editor::event::ShaderCompiled>(
+		[&](const editor::event::ShaderCompiled& event) {
+			++shaderCompiled;
+			uploaded = event.uploaded;
+		});
+	sink.posted.clear();
+	const auto history = editor.GetHistory().undo.size();
+	ASSERT_TRUE(Run(R"PY(
+g.create()
+neural = g.add("NeuralPass", id="neural")
+shader = neural.shader
+shader.code = "class NeuralPass:\n    pass # dynamic stub\n"
+shader.compile()
+assert "mask" in neural.inputs and "details" in neural.outputs
+g.connect(g.nodes["compose"].outputs["outputComposed"], neural.inputs["image"])
+g.connect(g.nodes["compose"].outputs["outputComposed"], neural.inputs["mask"])
+g.connect(neural.outputs["outputImage"], g.outputs["color"])
+diagnostics = g.publish()
+assert not diagnostics, [d.message for d in diagnostics]
+assert g.outputs["color"].source.node == "neural"
+assert g.outputs["color"].source.name == "outputImage"
+)PY")) << engine.LastRunMessage();
+
+	const auto& graph = editor.GetRenderGraph();
+	const auto* node = graph.FindNode("neural");
+	ASSERT_NE(node, nullptr);
+	const auto shader = editor.GetResourceManager().Get<NeuralShader>(node->data.Pass()->shader->GetObjectID());
+	ASSERT_TRUE(shader);
+	EXPECT_EQ(shader->GetCode(), "class NeuralPass:\n    pass # dynamic stub\n");
+	EXPECT_EQ(shader->GetCompiledCode(), "class NeuralPass:\n    pass # dynamic stub\n");
+	EXPECT_TRUE(shader->HasCompiledProgram());
+	EXPECT_EQ(shader->GetManifest(), ParseNeuralManifest(kNeuralScriptDynamicManifest));
+	EXPECT_FALSE(shader->IsCompileDirty());
+	ASSERT_NE(node->FindInput("image"), nullptr);
+	ASSERT_NE(node->FindInput("mask"), nullptr);
+	ASSERT_NE(node->FindOutput("outputImage"), nullptr);
+	ASSERT_NE(node->FindOutput("details"), nullptr);
+	ASSERT_TRUE(node->FindInput("image")->IsConnected());
+	ASSERT_TRUE(node->FindInput("mask")->IsConnected());
+	EXPECT_EQ(graph.sceneOutputs.at("color").node, "neural");
+	EXPECT_EQ(graph.sceneOutputs.at("color").port, "outputImage");
+	EXPECT_TRUE(ValidateCPUGraph(graph, editor.GetRenderManager().Defaults()).empty());
+	EXPECT_EQ(shaderCompiled, 1);
+	EXPECT_TRUE(uploaded);
+	EXPECT_EQ(sink.Count<render::UploadShaderRequest>(), 1);
+	EXPECT_EQ(sink.Count<render::CompileRenderGraphRequest>(), 1);
+	const auto* request = sink.LastGraphRequest();
+	ASSERT_NE(request, nullptr);
+	ASSERT_TRUE(request->graph);
+	ASSERT_TRUE(request->shaders.contains("neural"));
+	EXPECT_EQ(request->shaders.at("neural").uid, shader->GetObjectID());
+	EXPECT_EQ(request->shaders.at("neural").version, shader->GetVersion());
+	const auto* published = request->graph->FindNode("neural");
+	ASSERT_NE(published, nullptr);
+	EXPECT_NE(published->FindInput("mask"), nullptr);
+	EXPECT_NE(published->FindOutput("details"), nullptr);
+	EXPECT_EQ(editor.GetHistory().undo.size(), history + 1);
+}
+
+TEST_F(ScriptGraphTest, ScriptNeuralCompileFailureRetainsPreviousPublication)
+{
+	editor.SetNeuralManifestExtractor([](std::string_view) {
+		return ParseNeuralManifest(kNeuralScriptIdentityManifest);
+	});
+	ASSERT_TRUE(Run(R"PY(
+g.create()
+neural = g.add("NeuralPass", id="neural")
+g.connect(g.nodes["compose"].outputs["outputComposed"], neural.inputs["image"])
+g.connect(neural.outputs["outputImage"], g.outputs["color"])
+shader = neural.shader
+shader.code = "class NeuralPass:\n    pass # compiled\n"
+shader.compile()
+diagnostics = g.publish()
+assert not diagnostics, [d.message for d in diagnostics]
+)PY")) << engine.LastRunMessage();
+	const auto* node = editor.GetRenderGraph().FindNode("neural");
+	ASSERT_NE(node, nullptr);
+	const auto shader = editor.GetResourceManager().Get<NeuralShader>(node->data.Pass()->shader->GetObjectID());
+	ASSERT_TRUE(shader);
+	const std::string compiledSource = shader->GetCompiledCode();
+	const auto compiledManifest = shader->GetManifest();
+	const auto recordBefore = project::ToRecord(editor.GetRenderGraph());
+	sink.posted.clear();
+
+	editor.SetNeuralManifestExtractor([](std::string_view) -> NeuralManifest {
+		throw std::runtime_error("stub extractor failed: broken pass");
+	});
+	ASSERT_TRUE(Run(R"PY(
+broken = "class NeuralPass:\n    pass # broken\n"
+compile_error = ""
+try:
+    neural.shader.code = broken
+    neural.shader.compile()
+except RuntimeError as error:
+    compile_error = str(error)
+assert compile_error, "compile failure was not surfaced"
+assert "stub extractor failed" in compile_error, compile_error
+assert neural.shader.code == broken
+diagnostics = g.publish()
+assert diagnostics
+assert any("uncompiled edits" in d.message for d in diagnostics), [d.message for d in diagnostics]
+)PY")) << engine.LastRunMessage();
+	EXPECT_EQ(shader->GetCompiledCode(), compiledSource);
+	EXPECT_EQ(shader->GetManifest(), compiledManifest);
+	EXPECT_EQ(shader->GetCode(), "class NeuralPass:\n    pass # broken\n");
+	EXPECT_TRUE(shader->IsCompileDirty());
+	EXPECT_NE(shader->GetErrorMessage().find("stub extractor failed"), std::string::npos);
+	EXPECT_TRUE(sink.posted.empty());
+	EXPECT_EQ(project::ToRecord(editor.GetRenderGraph()), recordBefore);
+	const auto* unchanged = editor.GetRenderGraph().FindNode("neural");
+	ASSERT_NE(unchanged, nullptr);
+	ASSERT_NE(unchanged->FindInput("image"), nullptr);
+	EXPECT_EQ(unchanged->inputs.size(), 1u);
+	ASSERT_NE(unchanged->FindOutput("outputImage"), nullptr);
+	EXPECT_EQ(unchanged->outputs.size(), 1u);
+	ASSERT_TRUE(unchanged->FindInput("image")->IsConnected());
 }
 
 } // namespace

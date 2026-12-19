@@ -610,7 +610,7 @@ void RegisterShaderBindings(py::module_& shader)
 		.def("compile", [](const ShaderProxy& s) {
 			if (!dynamic_cast<const NeuralShader*>(s.Resolve().get()))
 				throw py::type_error("compile is only available on a NeuralShader");
-			EmitEvent(s, editor::intent::CompileNeuralShader{s.uid});
+			EmitCheckedEvent(s, editor::intent::CompileNeuralShader{s.uid});
 		}, "Publish the neural pass's Python source for rendering.");
 
 	py::class_<ShaderSlotProxy>(shader, "ShaderSlot", "The shader slot of a mesh.")

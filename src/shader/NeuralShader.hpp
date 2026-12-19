@@ -30,10 +30,8 @@ public:
 	}
 
 	void SetCode(std::string code);
-	/// Freeze source for publication; runtime import and execution report Python errors.
-	bool Compile();
-	/// Restore an exact publication during history replay.
-	void SetCompiledCode(std::string code);
+	/// Record the last explicit compile diagnostic for the editor view.
+	void SetErrorMessage(std::string message) { sh_errorMessage = std::move(message); }
 	/// Publish compiled Python source with its validated neural port manifest.
 	void SetCompiledProgram(std::string source, NeuralManifest manifest);
 

@@ -231,6 +231,9 @@ public:	/**
 	 */
 	void UpdateScriptContext(ScriptContext& ctx);
 
+	/// @brief Installs the Python-backed neural manifest extractor used by compile requests.
+	void SetNeuralManifestExtractor(NeuralManifestExtractor extractor);
+
 	/**
 	 * @brief Returns a read-only snapshot of the undo/redo history.
 	 */
@@ -428,6 +431,7 @@ private:
 	std::shared_ptr<PinnedResourceSession> ed_pinnedResources;
 	std::optional<plugin::CatalogSnapshot> ed_pinnedCatalog;
 	std::optional<std::pair<ShaderEditorTarget, std::string>> ed_shaderCreateError;
+	NeuralManifestExtractor ed_neuralManifestExtractor;
 
 	bool                  ed_dirty = false;
 	std::uint64_t         ed_projectEpoch = 0;

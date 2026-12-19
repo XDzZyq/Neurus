@@ -5,6 +5,7 @@
 #include "asset/Project.hpp"
 #include "asset/AssetStore.hpp"
 #include "asset/PinnedResourceSession.hpp"
+#include "asset/data/NeuralManifest.hpp"
 #include "shader/BuiltInRenderData.hpp"
 #include "shader/registrations/ShaderRegistration.hpp"
 #include "editor/components/EditorComponent.hpp"
@@ -38,6 +39,7 @@
 #include <iterator>
 #include <iomanip>
 #include <optional>
+#include <span>
 #include <sstream>
 #include <string_view>
 #include <stdexcept>
@@ -617,6 +619,15 @@ bool ApplicationCore::InitializeScripting(Editor& editor, const std::vector<std:
 		return false;
 	}
 	if (m_plugins != nullptr) m_plugins->SetInterpreterActive(true);
+
+	// The editor stays Python-free; compile-time manifest extraction crosses the
+	// layer through this Application-owned runtime callback.
+	editor.SetNeuralManifestExtractor([this](const std::string_view source) {
+		const std::string args[] = {std::string(source)};
+		const std::string json = m_script->Runtime().Call(
+			"neurus.render.neural.runtime", "describe", std::span<const std::string>(args));
+		return ParseNeuralManifest(json);
+	});
 
 	if (!preload.empty())
 	{

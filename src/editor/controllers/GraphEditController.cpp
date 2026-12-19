@@ -13,6 +13,7 @@
 #include "editor/events/ShaderEvents.hpp"
 #include "editor/operations/PassShaderStageOperation.hpp"
 #include "shader/BuiltInRenderData.hpp"
+#include "shader/NeuralShader.hpp"
 
 #include <algorithm>
 #include <stdexcept>
@@ -33,24 +34,42 @@ std::vector<CPUGraphDiagnostic> Diagnostics(const RenderManager& render, bool re
 			if (const auto* unit = pass->shader->FindStage(stage); unit && unit->compileDirty)
 				diagnostics.push_back({node->name, ShaderData::TypeToString(stage),
 					"Shader source has uncompiled edits; call compile() before publishing"});
+		if (const auto* neural = dynamic_cast<const NeuralShader*>(pass->shader.get());
+		    neural && neural->HasCompiledProgram() && neural->IsCompileDirty())
+			diagnostics.push_back({node->name, ShaderData::TypeToString(ShaderType::NEURAL),
+				"Shader source has uncompiled edits; call compile() before publishing"});
 	}
 	return diagnostics;
 }
 
-// Interactive edits may wire a custom interface before it has matching bytecode.
-// RenderManager still requires an executable graph before posting a snapshot.
-void AllowCustomDrafts(const RenderManager& render, std::vector<CPUGraphDiagnostic>& diagnostics)
+// Interactive edits may wire a dynamic interface before its compiled artifact
+// matches the graph. RenderManager still validates publication independently.
+void AllowDraftDiagnostics(const RenderManager& render, std::vector<CPUGraphDiagnostic>& diagnostics,
+                           const std::set<int>& artifactShaders, bool allowCustom)
 {
 	for (const auto& node : render.Graph().nodes)
 	{
-		if (node->data.Kind() != "CustomComputePass" || !node->data.Pass()->shader) continue;
+		const auto* pass = node->data.Pass();
+		if (!pass || !pass->shader) continue;
+		const bool custom = node->data.Kind() == "CustomComputePass";
+		const bool neural = node->data.Kind() == "NeuralPass";
+		if (!custom && !neural) continue;
+		if (custom && !allowCustom) continue;
+		if (neural && !allowCustom && !artifactShaders.contains(pass->shader->GetObjectID())) continue;
 		try
 		{
-			ValidatePassShader(node->data.Kind(), *node->data.Pass()->shader, render.Defaults());
+			ValidatePassShader(node->data.Kind(), *pass->shader, render.Defaults());
 		}
 		catch (const std::invalid_argument& failure)
 		{
 			NEURUS_LOG("[GraphEditController] Keeping custom shader draft while editing connections: " << failure.what());
+			std::erase_if(diagnostics, [&](const auto& d) { return d.node == node->name; });
+			continue;
+		}
+		if (neural)
+		{
+			// Connected obsolete sockets stay wired as diagnostics; publication
+			// still rejects them until the graph is corrected.
 			std::erase_if(diagnostics, [&](const auto& d) { return d.node == node->name; });
 		}
 	}
@@ -216,7 +235,8 @@ void GraphEditController::Commit(const ControllerContext& ctx, bool allowDrafts,
 	auto& render = *ctx.render;
 	render.InvalidateGraphView();
 	auto diagnostics = Diagnostics(render, requireCompiled);
-	if (allowDrafts && !requireCompiled && !diagnostics.empty()) AllowCustomDrafts(render, diagnostics);
+	if (!requireCompiled && !diagnostics.empty() && (allowDrafts || !m_shaderUids.empty()))
+		AllowDraftDiagnostics(render, diagnostics, m_shaderUids, allowDrafts);
 	if (!diagnostics.empty())
 	{
 		const auto& d = diagnostics.front();
@@ -225,7 +245,9 @@ void GraphEditController::Commit(const ControllerContext& ctx, bool allowDrafts,
 	}
 
 	for (int uid : m_shaderUids)
-		if (const auto shader = ctx.resources.Get<ShaderData>(uid)) shader->BumpVersion();
+		if (const auto shader = ctx.resources.Get<ShaderData>(uid);
+		    shader && shader->GetType() != ShaderType::NEURAL)
+			shader->BumpVersion();
 	// The graph snapshot names shader versions, even if no sockets changed.
 	if (requireCompiled || m_topologyChanged || std::ranges::any_of(m_shaderUids,
 		[&](int uid) { return render.ReferencesShader(uid); }))

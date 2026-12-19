@@ -1,8 +1,5 @@
 #include "shader/NeuralShader.hpp"
 
-#include <algorithm>
-#include <cctype>
-
 namespace neurus {
 
 NeuralShader::NeuralShader(std::string name, std::string code)
@@ -16,29 +13,7 @@ void NeuralShader::SetCode(std::string code)
 	auto& unit = GetStage(ShaderType::NEURAL);
 	if (unit.code == code) return;
 	unit.code = std::move(code);
-	++unit.m_version;
-}
-
-bool NeuralShader::Compile()
-{
-	auto& unit = GetStage(ShaderType::NEURAL);
-	if (std::ranges::all_of(unit.code, [](unsigned char c) { return std::isspace(c); }))
-	{
-		sh_errorMessage = "Neural pass source is empty";
-		++unit.m_version;
-		return false;
-	}
-	sh_errorMessage.clear();
-	SetCompiledCode(unit.code);
-	return true;
-}
-
-void NeuralShader::SetCompiledCode(std::string code)
-{
-	auto& unit = GetStage(ShaderType::NEURAL);
-	if (unit.m_compiledCode == code) return;
-	unit.m_compiledCode = std::move(code);
-	BumpVersion();
+	unit.compileDirty = unit.code != unit.m_compiledCode;
 	++unit.m_version;
 }
 
@@ -58,10 +33,21 @@ const NeuralManifest& NeuralShader::GetManifest() const
 void NeuralShader::SetCompiledProgram(std::string source, NeuralManifest manifest)
 {
 	auto& unit = GetStage(ShaderType::NEURAL);
-	if (unit.m_compiledCode == source && unit.neuralManifest && *unit.neuralManifest == manifest)
-		return;
-	unit.m_compiledCode = std::move(source);
-	unit.neuralManifest = std::move(manifest);
+	if (source.empty())
+	{
+		if (unit.m_compiledCode.empty() && !unit.neuralManifest.has_value())
+			return;
+		unit.m_compiledCode.clear();
+		unit.neuralManifest.reset();
+	}
+	else
+	{
+		if (unit.m_compiledCode == source && unit.neuralManifest && *unit.neuralManifest == manifest)
+			return;
+		unit.m_compiledCode = std::move(source);
+		unit.neuralManifest = std::move(manifest);
+	}
+	unit.compileDirty = unit.code != unit.m_compiledCode;
 	BumpVersion();
 	++unit.m_version;
 }

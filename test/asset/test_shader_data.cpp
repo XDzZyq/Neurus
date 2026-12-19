@@ -200,10 +200,11 @@ TEST(ShaderDataPersistence, AbsentPublishedSourceLoadsEmpty)
 TEST(ShaderDataPersistence, NeuralShaderRoundTripsSourceAndPublication)
 {
 	neurus::NeuralShader source("Neural", "print('draft')\n");
+	const auto manifest = MinimalNeuralManifest();
 	EXPECT_FALSE(source.IsValid());
 	EXPECT_TRUE(source.IsCompileDirty());
 	EXPECT_EQ(source.GetRevision(), 0);
-	ASSERT_TRUE(source.Compile());
+	source.SetCompiledProgram("print('draft')\n", manifest);
 	EXPECT_TRUE(source.IsValid());
 	EXPECT_FALSE(source.IsCompileDirty());
 	EXPECT_EQ(source.GetCompiledCode(), "print('draft')\n");
@@ -237,7 +238,7 @@ TEST(ShaderDataPersistence, NeuralShaderRoundTripsSourceAndPublication)
 TEST(ShaderDataPersistence, NeuralShaderRecordRoundTripsThroughRegistration)
 {
 	neurus::NeuralShader source("Neural", "print('draft')\n");
-	ASSERT_TRUE(source.Compile());
+	source.SetCompiledProgram("print('draft')\n", MinimalNeuralManifest());
 	source.SetCode("print('edited')\n");
 	const auto* type = neurus::ResourceTypeRegistration::Find("neurus::NeuralShader");
 	ASSERT_NE(type, nullptr);
