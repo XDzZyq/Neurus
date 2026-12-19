@@ -325,6 +325,7 @@ add_executable(neurus_cpu_test
 	core/test_graph_clone.cpp
 	asset/test_meshdata.cpp
 	asset/test_imagedata.cpp
+	asset/test_neural_manifest.cpp
 	asset/test_pass_ports.cpp
 	asset/test_graph_component.cpp
 	asset/test_project_exports.cpp

@@ -35,12 +35,14 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <variant>
 #include <vector>
 
 #include "scene/Light.hpp"
+#include "asset/data/NeuralManifest.hpp"
 #include "asset/data/shader/ShaderStage.hpp"
 #include "asset/data/shader/ShaderStruct.hpp"
 #include "render_api/RenderFrameSnapshot.hpp"
@@ -130,12 +132,14 @@ struct UpdateLightRequest
  * `spv` holds SPIR-V bytecode for GLSL stages. `code` holds the frozen compiled
  * Python source for a neural stage and is empty for SPIR-V stages, so neural
  * shaders travel through the same upload path without a Vulkan shader module.
+ * `neuralManifest` carries the published neural port contract with the source.
  */
 struct ShaderStageUpload
 {
 	std::vector<uint32_t> spv;
 	ShaderStruct parsed;
 	std::string code;
+	std::optional<NeuralManifest> neuralManifest;
 };
 
 /**

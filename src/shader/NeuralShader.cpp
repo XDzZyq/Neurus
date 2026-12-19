@@ -42,4 +42,28 @@ void NeuralShader::SetCompiledCode(std::string code)
 	++unit.m_version;
 }
 
+bool NeuralShader::HasCompiledProgram() const
+{
+	const auto& unit = GetStage(ShaderType::NEURAL);
+	return !unit.m_compiledCode.empty() && unit.neuralManifest.has_value();
+}
+
+const NeuralManifest& NeuralShader::GetManifest() const
+{
+	static const NeuralManifest empty;
+	const auto& unit = GetStage(ShaderType::NEURAL);
+	return unit.neuralManifest ? *unit.neuralManifest : empty;
+}
+
+void NeuralShader::SetCompiledProgram(std::string source, NeuralManifest manifest)
+{
+	auto& unit = GetStage(ShaderType::NEURAL);
+	if (unit.m_compiledCode == source && unit.neuralManifest && *unit.neuralManifest == manifest)
+		return;
+	unit.m_compiledCode = std::move(source);
+	unit.neuralManifest = std::move(manifest);
+	BumpVersion();
+	++unit.m_version;
+}
+
 } // namespace neurus

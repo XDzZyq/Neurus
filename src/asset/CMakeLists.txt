@@ -27,6 +27,8 @@ add_library(neurus_asset_data STATIC
 	data/ImageData.cpp
 	data/MeshData.hpp
 	data/MeshData.cpp
+	data/NeuralManifest.hpp
+	data/NeuralManifest.cpp
 	data/AssetPath.hpp
 	data/AssetPath.cpp
 	data/RenderGraphData.hpp

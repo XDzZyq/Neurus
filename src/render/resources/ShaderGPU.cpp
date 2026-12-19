@@ -23,6 +23,7 @@ ShaderGPU::ShaderGPU(const vk::raii::Device& device, const render::UploadShaderR
 		{
 			throw std::invalid_argument("Neural shader upload has no compiled Python source");
 		}
+		m_neuralManifest = neural->second.neuralManifest;
 		// Neural programs execute from source; no Vulkan module is created.
 		return;
 	}

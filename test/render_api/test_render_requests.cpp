@@ -1,8 +1,10 @@
 #include "asset/ResourceManager.hpp"
 #include "render_api/RenderRequests.hpp"
+#include "asset/data/NeuralManifest.hpp"
 #include "asset/data/RenderGraphData.hpp"
 #include "asset/data/RenderGraphNodeData.hpp"
 #include "asset/data/ShaderData.hpp"
+#include "shader/NeuralShader.hpp"
 
 #include <gtest/gtest.h>
 
@@ -73,6 +75,22 @@ public:
 	ShaderType GetType() const override { return ShaderType::NEURAL; }
 };
 
+NeuralManifest TestNeuralManifest()
+{
+	return ParseNeuralManifest(R"({
+		"inputs": [
+			{"kind": "image", "name": "image", "type": "sampler2D", "model_dtype": "float32",
+			 "storage_dtype": "float16", "shape": ["H", "W", 4], "format": "rgba16f",
+			 "usage": "storage_sampled"}
+		],
+		"outputs": [
+			{"kind": "image", "name": "outputImage", "type": "image2D", "model_dtype": "float32",
+			 "storage_dtype": "float16", "shape": ["H", "W", 4], "format": "rgba16f",
+			 "usage": "storage_sampled"}
+		]
+	})");
+}
+
 } // namespace
 
 TEST(RenderRequestValues, ShaderUploadOwnsBytesAndMetadataAfterSourceEditsAndDeletion)
@@ -125,12 +143,15 @@ TEST(RenderRequestValues, NeuralShaderUploadCopiesCompiledSource)
 	ResourceManager resources;
 	auto shader = resources.Load<NeuralUploadTestShader>();
 	auto& stage = shader->GetStage(ShaderType::NEURAL);
+	const auto manifest = TestNeuralManifest();
 	stage.code = "editable draft";
 	stage.m_compiledCode = "def run(context):\n    return context\n";
+	stage.neuralManifest = manifest;
 	shader->BumpVersion();
 	const render::UploadShaderRequest upload = render::MakeUploadShaderRequest(*shader);
 
 	stage.m_compiledCode = "edited after upload";
+	stage.neuralManifest.reset();
 	shader->BumpVersion();
 	resources.Clear();
 	shader.reset();
@@ -140,6 +161,24 @@ TEST(RenderRequestValues, NeuralShaderUploadCopiesCompiledSource)
 	const auto& uploaded = upload.stages.at(ShaderType::NEURAL);
 	EXPECT_TRUE(uploaded.spv.empty());
 	EXPECT_EQ(uploaded.code, "def run(context):\n    return context\n");
+	ASSERT_TRUE(uploaded.neuralManifest.has_value());
+	EXPECT_EQ(*uploaded.neuralManifest, manifest);
+}
+
+TEST(RenderRequestValues, NeuralShaderUploadCopiesPublishedProgramManifest)
+{
+	NeuralShader shader("Neural", "print('draft')\n");
+	const auto manifest = TestNeuralManifest();
+	shader.SetCompiledProgram("print('compiled')\n", manifest);
+	const render::UploadShaderRequest upload = render::MakeUploadShaderRequest(shader);
+	ASSERT_EQ(upload.primaryType, ShaderType::NEURAL);
+	const auto& uploaded = upload.stages.at(ShaderType::NEURAL);
+	EXPECT_EQ(uploaded.code, "print('compiled')\n");
+	ASSERT_TRUE(uploaded.neuralManifest.has_value());
+	EXPECT_EQ(*uploaded.neuralManifest, manifest);
+	const auto* sourceUnit = shader.FindStage(ShaderType::NEURAL);
+	ASSERT_NE(sourceUnit, nullptr);
+	EXPECT_EQ(uploaded.neuralManifest, sourceUnit->neuralManifest);
 }
 
 TEST(RenderRequestValues, CompiledGraphRequestStripsShaderReferencesAndKeepsIdentity)

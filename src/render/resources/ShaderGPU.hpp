@@ -59,12 +59,16 @@ public:
 	/** @brief Borrows a module handle; throws std::out_of_range if absent (neural uploads own none). */
 	vk::ShaderModule Module(ShaderType stage) const { return *m_modules.at(stage); }
 
+	/** @brief Compiled neural port manifest copied from the uploaded neural stage, if present. */
+	const std::optional<NeuralManifest>& GetNeuralManifest() const { return m_neuralManifest; }
+
 private:
 	int m_id;
 	int m_version;
 	ShaderType m_type;
 	std::unordered_map<ShaderType, render::ShaderStageUpload> m_stages;
 	std::unordered_map<ShaderType, vk::raii::ShaderModule> m_modules;
+	std::optional<NeuralManifest> m_neuralManifest;
 };
 
 } // namespace neurus

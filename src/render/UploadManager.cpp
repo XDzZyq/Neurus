@@ -54,6 +54,10 @@ std::shared_ptr<const ShaderGPU> UploadManager::UploadShader(const vk::raii::Dev
 		{
 			throw std::invalid_argument("Shader upload requires compiled neural source");
 		}
+		if (found->second.neuralManifest && found->second.neuralManifest->outputs.empty())
+		{
+			throw std::invalid_argument("Shader upload neural manifest requires at least one output");
+		}
 	}
 	else if (request.primaryType == ShaderType::COMPUTE)
 	{

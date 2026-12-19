@@ -25,6 +25,7 @@ UploadShaderRequest MakeUploadShaderRequest(const ShaderData& shader)
 			ShaderStageUpload upload;
 			upload.spv = stage->spv;
 			upload.code = stage->m_compiledCode;
+			upload.neuralManifest = stage->neuralManifest;
 			upload.parsed.uniform_list = stage->parsed.uniform_list;
 			upload.parsed.ubuffer_list = stage->parsed.ubuffer_list;
 			upload.parsed.SB_list = stage->parsed.SB_list;

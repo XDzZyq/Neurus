@@ -9,17 +9,98 @@
  */
 
 #include <algorithm>
+#include <cstdint>
 #include <cereal/archives/json.hpp>
 #include <nlohmann/json.hpp>
 #include "asset/ResourceType.hpp"
 
 #include "core/UID.hpp"
+#include "asset/data/NeuralManifest.hpp"
 #include "shader/ComputeShader.hpp"
 #include "shader/NeuralShader.hpp"
 #include "shader/RenderShader.hpp"
 
 namespace
 {
+bool ValidNeuralManifestPayload(const nlohmann::ordered_json& value)
+{
+	if (!value.is_object())
+		return false;
+	if (!value.contains("nullopt") || !value["nullopt"].is_boolean())
+		return false;
+	if (value["nullopt"].get<bool>())
+		return !value.contains("data");
+	if (!value.contains("data") || !value.at("data").is_object())
+		return false;
+	const auto& data = value.at("data");
+	if (!data.contains("inputs") || !data.at("inputs").is_array()
+	    || !data.contains("outputs") || !data.at("outputs").is_array()
+	    || data.at("outputs").empty())
+		return false;
+	const auto inRange = [](const nlohmann::ordered_json& number, int min, int max, int& out) {
+		if (!number.is_number_integer())
+			return false;
+		if (number.is_number_unsigned())
+		{
+			const auto raw = number.get<std::uint64_t>();
+			if (raw > static_cast<std::uint64_t>(max))
+				return false;
+			out = static_cast<int>(raw);
+			return out >= min;
+		}
+		const auto raw = number.get<std::int64_t>();
+		if (raw < min || raw > max)
+			return false;
+		out = static_cast<int>(raw);
+		return true;
+	};
+	const auto validPort = [&inRange](const nlohmann::ordered_json& port) {
+		if (!port.is_object())
+			return false;
+		int kind = 0;
+		int format = 0;
+		int usage = 0;
+		if (!port.contains("kind") || !inRange(port.at("kind"), 0,
+		        static_cast<int>(neurus::NeuralPortKind::Buffer), kind)
+		    || !port.contains("format") || !inRange(port.at("format"), 0,
+		        static_cast<int>(neurus::GraphFormat::R32Sfloat), format)
+		    || !port.contains("usage") || !inRange(port.at("usage"), 0,
+		        static_cast<int>(neurus::GraphUsage::DepthSampled), usage))
+			return false;
+		(void)kind;
+		(void)format;
+		(void)usage;
+		for (const auto* key : {"name", "type", "modelDType", "storageDType"})
+		{
+			if (!port.contains(key) || !port.at(key).is_string())
+				return false;
+		}
+		if (!port.contains("shape") || !port.at("shape").is_array())
+			return false;
+		for (const auto& dimension : port.at("shape"))
+		{
+			if (!dimension.is_object() || !dimension.contains("index")
+			    || !dimension.contains("data"))
+				return false;
+			int index = 0;
+			if (!inRange(dimension.at("index"), 0, 1, index))
+				return false;
+			if (index == 0 && !dimension.at("data").is_number_integer())
+				return false;
+			if (index == 1 && !dimension.at("data").is_string())
+				return false;
+		}
+		return true;
+	};
+	for (const auto& port : data.at("inputs"))
+		if (!validPort(port))
+			return false;
+	for (const auto& port : data.at("outputs"))
+		if (!validPort(port))
+			return false;
+	return true;
+}
+
 bool ValidShaderPayloadTypes(const nlohmann::ordered_json& value)
 {
 	if (value.is_array())
@@ -35,6 +116,7 @@ bool ValidShaderPayloadTypes(const nlohmann::ordered_json& value)
 			|| name == "shaderGraph" || name == "graphError") && !child.is_string())
 			return false;
 		if (name == "graphAuthored" && !child.is_boolean()) return false;
+		if (name == "neuralManifest" && !ValidNeuralManifestPayload(child)) return false;
 		if (name == "parsed" && !child.is_object())
 			return false;
 		if (name == "stages")
