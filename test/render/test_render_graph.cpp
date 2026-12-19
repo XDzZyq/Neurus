@@ -768,8 +768,10 @@ TEST_F(RenderGraphExecutionPlanTest, CompileAppliesOverridesAndGroupsByPhase)
 {
 	PortPass consumer("ConsumerPass");
 	consumer.m_overrides = {
-		{"inputTexture", GraphImageUsage::SampledRead, GraphAccessPhase::NeuralWrite},
-		{"outputImage", GraphImageUsage::StorageWrite, GraphAccessPhase::NeuralRead},
+		{"inputTexture", PortDirection::Input, GraphImageUsage::SampledRead,
+		 GraphAccessPhase::NeuralWrite},
+		{"outputImage", PortDirection::Output, GraphImageUsage::StorageWrite,
+		 GraphAccessPhase::NeuralRead},
 	};
 	RenderGraph graph;
 	auto* environment = graph.AddDataSource("Environment", "environment");
@@ -1242,15 +1244,19 @@ TEST_F(NeuralPassAccessTest, DeclaresPerPortSplitPhaseAccesses)
 	const std::vector<GraphPortAccessOverride> overrides = pass.GraphPortAccessOverrides();
 	ASSERT_EQ(overrides.size(), 4u);
 	EXPECT_EQ(overrides[0].port, "color");
+	EXPECT_EQ(overrides[0].direction, PortDirection::Input);
 	EXPECT_EQ(overrides[0].usage, GraphImageUsage::TransferRead);
 	EXPECT_EQ(overrides[0].phase, GraphAccessPhase::NeuralRead);
 	EXPECT_EQ(overrides[1].port, "depth");
+	EXPECT_EQ(overrides[1].direction, PortDirection::Input);
 	EXPECT_EQ(overrides[1].usage, GraphImageUsage::TransferRead);
 	EXPECT_EQ(overrides[1].phase, GraphAccessPhase::NeuralRead);
 	EXPECT_EQ(overrides[2].port, "colorOut");
+	EXPECT_EQ(overrides[2].direction, PortDirection::Output);
 	EXPECT_EQ(overrides[2].usage, GraphImageUsage::TransferWrite);
 	EXPECT_EQ(overrides[2].phase, GraphAccessPhase::NeuralWrite);
 	EXPECT_EQ(overrides[3].port, "countsOut");
+	EXPECT_EQ(overrides[3].direction, PortDirection::Output);
 	EXPECT_EQ(overrides[3].usage, GraphImageUsage::TransferWrite);
 	EXPECT_EQ(overrides[3].phase, GraphAccessPhase::NeuralWrite);
 
@@ -1370,6 +1376,146 @@ TEST_F(NeuralPassAccessTest, DeclaresPerPortSplitPhaseAccesses)
 		EXPECT_EQ(access.buffers[index].phase, GraphAccessPhase::NeuralRead);
 	for (int index = 4; index < 8; ++index)
 		EXPECT_EQ(access.buffers[index].phase, GraphAccessPhase::NeuralWrite);
+}
+
+TEST_F(NeuralPassAccessTest, SameNameInputAndOutputUseDirectionAwareAccesses)
+{
+	if (!m_hasVulkan)
+		GTEST_SKIP() << "No Vulkan-capable GPU found.";
+
+	NeuralManifest manifest;
+	manifest.inputs.push_back(NeuralImagePort("x", GraphFormat::Rgba16f,
+	                                          GraphUsage::StorageSampled, "float16", false));
+	manifest.outputs.push_back(NeuralImagePort("x", GraphFormat::Rgba16f,
+	                                           GraphUsage::StorageSampled, "float16", true));
+
+	const std::shared_ptr<ShaderGPU> shader = MakeNeuralTestShader(*m_device, manifest);
+	PortPass producer("ProducerPass");
+	NeuralPass neural(shader);
+	PortPass consumer("ConsumerPass");
+	RenderGraph graph;
+
+	CPUPorts producerPorts;
+	producerPorts.kind = "ProducerPass";
+	producerPorts.ports = {
+		{"src", PortDirection::Output, "image2D", 0, 0, StorageTag()},
+	};
+	CPUPorts consumerPorts;
+	consumerPorts.kind = "ConsumerPass";
+	consumerPorts.ports = {
+		{"dst", PortDirection::Input, "sampler2D", 0, 0},
+	};
+
+	auto* producerNode = graph.AddPass(&producer, producerPorts, {}, "producer");
+	auto* neuralNode = graph.AddPass(&neural, NeuralPassPorts(manifest), {}, "neural");
+	auto* consumerNode = graph.AddPass(&consumer, consumerPorts, {}, "consumer");
+	ASSERT_NE(producerNode, nullptr);
+	ASSERT_NE(neuralNode, nullptr);
+	ASSERT_NE(consumerNode, nullptr);
+	ASSERT_TRUE(graph.Connect(producerNode, "src", neuralNode, "x"));
+	ASSERT_TRUE(graph.Connect(neuralNode, "x", consumerNode, "dst"));
+
+	const std::vector<GraphPortAccessOverride> overrides = neural.GraphPortAccessOverrides();
+	ASSERT_EQ(overrides.size(), 2u);
+	EXPECT_EQ(overrides[0].port, "x");
+	EXPECT_EQ(overrides[0].direction, PortDirection::Input);
+	EXPECT_EQ(overrides[0].usage, GraphImageUsage::TransferRead);
+	EXPECT_EQ(overrides[0].phase, GraphAccessPhase::NeuralRead);
+	EXPECT_EQ(overrides[1].port, "x");
+	EXPECT_EQ(overrides[1].direction, PortDirection::Output);
+	EXPECT_EQ(overrides[1].usage, GraphImageUsage::TransferWrite);
+	EXPECT_EQ(overrides[1].phase, GraphAccessPhase::NeuralWrite);
+
+	graph.Compile();
+	const RenderPlanNode* planNode = graph.ExecutionPlan().FindNode("neural");
+	ASSERT_NE(planNode, nullptr);
+	ASSERT_EQ(planNode->overrides.size(), 2u);
+	EXPECT_EQ(planNode->overrides[0].direction, PortDirection::Input);
+	EXPECT_EQ(planNode->overrides[1].direction, PortDirection::Output);
+	ASSERT_EQ(planNode->images.size(), 2u);
+	EXPECT_FALSE(planNode->images[0].ownOutput);
+	EXPECT_EQ(planNode->images[0].resourceKey, "producer/src");
+	EXPECT_EQ(planNode->images[0].usage, GraphImageUsage::TransferRead);
+	EXPECT_EQ(planNode->images[0].phase, GraphAccessPhase::NeuralRead);
+	EXPECT_TRUE(planNode->images[1].ownOutput);
+	EXPECT_EQ(planNode->images[1].resourceKey, "neural/x");
+	EXPECT_EQ(planNode->images[1].usage, GraphImageUsage::TransferWrite);
+	EXPECT_EQ(planNode->images[1].phase, GraphAccessPhase::NeuralWrite);
+
+	RenderCache cache(*m_device, PhysicalDevice());
+	cache.PlanResource("producer/src", StorageTag());
+	cache.PlanResource("neural/x", StorageTag());
+	const vk::Extent2D extent{16, 16};
+	Image& source = cache.GetResource("producer/src", extent);
+	ClearToColor(source);
+	Image& output = cache.GetResource("neural/x", extent);
+
+	RenderContext ctx;
+	ctx.width = extent.width;
+	ctx.height = extent.height;
+	ctx.frameIndex = 0;
+	GPUProfiler profiler;
+	FrameProfile profile;
+	int executorCalls = 0;
+	render::NeuralPassExecutor executor;
+	executor.run = [&](const render::NeuralPassRequest& request)
+	{
+		++executorCalls;
+		ASSERT_EQ(request.inputs.size(), 1u);
+		ASSERT_EQ(request.outputs.size(), 1u);
+		EXPECT_EQ(request.inputs[0].name, "x");
+		EXPECT_EQ(request.outputs[0].name, "x");
+		EXPECT_EQ(request.outputs[0].view.kind, bridge::ExternalMemoryKind::HostPointer);
+		auto* outputData = reinterpret_cast<std::uint16_t*>(
+			static_cast<std::uintptr_t>(request.outputs[0].view.nativeHandle));
+		ASSERT_NE(outputData, nullptr);
+		const std::size_t halfCount =
+			static_cast<std::size_t>(request.outputs[0].view.allocationSize / 2);
+		for (std::size_t index = 0; index < halfCount; ++index)
+			outputData[index] = 0x3C00;
+	};
+	const RenderGraph::NeuralExecution neuralExecution =
+		MakeCpuNeuralExecution(*m_device, *m_queue, executor);
+	auto& cmd = BeginCmd();
+	graph.Execute(*cmd, cache, ctx, profiler, profile, &neuralExecution);
+	EndSubmitWait(cmd);
+
+	ASSERT_EQ(executorCalls, 1);
+	EXPECT_EQ(producer.m_records.load(), 1);
+	EXPECT_EQ(consumer.m_records.load(), 1);
+	EXPECT_EQ(source.State(), ImageState::TransferSrc);
+	EXPECT_EQ(output.State(), ImageState::ColorShaderRead);
+
+	const auto inputLease = cache.FindExternalBuffer("NeuralPass::Input::x");
+	const auto outputLease = cache.FindExternalBuffer("NeuralPass::Output::x");
+	ASSERT_TRUE(static_cast<bool>(inputLease));
+	ASSERT_TRUE(static_cast<bool>(outputLease));
+	EXPECT_EQ(inputLease.size, static_cast<vk::DeviceSize>(extent.width) * extent.height * 8);
+	EXPECT_EQ(outputLease.size, static_cast<vk::DeviceSize>(extent.width) * extent.height * 8);
+	EXPECT_NE(inputLease.buffer, outputLease.buffer);
+
+	const size_t neuralIndex = PlanIndex(graph.ExecutionPlan(), "neural");
+	ASSERT_NE(neuralIndex, static_cast<size_t>(-1));
+	const GraphBarrierPlan& plan = graph.LastBarrierPlan();
+	ASSERT_EQ(plan.nodes.size(), 3u);
+	const GraphNodeBarrierPlan& nodePlan = plan.nodes[neuralIndex];
+	ASSERT_EQ(nodePlan.neuralReadBefore.images.size(), 1u);
+	EXPECT_EQ(nodePlan.neuralReadBefore.images[0].image, &source);
+	EXPECT_EQ(nodePlan.neuralReadBefore.images[0].before, ImageState::ShaderWrite);
+	EXPECT_EQ(nodePlan.neuralReadBefore.images[0].after, ImageState::TransferSrc);
+	ASSERT_EQ(nodePlan.neuralWriteBefore.images.size(), 1u);
+	EXPECT_EQ(nodePlan.neuralWriteBefore.images[0].image, &output);
+	EXPECT_EQ(nodePlan.neuralWriteBefore.images[0].before, ImageState::Undefined);
+	EXPECT_EQ(nodePlan.neuralWriteBefore.images[0].after, ImageState::TransferDst);
+
+	const std::vector<uint8_t> pixel = output.PickPixel(
+		*m_device, PhysicalDevice(), *m_queue, m_graphicsQueueFamily, 0, 0);
+	ASSERT_EQ(pixel.size(), 8u);
+	for (uint32_t channel = 0; channel < 4; ++channel)
+	{
+		EXPECT_EQ(pixel[channel * 2], 0x00);
+		EXPECT_EQ(pixel[channel * 2 + 1], 0x3C);
+	}
 }
 
 TEST_F(NeuralPassAccessTest, MakeNeuralRequestCarriesAllInputsOutputsAndCameras)

@@ -178,6 +178,7 @@ TEST_F(LightingPassTest, Constructor_CreatesValidPipeline)
 	for (const auto& override : overrides)
 	{
 		SCOPED_TRACE(std::string(override.port));
+		EXPECT_EQ(override.direction, PortDirection::Input);
 		EXPECT_EQ(override.usage, GraphImageUsage::SampledRead);
 		EXPECT_EQ(override.phase, GraphAccessPhase::Pass);
 		const bool whiteFallback = override.port == "U_AO";

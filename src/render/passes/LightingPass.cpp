@@ -190,12 +190,12 @@ std::vector<GraphPortAccessOverride> LightingPass::GraphPortAccessOverrides() co
 	const vk::ClearColorValue black(std::array<float, 4>{0.0f, 0.0f, 0.0f, 0.0f});
 	const vk::ClearColorValue white(std::array<float, 4>{1.0f, 1.0f, 1.0f, 1.0f});
 	return {
-		{"U_Irradiance", GraphImageUsage::SampledRead, GraphAccessPhase::Pass, black},
-		{"U_Prefiltered", GraphImageUsage::SampledRead, GraphAccessPhase::Pass, black},
-		{"U_AO", GraphImageUsage::SampledRead, GraphAccessPhase::Pass, white},
-		{"U_ShadowArray", GraphImageUsage::SampledRead, GraphAccessPhase::Pass, black},
-		{"U_LTC1", GraphImageUsage::SampledRead},
-		{"U_LTC2", GraphImageUsage::SampledRead},
+		{"U_Irradiance", PortDirection::Input, GraphImageUsage::SampledRead, GraphAccessPhase::Pass, black},
+		{"U_Prefiltered", PortDirection::Input, GraphImageUsage::SampledRead, GraphAccessPhase::Pass, black},
+		{"U_AO", PortDirection::Input, GraphImageUsage::SampledRead, GraphAccessPhase::Pass, white},
+		{"U_ShadowArray", PortDirection::Input, GraphImageUsage::SampledRead, GraphAccessPhase::Pass, black},
+		{"U_LTC1", PortDirection::Input, GraphImageUsage::SampledRead},
+		{"U_LTC2", PortDirection::Input, GraphImageUsage::SampledRead},
 	};
 }
 

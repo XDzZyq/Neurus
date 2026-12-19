@@ -137,7 +137,8 @@ TEST_F(GraphAccessDeviceTest, ClassifiesPortsAndAppliesOverrides)
 
 	const vk::ClearColorValue clearColor(std::array<float, 4>{0.25f, 0.5f, 0.75f, 1.0f});
 	const std::vector<GraphPortAccessOverride> overrides = {
-		{"depthInput", GraphImageUsage::TransferRead, GraphAccessPhase::NeuralRead,
+		{"depthInput", PortDirection::Input, GraphImageUsage::TransferRead,
+		 GraphAccessPhase::NeuralRead,
 		 std::optional<vk::ClearColorValue>(clearColor)},
 	};
 
@@ -182,10 +183,10 @@ TEST_F(GraphAccessDeviceTest, AppliesPerPortOverridesAndGroupsByPhase)
 	            1, Image::ImageType::eDepthStencil);
 
 	const std::vector<GraphPortAccessOverride> overrides = {
-		{"colorIn", GraphImageUsage::TransferRead, GraphAccessPhase::NeuralRead},
-		{"countsIn", GraphImageUsage::TransferRead, GraphAccessPhase::NeuralRead},
-		{"colorOut", GraphImageUsage::TransferWrite, GraphAccessPhase::NeuralWrite},
-		{"countsOut", GraphImageUsage::TransferWrite, GraphAccessPhase::NeuralWrite},
+		{"colorIn", PortDirection::Input, GraphImageUsage::TransferRead, GraphAccessPhase::NeuralRead},
+		{"countsIn", PortDirection::Input, GraphImageUsage::TransferRead, GraphAccessPhase::NeuralRead},
+		{"colorOut", PortDirection::Output, GraphImageUsage::TransferWrite, GraphAccessPhase::NeuralWrite},
+		{"countsOut", PortDirection::Output, GraphImageUsage::TransferWrite, GraphAccessPhase::NeuralWrite},
 	};
 
 	std::vector<GraphImageAccess> out;
@@ -215,4 +216,49 @@ TEST_F(GraphAccessDeviceTest, AppliesPerPortOverridesAndGroupsByPhase)
 	EXPECT_EQ(access.images[3].image, &depth);
 	EXPECT_EQ(access.images[3].usage, GraphImageUsage::TransferWrite);
 	EXPECT_EQ(access.images[3].phase, GraphAccessPhase::NeuralWrite);
+}
+
+TEST_F(GraphAccessDeviceTest, MatchesOverridesByNameAndDirection)
+{
+	if (!m_hasVulkan) GTEST_SKIP() << "No Vulkan-capable GPU found.";
+
+	auto& pd = PhysicalDevice();
+	Image color(*m_device, pd, {32, 32}, vk::Format::eR8G8B8A8Unorm,
+	            vk::ImageUsageFlagBits::eSampled |
+	                vk::ImageUsageFlagBits::eTransferSrc |
+	                vk::ImageUsageFlagBits::eTransferDst,
+	            1);
+
+	const std::vector<GraphPortAccessOverride> overrides = {
+		{"shared", PortDirection::Input, GraphImageUsage::TransferRead,
+		 GraphAccessPhase::NeuralRead},
+		{"shared", PortDirection::Output, GraphImageUsage::TransferWrite,
+		 GraphAccessPhase::NeuralWrite},
+		{"duplicate", PortDirection::Input, GraphImageUsage::TransferRead,
+		 GraphAccessPhase::NeuralRead},
+		{"duplicate", PortDirection::Input, GraphImageUsage::TransferWrite,
+		 GraphAccessPhase::NeuralWrite},
+	};
+
+	std::vector<GraphImageAccess> out;
+	AppendPortImageAccess("shared", PortDirection::Input, "sampler2D", &color, overrides,
+	                      GraphAccessPhase::Pass, out);
+	AppendPortImageAccess("shared", PortDirection::Output, "image2D", &color, overrides,
+	                      GraphAccessPhase::Pass, out);
+	AppendPortImageAccess("duplicate", PortDirection::Input, "sampler2D", &color, overrides,
+	                      GraphAccessPhase::Pass, out);
+	AppendPortImageAccess("duplicate", PortDirection::Output, "image2D", &color, overrides,
+	                      GraphAccessPhase::Pass, out);
+	ASSERT_EQ(out.size(), 4u);
+
+	EXPECT_EQ(out[0].usage, GraphImageUsage::TransferRead);
+	EXPECT_EQ(out[0].phase, GraphAccessPhase::NeuralRead);
+	EXPECT_EQ(out[1].usage, GraphImageUsage::TransferWrite);
+	EXPECT_EQ(out[1].phase, GraphAccessPhase::NeuralWrite);
+	// Duplicate same-name/same-direction overrides keep first-match behavior.
+	EXPECT_EQ(out[2].usage, GraphImageUsage::TransferRead);
+	EXPECT_EQ(out[2].phase, GraphAccessPhase::NeuralRead);
+	// An input override never leaks into the same-named output.
+	EXPECT_EQ(out[3].usage, GraphImageUsage::StorageWrite);
+	EXPECT_EQ(out[3].phase, GraphAccessPhase::Pass);
 }

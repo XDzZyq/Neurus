@@ -47,10 +47,11 @@ void GroupAccessListByPhase(std::vector<Access>& accesses)
 }
 
 const RenderPlanPortOverride* FindOverride(const std::vector<RenderPlanPortOverride>& overrides,
-                                           const std::string_view port)
+                                           const std::string_view port,
+                                           const PortDirection direction)
 {
 	for (const RenderPlanPortOverride& override : overrides)
-		if (override.port == port)
+		if (override.port == port && override.direction == direction)
 			return &override;
 	return nullptr;
 }
@@ -93,8 +94,8 @@ void RenderExecutionPlan::Compile(const RenderGraph& graph)
 			for (const GraphPortAccessOverride& override : body->pass->GraphPortAccessOverrides())
 			{
 				entry.overrides.push_back(RenderPlanPortOverride{
-					std::string(override.port), override.usage, override.phase,
-					override.clearWhenUndefined});
+					std::string(override.port), override.direction, override.usage,
+					override.phase, override.clearWhenUndefined});
 			}
 		}
 
@@ -124,7 +125,7 @@ void RenderExecutionPlan::Compile(const RenderGraph& graph)
 						access.optional = input->data.optional;
 						access.refineDepthSampledRead = true;
 						if (const RenderPlanPortOverride* override =
-						        FindOverride(entry.overrides, input->data.name))
+						        FindOverride(entry.overrides, input->data.name, PortDirection::Input))
 							ApplyOverride(*override, access);
 						entry.images.push_back(std::move(access));
 					}
@@ -162,7 +163,7 @@ void RenderExecutionPlan::Compile(const RenderGraph& graph)
 				access.timing = GraphAccessTiming::Before;
 				access.refineDepthSampledRead = true;
 				if (const RenderPlanPortOverride* override =
-				        FindOverride(entry.overrides, input->data.name))
+				        FindOverride(entry.overrides, input->data.name, PortDirection::Input))
 					ApplyOverride(*override, access);
 				entry.images.push_back(std::move(access));
 			}
@@ -191,7 +192,7 @@ void RenderExecutionPlan::Compile(const RenderGraph& graph)
 				access.timing = GraphAccessTiming::Before;
 				access.ownOutput = true;
 				if (const RenderPlanPortOverride* override =
-				        FindOverride(entry.overrides, port.name))
+				        FindOverride(entry.overrides, port.name, PortDirection::Output))
 					ApplyOverride(*override, access);
 				entry.images.push_back(std::move(access));
 			}

@@ -337,14 +337,14 @@ std::vector<GraphPortAccessOverride> NeuralPass::GraphPortAccessOverrides() cons
 	{
 		if (spec.kind != NeuralPortKind::Image)
 			continue;
-		overrides.push_back({spec.name, GraphImageUsage::TransferRead,
+		overrides.push_back({spec.name, PortDirection::Input, GraphImageUsage::TransferRead,
 		                     GraphAccessPhase::NeuralRead, std::nullopt});
 	}
 	for (const NeuralPortSpec& spec : m_manifest->outputs)
 	{
 		if (spec.kind != NeuralPortKind::Image)
 			continue;
-		overrides.push_back({spec.name, GraphImageUsage::TransferWrite,
+		overrides.push_back({spec.name, PortDirection::Output, GraphImageUsage::TransferWrite,
 		                     GraphAccessPhase::NeuralWrite, std::nullopt});
 	}
 	return overrides;

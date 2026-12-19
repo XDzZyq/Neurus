@@ -196,7 +196,7 @@ void AppendPortImageAccess(const std::string_view portName,
 
 	for (const GraphPortAccessOverride& override : overrides)
 	{
-		if (override.port != portName)
+		if (override.port != portName || override.direction != direction)
 			continue;
 		access.usage               = override.usage;
 		access.phase               = override.phase;

@@ -66,6 +66,7 @@ struct RenderPlanBufferAccess
 struct RenderPlanPortOverride
 {
 	std::string                        port;
+	PortDirection                      direction = PortDirection::Input;
 	GraphImageUsage                    usage = GraphImageUsage::SampledRead;
 	GraphAccessPhase                   phase = GraphAccessPhase::Pass;
 	std::optional<vk::ClearColorValue> clearWhenUndefined = std::nullopt;

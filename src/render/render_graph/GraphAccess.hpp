@@ -97,6 +97,7 @@ struct GraphBufferAccess
 struct GraphPortAccessOverride
 {
 	std::string_view                   port;
+	PortDirection                      direction = PortDirection::Input;
 	GraphImageUsage                    usage;
 	GraphAccessPhase                   phase = GraphAccessPhase::Pass;
 	std::optional<vk::ClearColorValue> clearWhenUndefined = std::nullopt;
@@ -142,12 +143,12 @@ bool IsDepthImageFormat(vk::Format format);
  * and null images. A sampler input reads as DepthSampledRead for depth formats
  * and SampledRead otherwise; storage-image outputs write StorageWrite; a
  * d32_sfloat output uses DepthAttachment; every other connected image output
- * is a ColorAttachment. A matching override replaces the default usage and
- * phase and supplies the clear requirement. The appended access always uses
- * timing Before.
+ * is a ColorAttachment. A matching override (name and direction) replaces the
+ * default usage and phase and supplies the clear requirement. The appended
+ * access always uses timing Before.
  *
  * @param portName       Port name matched against @p overrides.
- * @param direction      Port direction.
+ * @param direction      Port direction matched against @p overrides.
  * @param portType       Declared port type string.
  * @param image          Resolved image, or null when unconnected or logical.
  * @param overrides      Per-port overrides declared by the pass.
