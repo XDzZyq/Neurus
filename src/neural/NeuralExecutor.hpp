@@ -52,10 +52,22 @@ public:
 	/**
 	 * @brief Synchronizes the cached/current backend selection through Bridge.
 	 *
-	 * A CPU selection is a no-op. Synchronization failures are logged and
-	 * swallowed so renderer control paths never terminate on a failed probe.
+	 * A CPU selection is a no-op. Failures propagate to the caller so a
+	 * renderer switching storage modes can retain the previous allocation and
+	 * selection instead of freeing memory an unsynchronized accelerator imports.
 	 */
 	void Synchronize();
+
+	/**
+	 * @brief Synchronizes the backend selection evicted by the last resolve.
+	 *
+	 * Records the previously cached selection in ResolveBackend() before it is
+	 * replaced, so a renderer switching storage modes synchronizes the old
+	 * accelerator (for example CUDA on a CUDA -> CPU switch) rather than the new
+	 * selection. Failures propagate; the pending selection is cleared only after
+	 * a successful synchronization.
+	 */
+	void SynchronizePreviousSelection();
 
 	/// @brief Build renderer-facing callbacks bound to this executor.
 	render::NeuralPassExecutor MakeHooks();
@@ -80,6 +92,7 @@ private:
 	script::PythonRuntime& m_runtime;
 	mutable std::mutex m_cacheMutex;
 	std::optional<SelectionCache> m_cache;
+	std::optional<bridge::BackendSelection> m_previousSelection;
 	bool m_torchCUDACountCached = false;
 	int m_torchCUDADeviceCount = 0;
 };

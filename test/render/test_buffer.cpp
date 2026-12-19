@@ -378,53 +378,6 @@ TEST_F(BufferTest, BufferAccessor_ReturnsValidHandle)
 // External storage views
 // ===========================================================================
 
-namespace {
-
-struct ExportableDeviceContext
-{
-	bool Create(const vk::raii::PhysicalDevice& physicalDevice, const uint32_t queueFamily)
-	{
-		const bridge::VulkanInteropPlan plan = bridge::QueryVulkanInterop(
-			static_cast<VkPhysicalDevice>(*physicalDevice));
-		if (!plan.storageBufferExternalMemory || plan.externalHandleType == 0)
-			return false;
-
-		std::vector<std::string> extensionNames = plan.deviceExtensions;
-		std::vector<const char*> extensions;
-		extensions.reserve(extensionNames.size());
-		for (const std::string& name : extensionNames)
-			extensions.push_back(name.c_str());
-
-		const auto supportedFeatures = physicalDevice.getFeatures2<
-			vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceSynchronization2Features>();
-		if (!supportedFeatures.get<vk::PhysicalDeviceSynchronization2Features>().synchronization2)
-			return false;
-
-		float priority = 1.0f;
-		vk::DeviceQueueCreateInfo queueInfo({}, queueFamily, 1, &priority);
-		vk::PhysicalDeviceSynchronization2Features sync2;
-		sync2.synchronization2 = VK_TRUE;
-		vk::DeviceCreateInfo createInfo;
-		createInfo.queueCreateInfoCount = 1;
-		createInfo.pQueueCreateInfos = &queueInfo;
-		createInfo.enabledExtensionCount = static_cast<uint32_t>(extensions.size());
-		createInfo.ppEnabledExtensionNames = extensions.empty() ? nullptr : extensions.data();
-		createInfo.pNext = &sync2;
-
-		device = std::make_unique<vk::raii::Device>(physicalDevice, createInfo);
-		bufferQueue = std::make_unique<SharedQueue>(
-			*device, device->getQueue(queueFamily, 0), queueFamily);
-		handleType = static_cast<vk::ExternalMemoryHandleTypeFlagBits>(plan.externalHandleType);
-		return true;
-	}
-
-	std::unique_ptr<vk::raii::Device> device;
-	std::unique_ptr<SharedQueue> bufferQueue;
-	vk::ExternalMemoryHandleTypeFlagBits handleType{};
-};
-
-} // anonymous namespace
-
 TEST_F(BufferTest, VulkanInteropPlanReportsConsistentStorageCapability)
 {
 	if (!m_hasVulkan)
@@ -503,7 +456,7 @@ TEST_F(BufferTest, ExportableGPUBuffer_ExposesOpaqueHandleAndGeneration)
 		GTEST_SKIP() << "No Vulkan-capable GPU found.";
 	}
 
-	ExportableDeviceContext context;
+	neurus::test::ExportableDevice context;
 	if (!context.Create(PhysicalDevice(), m_graphicsQueueFamily))
 	{
 		GTEST_SKIP() << "Vulkan storage-buffer external-memory export is unsupported.";
@@ -514,7 +467,7 @@ TEST_F(BufferTest, ExportableGPUBuffer_ExposesOpaqueHandleAndGeneration)
 		vk::BufferUsageFlagBits::eStorageBuffer) |
 		vk::BufferUsageFlagBits::eTransferSrc |
 		vk::BufferUsageFlagBits::eTransferDst;
-	GPUBuffer buf(*context.device, PhysicalDevice(), *context.bufferQueue,
+	GPUBuffer buf(*context.device, PhysicalDevice(), *context.queue,
 	              m_graphicsQueueFamily, kSize, usage, "ExportStorage",
 	              context.handleType);
 	const auto view = buf.ExternalMemory();
@@ -528,7 +481,7 @@ TEST_F(BufferTest, ExportableGPUBuffer_ExposesOpaqueHandleAndGeneration)
 	EXPECT_EQ(buf.ExternalMemory()->nativeHandle, view->nativeHandle);
 	EXPECT_EQ(buf.ExternalGeneration(), generation);
 
-	GPUBuffer recreation(*context.device, PhysicalDevice(), *context.bufferQueue,
+	GPUBuffer recreation(*context.device, PhysicalDevice(), *context.queue,
 	                     m_graphicsQueueFamily, kSize, usage, "ExportStorage2",
 	                     context.handleType);
 	EXPECT_NE(recreation.ExternalGeneration(), generation);
@@ -543,7 +496,7 @@ TEST_F(BufferTest, ExportableInteropBuffer_AcceptsUsageAndExposesView)
 		GTEST_SKIP() << "No Vulkan-capable GPU found.";
 	}
 
-	ExportableDeviceContext context;
+	neurus::test::ExportableDevice context;
 	if (!context.Create(PhysicalDevice(), m_graphicsQueueFamily))
 	{
 		GTEST_SKIP() << "Vulkan storage-buffer external-memory export is unsupported.";

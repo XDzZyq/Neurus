@@ -517,5 +517,19 @@ TEST(NeuralExecutor, RejectsDuplicateOrEmptyPortNames)
 	EXPECT_EQ(runtime.calls, 1);
 }
 
+TEST(NeuralExecutor, MakeHooksExposeSynchronizeCallbacks)
+{
+	RecordingPythonRuntime runtime;
+	neural::NeuralExecutor executor(runtime);
+	const render::NeuralPassExecutor hooks = executor.MakeHooks();
+	EXPECT_TRUE(static_cast<bool>(hooks.resolveBackend));
+	EXPECT_TRUE(static_cast<bool>(hooks.isAvailable));
+	EXPECT_TRUE(static_cast<bool>(hooks.run));
+	EXPECT_TRUE(static_cast<bool>(hooks.synchronize));
+	EXPECT_TRUE(static_cast<bool>(hooks.synchronizePrevious));
+	EXPECT_NO_THROW(hooks.synchronize());
+	EXPECT_NO_THROW(hooks.synchronizePrevious());
+}
+
 }  // namespace
 }  // namespace neurus

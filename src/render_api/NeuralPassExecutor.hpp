@@ -83,6 +83,8 @@ struct NeuralPassExecutor
 	std::function<bool(bridge::BackendPreference, const bridge::DeviceUUID&)> isAvailable;
 	std::function<void(const NeuralPassRequest&)> run;
 	std::function<void()> synchronize;
+	/// Synchronizes the backend selection evicted by the last resolve, if any.
+	std::function<void()> synchronizePrevious;
 
 	explicit operator bool() const
 	{

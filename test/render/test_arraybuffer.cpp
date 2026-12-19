@@ -456,98 +456,6 @@ TEST_F(ArrayBufferGPUTest, ResizeAfterUpdate_PreservesUpdatedData)
 
 namespace {
 
-struct ExportableArrayContext
-{
-	bool Create(const vk::raii::PhysicalDevice& physicalDevice, const uint32_t queueFamily)
-	{
-		const bridge::VulkanInteropPlan plan = bridge::QueryVulkanInterop(
-			static_cast<VkPhysicalDevice>(*physicalDevice));
-		if (!plan.storageBufferExternalMemory || plan.externalHandleType == 0)
-			return false;
-
-		std::vector<std::string> extensionNames = plan.deviceExtensions;
-		std::vector<const char*> extensions;
-		extensions.reserve(extensionNames.size());
-		for (const std::string& name : extensionNames)
-			extensions.push_back(name.c_str());
-
-		const auto supportedFeatures = physicalDevice.getFeatures2<
-			vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceSynchronization2Features>();
-		if (!supportedFeatures.get<vk::PhysicalDeviceSynchronization2Features>().synchronization2)
-			return false;
-
-		float priority = 1.0f;
-		vk::DeviceQueueCreateInfo queueInfo({}, queueFamily, 1, &priority);
-		vk::PhysicalDeviceSynchronization2Features sync2;
-		sync2.synchronization2 = VK_TRUE;
-		vk::DeviceCreateInfo createInfo;
-		createInfo.queueCreateInfoCount = 1;
-		createInfo.pQueueCreateInfos = &queueInfo;
-		createInfo.enabledExtensionCount = static_cast<uint32_t>(extensions.size());
-		createInfo.ppEnabledExtensionNames = extensions.empty() ? nullptr : extensions.data();
-		createInfo.pNext = &sync2;
-
-		device = std::make_unique<vk::raii::Device>(physicalDevice, createInfo);
-		bufferQueue = std::make_unique<SharedQueue>(
-			*device, device->getQueue(queueFamily, 0), queueFamily);
-		handleType = static_cast<vk::ExternalMemoryHandleTypeFlagBits>(plan.externalHandleType);
-		return true;
-	}
-
-	template<typename T>
-	std::vector<T> Readback(const vk::raii::PhysicalDevice& physicalDevice,
-	                        const uint32_t queueFamily,
-	                        const Buffer& buffer,
-	                        const uint32_t elementCount) const
-	{
-		const vk::DeviceSize byteSize =
-			static_cast<vk::DeviceSize>(elementCount) * sizeof(T);
-		vk::raii::Buffer staging(*device,
-			vk::BufferCreateInfo({}, byteSize, vk::BufferUsageFlagBits::eTransferDst));
-		const auto requirements = staging.getMemoryRequirements();
-		const auto memoryProperties = physicalDevice.getMemoryProperties();
-		const auto requiredFlags = vk::MemoryPropertyFlagBits::eHostVisible |
-			vk::MemoryPropertyFlagBits::eHostCoherent;
-		uint32_t memoryType = UINT32_MAX;
-		for (uint32_t index = 0; index < memoryProperties.memoryTypeCount; ++index)
-		{
-			if ((requirements.memoryTypeBits & (1u << index)) != 0 &&
-			    (memoryProperties.memoryTypes[index].propertyFlags & requiredFlags) ==
-			        requiredFlags)
-			{
-				memoryType = index;
-				break;
-			}
-		}
-		if (memoryType == UINT32_MAX)
-			throw std::runtime_error("No host-visible coherent memory type found");
-		vk::raii::DeviceMemory memory(*device,
-			vk::MemoryAllocateInfo(requirements.size, memoryType));
-		staging.bindMemory(*memory, 0);
-
-		vk::CommandPoolCreateInfo poolInfo(
-			vk::CommandPoolCreateFlagBits::eTransient, queueFamily);
-		vk::raii::CommandPool pool(*device, poolInfo);
-		vk::raii::CommandBuffers commands(*device,
-			vk::CommandBufferAllocateInfo(*pool, vk::CommandBufferLevel::ePrimary, 1));
-		commands[0].begin(vk::CommandBufferBeginInfo(
-			vk::CommandBufferUsageFlagBits::eOneTimeSubmit));
-		commands[0].copyBuffer(buffer.buffer(), *staging, vk::BufferCopy(0, 0, byteSize));
-		commands[0].end();
-		bufferQueue->SubmitAndWait(vk::SubmitInfo({}, {}, *commands[0]));
-
-		std::vector<T> result(elementCount);
-		void* mapped = memory.mapMemory(0, byteSize);
-		std::memcpy(result.data(), mapped, static_cast<std::size_t>(byteSize));
-		memory.unmapMemory();
-		return result;
-	}
-
-	std::unique_ptr<vk::raii::Device> device;
-	std::unique_ptr<SharedQueue> bufferQueue;
-	vk::ExternalMemoryHandleTypeFlagBits handleType{};
-};
-
 const TestElement* HostElements(const Buffer& buffer)
 {
 	const auto view = buffer.ExternalMemory();
@@ -650,11 +558,11 @@ TEST_F(ArrayBufferGPUTest, DeviceExportable_UploadUpdateAndModeSwitch)
 {
 	if (!m_hasVulkan) GTEST_SKIP() << "No Vulkan-capable GPU found.";
 
-	ExportableArrayContext context;
+	neurus::test::ExportableDevice context;
 	if (!context.Create(PhysicalDevice(), m_graphicsQueueFamily))
 		GTEST_SKIP() << "Vulkan storage-buffer external-memory export is unsupported.";
 
-	ArrayBuffer<TestElement> buf(*context.device, PhysicalDevice(), *context.bufferQueue,
+	ArrayBuffer<TestElement> buf(*context.device, PhysicalDevice(), *context.queue,
 	                             m_graphicsQueueFamily,
 	                             vk::BufferUsageFlagBits::eStorageBuffer,
 	                             "ExportArray");

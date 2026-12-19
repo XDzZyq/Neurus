@@ -781,61 +781,6 @@ void BuildLightingBufferGraph(RenderGraph& graph,
 	graph.Compile();
 }
 
-struct ExportableGraphDevice
-{
-	bool Create(const vk::raii::PhysicalDevice& physicalDevice, const uint32_t queueFamily)
-	{
-		const bridge::VulkanInteropPlan plan = bridge::QueryVulkanInterop(
-			static_cast<VkPhysicalDevice>(*physicalDevice));
-		if (!plan.storageBufferExternalMemory || plan.externalHandleType == 0)
-			return false;
-		std::vector<std::string> extensionNames = plan.deviceExtensions;
-		std::vector<const char*> extensions;
-		extensions.reserve(extensionNames.size());
-		for (const std::string& name : extensionNames)
-			extensions.push_back(name.c_str());
-		const auto syncFeatures = physicalDevice.getFeatures2<
-			vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceSynchronization2Features>();
-		if (!syncFeatures.get<vk::PhysicalDeviceSynchronization2Features>().synchronization2)
-			return false;
-		const auto timelineFeatures = physicalDevice.getFeatures2<
-			vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceTimelineSemaphoreFeatures>();
-		if (!timelineFeatures.get<vk::PhysicalDeviceTimelineSemaphoreFeatures>().timelineSemaphore)
-			return false;
-		float priority = 1.0f;
-		vk::DeviceQueueCreateInfo queueInfo({}, queueFamily, 1, &priority);
-		vk::PhysicalDeviceSynchronization2Features sync2;
-		sync2.synchronization2 = VK_TRUE;
-		vk::PhysicalDeviceTimelineSemaphoreFeatures timeline;
-		timeline.timelineSemaphore = VK_TRUE;
-		timeline.pNext = &sync2;
-		vk::DeviceCreateInfo createInfo;
-		createInfo.queueCreateInfoCount = 1;
-		createInfo.pQueueCreateInfos = &queueInfo;
-		createInfo.enabledExtensionCount = static_cast<uint32_t>(extensions.size());
-		createInfo.ppEnabledExtensionNames = extensions.empty() ? nullptr : extensions.data();
-		createInfo.pNext = &timeline;
-		try
-		{
-			device = std::make_unique<vk::raii::Device>(physicalDevice, createInfo);
-			queue = std::make_unique<SharedQueue>(
-				*device, device->getQueue(queueFamily, 0), queueFamily);
-		}
-		catch (...)
-		{
-			device.reset();
-			queue.reset();
-			return false;
-		}
-		handleType = static_cast<vk::ExternalMemoryHandleTypeFlagBits>(plan.externalHandleType);
-		return true;
-	}
-
-	std::unique_ptr<vk::raii::Device> device;
-	std::unique_ptr<SharedQueue> queue;
-	vk::ExternalMemoryHandleTypeFlagBits handleType{};
-};
-
 } // anonymous namespace
 
 class RenderGraphExecutionPlanTest : public VulkanTestShared
@@ -2673,8 +2618,8 @@ TEST_F(NeuralPassAccessTest, BufferInputsUseExportedStorageOnCudaBackend)
 	if (!m_hasVulkan)
 		GTEST_SKIP() << "No Vulkan-capable GPU found.";
 
-	ExportableGraphDevice exportDevice;
-	if (!exportDevice.Create(PhysicalDevice(), m_graphicsQueueFamily))
+	neurus::test::ExportableDevice exportDevice;
+	if (!exportDevice.Create(PhysicalDevice(), m_graphicsQueueFamily, true))
 		GTEST_SKIP() << "Vulkan storage-buffer external-memory export is unsupported.";
 
 	const NeuralManifest manifest = LightingPointsManifest();
@@ -3095,4 +3040,139 @@ TEST_F(NeuralPassAccessTest, BackendSwitchLeavesEmptyLightingStorageUnallocated)
 	EXPECT_EQ(lighting->GetPointLightBuffer(), nullptr);
 	EXPECT_EQ(lighting->GetPointLightCapacity(), 0u);
 	EXPECT_EQ(lighting->GetPointLightCount(), 0u);
+}
+
+TEST_F(NeuralPassAccessTest, BackendSwitchSynchronizeFailureRetainsPreviousStorage)
+{
+	if (!m_hasVulkan)
+		GTEST_SKIP() << "No Vulkan-capable GPU found.";
+
+	auto renderer = std::make_unique<DeferredRenderer>(
+		*m_device, PhysicalDevice(), *m_queue, m_graphicsQueueFamily,
+		vk::Extent2D{16, 16});
+	auto lightingCache = std::make_unique<LightingCache>(
+		*m_device, PhysicalDevice(), *m_queue, m_graphicsQueueFamily);
+	LightingCache* lighting = lightingCache.get();
+	renderer->GetRenderCache().SetLightingCache(std::move(lightingCache));
+
+	std::unordered_map<int, LightUpload> lights;
+	PointLightStruct point{};
+	point.power = 2.0f;
+	point.shadowMapIndex = -1;
+	lights.emplace(1, LightUpload{point, false});
+	renderer->GetRenderCache().UpdateLighting(lights);
+	Buffer* const oldBuffer = lighting->GetPointLightBuffer();
+	ASSERT_NE(oldBuffer, nullptr);
+	const std::uint64_t oldGeneration = oldBuffer->ExternalGeneration();
+	EXPECT_EQ(lighting->StorageMode(), StorageBufferMode::DeviceLocal);
+
+	int resolveCalls = 0;
+	int syncCalls = 0;
+	bool failSynchronize = true;
+	render::NeuralPassExecutor executor;
+	executor.resolveBackend = [&](const bridge::BackendPreference,
+	                              const bridge::DeviceUUID& uuid)
+	{
+		++resolveCalls;
+		return bridge::BackendSelection{bridge::Backend::CPU, 0, uuid};
+	};
+	executor.isAvailable = [](bridge::BackendPreference, const bridge::DeviceUUID&)
+	{
+		return true;
+	};
+	executor.run = [](const render::NeuralPassRequest&) {};
+	executor.synchronize = [&]()
+	{
+		++syncCalls;
+		if (failSynchronize)
+			throw std::runtime_error("synthetic synchronization failure");
+	};
+	renderer->SetNeuralExecutor(std::move(executor));
+
+	EXPECT_EQ(resolveCalls, 1);
+	EXPECT_EQ(syncCalls, 1);
+	EXPECT_EQ(lighting->StorageMode(), StorageBufferMode::DeviceLocal);
+	EXPECT_EQ(lighting->GetPointLightBuffer(), oldBuffer);
+	EXPECT_EQ(oldBuffer->ExternalGeneration(), oldGeneration);
+	EXPECT_FALSE(oldBuffer->ExternalMemory().has_value());
+
+	// Once synchronization succeeds, the retained previous storage is replaced.
+	failSynchronize = false;
+	renderer->HandleNeuralBackend(NeuralBackend::CPU);
+	EXPECT_EQ(resolveCalls, 2);
+	EXPECT_EQ(syncCalls, 2);
+	EXPECT_EQ(lighting->StorageMode(), StorageBufferMode::HostVisibleExternal);
+	EXPECT_NE(lighting->GetPointLightBuffer(), oldBuffer);
+	ASSERT_NE(lighting->GetPointLightBuffer(), nullptr);
+	EXPECT_TRUE(lighting->GetPointLightBuffer()->ExternalMemory().has_value());
+}
+
+TEST_F(NeuralPassAccessTest, BackendSwitchSynchronizesPreviousSelectionBeforeStorageSwitch)
+{
+	if (!m_hasVulkan)
+		GTEST_SKIP() << "No Vulkan-capable GPU found.";
+
+	auto renderer = std::make_unique<DeferredRenderer>(
+		*m_device, PhysicalDevice(), *m_queue, m_graphicsQueueFamily,
+		vk::Extent2D{16, 16});
+	auto lightingCache = std::make_unique<LightingCache>(
+		*m_device, PhysicalDevice(), *m_queue, m_graphicsQueueFamily);
+	LightingCache* lighting = lightingCache.get();
+	renderer->GetRenderCache().SetLightingCache(std::move(lightingCache));
+
+	std::unordered_map<int, LightUpload> lights;
+	PointLightStruct point{};
+	point.power = 4.0f;
+	point.shadowMapIndex = -1;
+	lights.emplace(1, LightUpload{point, false});
+	renderer->GetRenderCache().UpdateLighting(lights);
+	Buffer* const oldBuffer = lighting->GetPointLightBuffer();
+	ASSERT_NE(oldBuffer, nullptr);
+
+	std::vector<std::string> events;
+	int currentSyncCalls = 0;
+	int previousSyncCalls = 0;
+	render::NeuralPassExecutor executor;
+	executor.resolveBackend = [&](const bridge::BackendPreference,
+	                              const bridge::DeviceUUID& uuid)
+	{
+		events.emplace_back("resolve");
+		return bridge::BackendSelection{bridge::Backend::CPU, 0, uuid};
+	};
+	executor.isAvailable = [](bridge::BackendPreference, const bridge::DeviceUUID&)
+	{
+		return true;
+	};
+	executor.run = [](const render::NeuralPassRequest&) {};
+	executor.synchronize = [&]()
+	{
+		++currentSyncCalls;
+		events.emplace_back("current");
+	};
+	executor.synchronizePrevious = [&]()
+	{
+		++previousSyncCalls;
+		events.emplace_back("previous");
+		// The evicted accelerator is synchronized while the old storage is
+		// still live, before the lighting SSBOs are recreated.
+		EXPECT_EQ(lighting->StorageMode(), StorageBufferMode::DeviceLocal);
+		EXPECT_EQ(lighting->GetPointLightBuffer(), oldBuffer);
+	};
+	renderer->SetNeuralExecutor(std::move(executor));
+
+	EXPECT_EQ(currentSyncCalls, 0);
+	EXPECT_EQ(previousSyncCalls, 1);
+	EXPECT_EQ(events, (std::vector<std::string>{"resolve", "previous"}));
+	EXPECT_EQ(lighting->StorageMode(), StorageBufferMode::HostVisibleExternal);
+	Buffer* const hostBuffer = lighting->GetPointLightBuffer();
+	ASSERT_NE(hostBuffer, nullptr);
+	EXPECT_NE(hostBuffer, oldBuffer);
+	EXPECT_TRUE(hostBuffer->ExternalMemory().has_value());
+
+	// A preference change that keeps the same selection must not sync or switch.
+	renderer->HandleNeuralBackend(NeuralBackend::CPU);
+	EXPECT_EQ(previousSyncCalls, 1);
+	EXPECT_EQ(currentSyncCalls, 0);
+	EXPECT_EQ(lighting->GetPointLightBuffer(), hostBuffer);
+	EXPECT_EQ(lighting->StorageMode(), StorageBufferMode::HostVisibleExternal);
 }

@@ -28,13 +28,17 @@
 #include "render_api/RenderContext.hpp"
 #include "render/render_graph/PassBindings.hpp"
 #include "render/render_graph/PassResources.hpp"
+#include "render/buffers/Buffer.hpp"
 #include "scene/Scene.hpp"
 #include "shader/BuiltInRenderData.hpp"
+#include "neurus_bridge/VulkanInterop.hpp"
 
 #include <array>
 #include <cstdint>
+#include <cstring>
 #include <fstream>
 #include <span>
+#include <stdexcept>
 #include <utility>
 #include <memory>
 #include <string>
@@ -68,6 +72,129 @@ inline std::vector<neurus::GraphImageBinding> BuildTestImageBindings(
 		                           output.binding, selfManaged);
 	return bindings;
 }
+
+/**
+ * @brief Optional secondary device with storage-buffer external-memory export.
+ *
+ * Capability-gated: Create() returns false when the physical device lacks
+ * storage-buffer export, the platform handle type, synchronization2, or (when
+ * requested) timeline semaphores. The created queue is dedicated to this
+ * device and borrows it; destruction order is queue then device.
+ */
+struct ExportableDevice
+{
+	bool Create(const vk::raii::PhysicalDevice& physicalDevice,
+	            const uint32_t queueFamily,
+	            const bool requireTimelineSemaphore = false)
+	{
+		const neurus::bridge::VulkanInteropPlan plan =
+			neurus::bridge::QueryVulkanInterop(
+				static_cast<VkPhysicalDevice>(*physicalDevice));
+		if (!plan.storageBufferExternalMemory || plan.externalHandleType == 0)
+			return false;
+
+		std::vector<std::string> extensionNames = plan.deviceExtensions;
+		std::vector<const char*> extensions;
+		extensions.reserve(extensionNames.size());
+		for (const std::string& name : extensionNames)
+			extensions.push_back(name.c_str());
+
+		const auto syncFeatures = physicalDevice.getFeatures2<
+			vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceSynchronization2Features>();
+		if (!syncFeatures.get<vk::PhysicalDeviceSynchronization2Features>().synchronization2)
+			return false;
+		if (requireTimelineSemaphore)
+		{
+			const auto timelineFeatures = physicalDevice.getFeatures2<
+				vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceTimelineSemaphoreFeatures>();
+			if (!timelineFeatures.get<vk::PhysicalDeviceTimelineSemaphoreFeatures>().timelineSemaphore)
+				return false;
+		}
+
+		float priority = 1.0f;
+		vk::DeviceQueueCreateInfo queueInfo({}, queueFamily, 1, &priority);
+		vk::PhysicalDeviceSynchronization2Features sync2;
+		sync2.synchronization2 = VK_TRUE;
+		vk::PhysicalDeviceTimelineSemaphoreFeatures timeline;
+		timeline.timelineSemaphore = VK_TRUE;
+		timeline.pNext = &sync2;
+		vk::DeviceCreateInfo createInfo;
+		createInfo.queueCreateInfoCount = 1;
+		createInfo.pQueueCreateInfos = &queueInfo;
+		createInfo.enabledExtensionCount = static_cast<uint32_t>(extensions.size());
+		createInfo.ppEnabledExtensionNames = extensions.empty() ? nullptr : extensions.data();
+		createInfo.pNext = requireTimelineSemaphore ? static_cast<void*>(&timeline)
+		                                           : static_cast<void*>(&sync2);
+		try
+		{
+			device = std::make_unique<vk::raii::Device>(physicalDevice, createInfo);
+			queue = std::make_unique<neurus::SharedQueue>(
+				*device, device->getQueue(queueFamily, 0), queueFamily);
+		}
+		catch (...)
+		{
+			device.reset();
+			queue.reset();
+			return false;
+		}
+		handleType = static_cast<vk::ExternalMemoryHandleTypeFlagBits>(
+			plan.externalHandleType);
+		return true;
+	}
+
+	template<typename T>
+	std::vector<T> Readback(const vk::raii::PhysicalDevice& physicalDevice,
+	                        const uint32_t queueFamily,
+	                        const neurus::Buffer& buffer,
+	                        const uint32_t elementCount) const
+	{
+		const vk::DeviceSize byteSize =
+			static_cast<vk::DeviceSize>(elementCount) * sizeof(T);
+		vk::raii::Buffer staging(*device,
+			vk::BufferCreateInfo({}, byteSize, vk::BufferUsageFlagBits::eTransferDst));
+		const auto requirements = staging.getMemoryRequirements();
+		const auto memoryProperties = physicalDevice.getMemoryProperties();
+		const auto requiredFlags = vk::MemoryPropertyFlagBits::eHostVisible |
+			vk::MemoryPropertyFlagBits::eHostCoherent;
+		uint32_t memoryType = UINT32_MAX;
+		for (uint32_t index = 0; index < memoryProperties.memoryTypeCount; ++index)
+		{
+			if ((requirements.memoryTypeBits & (1u << index)) != 0 &&
+			    (memoryProperties.memoryTypes[index].propertyFlags & requiredFlags) ==
+			        requiredFlags)
+			{
+				memoryType = index;
+				break;
+			}
+		}
+		if (memoryType == UINT32_MAX)
+			throw std::runtime_error("No host-visible coherent memory type found");
+		vk::raii::DeviceMemory memory(*device,
+			vk::MemoryAllocateInfo(requirements.size, memoryType));
+		staging.bindMemory(*memory, 0);
+
+		vk::CommandPoolCreateInfo poolInfo(
+			vk::CommandPoolCreateFlagBits::eTransient, queueFamily);
+		vk::raii::CommandPool pool(*device, poolInfo);
+		vk::raii::CommandBuffers commands(*device,
+			vk::CommandBufferAllocateInfo(*pool, vk::CommandBufferLevel::ePrimary, 1));
+		commands[0].begin(vk::CommandBufferBeginInfo(
+			vk::CommandBufferUsageFlagBits::eOneTimeSubmit));
+		commands[0].copyBuffer(buffer.buffer(), *staging, vk::BufferCopy(0, 0, byteSize));
+		commands[0].end();
+		queue->SubmitAndWait(vk::SubmitInfo({}, {}, *commands[0]));
+
+		std::vector<T> result(elementCount);
+		void* mapped = memory.mapMemory(0, byteSize);
+		std::memcpy(result.data(), mapped, static_cast<std::size_t>(byteSize));
+		memory.unmapMemory();
+		return result;
+	}
+
+	std::unique_ptr<vk::raii::Device> device;
+	std::unique_ptr<neurus::SharedQueue> queue;
+	vk::ExternalMemoryHandleTypeFlagBits handleType{};
+};
 
 } // namespace neurus::test
 

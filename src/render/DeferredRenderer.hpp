@@ -49,6 +49,7 @@
 #include <glm/glm.hpp>
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -371,8 +372,14 @@ private:
 	 */
 	void DrainInFlightFrames();
 
-	/// @brief Resolves the neural backend selection eagerly from the current preference.
-	void ResolveNeuralBackend();
+	/**
+	 * @brief Resolves the neural backend selection eagerly from the current preference.
+	 *
+	 * @param evictedSynchronize Optional callback used instead of the current
+	 *        executor's hooks when replacing/removing an executor (the accelerator
+	 *        being torn down belongs to the old callbacks).
+	 */
+	void ResolveNeuralBackend(std::function<void()> evictedSynchronize = {});
 
 	/** @brief Creates the command pool (static helper for init-list use). */
 	static vk::raii::CommandPool createCommandPool(const vk::raii::Device& device,

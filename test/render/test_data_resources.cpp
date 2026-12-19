@@ -690,55 +690,12 @@ TEST_F(DataResourcesTest, EmptyLightingDataHasNoTrackedExternalBuffer)
 	EXPECT_FALSE(body.ResolveOutput("pointLights", *m_cache, ctx).valid());
 }
 
-namespace {
-
-struct ExportableDataDevice
-{
-	bool Create(const vk::raii::PhysicalDevice& physicalDevice, const uint32_t queueFamily)
-	{
-		const bridge::VulkanInteropPlan plan = bridge::QueryVulkanInterop(
-			static_cast<VkPhysicalDevice>(*physicalDevice));
-		if (!plan.storageBufferExternalMemory || plan.externalHandleType == 0)
-			return false;
-		std::vector<std::string> extensionNames = plan.deviceExtensions;
-		std::vector<const char*> extensions;
-		extensions.reserve(extensionNames.size());
-		for (const std::string& name : extensionNames)
-			extensions.push_back(name.c_str());
-		const auto supportedFeatures = physicalDevice.getFeatures2<
-			vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceSynchronization2Features>();
-		if (!supportedFeatures.get<vk::PhysicalDeviceSynchronization2Features>().synchronization2)
-			return false;
-		float priority = 1.0f;
-		vk::DeviceQueueCreateInfo queueInfo({}, queueFamily, 1, &priority);
-		vk::PhysicalDeviceSynchronization2Features sync2;
-		sync2.synchronization2 = VK_TRUE;
-		vk::DeviceCreateInfo createInfo;
-		createInfo.queueCreateInfoCount = 1;
-		createInfo.pQueueCreateInfos = &queueInfo;
-		createInfo.enabledExtensionCount = static_cast<uint32_t>(extensions.size());
-		createInfo.ppEnabledExtensionNames = extensions.empty() ? nullptr : extensions.data();
-		createInfo.pNext = &sync2;
-		device = std::make_unique<vk::raii::Device>(physicalDevice, createInfo);
-		queue = std::make_unique<SharedQueue>(
-			*device, device->getQueue(queueFamily, 0), queueFamily);
-		handleType = static_cast<vk::ExternalMemoryHandleTypeFlagBits>(plan.externalHandleType);
-		return true;
-	}
-
-	std::unique_ptr<vk::raii::Device> device;
-	std::unique_ptr<SharedQueue> queue;
-	vk::ExternalMemoryHandleTypeFlagBits handleType{};
-};
-
-} // anonymous namespace
-
 TEST_F(DataResourcesTest, LightingDataDeviceExportableResolvesOpaqueHandleView)
 {
 	if (!HasVulkan())
 		GTEST_SKIP() << "No Vulkan-capable GPU found.";
 
-	ExportableDataDevice exportDevice;
+	neurus::test::ExportableDevice exportDevice;
 	if (!exportDevice.Create(PhysicalDevice(), m_graphicsQueueFamily))
 		GTEST_SKIP() << "Vulkan storage-buffer external-memory export is unsupported.";
 

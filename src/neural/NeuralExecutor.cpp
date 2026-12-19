@@ -111,6 +111,14 @@ void ValidateTensorSpec(const char* role,
 	}
 }
 
+bool SameSelection(const bridge::BackendSelection& lhs,
+                   const bridge::BackendSelection& rhs)
+{
+	return lhs.backend == rhs.backend &&
+	       lhs.deviceIndex == rhs.deviceIndex &&
+	       lhs.deviceUUID == rhs.deviceUUID;
+}
+
 void ValidateExternalView(const bridge::BackendSelection& selection,
                           const bridge::ExternalMemoryView& view)
 {
@@ -217,6 +225,8 @@ bridge::BackendSelection NeuralExecutor::ResolveBackend(
 
 	{
 		std::lock_guard lock(m_cacheMutex);
+		if (m_cache && !m_previousSelection)
+			m_previousSelection = m_cache->selection;
 		m_cache = SelectionCache{preference, deviceUUID, runtimeReady, selection};
 	}
 	return selection;
@@ -435,13 +445,23 @@ void NeuralExecutor::Synchronize()
 		if (m_cache)
 			selection = m_cache->selection;
 	}
-	try
+	bridge::Synchronize(selection);
+}
+
+void NeuralExecutor::SynchronizePreviousSelection()
+{
+	std::optional<bridge::BackendSelection> previous;
 	{
-		bridge::Synchronize(selection);
+		std::lock_guard lock(m_cacheMutex);
+		previous = m_previousSelection;
 	}
-	catch (const std::exception& error)
+	if (!previous)
+		return;
+	bridge::Synchronize(*previous);
 	{
-		NEURUS_ERR("NeuralExecutor: backend synchronization failed: " << error.what());
+		std::lock_guard lock(m_cacheMutex);
+		if (m_previousSelection && SameSelection(*m_previousSelection, *previous))
+			m_previousSelection.reset();
 	}
 }
 
@@ -463,6 +483,7 @@ render::NeuralPassExecutor NeuralExecutor::MakeHooks()
 		RunNeuralPass(request);
 	};
 	hooks.synchronize = [this] { Synchronize(); };
+	hooks.synchronizePrevious = [this] { SynchronizePreviousSelection(); };
 	return hooks;
 }
 

@@ -371,7 +371,7 @@ FrameWork DeferredRenderer::NextWork() const
 	return FrameWork::Idle;
 }
 
-void DeferredRenderer::ResolveNeuralBackend()
+void DeferredRenderer::ResolveNeuralBackend(std::function<void()> evictedSynchronize)
 {
 	// TODO: route the backend preference through an Editor render request so
 	// the user can configure it later; resolve eagerly when requests arrive.
@@ -402,12 +402,20 @@ void DeferredRenderer::ResolveNeuralBackend()
 	if (targetMode != r_lightingStorageMode)
 	{
 		DrainInFlightFrames();
+		std::function<void()> synchronize = std::move(evictedSynchronize);
+		if (!synchronize)
+		{
+			if (r_neuralExecutor.synchronizePrevious)
+				synchronize = r_neuralExecutor.synchronizePrevious;
+			else if (r_neuralExecutor.synchronize)
+				synchronize = r_neuralExecutor.synchronize;
+		}
 		bool synchronized = true;
-		if (r_neuralExecutor.synchronize)
+		if (synchronize)
 		{
 			try
 			{
-				r_neuralExecutor.synchronize();
+				synchronize();
 			}
 			catch (const std::exception& error)
 			{
@@ -468,8 +476,16 @@ void DeferredRenderer::ResolveNeuralBackend()
 
 void DeferredRenderer::SetNeuralExecutor(render::NeuralPassExecutor executor)
 {
+	std::function<void()> evictedSynchronize;
+	if (r_neuralSelection.backend == bridge::Backend::CUDA)
+	{
+		if (r_neuralExecutor.synchronize)
+			evictedSynchronize = r_neuralExecutor.synchronize;
+		else if (r_neuralExecutor.synchronizePrevious)
+			evictedSynchronize = r_neuralExecutor.synchronizePrevious;
+	}
 	r_neuralExecutor = std::move(executor);
-	ResolveNeuralBackend();
+	ResolveNeuralBackend(std::move(evictedSynchronize));
 }
 
 void DeferredRenderer::HandleNeuralBackend(NeuralBackend backend)
