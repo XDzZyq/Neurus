@@ -1,3 +1,4 @@
+import json
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -818,6 +819,11 @@ def test_symbols_share_across_ports_and_cameras():
 
 from neurus.render.neural import runtime as neural_runtime
 
+
+def _port_layout(inputs, outputs):
+    return json.dumps({"inputs": inputs, "outputs": outputs})
+
+
 _SCALE_SOURCE = """
 import torch
 from neurus.render.neural import Pass
@@ -832,6 +838,11 @@ class NeuralPass(Pass):
         return image * 2
 """
 
+_SCALE_LAYOUT = _port_layout(
+    [{"name": "image", "kind": "image", "model_dtype": "float16"}],
+    [{"name": "outputImage", "model_dtype": "float16", "storage_dtype": "float16"}],
+)
+
 
 def _cpu_external(tensor, width, height):
     return select_backend("cpu", bytes(16)).import_external_memory(
@@ -840,7 +851,7 @@ def _cpu_external(tensor, width, height):
     )
 
 
-def _run_cpu_external(source, width=2, height=3, camera_producer=None,
+def _run_cpu_external(source, layout, width=2, height=3, camera_producer=None,
                       as_capsules=False):
     source_tensor = torch.randn(height, width, 4, dtype=torch.float16)
     output_tensor = torch.zeros_like(source_tensor)
@@ -849,25 +860,29 @@ def _run_cpu_external(source, width=2, height=3, camera_producer=None,
     if as_capsules:
         input_producer = input_producer.__dlpack__()
         output_producer = output_producer.__dlpack__()
-    result = neural_runtime.run(
-        source, "cpu", "0", str(width), str(height),
-        input_producer, output_producer, camera_producer)
+    producers = [input_producer]
+    if camera_producer is not None:
+        producers.append(camera_producer)
+    producers.append(output_producer)
+    result = neural_runtime.run(source, "cpu", "0", layout, *producers)
     assert result == ""
     return source_tensor, output_tensor
 
 
 def test_runtime_cpu_external_execution_and_model_cache():
     assert neural_runtime.cuda_device_count().isdigit()
-    source, output = _run_cpu_external(_SCALE_SOURCE)
+    source, output = _run_cpu_external(_SCALE_SOURCE, _SCALE_LAYOUT)
     torch.testing.assert_close(output, source * 2)
-    source2, output2 = _run_cpu_external(_SCALE_SOURCE, width=1, height=2)
+    source2, output2 = _run_cpu_external(
+        _SCALE_SOURCE, _SCALE_LAYOUT, width=1, height=2)
     torch.testing.assert_close(output2, source2 * 2)
 
     other_source = _SCALE_SOURCE.replace("image * 2", "image * 3")
-    source3, output3 = _run_cpu_external(other_source)
+    source3, output3 = _run_cpu_external(other_source, _SCALE_LAYOUT)
     torch.testing.assert_close(output3, source3 * 3)
 
-    capsule_source, capsule_output = _run_cpu_external(_SCALE_SOURCE, as_capsules=True)
+    capsule_source, capsule_output = _run_cpu_external(
+        _SCALE_SOURCE, _SCALE_LAYOUT, as_capsules=True)
     torch.testing.assert_close(capsule_output, capsule_source * 2)
 
 
@@ -891,6 +906,14 @@ class NeuralPass(Pass):
         )
         return (image.float() * factor).to(torch.float16)
 """
+
+_CAMERA_LAYOUT = _port_layout(
+    [
+        {"name": "image", "kind": "image", "model_dtype": "float16"},
+        {"name": "camera", "kind": "camera", "model_dtype": "float32"},
+    ],
+    [{"name": "outputImage", "model_dtype": "float16", "storage_dtype": "float16"}],
+)
 
 
 def _camera_producer(view_proj, view):
@@ -916,7 +939,7 @@ def test_runtime_camera_dlpack_preserves_row_major_matrices():
     ])
     camera = _camera_producer(view_proj, view)
     source, output = _run_cpu_external(
-        _CAMERA_SOURCE,
+        _CAMERA_SOURCE, _CAMERA_LAYOUT,
         camera_producer=camera.__dlpack__(),
     )
     # If transpose were skipped, swapped upper/lower entries would give:
@@ -936,20 +959,20 @@ def test_runtime_camera_argument_validation():
     bad_dtype = NeurusBridge().allocate((2, 4, 4), "float16")
     with pytest.raises(ValueError, match="camera: expected shape"):
         neural_runtime.run(
-            _SCALE_SOURCE, "cpu", "0", "1", "1",
-            input_producer, output_producer, bad_shape)
+            _SCALE_SOURCE, "cpu", "0", _CAMERA_LAYOUT,
+            input_producer, bad_shape, output_producer)
     with pytest.raises(ValueError, match="camera: expected dtype"):
         neural_runtime.run(
-            _SCALE_SOURCE, "cpu", "0", "1", "1",
-            input_producer, output_producer, bad_dtype)
+            _SCALE_SOURCE, "cpu", "0", _CAMERA_LAYOUT,
+            input_producer, bad_dtype, output_producer)
     with pytest.raises(ValueError, match="not declared"):
         neural_runtime.run(
-            _SCALE_SOURCE, "cpu", "0", "1", "1",
-            input_producer, output_producer, camera)
+            _SCALE_SOURCE, "cpu", "0", _CAMERA_LAYOUT,
+            input_producer, camera, output_producer)
     with pytest.raises(ValueError, match="missing camera input"):
         neural_runtime.run(
-            _CAMERA_SOURCE, "cpu", "0", "1", "1",
-            input_producer, output_producer, None)
+            _CAMERA_SOURCE, "cpu", "0", _SCALE_LAYOUT,
+            input_producer, output_producer)
 
 
 def test_runtime_argument_validation():
@@ -959,14 +982,15 @@ def test_runtime_argument_validation():
     output = torch.zeros_like(source)
     input_producer = _cpu_external(source, 1, 1)
     output_producer = _cpu_external(output, 1, 1)
-    base = [_SCALE_SOURCE, "cpu", "0", "1", "1", input_producer, output_producer]
+    base = [_SCALE_SOURCE, "cpu", "0", _SCALE_LAYOUT, input_producer, output_producer]
     mutation_cases = [
         (0, "", "source"),
         (1, "metal", "backend"),
         (2, "-2", "device_index"),
         (2, "bogus", "device_index"),
-        (3, "0", "width"),
-        (4, "0", "height"),
+        (3, "", "port_layout"),
+        (3, "not json", "port_layout"),
+        (3, json.dumps({}), "port_layout"),
     ]
     for index, value, match in mutation_cases:
         args = list(base)
@@ -976,18 +1000,17 @@ def test_runtime_argument_validation():
 
 
 def test_runtime_rejects_tensor_contract_mismatches():
-    source = torch.randn(2, 2, 4, dtype=torch.float16)
-    output = torch.zeros_like(source)
-    input_producer = _cpu_external(source, 2, 2)
+    output = torch.zeros(2, 2, 4, dtype=torch.float16)
     output_producer = _cpu_external(output, 2, 2)
-    with pytest.raises(ValueError, match="image: expected shape"):
+    bad_input = DLPackProducer(torch.zeros(2, 2, 1, dtype=torch.float16))
+    with pytest.raises(ValueError, match="input image: expected shape"):
         neural_runtime.run(
-            _SCALE_SOURCE, "cpu", "0", "1", "1",
-            input_producer, output_producer)
+            _SCALE_SOURCE, "cpu", "0", _SCALE_LAYOUT,
+            bad_input, output_producer)
     float_output = DLPackProducer(torch.zeros(1, 1, 4, dtype=torch.float32))
     with pytest.raises(ValueError, match="outputImage: expected dtype"):
         neural_runtime.run(
-            _SCALE_SOURCE, "cpu", "0", "1", "1",
+            _SCALE_SOURCE, "cpu", "0", _SCALE_LAYOUT,
             _cpu_external(torch.zeros(1, 1, 4, dtype=torch.float16), 1, 1),
             float_output)
 
@@ -995,6 +1018,254 @@ def test_runtime_rejects_tensor_contract_mismatches():
 def test_runtime_propagates_forward_errors_and_recovers():
     failing = _SCALE_SOURCE.replace("return image * 2", "raise RuntimeError('boom')")
     with pytest.raises(RuntimeError, match="boom"):
-        _run_cpu_external(failing)
-    source, output = _run_cpu_external(_SCALE_SOURCE)
+        _run_cpu_external(failing, _SCALE_LAYOUT)
+    source, output = _run_cpu_external(_SCALE_SOURCE, _SCALE_LAYOUT)
     torch.testing.assert_close(output, source * 2)
+
+
+_DESCRIBE_SOURCE = """
+import torch
+from neurus.render.neural import Pass
+
+class NeuralPass(Pass):
+    def __init__(self):
+        super().__init__()
+        self.def_input("color", shape=("H", "W", 4), dtype=torch.float32, format="rgba8srgb")
+        self.def_camera("primary")
+        self.def_buffer_input("lights", type="UniformBuffer", shape=("N", 12), dtype=torch.float32)
+        self.def_output("out", like="color")
+
+    def forward(self, color, primary, lights):
+        raise AssertionError("forward must not run during describe")
+"""
+
+
+def test_describe_instantiates_without_forward():
+    cache_before = neural_runtime._EXECUTOR
+    key_before = neural_runtime._EXECUTOR_KEY
+    manifest = neural_runtime.describe(_DESCRIBE_SOURCE)
+    assert isinstance(manifest, str)
+    assert json.loads(manifest) == {
+        "inputs": [
+            {
+                "kind": "image", "name": "color", "type": "sampler2D",
+                "model_dtype": "float32", "storage_dtype": "uint8",
+                "shape": ["H", "W", 4], "format": "rgba8srgb", "usage": "color_sampled",
+            },
+            {"kind": "camera", "name": "primary", "type": "CameraUBO"},
+            {
+                "kind": "buffer", "name": "lights", "type": "UniformBuffer",
+                "dtype": "float32", "shape": ["N", 12],
+            },
+        ],
+        "outputs": [
+            {
+                "kind": "image", "name": "out", "type": "image2D",
+                "model_dtype": "float32", "storage_dtype": "uint8",
+                "shape": ["H", "W", 4], "format": "rgba8srgb", "usage": "color_sampled",
+            },
+        ],
+    }
+    assert neural_runtime._EXECUTOR is cache_before
+    assert neural_runtime._EXECUTOR_KEY == key_before
+
+    with pytest.raises(SyntaxError):
+        neural_runtime.describe("class NeuralPass(:\n    pass\n")
+    with pytest.raises(ValueError, match="NeuralPass"):
+        neural_runtime.describe("value = 1\n")
+    with pytest.raises(TypeError, match="Pass"):
+        neural_runtime.describe("class NeuralPass:\n    pass\n")
+    with pytest.raises(RuntimeError, match="init failure"):
+        neural_runtime.describe("""
+from neurus.render.neural import Pass
+
+class NeuralPass(Pass):
+    def __init__(self):
+        raise RuntimeError("init failure")
+""")
+    with pytest.raises(ValueError, match="source"):
+        neural_runtime.describe("")
+
+
+def test_runtime_dynamic_inputs_outputs_and_conditional_dtype(monkeypatch):
+    matching_source = """
+import torch
+from neurus.render.neural import Pass
+
+class NeuralPass(Pass):
+    def __init__(self):
+        super().__init__()
+        self.def_input("image", shape=("H", "W", 4), dtype=torch.float16)
+        self.def_output("outputImage", like="image")
+
+    def forward(self, image):
+        return image * 2
+"""
+    matching_layout = _port_layout(
+        [{"name": "image", "kind": "image", "model_dtype": "float16"}],
+        [{"name": "outputImage", "model_dtype": "float16", "storage_dtype": "float16"}],
+    )
+    source_tensor = torch.ones(2, 3, 4, dtype=torch.float16)
+    output_tensor = torch.zeros_like(source_tensor)
+    calls = []
+    original_to = torch.Tensor.to
+
+    def counting_to(tensor, *args, **kwargs):
+        calls.append((args, kwargs))
+        return original_to(tensor, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(torch.Tensor, "to", counting_to)
+        result = neural_runtime.run(
+            matching_source, "cpu", "0", matching_layout,
+            DLPackProducer(source_tensor),
+            DLPackProducer(output_tensor),
+        )
+    assert result == ""
+    assert calls == []
+    torch.testing.assert_close(output_tensor, source_tensor * 2)
+
+    dynamic_source = """
+import torch
+from neurus.render.neural import Pass
+
+class NeuralPass(Pass):
+    def __init__(self):
+        super().__init__()
+        self.def_input("image", shape=("H", "W", 4), dtype=torch.float32, format="rgba16f")
+        self.def_buffer_input("weights", shape=("N", 4), dtype=torch.float32)
+        self.def_camera("camera")
+        self.def_output("outputImage", shape=("H", "W", 4), dtype=torch.float32, format="rgba16f")
+
+    def forward(self, image, weights, camera):
+        return image * weights[0, 0] + camera.view_proj[0, 1]
+"""
+    dynamic_layout = _port_layout(
+        [
+            {"name": "image", "kind": "image", "model_dtype": "float32"},
+            {"name": "weights", "kind": "buffer", "model_dtype": "float32"},
+            {"name": "camera", "kind": "camera", "model_dtype": "float32"},
+        ],
+        [{"name": "outputImage", "model_dtype": "float32", "storage_dtype": "float16"}],
+    )
+    half_image = torch.full((2, 3, 4), 3.0, dtype=torch.float16)
+    weights = torch.full((4, 4), 5.0, dtype=torch.float32)
+    view_proj = torch.eye(4)
+    view_proj[0, 1] = 7.0
+    camera = _camera_producer(view_proj, torch.eye(4))
+    target = torch.zeros(2, 3, 4, dtype=torch.float16)
+    calls.clear()
+    with monkeypatch.context() as patch:
+        patch.setattr(torch.Tensor, "to", counting_to)
+        result = neural_runtime.run(
+            dynamic_source, "cpu", "0", dynamic_layout,
+            DLPackProducer(half_image),
+            DLPackProducer(weights),
+            camera.__dlpack__(),
+            DLPackProducer(target),
+        )
+    assert result == ""
+    assert len(calls) == 3
+    called_args = [args[0] if args else kwargs for args, kwargs in calls]
+    assert called_args.count(torch.float32) == 1
+    assert called_args.count(torch.device("cpu")) == 1
+    assert called_args.count(torch.float16) == 1
+    torch.testing.assert_close(target, torch.full_like(target, 22.0))
+
+
+def test_runtime_multiple_cameras_and_ordered_producers():
+    source = """
+import torch
+from neurus.render.neural import Pass
+
+class NeuralPass(Pass):
+    def __init__(self):
+        super().__init__()
+        self.def_input("image", shape=("H", "W", 4), dtype=torch.float16)
+        self.def_camera("primary")
+        self.def_buffer_input("weights", shape=("N", 4), dtype=torch.float32)
+        self.def_camera("secondary")
+        self.def_output("first", like="image")
+        self.def_output("second", like="image")
+
+    def forward(self, image, primary, weights, secondary):
+        base = image.float() * weights[0, 0]
+        return {
+            "first": (base + primary.view_proj[0, 1] * 2.0).half(),
+            "second": (base + secondary.view[1, 0] * 3.0).half(),
+        }
+"""
+    layout = _port_layout(
+        [
+            {"name": "image", "kind": "image", "model_dtype": "float16"},
+            {"name": "primary", "kind": "camera", "model_dtype": "float32"},
+            {"name": "weights", "kind": "buffer", "model_dtype": "float32"},
+            {"name": "secondary", "kind": "camera", "model_dtype": "float32"},
+        ],
+        [
+            {"name": "first", "model_dtype": "float16", "storage_dtype": "float16"},
+            {"name": "second", "model_dtype": "float16", "storage_dtype": "float16"},
+        ],
+    )
+    image = torch.ones(2, 3, 4, dtype=torch.float16)
+    weights = torch.full((4, 4), 5.0, dtype=torch.float32)
+    primary_proj = torch.eye(4)
+    primary_proj[0, 1] = 7.0
+    primary_view = torch.eye(4)
+    primary_view[1, 0] = 11.0
+    secondary_proj = torch.eye(4)
+    secondary_proj[0, 1] = 13.0
+    secondary_view = torch.eye(4)
+    secondary_view[1, 0] = 17.0
+    primary_camera = _camera_producer(primary_proj, primary_view)
+    secondary_camera = _camera_producer(secondary_proj, secondary_view)
+    first = torch.zeros_like(image)
+    second = torch.zeros_like(image)
+    result = neural_runtime.run(
+        source, "cpu", "0", layout,
+        _cpu_external(image, 3, 2),
+        primary_camera.__dlpack__(),
+        DLPackProducer(weights),
+        secondary_camera.__dlpack__(),
+        DLPackProducer(first),
+        DLPackProducer(second),
+    )
+    assert result == ""
+    torch.testing.assert_close(first, torch.full_like(first, 19.0))
+    torch.testing.assert_close(second, torch.full_like(second, 56.0))
+
+    with pytest.raises(ValueError, match="producers"):
+        neural_runtime.run(source, "cpu", "0", layout, *([None] * 5))
+    with pytest.raises(ValueError, match="port_layout"):
+        neural_runtime.run(source, "cpu", "0", "{", *([None] * 6))
+
+    duplicate_layout = _port_layout(
+        [
+            {"name": "image", "kind": "image", "model_dtype": "float16"},
+            {"name": "image", "kind": "image", "model_dtype": "float16"},
+        ],
+        [{"name": "first", "model_dtype": "float16", "storage_dtype": "float16"}],
+    )
+    with pytest.raises(ValueError, match="duplicate"):
+        neural_runtime.run(source, "cpu", "0", duplicate_layout, *([None] * 3))
+
+    bad_kind_layout = _port_layout(
+        [{"name": "image", "kind": "texture", "model_dtype": "float16"}],
+        [{"name": "first", "model_dtype": "float16", "storage_dtype": "float16"}],
+    )
+    with pytest.raises(ValueError, match="kind"):
+        neural_runtime.run(source, "cpu", "0", bad_kind_layout, *([None] * 2))
+
+    bad_output_layout = _port_layout(
+        [{"name": "image", "kind": "image", "model_dtype": "float16"}],
+        [{"name": "first", "model_dtype": "float16"}],
+    )
+    with pytest.raises(ValueError, match="storage_dtype"):
+        neural_runtime.run(source, "cpu", "0", bad_output_layout, *([None] * 2))
+
+    bad_dtype_layout = _port_layout(
+        [{"name": "image", "kind": "image", "model_dtype": "not_a_dtype"}],
+        [{"name": "first", "model_dtype": "float16", "storage_dtype": "float16"}],
+    )
+    with pytest.raises(ValueError, match="dtype"):
+        neural_runtime.run(source, "cpu", "0", bad_dtype_layout, *([None] * 2))
