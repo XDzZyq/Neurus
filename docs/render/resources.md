@@ -194,17 +194,107 @@ The shadow intensity array (R8_UNORM, layered 2D_ARRAY) is created via `RenderCa
 - Uploaded by `UploadManager::UploadEnvironment(std::shared_ptr<const ImageData>)`, which bakes both cubemaps, and registered with `RenderCache::UseEnvironmentGPU(envId, std::move(envGPU))` - a fresh `shared_ptr<const EnvironmentTable>` with the entry added or replaced. No drain is needed for the replace: the frames already submitted keep the old table alive until their fences.
 - Read per-frame by `LightingPass` via `RenderCache::GetEnvironmentGPU(envId)`, which reads the live table at record time; the table the frame holds (see `DeferredRenderer::HeldTables`) is what keeps the entry it recorded against alive after a replace.
 - `RenderCache::RemoveEnvironmentGPU(envId)` installs a table without the entry; the cubemaps live on in any table a submitted frame still holds.
+- The `Environment` data node resolves its `irradiance`/`prefiltered` outputs to the selected environment's cubemap textures, or to `RenderCache::GetFallbackEnvironmentCube()` when no environment is selected. The fallback cube is owned by `RenderCache`; `LightingPass` declares `clearWhenUndefined` on its fallback-image reads so the graph clears the cube if it is still Undefined.
+
+## Storage buffers and external views
+
+Renderer storage buffers are `Buffer` subclasses (`src/render/buffers/`):
+`CPUBuffer` is a permanently mapped host-visible coherent allocation
+(`ExternalMemoryKind::HostPointer`), `GPUBuffer` is device-local with staging
+(`OpaqueHandle` only when allocated with an external handle type), and
+`InteropBuffer` is a dedicated device-local export allocation. `Buffer`
+exposes `ExternalMemory()` (empty when the allocation has no external view) and
+`ExternalGeneration()` (zero without an external view; otherwise the generated
+allocation identity). `Buffer::createBuffer` adds
+`VkExternalMemoryBufferCreateInfo` and a dedicated `VkExportMemoryAllocateInfo`
+when a handle type is supplied; `GPUBuffer` creates the Bridge
+`ExternalBuffer` handle and fails allocation if the driver cannot export it.
+Bridge's `QueryVulkanInterop` reports the required device extensions, handle
+type and storage-buffer exportability (`VulkanInteropPlan::storageBufferExternalMemory`);
+`DefaultStorageBufferExternalHandleType` returns a handle only when that plan
+reports storage-buffer export, and device-local default allocations expose no
+external view.
+
+`ArrayBuffer<T>` selects its backing through `StorageBufferMode`
+(`src/render/buffers/Buffer.hpp`):
+
+| Mode | Backing | External view |
+|---|---|---|
+| `DeviceLocal` (default) | `GPUBuffer` | none (`ExternalGeneration()` is 0) |
+| `DeviceExportable` | `GPUBuffer` with a dedicated exportable allocation | `OpaqueHandle` via Bridge `ExternalBuffer` |
+| `HostVisibleExternal` | mapped `CPUBuffer` | `HostPointer` (mapped address) |
+
+- `ArrayBuffer<T>::Upload` grows the capacity through `Resize` when the new
+  element count exceeds it, then writes in place; `Update` overwrites one
+  element; `Resize` copies old contents to a new backing and releases the old
+  one at zero size. `size()` is the logical element count and `capacity()` the
+  allocated element count.
+- `SetStorageMode` recreates an allocated backing at the same capacity, copies
+  existing contents and changes the mode; `SetExternalMemoryHandleType`
+  configures the export handle for later `DeviceExportable` allocations.
+- In-place writes (`Upload`/`Update`/`Write`) preserve the backing allocation,
+  its external handle and `ExternalGeneration()`. Resize, backing recreation or
+  a storage-mode switch creates a new allocation and advances the generation.
+- `BufferResource()` returns the non-owning backing `Buffer*` (null when
+  uninitialised) in every mode; `ExternalMemory()`/`ExternalGeneration()`
+  forward the backing allocation. `GetDescriptorInfo(offset, range)` names a
+  logical descriptor range that may be smaller than the driver allocation size
+  (`ExternalMemoryView::allocationSize` is the allocation, not the logical
+  range).
+- The keyed pool in `RenderCache` (`AcquireExternalBuffer`, etc.) is separate
+  from data-node storage: it owns host-visible `CPUBuffer` or device-external
+  `InteropBuffer` entries keyed per consumer role, with the same
+  generation-on-recreate rule.
 
 ## LightingCache
 
-`LightingCache` (`src/render/resources/LightingCache.hpp`) manages point light and sun light SSBOs (device-local `GPUBuffer`s).
+`LightingCache` (`src/render/resources/LightingCache.hpp`) manages the point, sun, spot and area light SSBOs as four `ArrayBuffer<T>` instances - defaulting to `DeviceLocal` and switchable to `DeviceExportable` or `HostVisibleExternal` - plus the two LTC lookup textures (`GetLTC(1)`/`GetLTC(2)`).
 
-- Built by `UploadManager` (it needs a queue) and handed over with `RenderCache::SetLightingCache(std::unique_ptr<LightingCache>)`, so `RenderCache` never has to store a queue/qfi of its own.
-- Updated via `RenderCache::UpdateLighting(variantDict)` - accepts a map of `variant<PointLightStruct, SunLightStruct>` keyed by light UID.
+- Built by `UploadManager` (it needs a queue) and handed over with `RenderCache::SetLightingCache(std::unique_ptr<LightingCache>)`, so `RenderCache` never has to store a queue/qfi of its own; `RenderCache` forwards its external handle type and any pending storage mode to the attached cache.
+- Updated via `RenderCache::UpdateLighting(lightDict)` - accepts per-light `LightUpload` values keyed by light UID. Each light kind owns an `ArrayBuffer`; the full `Update*Lights` rebuild stores the vector and uploads it (an empty vector sets the logical count to zero and may retain capacity), and the single-element `Update*Light` overwrites one SSBO element and the retained vector.
+- `SetStorageMode(mode)` switches all four arrays, recreates their allocated backing buffers at the current capacity and re-uploads the retained light vectors; capacity and logical counts are preserved but every external view and generation is invalidated, so the caller must drain in-flight frames and synchronize any accelerator consumer first. `RenderCache::SetLightingStorageMode(mode)` forwards to the attached cache and records the configured mode.
+- `Get*LightBuffer()` returns each SSBO as a mode-neutral tracked `Buffer*` (null when no backing buffer has been allocated); the legacy `Get*SSBO()` accessors return `const GPUBuffer*` and are null in `HostVisibleExternal` or when uninitialised. `Get*LightCount()`/`Get*LightCapacity()` report logical and allocated element counts; a zero logical count still resolves no `LightingData` output.
 - `RenderCache::GetLightingCache()` returns the `LightingCache` for per-frame SSBO binding by `LightingPass`.
-- Also defines `PointLightStruct`, `SunLightStruct` (std140-compatible, 48 bytes), and `LightingPushConstants` (176 bytes) - byte-for-byte matches with the GLSL shaders.
+- The `LightingData` data node exposes `pointLights`, `sunLights`, `spotLights` and `areaLights` as `StorageBuffer` outputs resolving these SSBOs; `AreaLightLUT` exposes `ltc1` and `ltc2` as `sampler2D` outputs resolving the LTC textures.
+- Also defines `PointLightStruct`, `SunLightStruct` (std140-compatible, 48 bytes), `SpotLightStruct` and `AreaLightStruct` (64 bytes), and `LightingPushConstants` (176 bytes) - byte-for-byte matches with the GLSL shaders.
 
 Per-member std140/std430 offset tables for the light structs were dropped; only the total sizes are `static_assert`-guarded, so member-by-member offsets now live only on the GLSL side (worth re-documenting).
+
+## Data nodes
+
+Data nodes are compile-time provider endpoints in the render graph whose output
+values resolve per frame through `ResolveDataOutput()`
+(`src/render/render_graph/DataResources.cpp`):
+
+| Kind | Outputs | Provider |
+|---|---|---|
+| `Camera` | `camera` (`CameraUBO`) | `CameraGPU` active-frame uniform buffer |
+| `Environment` | `irradiance`, `prefiltered` (`samplerCube`) | `EnvironmentGPU` textures, or the fallback environment cube |
+| `AreaLightLUT` | `ltc1`, `ltc2` (`sampler2D`) | `LightingCache` LTC tables |
+| `LightingData` | `pointLights`, `sunLights`, `spotLights`, `areaLights` (`StorageBuffer`) | `LightingCache` SSBOs |
+
+Resolving an output returns the descriptor the consumer writes plus the tracked
+`Image*`/`Buffer*` that participates in graph access planning (null for
+untracked handles such as the camera UBO). For a buffer provider it also
+returns the tracked buffer's external-memory view and allocation generation
+(`DataOutputResolution::externalBufferView`/`externalBufferGeneration`).
+`LightingData` resolves each light kind from `Get*LightBuffer()` and its logical
+light count: the descriptor range is `count * sizeof(struct)` (the live light
+payload, not the buffer's larger capacity), and the output is invalid when the
+tracked buffer is missing or the logical light count/byte size is zero.
+`ResolvePassResources` passes descriptor, tracked buffer, external view and
+generation into `PassResources::SetInputBuffer`;
+`InputBufferResource`, `InputBufferExternalView` and
+`InputBufferExternalGeneration` retain them for consumers such as zero-copy
+`NeuralPass` buffer inputs (which check the generation against the live
+`Buffer` before import).
+
+Data-node outputs are not graph-allocated images and are not installed in
+`RenderCache::ResourcePlan`; their concrete resources participate in the access
+plan by pointer identity and tracked state. A provider must leave an external
+resource in a valid state before execution or declare its access so the planner
+can transition or clear it, as the fallback environment cube does through
+`clearWhenUndefined`.
 
 ## CameraGPU
 
@@ -251,13 +341,18 @@ Barrier::Transition(cmdBuf, myImage, ImageState::ColorShaderRead);
 - `Image` tracks its logical state via `ImageState m_state`.
 - `Barrier::Transition(cmd, image, after)` reads `image.State()` as the "before" layout, emits a `vkCmdPipelineBarrier2`, and updates `m_state` to `after`.
 - `Barrier::Transition(cmd, image, after, subresourceRange)` does the same but with an explicit subresource range - it does **not** update `m_state` (the caller must manage state for partial transitions).
+- `Barrier::Transition(cmd, image, before, after)` (and the corresponding `Buffer` overload) uses explicit states and does **not** read or update tracked state. Graph execution uses these explicit overloads; `Barrier::SetState(image/buffer, state)` commits final tracked state without emitting a barrier, and `RenderGraph::Execute` calls it through `CommitGraphBarrierPlan` after recording succeeds.
 - Raw `vk::ImageMemoryBarrier2` is acceptable **only** for:
   - Raw `VkImage` handles not wrapped in `Image` (e.g. swapchain images)
   - Same-layout memory barriers (`eGeneral -> eGeneral`) within compute passes
 
 **Access masks carry the read bits, not just the write bits.** `ColorAttachment` and `DepthAttachment` map to `...AttachmentWrite | ...AttachmentRead`, because an attachment reached with `VK_ATTACHMENT_LOAD_OP_LOAD` (DebugPass draws over its target) or consumed by the depth test without depth writes (DebugPass again) *reads* the image through the attachment stage - a write-only `dstAccessMask` leaves the previous writer's data unavailable to the load, which on a tiler shows up as stale tiles blended into the frame. Passes that only clear-and-write are unaffected by the wider mask.
 
-**A pass transitions the images it is about to *use*, and leaves its own outputs in its own write state.** A producer must never pre-transition an output into the state it guesses the next consumer wants. `Barrier::Transition` derives the `srcAccessMask` from the state the image is *currently* in, so a producer that hands over e.g. `TransferSrc` gives the consumer's own barrier a src scope of `eTransferRead` - which names no writes, makes none available, and so creates a memory dependency covering nothing. `ComposePass` used to end with `Transition(ComposedOutput, TransferSrc)` "ready for the blit"; `DebugPass`'s `TransferSrc -> ColorAttachment` barrier then failed to order its overlay against `ComposePass`'s compute writes, and on MoltenVK the compute and render encoders overlapped: every frame kept a different random subset of the overlay's tiles with `ComposePass`'s output in the rest - a per-frame-random tear that no amount of extra serialization *after* `DebugPass` could fix. The rule now: `ComposePass`/`FXAAPass` leave their output in `ShaderWrite`, `OverlayCopyPass` reads that scene tail (`ColorShaderRead`) and leaves `OverlayOutput` in `ShaderWrite`, `DebugPass` and `GizmoPass` leave `OverlayOutput` in `ColorAttachment`, and the swapchain blit in `DeferredRenderer::recordFrame` transitions its own source to `TransferSrc`. The same hazard shape applies unchanged now that `DebugPass` runs after `OverlayCopyPass` - the upstream compute dispatch whose writes its barrier must cover is the copy's rather than `FXAA`'s, but it is still `ShaderWrite -> ColorAttachment` out of a compute pass, so nothing about the pattern moves. `GizmoPass` then transitions the same image `ColorAttachment -> ColorAttachment`, which is *not* a no-op: `Barrier::Transition` does not early-out when before == after, so the write-after-write dependency between the two overlay passes is still emitted. Note that validation does not catch this - the layouts are all consistent - so synchronization validation plus a coloured `LOAD_OP_CLEAR` probe is the way to find it.
+**Graph frame resources are graph-owned.** A pass `Record`, `RecordRead` or `RecordWrite` must not call `Barrier::Transition` for any frame-executed graph resource, nor read `Image::State()` to decide barrier or layout behavior. Passes declare ports, per-port overrides (`GraphPortAccessOverrides()`) and extra image/buffer accesses (`CollectGraphAccesses()`); `RenderGraph` resolves those declarations, plans every `before -> after` transition, fallback clear and ordering edge (`GraphBarrierPlan.hpp`), and commits the final tracked states after all recording succeeds. The planner always emits a transition before the consumer access from the resource's actual tracked state, never as a producer epilogue; `clearWhenUndefined` on a still-Undefined read becomes `current -> TransferDst` with a clear followed by `TransferDst -> requiredState`.
+
+This contract exists because the old pass-owned epilogue transitions were fragile. `Barrier::Transition` derives `srcAccessMask` from the state the image is currently in, so a producer that pre-transitioned an output to a guessed consumer state (for example `TransferSrc` "ready for the blit") gave the consumer's own barrier a source scope that named none of the producer's writes; on MoltenVK the compute and render encoders overlapped and every frame kept a different random subset of overlay tiles, with zero validation errors. The graph planner emits a barrier for every write, including same-state writes, which preserves write-after-write ordering between consecutive writers, including the same-state `DebugPass` -> `GizmoPass` pair, without pass-side transition code. Note that validation does not catch access-scope bugs - the layouts are all consistent - so synchronization validation plus a coloured `LOAD_OP_CLEAR` probe remains the way to find them.
+
+**Resources outside graph execution remain utility-owned.** One-shot uploads and the IBL bake, the swapchain present blit, screenshot/readback helpers and image/buffer load/save utilities use the tracking barrier overloads and manage their own state (saving and restoring it when they borrow a graph resource). Pass-local constants that are not graph resources - SSAO params/noise buffers and the shadow face-VP table - remain pass-owned descriptor writes through `CollectGraphBuffers`.
 
 **`Undefined`/`Invalid` use `eAllCommands`, never `eTopOfPipe`, as a source stage.** They only ever appear as the "before" state of a discard transition, so the access mask stays empty - but `eTopOfPipe` in a `srcStageMask` creates no execution dependency at all, which leaves a discard transition unordered against whoever last read the image. The concrete case is the swapchain image: it is transitioned `Undefined -> TransferDst` for the final blit while the presentation engine may still be reading it. For the same reason the submit waits the acquire semaphore at `eColorAttachmentOutput | eTransfer` - the first use of a swapchain image on this path is a transfer, not a color-attachment write. Both were caught by synchronization validation (`SYNC-HAZARD-WRITE-AFTER-READ` at `vkQueueSubmit`); re-run it with `VK_LAYER_ENABLES=VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT` after touching barriers or submit scopes.
 

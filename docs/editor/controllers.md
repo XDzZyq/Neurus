@@ -383,7 +383,10 @@ Editor retains shader creation routing and resource pooling. The graph assignmen
 only a pass's primary shader when that pass owns several recipes. Before applying a checked
 replacement, `ShaderController` checks each built-in consumer's fixed port roles and descriptor
 bindings. A compatible rename is allowed; adding a camera input to Compose is not. Geometry
-already declares its camera input. Only custom compute passes can extend their interface.
+already declares its camera input. Only custom compute passes can extend their interface from
+shader declarations, and neural passes from their compiled Python manifest; a compatible
+`NeuralPass` compile publishes source plus manifest and reconciles its sockets through the
+dynamic port path.
 
 ## RenderConfigController
 

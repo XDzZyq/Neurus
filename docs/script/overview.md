@@ -159,15 +159,68 @@ compiled local size (`local_size_z = 1`). See
 [custom compute nodes](../render/render-graph.md#custom-compute-nodes) for the
 resource and validation contract.
 
-To run a neural pass, add `NeuralPass` and connect an RGBA16F producer. The node
-starts with an identity Python pass. To receive the current camera, also
-connect `g.connect(g.nodes["camera"].outputs["camera"], neural.inputs["camera"])`
-and call `self.def_camera()` in the pass module; `forward(self, image, camera)`
-then receives a `Camera(nn.Module)` with row-major float32 4x4 `view_proj` and
-`view` buffers matching the shared `CameraUBO`. Connecting the camera without
-`def_camera()`, or declaring `def_camera()` without a connected camera, fails
-explicitly. Its shader stores Python source and uses Neurus's `Pass`, which
-inherits `torch.nn.Module`:
+To run a neural pass, add `NeuralPass`; it starts with an identity Python pass
+(`image` -> `outputImage`, `rgba16f`/`float16`) and its compiled identity
+manifest. A neural node's graph sockets come from the `NeuralManifest` stored
+with its pooled `NeuralShader`, not from any fixed port name or Python source
+parsing. `shader.code` edits the Python draft; `shader.compile()` instantiates
+`NeuralPass` in Python through `runtime.describe`, extracts and validates its
+ordered declarations, updates the node's sockets, and publishes the compiled
+source plus manifest. Undo/redo restores both and reconciles sockets. A failed
+compile keeps the previous compiled source, manifest and sockets; publication
+with uncompiled edits or a changed or missing compiled manifest is rejected,
+and a connected obsolete socket stays as a diagnostic until it is rewired or
+disconnected. Use `neural.create_shader()` if the node has no assigned shader.
+Its `Pass` inherits `torch.nn.Module`, and the Shader Editor shows only Python
+code for this node.
+
+Declare ports in `Pass.__init__`:
+
+- `def_input(name, *, shape, dtype=None, format=None, usage=None)` declares a
+  required image input. `format` is one of `rgba16f`, `rgba8unorm`,
+  `rgba8srgb`, `r8unorm`, `r32uint`, `r32sfloat`, `d32sfloat`; without one it
+  is inferred only when unambiguous (`float16` 4-channel -> `rgba16f`, `uint8`
+  4-channel -> `rgba8unorm`, `uint8` 1-channel -> `r8unorm`, `uint32`
+  1-channel -> `r32uint`, `float32` 1-channel -> `r32sfloat`). Shapes are
+  symbolic with the format's channel count (`(H, W, 4)` or `(H, W, 1)`), and
+  symbols must agree across ports. `dtype` is the model-facing dtype, defaults
+  to the format's storage dtype, and may be any standard dense Torch dtype
+  independent of storage; conversion happens only when the dtypes differ.
+  `usage` defaults from the format (`storage_sampled`, `color_sampled` for
+  `rgba8srgb`, `depth_sampled` for `d32sfloat`) and must be compatible.
+- `def_output(name, *, shape=None, dtype=None, like=None, format=None, usage=None)`
+  declares an image output; outputs cannot be buffers or cameras. `like=`
+  copies an input's full spec, format and usage and cannot be combined with
+  other spec arguments.
+- `def_camera(name="camera")` declares a required `CameraUBO` input. The name
+  is any valid identifier and multiple cameras are allowed; `forward` receives
+  `Camera(nn.Module)` with row-major float32 4x4 `view_proj` and `view`
+  buffers matching the shared `CameraUBO`. C++ copies the active frame camera
+  matrices from `CameraGPU::GetData()` into a CPU float32 DLPack producer
+  shaped `(2, 4, 4)` per camera input; the runtime always moves it with
+  `.to(device)` and builds `Camera` from transposed views. Connect each camera
+  input from a Camera data node's `camera` output:
+  `g.connect(g.nodes["camera"].outputs["camera"], neural.inputs["camera"])`.
+- `def_buffer_input(name, *, type="StorageBuffer", shape, dtype)` declares a
+  required read-only `StorageBuffer` or `UniformBuffer` input. `dtype` is the
+  actual tensor layout dtype; buffer inputs are zero-copy with no conversion.
+  Connect it from a data-node output of the same type, for example
+  `g.connect(g.nodes["lighting_data"].outputs["pointLights"], neural.inputs["points"])`.
+  The shape resolves from the logical buffer byte size at execution: static
+  dimensions are checked and one dynamic symbol is inferred (for lights,
+  `("N", 12)` float32 matches 48-byte point/sun structs and `("N", 16)` matches
+  64-byte spot/area structs). Zero logical bytes (no lights) reject the input.
+
+Image, camera and buffer inputs share one name namespace; outputs have a
+separate namespace, so an input and an output may share a name. An image input
+needs a pass-produced render-sized single-layer image with matching format and
+compatible usage; a `CameraUBO` input only accepts a Camera node's `camera`
+output; a buffer input only accepts a data-node output of the same type.
+Unconnected declared inputs block publication of an active node. Outputs carry
+manifest tags and may fan out; unconnected declared outputs are still allocated
+and computed when the node is active. See
+[Neural pass](../render/render-graph.md#neural-pass) for the manifest,
+reconciliation and edge rules.
 
 Install the optional runtime packages into Neurus's managed `lib/.venv` before
 running a neural graph:
@@ -180,11 +233,13 @@ uv pip install --python lib/.venv/Scripts/python.exe -e lib/src/Neurus-Bridge
 Use the platform's `lib/.venv/bin/python` path on macOS or Linux. The CPU
 backend does not require a CUDA build of PyTorch.
 
+A multi-port graph with two named image inputs, a named camera, a
+LightingData StorageBuffer input and two named image outputs (one wired to
+scene color, the extra output unconnected):
+
 ```python
 g = neurus.render.graph.create()
 neural = g.add("NeuralPass", id="neural")
-g.connect(g.nodes["fxaa"].outputs["outputFXAA"], neural.inputs["image"])
-g.connect(neural.outputs["outputImage"], g.outputs["color"])
 shader = neural.shader
 shader.code = '''from neurus.render.neural import Pass
 import torch
@@ -192,40 +247,108 @@ import torch
 class NeuralPass(Pass):
     def __init__(self):
         super().__init__()
-        self.def_input("image", shape=("H", "W", 4), dtype=torch.float16)
-        self.def_output("outputImage", like="image")
+        self.def_input("base", shape=("H", "W", 4), dtype=torch.float32, format="rgba16f")
+        self.def_input("aux", shape=("H", "W", 4), dtype=torch.float32, format="rgba16f")
+        self.def_camera("camera")
+        self.def_buffer_input("points", type="StorageBuffer", shape=("N", 12), dtype=torch.float32)
+        self.def_output("outputImage", like="base")
+        self.def_output("residual", like="base")
         self.nn = torch.nn.Sequential(
             torch.nn.Linear(4, 8), torch.nn.ReLU(), torch.nn.Linear(8, 4)
-        ).half()
+        )
 
-    def forward(self, image):
-        return (image + 0.1 * self.nn(image)).contiguous()
+    def forward(self, base, aux, camera, points):
+        mixed = (
+            base * 0.5
+            + aux * 0.2
+            + points[:, 3].mean() * 0.01
+            + camera.view_proj[0, 1] * 0.05
+        )
+        output = torch.cat((mixed[..., :3], base[..., 3:]), dim=-1)
+        return {
+            "outputImage": output.contiguous(),
+            "residual": self.nn(mixed).contiguous(),
+        }
 '''
 shader.compile()
+g.connect(g.nodes["fxaa"].outputs["outputFXAA"], neural.inputs["base"])
+g.connect(g.nodes["geometry"].outputs["gPosition"], neural.inputs["aux"])
+g.connect(g.nodes["camera"].outputs["camera"], neural.inputs["camera"])
+g.connect(g.nodes["lighting_data"].outputs["pointLights"], neural.inputs["points"])
+g.connect(neural.outputs["outputImage"], g.outputs["color"])
+diagnostics = g.publish()
+assert not diagnostics, diagnostics
 ```
 
-The pass must declare `image` and `outputImage` as H x W x 4 `torch.float16`.
-Use `neural.create_shader()` if the node has no assigned shader.
-`NeuralExecutor` (a separate component that consumes the Script layer's generic
+`shader.compile()` extracts declarations through `ApplicationCore`'s
+`NeuralManifestExtractor`, which calls `neurus.render.neural.runtime.describe`
+via `PythonRuntime::Call`; Editor and Shader never parse Python source or ASTs.
+`runtime.describe` runs the source in isolation, requires a `NeuralPass`
+subclass of `Pass`, instantiates it and serializes the ordered declarations as
+JSON without calling `forward`.
+
+`NeuralExecutor` (a separate component consuming the Script layer's generic
 `PythonRuntime` contract) dispatches neural passes. DeferredRenderer resolves
-the preference eagerly when an Editor render request or preference control
-arrives, and passes the resolved selection into the graph; Neurus-Bridge maps
-both CPU and CUDA backends through the same external-memory API. CUDA runs on
-the matching accelerator when the current Vulkan device and Python environment
-share memory, and CPU uses a mapped host buffer. A graph may contain multiple
-neural nodes with independent connections.
-See [Neural pass](../render/render-graph.md#neural-pass) for the
-execution and synchronization path.
+the preference eagerly when an Editor render request, executor install or
+backend control arrives, and passes the resolved selection into the graph.
+`NeuralPassExecutor` exposes `resolveBackend`, `isAvailable`, `run`,
+`synchronize` and `synchronizePrevious` callbacks. For each
+`NeuralPassRequest` (compiled source, ordered `Image`/`Camera`/`Buffer` inputs
+with external-memory views, `TensorSpec`, model dtype and camera snapshot,
+ordered image outputs, selection/preference/deviceUUID), `NeuralExecutor`
+imports the external views through C++ `ImportExternalMemory`, builds the
+port-layout JSON, and calls `neurus.render.neural.runtime.run` via
+`PythonRuntime::CallWithDLPack` with four strings (source, backend,
+device_index, port_layout_json) and ordered DLPack producers (inputs in
+manifest order, then outputs). The runtime wraps producers with
+`torch.from_dlpack`, converts image inputs only when the storage dtype differs
+from the model dtype, leaves buffer inputs zero-copy, always moves camera
+producers to the target device, validates outputs, and calls
+`PassExecutor.execute_into`, converting outputs only when the result dtype
+differs from the target storage dtype. C++ keeps every import lease and
+managed tensor alive through `bridge::Synchronize` on success or failure and
+owns synchronization before Vulkan reuses buffers. The runtime never sees raw
+OS handles or selects backends. Any inference, import, validation or
+write-back failure logs, cancels the frame and rethrows on both CPU and CUDA;
+there is no CPU pass-through fallback.
+
+Storage buffers are zero-copy: CPU uses host-visible coherent storage buffers
+(`HostPointer`, `HostRead` barrier in `NeuralRead`), while CUDA uses
+exportable device-local storage buffers (`OpaqueHandle`, `ExternalRead`
+barrier in `NeuralRead`) requiring Vulkan external-memory and storage-buffer
+export support. With no neural executor, data-node storage buffers stay
+device-local. Switching the resolved backend drains in-flight frames,
+synchronizes the evicted/previous selection while the old storage is live,
+recreates and re-uploads the lighting SSBOs, and keeps the previous
+selection/storage mode if synchronization fails. Image ports still use
+per-port pooled external buffers and graph-owned transfer barriers
+(`NeuralRead`/`NeuralWrite`); `NeuralPass` owns no GPU allocations and no
+descriptor bindings for its ports. See
+[Neural pass](../render/render-graph.md#neural-pass) for execution,
+synchronization and backend-switch detail. A graph may contain multiple neural
+nodes with independent connections.
+
+Model implementations must not retain the input or output tensors passed to
+`forward`: their external-memory leases are released when `execute_into`
+returns. Neural passes cannot emit buffer outputs, graph image ports remain
+copy-based (no zero-copy graph-image import), and data-node sampler textures
+(IBL cubemaps, LTC tables) are not neural inputs yet. Metal has no GPU sharing
+backend yet and uses CPU host mapping; external timeline semaphore waits and
+signals are future work.
+
 Preferences -> Neural can force CPU or select CUDA; Automatic uses CUDA when
 available and otherwise uses CPU. CUDA is disabled in the selector when the
 current Vulkan device and Python environment cannot share memory.
 
-`Pass`, `Camera`, `TensorSpec`, `PassExecutor`, and the runtime helper live in
-Neurus's `res/python/neurus/render/neural/`. Neurus-Bridge supplies stateless backend
-selection, the native DLPack storage connector, and the Vulkan external-memory
-export and CPU/CUDA import API. The `neural-python` CI job runs the pass
-contract tests in `test/script/test_neural_pass.py` with CPU PyTorch. A full MLP
-graph example is in `samples/neural/render_graph_mlp.py`.
+`Pass`, `Camera`, `TensorSpec`, `PassExecutor`, and the runtime helpers
+(`describe`, `run`) live in Neurus's `res/python/neurus/render/neural/`.
+Neurus-Bridge supplies stateless backend selection, the native DLPack storage
+connector, and the Vulkan external-memory export and CPU/CUDA import API. The
+`neural-python` CI job runs the pass contract tests in
+`test/script/test_neural_pass.py` with CPU PyTorch. Runnable samples are
+`samples/neural/render_graph_mlp.py` (multi-port graph with camera and SSBO
+inputs) and `samples/neural/cpu_pass.py` (direct `PassExecutor` parity with
+multiple inputs/outputs, camera and SSBO).
 
 `active_camera` and `selection` are **functions**, not properties: each call
 reads the live scene, so a value can never be captured and go stale.

@@ -1269,3 +1269,74 @@ class NeuralPass(Pass):
     )
     with pytest.raises(ValueError, match="dtype"):
         neural_runtime.run(source, "cpu", "0", bad_dtype_layout, *([None] * 2))
+
+
+def test_runtime_multi_image_camera_and_ssbo_ports():
+    source = """
+import torch
+from neurus.render.neural import Pass
+
+class NeuralPass(Pass):
+    def __init__(self):
+        super().__init__()
+        self.def_input("color", shape=("H", "W", 4), dtype=torch.float32, format="rgba16f")
+        self.def_input("aux", shape=("H", "W", 4), dtype=torch.float32, format="rgba16f")
+        self.def_camera("camera")
+        self.def_buffer_input(
+            "pointLights", type="StorageBuffer", shape=("N", 12), dtype=torch.float32
+        )
+        self.def_output("outputImage", like="color")
+        self.def_output("residual", like="color")
+
+    def forward(self, color, aux, camera, pointLights):
+        assert tuple(pointLights.shape) == (2, 12)
+        scale = pointLights[:, 3].mean() * camera.view_proj[0, 1]
+        total = color + aux + scale
+        return {"outputImage": total, "residual": total * 2.0}
+"""
+    manifest = json.loads(neural_runtime.describe(source))
+    assert [entry["name"] for entry in manifest["inputs"]] == [
+        "color", "aux", "camera", "pointLights"]
+    assert [entry["kind"] for entry in manifest["inputs"]] == [
+        "image", "image", "camera", "buffer"]
+    assert manifest["inputs"][3] == {
+        "kind": "buffer", "name": "pointLights", "type": "StorageBuffer",
+        "dtype": "float32", "shape": ["N", 12],
+    }
+    assert [entry["name"] for entry in manifest["outputs"]] == ["outputImage", "residual"]
+
+    layout = _port_layout(
+        [
+            {"name": "color", "kind": "image", "model_dtype": "float32"},
+            {"name": "aux", "kind": "image", "model_dtype": "float32"},
+            {"name": "camera", "kind": "camera", "model_dtype": "float32"},
+            {"name": "pointLights", "kind": "buffer", "model_dtype": "float32"},
+        ],
+        [
+            {"name": "outputImage", "model_dtype": "float32", "storage_dtype": "float16"},
+            {"name": "residual", "model_dtype": "float32", "storage_dtype": "float16"},
+        ],
+    )
+    width, height = 2, 3
+    color = torch.full((height, width, 4), 2.0, dtype=torch.float16)
+    aux = torch.full((height, width, 4), 3.0, dtype=torch.float16)
+    points = torch.ones((2, 12), dtype=torch.float32)
+    points[:, 3] = torch.tensor([1.0, 3.0])
+    view_proj = torch.eye(4)
+    view_proj[0, 1] = 5.0
+    camera = _camera_producer(view_proj, torch.eye(4))
+    output = torch.zeros_like(color)
+    residual = torch.zeros_like(color)
+
+    result = neural_runtime.run(
+        source, "cpu", "0", layout,
+        _cpu_external(color, width, height),
+        _cpu_external(aux, width, height),
+        camera.__dlpack__(),
+        DLPackProducer(points),
+        _cpu_external(output, width, height),
+        _cpu_external(residual, width, height),
+    )
+    assert result == ""
+    torch.testing.assert_close(output, torch.full_like(output, 15.0))
+    torch.testing.assert_close(residual, torch.full_like(residual, 30.0))

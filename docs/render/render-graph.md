@@ -1,6 +1,6 @@
 # Render Graph
 
-The deferred pipeline is a document the Editor owns and the renderer uploads onto a runtime DAG. A node is a rendering pass or a resource source such as Camera. Its sockets declare the resources it consumes and produces; output tags describe image allocation or a logical dependency. The uploader maps the document onto the GPU graph through a `GraphMorphism`, so a node or edge the renderer cannot reproduce is reported instead of silently dropped.
+The deferred pipeline is a document the Editor owns and the renderer uploads onto a runtime DAG. A node is a rendering pass or a data resource source such as Camera, Environment, AreaLightLUT or LightingData. Its sockets declare the resources it consumes and produces; output tags describe image allocation or a logical dependency. The uploader maps the document onto the GPU graph through a `GraphMorphism`, so a node or edge the renderer cannot reproduce is reported instead of silently dropped.
 
 ## The document
 
@@ -46,7 +46,7 @@ The editor checks the pass contract - port roles, descriptor and push-constant i
 - other UBOs, SSBOs, plain uniforms and non-image arrays are not ports;
 - vertex attributes and inter-stage varyings are never ports.
 
-`PassKinds` (`src/asset/data/render_graph/PassKinds.hpp`) supplies ports without shader bindings, such as G-Buffer depth and logical shadow dependencies, and the external inputs, currently the two IBL cubemaps. The built-in catalog merges ports across a kind's shader recipes and adds its declared ports. `ShaderGPU` carries only the uploaded GPU stages and their reflection metadata; port contracts live on the CPU side and are never read from the render thread.
+`PassKinds` (`src/asset/data/render_graph/PassKinds.hpp`) supplies ports without shader bindings, such as G-Buffer depth, logical shadow dependencies and Lighting's storage-buffer inputs. The built-in catalog merges ports across a kind's shader recipes and adds its declared ports. Provider resources - IBL cubemaps, LTC tables and light SSBOs - connect from data nodes (`DataKinds.hpp`) rather than pass external inputs. `ShaderGPU` carries only the uploaded GPU stages and their reflection metadata; port contracts live on the CPU side and are never read from the render thread.
 
 The default Shadow Depth node (`ShadowDepthPass`) exposes separate `point_shadow`, `sun_shadow` and `spot_shadow` logical outputs, displayed as Point Shadow, Sun Shadow and Spot Shadow. Their distinct locations identify the light-kind roles during shader reconciliation. They connect to `u_ShadowCube`, `u_SunShadowMap` and the declared `spot_shadow` input on Shadow Mapping (`ShadowIntensityPass`). Validation requires each shadow input to use its matching light-kind output. Shadow Mapping keeps the reflected Position input and Shadows image-array output. Point and spot lights share the existing cubemap shader and per-light GPU resources; the extra spot input orders the dependency without adding a shader descriptor or allocating another graph image.
 
@@ -59,17 +59,35 @@ The renderer uploads the document through `GraphUploader` (`src/render/render_gr
 1. Shader uploads populate the GPU cache before graph compilation.
 2. The uploader rejects a published clone that still carries a CPU shader reference, then runs the GPU-only guard: every published `{uid, version}` must name a resident upload of the same version, type and stage set as the pass's built-in shader. The CPU port, descriptor and push-constant contracts were checked before publication.
 3. The morphism policy maps pass nodes through `PassFactory`, using the selected shader UID or built-in recipe, and maps data nodes to resource providers. Data nodes do not instantiate a `Pass`. The morphism adds each node payload and runtime socket to the graph and connects the mapped sockets.
-4. The morphism checks that the mapping is total and preserves edge endpoints. `RenderGraph::Compile()` caches the execution order and binding plan.
+4. The morphism checks that the mapping is total and preserves edge endpoints. `RenderGraph::Compile()` caches the execution order, execution plan and binding plan.
 
-A failure leaves the previous graph drawing and is reported through `LastGraphReport()`. The renderer tracks a compile key made from the published topology hash and shader cache generation. An upload under the same shader UID refreshes the graph even without a new document, but a changed version needs a matching republished request: the guard rejects a document whose published version no longer matches the resident upload. The public scene outputs select the live subgraph. Connecting Compose directly to scene color bypasses FXAA. Reconnecting the FXAA output restores it. Both edits retain all eight default nodes and their internal connections.
+A failure leaves the previous graph drawing and is reported through `LastGraphReport()`. The renderer tracks a compile key made from the published topology hash and shader cache generation. An upload under the same shader UID refreshes the graph even without a new document, but a changed version needs a matching republished request: the guard rejects a document whose published version no longer matches the resident upload. The public scene outputs select the live subgraph. Connecting Compose directly to scene color bypasses FXAA. Reconnecting the FXAA output restores it. Both edits retain all default nodes and their internal connections.
 
 ## The runtime graph
 
 Pass nodes own executable GPU work. Data nodes expose renderer-owned resources
 through typed sockets and take part in dependency validation and binding, but
-do not dispatch work or create pass profiling entries. Camera is a data source
-for the active frame's uniform buffer. Additional resource-source kinds belong
-in the data-node catalog and provider path, not in the pass factory.
+do not dispatch work or create pass profiling entries. Data nodes are
+compile-time provider endpoints whose outputs resolve per frame:
+
+- `Camera`: `camera` `CameraUBO` output for the active frame's uniform buffer.
+- `Environment`: `irradiance` and `prefiltered` `samplerCube` outputs resolving
+  the selected `EnvironmentGPU` textures, or `RenderCache`'s fallback
+  environment cube when no environment is selected.
+- `AreaLightLUT`: `ltc1` and `ltc2` `sampler2D` outputs resolving the
+  `LightingCache` LTC tables.
+- `LightingData`: `pointLights`, `sunLights`, `spotLights` and `areaLights`
+  `StorageBuffer` outputs resolving the `LightingCache` SSBOs.
+
+Each provider resolves its descriptor directly for the consumer to write,
+together with the tracked `Image*`/`Buffer*` used by access planning. Data-node
+outputs are not installed in `RenderCache::ResourcePlan`; their concrete
+resources participate in the access plan by pointer identity and tracked state.
+A provider must leave an external resource in a valid state before execution or
+declare the access so the planner can transition or clear it (the fallback
+environment cube is cleared through `clearWhenUndefined`). Additional
+resource-source kinds belong in the data-node catalog and provider path, not in
+the pass factory.
 
 ### Custom compute nodes
 
@@ -101,11 +119,11 @@ their own interfaces.
 Connections establish producer-before-consumer order; output tags determine
 allocation; the shader interface determines descriptor bindings and image
 access. Each custom node owns its pipeline and per-frame descriptor sets. The
-graph writes its image bindings, and the pass transitions its inputs for sampling
-and its outputs for storage writes through the existing barrier helpers. Its
-dispatch uses the uploaded shader's local size, with `local_size_z = 1`, rather
-than assuming a fixed 16x16 group. Device limits and storage-format support are
-checked before accepting the pass.
+graph writes its image bindings and plans the input-sampling and output-storage
+barriers from the node's declared port accesses; the pass records only the
+dispatch. Its dispatch uses the uploaded shader's local size, with
+`local_size_z = 1`, rather than assuming a fixed 16x16 group. Device limits and
+storage-format support are checked before accepting the pass.
 
 The initial identity shader bounds-checks invocations and copies texels without
 filtering or color conversion. Editable shaders must likewise guard partial
@@ -162,8 +180,8 @@ flowchart LR
     cache["RenderCache<br/>uploaded ShaderGPU + metadata"] --> factory["PassFactory<br/>GPU modules → pass pipelines"]
     factory --> upload
     upload --> graph["RenderGraph<br/>PassPort sockets"]
-    graph --> plan["RenderGraph::Compile<br/>image binding plan"]
-    plan --> execute["Execute<br/>write descriptors, Record()"]
+    graph --> plan["RenderGraph::Compile<br/>execution plan + binding plan"]
+    plan --> execute["Execute<br/>resolve resources + accesses<br/>write descriptors, plan/emit barriers, Record()"]
     execute --> frame["FrameProfile"]
 ```
 
@@ -276,7 +294,7 @@ The graph plans one logical resource per used output tag, keyed by `ResourceKey(
 
 | Field | Values |
 |---|---|
-| `format` | `none` (`logical`), `rgba16f`, `rgba8_srgb`, `rgba8_unorm`, `r8_unorm`, `r32_uint`, `d32_sfloat` |
+| `format` | `none` (`logical`), `rgba16f`, `rgba8_srgb`, `rgba8_unorm`, `r8_unorm`, `r32_uint`, `r32_sfloat`, `d32_sfloat` |
 | `usage` | `color_sampled`, `storage_sampled`, `depth_sampled`, `logical` |
 | `extent` | `render` or `shadow` |
 | `layers` | `single` or `lights` |
@@ -291,80 +309,233 @@ The scene maps each selected output to a resource key for downstream consumers. 
 
 ### Neural pass
 
-`NeuralPass` is a scene graph node with a fixed `image` input,
-`outputImage` output and an optional `camera` input of type `CameraUBO`. Both
-image ports are render-sized, single-layer RGBA16F images. The optional camera
-port connects from a Camera node's `camera` output like Geometry and custom
-compute camera bindings; leaving it unconnected keeps existing graphs valid.
-Its pooled `NeuralShader : ShaderData` stores one `ShaderUnit` under
-`ShaderType::NEURAL`: `code` is the editable draft and `m_compiledCode` is the
-last explicitly published source; `spv` and `graph` are unused for now. The
-Editor uploads it through the same `UploadShaderRequest`/`ShaderGPU` path as
-GLSL shaders, carrying the frozen compiled source as a plain string (no SPIR-V
-or Vulkan module), and the graph request records only `{uid, version}`.
-`NeuralPass` holds the uploaded shader handle rather than copying source. The
-Shader Editor shows only Python code for this node.
+`NeuralPass` is a scene graph node whose port contract is the compiled
+`NeuralManifest` of its `NeuralShader`. There is no fixed `image`/`camera`/
+`outputImage` port table and no Python source parsing: a compiled manifest is
+the only valid interface, and a node without one has no valid ports. Adding a
+neural node installs the default identity program (`image` -> `outputImage`,
+both `rgba16f`/`float16`) with its identity manifest.
 
-A connected camera is opt-in in Python with `self.def_camera()` (the port name
-is fixed to `"camera"`), which makes the module's `forward` receive a
-`Camera(nn.Module)` after the image input. `Camera` exposes row-major float32
-4x4 `view_proj` and `view` buffers, so `camera.view_proj @ v` matches GLSL
-`viewProj * v` and `camera.view @ v` matches `view * v`; buffers follow
-`.to(device)` and carry no trainable parameters. Connecting the graph camera
-without `def_camera`, or declaring `def_camera()` without a connected graph
-camera, fails explicitly. Render graph execution resolves the connected camera
-input dynamically from `CameraGPU::GetData()` each frame and passes the matrices
-with the neural request; `NeuralPass` owns no camera state and no additional
-camera UBO or GPU resource is allocated. `NeuralExecutor` forwards the matrices
-to the runtime, which builds `Camera` on the target device and passes it
-through `PassExecutor.execute_into`.
+#### Manifest, compile and publication
 
-`RenderGraph::Execute` records passes in topological order. At each `NeuralPass`
-it records the image-to-buffer copy, ends and submits the current command buffer
-with the graph's neural timeline signal, waits for that value on the host, runs
-the neural pass, then resets and re-begins the frame command buffer for the
-copy-back and downstream passes. A graph may contain any number of
-`NeuralPass` nodes with independent connections; each owns its own pooled
-external buffers and is resolved independently. `DeferredRenderer` only calls
-`RenderGraph::Execute` like any other graph and needs no neural-specific split
-path.
-`VulkanContext` asks Neurus-Bridge for the Vulkan interop plan and enables the
-returned device extensions. `NeuralPass` owns no GPU allocations: `RenderCache`
-provides a keyed external-memory buffer pool exposing either a host-visible
-`CPUBuffer` (mapped pointer, `ExternalMemoryKind::HostPointer`) or a
-device-local exportable `InteropBuffer` (`ExternalMemoryKind::OpaqueHandle`).
-Neurus-Bridge owns exported-handle lifetime through
-`neurus::bridge::ExternalBuffer`; its stateless backend service resolves the
-requested preference to a concrete CPU or CUDA selection and maps the tagged
-external memory into CPU or CUDA DLPack tensors. The host waits for accelerator
-completion before the second Vulkan submission. On CUDA, pixel data never
-crosses GPU-to-CPU memory, but the host waits between submissions; on CPU the
-same external-memory path uses the permanently mapped host buffer.
+- Pooled `NeuralShader : ShaderData` stores one `ShaderUnit` under
+  `ShaderType::NEURAL`: `code` is the editable Python draft, `m_compiledCode`
+  is the last explicitly published source, and `neuralManifest` is the ordered
+  typed `NeuralManifest` published with it; `spv` and `graph` are unused. The
+  manifest participates in shader validation, serialization, versioning and
+  registration. Upload carries source and manifest through the same
+  `UploadShaderRequest`/`ShaderGPU` path as GLSL shaders (no SPIR-V or Vulkan
+  module), and graph requests carry only `{uid, version}`.
+- `shader.compile()` raises `CompileNeuralShader`. `ShaderController` calls the
+  Editor's `NeuralManifestExtractor` callback, which `ApplicationCore` wires to
+  `PythonRuntime::Call("neurus.render.neural.runtime", "describe", source)`.
+  `runtime.describe` executes the source in an isolated namespace, requires a
+  `NeuralPass` subclass of `Pass`, instantiates it and serializes its ordered
+  declarations as JSON without calling `forward`. The Editor parses and
+  validates that JSON with `ParseNeuralManifest`; Editor and Shader remain
+  Python-free and never inspect Python source or ASTs.
+- `SetNeuralCompiledProgramOp` records before/after `NeuralProgram{source,
+  manifest}`. Forward compile and undo/redo replay share `ApplyNeuralProgram`,
+  which publishes the program and reconciles every graph consumer; `SetNeuralCodeOp`
+  records draft source edits separately. A failed extraction or validation
+  leaves the previous compiled source, manifest and sockets intact and reports
+  the error; a failed socket reconciliation restores the previous program; a
+  rejected publication keeps the last working GPU graph and the authored
+  draft. Publication rejects uncompiled edits (`IsCompileDirty()`), an invalid
+  manifest, or sockets that do not match `NeuralPassPorts` / the resident
+  upload, and the uploader repeat-checks version, source, manifest and authored
+  sockets on the render side.
+- `EffectivePassPorts("NeuralPass")` returns `CPUPorts` built from
+  `NeuralPassPorts(manifest)`: image inputs are required
+  `sampler2D`/`usampler2D` ports at binding/location 0, camera inputs are
+  required `CameraUBO`, buffer inputs are required
+  `StorageBuffer`/`UniformBuffer`, and image outputs are `image2D` with the
+  manifest's `GraphOutputTag` (`GraphExtent::Render`, `GraphLayers::Single`).
+- `ValidateNodeInterface`, `ValidatePassShader`, `DiagnoseShader` and
+  `ValidateCPUGraph` validate neural sockets and edges against the manifest.
+  `ReconcilePassPorts` uses the dynamic branch: sockets match by exact
+  name/type/tag (not by role alias), connected obsolete sockets and selected
+  obsolete outputs are preserved as diagnostics, unconnected obsolete sockets
+  are removed, new sockets are added, and matching scene-output endpoints and
+  display aliases follow their sockets. `GraphEditController` treats draft
+  diagnostics on the neural node being compiled or assigned like custom-compute
+  drafts; unrelated diagnostics still block publication.
 
-The Neural page in Preferences stores `neural_backend`. DeferredRenderer resolves
-that preference eagerly through the renderer-owned `NeuralPassExecutor`
-callbacks declared in `render_api/NeuralPassExecutor.hpp`: when the Editor
-publishes a render graph request or a backend preference control arrives, it
-resolves the concrete CPU/CUDA `BackendSelection` once and stores it; the
-RenderGraph carries that resolved selection into each neural request and never
-queries backend availability itself. The Application wires the callbacks to the
-separate `NeuralExecutor` component. `NeuralExecutor` calls Neurus-Bridge's
-stateless `SelectBackend` service directly (and caches torch's CUDA device
-capability through the scripting runtime once), then uses the Script layer's
-generic `PythonRuntime` to invoke `neurus.render.neural.runtime`. It caches only
-the `PassExecutor`/model per source, backend and device, and runs
-`PassExecutor.execute_into` on imported input/output tensors. Per-call imported
-tensors synchronize before release. CUDA requires Vulkan external-memory support
-and a matching device UUID; CPU works without it. A saved GPU choice on an
-unsupported device uses CPU and remains visible in Preferences. Changing the
-choice restarts scene sampling through a render-thread control.
+#### Python declaration API
 
-The `PassExecutor` validates the H x W x 4 `float16` result. The write-half
-command buffer copies the result into `outputImage`; downstream passes and
-overlays follow in graph order and carry the normal frame fence and present
-signal. CPU execution errors are logged and the input image is passed through
-for that frame. GPU transfer errors stop the frame so unsynchronized GPU
-storage is not reused.
+`Pass.__init__` declares the manifest with these methods:
+
+- `def_input(name, *, shape, dtype=None, format=None, usage=None)` declares a
+  required image input. `shape` is symbolic with the format's channel count
+  (`(H, W, 4)` or `(H, W, 1)`) and symbols must agree across all ports of an
+  invocation. `format` selects a graph format from `QueryNeuralFormat`; when
+  omitted it is inferred only when unambiguous (`float16` 4-channel ->
+  `rgba16f`, `uint8` 4-channel -> `rgba8unorm`, `uint8` 1-channel -> `r8unorm`,
+  `uint32` 1-channel -> `r32uint`, `float32` 1-channel -> `r32sfloat`);
+  ambiguous or unsupported combinations require `format`. `dtype` is the
+  model-facing dtype, defaults to the format's storage dtype, and may be any
+  standard dense Torch dtype independent of storage. `usage` defaults from the
+  format and must be compatible (`depth_sampled` only for `d32sfloat`;
+  `color_sampled`/`storage_sampled` otherwise).
+- `def_output(name, *, shape=None, dtype=None, like=None, format=None, usage=None)`
+  declares an image output; neural outputs cannot be buffers or cameras.
+  `like=` copies the referenced input's model dtype, shape, format and usage
+  and cannot be combined with the other spec arguments.
+- `def_camera(name="camera")` declares a required `CameraUBO` input; the name
+  is any valid identifier, multiple cameras are allowed, and camera inputs
+  share the input namespace with images and buffers.
+- `def_buffer_input(name, *, type="StorageBuffer", shape, dtype)` declares a
+  required read-only `StorageBuffer`/`UniformBuffer` input. `dtype` is the
+  actual tensor layout dtype; buffers are zero-copy and never cast.
+
+| Format | Storage dtype / channels | Input socket | Default output usage |
+|---|---|---|---|
+| `rgba16f` | `float16`, 4 | `sampler2D` | `storage_sampled` |
+| `rgba8unorm` | `uint8`, 4 | `sampler2D` | `storage_sampled` |
+| `rgba8srgb` | `uint8`, 4 | `sampler2D` | `color_sampled` |
+| `r8unorm` | `uint8`, 1 | `sampler2D` | `storage_sampled` |
+| `r32uint` | `uint32`, 1 | `usampler2D` | `storage_sampled` |
+| `r32sfloat` | `float32`, 1 | `sampler2D` | `storage_sampled` |
+| `d32sfloat` | `float32`, 1 | `sampler2D` | `depth_sampled` |
+
+Names are unique within the shared image/camera/buffer input namespace; the
+output namespace is separate, so an input and an output may share a name.
+Image inputs connect to pass-produced physical images of the matching format,
+compatible usage, render extent and single layer, with matching sampler type
+(`usampler2D` for `r32uint`); unconnected required inputs on an active node are
+errors. Camera inputs must connect from a Camera data node's `camera` output;
+buffer inputs must connect from a data-node output of the same port type
+(`StorageBuffer`/`UniformBuffer`), and only data-node providers are valid
+sources. Outputs carry manifest tags and fan out normally; they may feed other
+passes, including other neural image inputs when formats match. The Shader
+Editor shows only Python code for this node.
+
+#### Per-port execution and zero-copy inputs
+
+`NeuralPass` stores ordered per-port records from the manifest. Each image port
+has its graph `Image*`, pooled external lease (`CPUBuffer` host-visible on CPU
+or exportable `InteropBuffer` on CUDA, acquired through
+`RenderCache::AcquireExternalBuffer`), extent, channels, bytes per pixel and
+`TensorSpec`, keyed `keyPrefix::Input::<name>` / `keyPrefix::Output::<name>`
+(so multiple neural nodes never share pool keys). On the render thread
+`PrepareGraphFrame()` validates every image port's format, usage, single layer,
+render extent and matching extents across ports (including the depth aspect for
+`d32sfloat`), acquires and validates one pooled external buffer per image
+port, computes per-format byte sizes, captures the camera snapshot and resolves
+buffer ports. `RecordRead`/`RecordWrite` loop the ports and record one
+`vk::BufferImageCopy` per image with that port's extent, format and aspect;
+they emit no barriers and write no buffer state. Every output must be prepared
+before `MarkOutputReady()` permits `RecordWrite`, and `MarkOutputReady()` is
+called only after inference succeeds.
+
+Camera ports read `CameraGPU::GetData()` once per frame and capture the active
+frame matrices in the request; all camera inputs of one pass share that
+snapshot, and `NeuralPass` owns no camera state, camera UBO or extra GPU
+resource. The executor copies the raw column-major matrices into a CPU float32
+DLPack producer shaped `(2, 4, 4)` per camera input; the runtime always moves
+it with `.to(device)`, transposes the two slices and passes `Camera` instances
+whose row-major `view_proj`/`view` match the shared `CameraUBO`.
+
+Buffer inputs are zero-copy from the tracked data-node `Buffer`
+(`PassResources::InputBufferResource`), its external-memory view and allocation
+generation. `PrepareBufferPort` validates the descriptor, the tracked buffer,
+the view kind against the selected backend (`HostPointer` on CPU,
+`OpaqueHandle` on CUDA), non-empty handle/allocation, the generation and live
+view against `Buffer::ExternalGeneration()`/`ExternalMemory()`, and the
+descriptor's logical range (`VK_WHOLE_SIZE` resolves against the buffer size;
+zero logical bytes are rejected before any import). The manifest shape resolves
+against the logical byte size: static dimensions must be positive and
+non-overflowing, exactly one dynamic symbol is supported (repeated occurrences
+require an exact integer root), the byte size must divide by the static unit and
+yield a positive dimension within `int64`, the resolved tensor byte size must
+equal the logical byte size, and the allocation size must be at least the
+tensor byte size. A light SSBO such as `pointLights` therefore resolves
+`("N", 12)` float32 from `count * 48` bytes, independent of the buffer's
+larger capacity. `NeuralPass` records no pooled copy for a buffer input:
+`CollectGraphAccesses` adds `HostRead` (timing After) in `NeuralRead` for a
+host-visible CPU view, or `ExternalRead` (timing Before) in `NeuralRead` for a
+CUDA opaque handle, and the static `ShaderRead`/`Pass` access plan entry for a
+NeuralPass buffer input is suppressed. Image-port accesses are declared as
+`GraphPortAccessOverrides` (`TransferRead` in `NeuralRead`, `TransferWrite` in
+`NeuralWrite`) plus the pooled buffer transfer/host/external markers from
+`CollectGraphAccesses`; the graph plans and emits every barrier. `NeuralPass`
+remains self-managed with no Vulkan descriptor bindings for its ports
+(`SelfManagedBindings()` returns `{0}` and `GetIO()` is empty).
+
+#### Request, executor and runtime
+
+`RenderGraph::Execute` splits each neural node into `NeuralRead` and
+`NeuralWrite` phases: the read submission records the image-to-buffer copies,
+emits `neuralReadAfter`, submits with the graph neural timeline and waits on
+the host; inference runs; the write command buffer emits `neuralWriteBefore`,
+records the copy-back, emits `neuralWriteAfter` and downstream passes follow.
+`MakeNeuralRequest` fills a `render::NeuralPassRequest` with the compiled
+source, ordered `inputs` (`name`, `kind` = `Image`/`Camera`/`Buffer`, image
+`view`/`TensorSpec`, model dtype, camera snapshot) and ordered `outputs`
+(`name`, `view`, `TensorSpec`, model dtype), plus the resolved `selection`,
+`preference` and device UUID. A graph may contain multiple `NeuralPass` nodes
+with independent connections; each is resolved independently.
+`DeferredRenderer` only calls `RenderGraph::Execute` like any other graph and
+needs no neural-specific split path.
+
+`NeuralExecutor` validates the request, imports every external view through
+Neurus-Bridge's C++ `ImportExternalMemory(selection, view, TensorSpec)`, builds
+the port-layout JSON (`inputs`: ordered `name`/`kind`/`model_dtype`;
+`outputs`: ordered `name`/`model_dtype`/`storage_dtype`), exports each import
+and each camera CPU `TensorBuffer` `(2, 4, 4)` float32 as a DLPack capsule, and
+calls `PythonRuntime::CallWithDLPack("neurus.render.neural.runtime", "run",
+[source, backend, device_index, port_layout_json], producers)`. Producers are
+ordered inputs in manifest order (image/buffer imports and camera buffers)
+followed by outputs in manifest order. The runtime receives only those four
+strings and the producers: it wraps each with `torch.from_dlpack`, validates
+device and dtype, converts image inputs only when the storage dtype differs
+from the declared model dtype, leaves buffer inputs zero-copy, always moves
+camera producers `.to(device)` and decodes `Camera`, validates target image
+outputs against their expected storage dtype, and calls
+`PassExecutor.execute_into` with the named inputs/outputs and
+`output_storage_dtypes` so output `.to(target.dtype)` happens only when the
+validated model result dtype differs from the target storage dtype. Model
+implementations must not retain input or output tensors past the call: their
+external-memory leases are released when `execute_into` returns. Executor
+cache state remains keyed by source/backend/device. Import leases and exported
+managed tensors stay alive until after `bridge::Synchronize(selection)` on both
+success and failure; a synchronization error on the success path propagates.
+There is no CPU pass-through fallback: any backend resolution, import,
+runtime, validation or write-back error logs, calls `NeuralPass::Cancel()`,
+and rethrows on CPU and CUDA alike, so the frame is cancelled and the output
+graph images are never written.
+
+#### Backend selection and storage mode
+
+The Neural page in Preferences stores `neural_backend`. `DeferredRenderer`
+resolves it through the renderer-owned `render::NeuralPassExecutor` callbacks
+(`resolveBackend`, `isAvailable`, `run`, `synchronize`,
+`synchronizePrevious`): it resolves once on render-graph publication, backend
+control or executor wiring and stores the concrete CPU/CUDA
+`bridge::BackendSelection`; `RenderGraph` carries that selection into every
+neural request and never queries availability. `NeuralExecutor` calls
+Neurus-Bridge's stateless `SelectBackend`, cross-checks torch's CUDA device
+count and implements the callbacks; `synchronize` waits the current selection
+and `synchronizePrevious` waits the evicted selection once before clearing it.
+
+`DeferredRenderer` maps the resolved backend to data-node storage strategy: no
+neural executor keeps `StorageBufferMode::DeviceLocal`; CPU selects
+`HostVisibleExternal` (permanently mapped coherent storage, `HostPointer`);
+CUDA selects `DeviceExportable` (dedicated device-local exportable storage,
+`OpaqueHandle` through Bridge `ExternalBuffer`). CUDA is accepted only when the
+Vulkan interop plan reports external-memory support, storage-buffer
+exportability (`storageBufferExternalMemory`) and a handle type (the current
+conservative gating), in addition to a matching device UUID and torch CUDA
+device. On a storage-mode change the renderer drains in-flight frames, invokes
+the evicted/previous-selection synchronization callback while the old storage is
+still live, and switches `RenderCache::SetLightingStorageMode`, which recreates
+the light SSBOs and re-uploads the retained light vectors. A synchronization
+failure keeps the previous selection and storage mode (logged); a failed
+exportable switch falls back to CPU selection with host-visible storage. A
+saved CUDA choice on an unsupported device resolves to CPU and remains visible
+in Preferences; changing the preference restarts scene sampling through a
+render-thread control. `VulkanContext` asks Neurus-Bridge for the interop plan
+and enables the returned device extensions.
 
 External Vulkan/accelerator timeline semaphore waits and signals are future work;
 the current timeline is waited on by the host. Neurus-Bridge provides stateless
@@ -374,14 +545,78 @@ Neurus. Metal has no GPU sharing backend yet and uses CPU host mapping.
 
 A pass no longer hand-writes its set layout. Renderer reflection reads the metadata copied by the shader upload request and merges binding numbers, descriptor kinds, stage masks and array counts into Vulkan bindings, including `PARTIALLY_BOUND` for the light SSBOs. Push-constant ranges derive from the same uploaded metadata. Values stay pass-owned; every current push constant is per-mesh, per-light, per-frame or per-selection. Scene pass constructors consume cached GPU shader modules and own their pipelines; graph mapping never reads mutable CPU shader IR or bytecode.
 
-The graph writes the descriptors. Compilation turns image input sockets and storage-image output sockets into `GraphImageBinding`s and camera edges into buffer bindings. At execution, each camera binding resolves the connected Camera source's active-frame buffer and uses the consumer's declared binding number. `WritePassBindings` also adds pass-owned buffers (`CollectGraphBuffers`) and external images (`CollectGraphExternalImages`). A pass reads its images by port name from `PassFrame::resources`, never by `AttachmentName`.
+The graph writes the descriptors. Compilation turns image input sockets and storage-image output sockets into `GraphImageBinding`s and camera edges into buffer bindings. At execution, each camera binding resolves the connected Camera source's active-frame buffer and uses the consumer's declared binding number. Connected data-node image inputs write the provider's pre-resolved descriptor (`PassResources::InputImageDescriptor`) instead of the pass sampler; data-node buffer inputs resolve the provider's buffer descriptor. `WritePassBindings` also adds pass-owned buffers (`CollectGraphBuffers`), which carry only pass-local constants such as SSAO params/noise and the shadow face-VP table. A pass reads its images by port name from `PassFrame::resources`, never by `AttachmentName`.
 
 Two exceptions are explicit:
 
 - `ShadowIntensityPass` allocates one set per shadow-casting light and writes it inside the light loop. The topology sees one output port; `SelfManagedBindings()` keeps the graph away from bindings 0, 1 and 2.
 - `GeometryPass` builds per-mesh pipelines from user shaders with their own layouts; the graph writes its connected camera UBO.
 
-Barriers remain pass-owned: a pass transitions the resources it is about to use and leaves its outputs in its own write state. Graph-owned barriers are out of scope.
+## Resource access and barriers
+
+Passes declare what they access; `RenderGraph` owns every layout transition,
+fallback clear and ordering edge for frame-executed graph resources. A pass
+contributes accesses from four sources:
+
+- port-derived defaults: a connected sampler input reads as `SampledRead`, or
+  `DepthSampledRead` for a depth format; a storage-image output writes as
+  `StorageWrite`; a `d32_sfloat` output is a `DepthAttachment`; every other
+  connected image output is a `ColorAttachment`; logical outputs, untagged
+  outputs and `CameraUBO` produce no image access;
+- `GraphPortAccessOverrides()`: replaces the default usage or phase for a named
+  port and may attach a `clearWhenUndefined` clear value;
+- `CollectGraphAccesses(frame, images, buffers)`: appends per-frame extra image
+  and buffer accesses outside the pass's regular ports, such as per-light shadow
+  maps, overlay attachments and transfer buffers;
+- `NeuralPass`: declares per-port accesses split into `NeuralRead` and
+  `NeuralWrite` phases. Image ports override the graph image access to
+  `TransferRead`/`TransferWrite`; pooled image buffers add `TransferWrite` plus
+  `HostRead` after timing for host-visible inputs and `TransferRead` plus
+  `HostWrite`/`ExternalWrite` for outputs. Data-node buffer inputs add `HostRead`
+  (After) for CPU host-visible storage or `ExternalRead` (Before) for CUDA
+  opaque-handle storage, and suppress the static `ShaderRead`/`Pass` access.
+  `PrepareGraphFrame()` acquires and validates image external buffers and
+  resolves zero-copy buffer inputs before planning.
+
+`GraphAccess.hpp` defines the usage, phase and timing enums and the helpers
+that map them to required image/buffer states.
+
+`RenderGraph::Compile()` also compiles and caches a `RenderExecutionPlan` keyed
+by logical resource identities (`node/port` keys). It stores the compiled node
+slots, static port-derived accesses and overrides, and is invalidated with the
+compiled order. `Execute()` does not re-derive port access
+from the topology each frame: it resolves the plan's keys to concrete
+`Image*`/`Buffer*` resources (including data-node provider outputs), runs
+`PrepareGraphFrame`, appends `CollectGraphAccesses` dynamic requests, groups
+accesses by phase and calls `PlanGraphBarriers`.
+
+`PlanGraphBarriers` tracks each resource state from `Image::State()` /
+`Buffer::State()`, emits a pre-barrier for every write (including same-state
+writes), emits each layout transition before the consumer access from the
+actual previous state, attaches `clearWhenUndefined` as a clear in
+`TransferDst` followed by a transition to the required state, and derives
+forward-only `workPredecessors` and `barrierPredecessors` edges. A read that
+shares a transition waits on the transition owner through a barrier predecessor
+rather than duplicating the transition. Sequential execution emits
+`passBefore -> Record -> passAfter` around a normal node; for `NeuralPass` it
+emits `neuralReadBefore -> RecordRead -> neuralReadAfter` before the readback
+submission ends and `neuralWriteBefore -> RecordWrite -> neuralWriteAfter` in
+the restarted write command buffer. `Execute()` calls `CommitGraphBarrierPlan`
+to commit final image and buffer states only after every node recorded
+successfully.
+
+A pass `Record`/`RecordRead`/`RecordWrite` must not call
+`Barrier::Transition` for any frame-executed graph resource, nor read
+`Image::State()` to decide barrier or layout behavior. Pass-local constants
+(SSAO params/noise buffers, the shadow face-VP table) remain pass-owned
+descriptor writes. Resources used outside graph execution - one-shot uploads and
+the IBL bake, the swapchain present blit, screenshot/readback utilities and
+upload helpers - remain utility-owned and keep the tracking barrier helpers.
+
+Overlay passes declare their `RenderCache` attachment accesses explicitly in
+`CollectGraphAccesses`; `OverlayCopyPass` attaches `clearWhenUndefined` to its
+scene-tail and selection-mask reads, so the graph owns the overlay fallback
+clear. `OverlayEngine` performs no pre-graph fallback clear.
 
 ## Parallel execution
 
@@ -392,33 +627,51 @@ uses the parallel entry for the scene graph; the overlay graph remains
 sequential into the frame command buffer.
 
 The parallel path plans every active pass node on the render thread: resources
-are resolved, images allocated, descriptors written, and profile sections
-reserved in compiled order. Each pass node then records into its own primary
-command buffer on a worker thread driven by `Graph<>::ParallelTraverse`. Pass
-nodes with shared pass instances or shared image resources are serialized in
-compiled order through the traversal hook's extra-predecessor edges, so
-pass-owned barriers and image layout state stay deterministic; duplicate
-`NeuralPass` nodes are serialized as well. All other independent branches may
-record concurrently.
+are resolved, images allocated, descriptors written, `PrepareGraphFrame` runs,
+static plan accesses plus dynamic requests are resolved, `PlanGraphBarriers`
+produces phase ops and predecessor edges, and profile sections are reserved in
+compiled order. Each pass node then records into its own primary command buffer
+on a worker thread driven by `Graph<>::ParallelTraverse`.
 
-Each graph node owns a timeline semaphore. A node submission waits on the
-timeline values of its direct graph producers and conflict predecessors, then
-signals its own next value. Independent GPU work may overlap, while dependent
-work retains graph order. `Graph<>::TraversalHook` supplies both node filtering
-(the traversal walks the generic graph, including data and inactive nodes) and
-the extra resource-ordering edges. `NeuralPass` nodes submit their read half,
-wait for host readback, run inference, and submit the write half before
-signalling completion, matching the sequential orchestration.
+The planner's `workPredecessors` and `barrierPredecessors` feed both
+`TraversalHook::extraPredecessors` edges and GPU timeline waits. Shared pass
+instances and duplicate `NeuralPass` nodes are additionally serialized in
+compiled order; all other independent branches may record concurrently, and
+resource ordering comes from the planner's predecessor edges rather than a
+blanket last-image-writer conflict serialization.
+
+A node with `passBefore` or `neuralReadBefore` phase operations submits a
+barrier-only prelude command buffer first. The prelude waits on predecessor work
+timelines and signals an intermediate value on the node's timeline; the node's
+work command buffer waits on that prelude value. A node with no prelude
+operations submits its work directly. Readers that share a transition wait on
+the transition owner's prelude value rather than its work value, so read-only
+fan-out can run concurrently with the owner's work. `barrierPredecessors` wait
+on the predecessor's prelude value (or its work value when the transition is
+not a prelude); `workPredecessors` wait on the predecessor's work value.
+`neuralWriteBefore`/`neuralWriteAfter` are recorded inline in the restarted
+neural write command buffer, while `neuralReadAfter` is recorded after
+`RecordRead` before that submission ends.
+
+Each graph node owns a timeline semaphore. A submission waits on the
+prerequisite timeline values and signals its own next value. Independent GPU
+work may overlap, while dependent work retains graph order.
+`Graph<>::TraversalHook` supplies both node filtering (the traversal walks the
+generic graph, including data and inactive nodes) and the planner-derived extra
+resource-ordering edges. `NeuralPass` nodes submit their read half, wait for
+host readback, run inference, and submit the write half before signalling
+completion, matching the sequential orchestration.
 
 `RenderGraph::Execute` returns the completion waits (`ExecutionResult::waits`)
-for the active nodes. `DeferredRenderer` appends them to its frame submission
-alongside the swapchain acquire semaphore, so the overlay, final blit and frame
-fence observe every scene pass without stalling the render thread on the GPU.
+for the active nodes, using each node's final work timeline value.
+`DeferredRenderer` appends them to its frame submission alongside the swapchain
+acquire semaphore, so the overlay, final blit and frame fence observe every
+scene pass without stalling the render thread on the GPU.
 
 ## Ownership boundary
 
 - The Editor owns the project pool, independent node definitions and nullable active graph and config pointers. `RenderManager` posts `render::MakeCompileRenderGraphRequest` - an owned graph clone with independent definition copies whose node shader references are replaced by a `{uid, version}` map - or a null request for the built-in. A document that fails CPU validation posts nothing, so the previous graph keeps drawing.
-- Renderer: owns `PassFactory`, the uploader, the runtime `RenderGraph`, the compiled binding plan and every GPU resource. It never calls back into the Editor and never reads the Editor's pool.
+- Renderer: owns `PassFactory`, the uploader, the runtime `RenderGraph`, the compiled execution/binding plan, the barrier plan and every GPU resource. It never calls back into the Editor and never reads the Editor's pool.
 - Overlay: still uses `AttachmentName` and `PassIO`; it is not part of the document yet.
 - `RenderConfig` is copied into every published frame and supplies per-frame pass parameters; it no longer decides the graph topology, and the graph document never lives in `RenderConfig` or `RenderFrameSnapshot`.
 
@@ -439,9 +692,10 @@ invalidates project-specific caches because another file may reuse shader UIDs.
 - `test/render/test_render_cache_resources.cpp` - tag-planned images, logical resources, legacy aliases.
 - `test/render/test_graph_uploader.cpp` - null resolves the cached default, repeated null requests do not invalidate it, explicit empty graphs remain distinct, a published request survives the source pool and document, and unknown passes and unuploaded or version-mismatched shaders have named failures; stale sockets are rejected by the CPU validator.
 - `test/core/test_graph.cpp` - traversal hooks: node filtering and extra-predecessor ordering, validation and cycles.
-- `test/render/test_render_graph.cpp`, `test_pass_factory.cpp`, `test_pass_bindings.cpp` - port sockets, factory, binding plan, and parallel node submission with timeline completion waits.
-- `test/render/test_render_graph_pipeline.cpp` - the first frame without a project document uses the cached graph of seven rendering passes and a Camera resource source; explicit documents remain renderable, edited topology is followed, and a bad upload keeps the last good graph.
-- `test/render/test_pass_*` - direct pass tests now use `RecordPass`, which writes the same graph-owned bindings production writes.
+- `test/render/test_render_graph.cpp`, `test_pass_factory.cpp`, `test_pass_bindings.cpp` - port sockets, factory, binding plan, compiled execution-plan caching/invalidation, sequential and parallel barrier emission, final state commit, read-fan-out prelude dependencies, and parallel node submission with timeline completion waits.
+- `test/render/test_graph_access.cpp`, `test/render/test_graph_barriers.cpp`, `test/render/test_data_resources.cpp` - access classification, planner transitions/read fan-out/WAW/clear/host-external buffer rules/phase separation and cycle-free edges, and data-node output resolution.
+- `test/render/test_render_graph_pipeline.cpp` - the first frame without a project document uses the cached graph of seven rendering passes and four data nodes; explicit documents remain renderable, edited topology is followed, and a bad upload keeps the last good graph.
+- `test/render/test_pass_*` - direct pass tests use `RecordPass`, which writes the same graph-owned bindings and runs the barrier planner and phase emission production uses.
 - `test/asset/test_graph_component.cpp`, `test/editor/test_editor_render_graph.cpp` - persistence, plain published shader identity, topology publication, invalid documents posting nothing, and upload-before-map ordering.
 
 ## Profiling
