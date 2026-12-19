@@ -155,11 +155,10 @@ void RecordNeuralWrite(vk::CommandBuffer cmd, NeuralPass& neuralPass,
 	EmitGraphPhaseOps(cmd, after);
 }
 
-/// @brief Runs neural inference with the shared external/CPU error semantics.
+/// @brief Runs neural inference with uniform log/cancel/rethrow error semantics.
 void RunNeuralInference(const RenderGraph::NeuralExecution& neural,
                         NeuralPass& neuralPass,
-                        const render::NeuralImageRequest& request,
-                        bool useCUDA)
+                        const render::NeuralPassRequest& request)
 {
 	try
 	{
@@ -170,14 +169,15 @@ void RunNeuralInference(const RenderGraph::NeuralExecution& neural,
 	}
 	catch (const std::exception& error)
 	{
-		if (useCUDA)
-		{
-			NEURUS_ERR("[NeuralPass] external inference failed: " << error.what());
-			neuralPass.Cancel();
-			throw;
-		}
-		NEURUS_ERR("[NeuralPass] Inference failed: " << error.what());
-		neuralPass.PassThroughInput();
+		NEURUS_ERR("[NeuralPass] inference failed: " << error.what());
+		neuralPass.Cancel();
+		throw;
+	}
+	catch (...)
+	{
+		NEURUS_ERR("[NeuralPass] inference failed: unknown error");
+		neuralPass.Cancel();
+		throw;
 	}
 }
 
@@ -456,6 +456,8 @@ void RenderGraph::Compile(const std::set<std::string>* active)
 		const auto selfManaged = node->data.Pass()->pass->SelfManagedBindings();
 		const auto append = [&](const PassPort& port)
 		{
+			if (std::ranges::find(selfManaged, port.binding) != selfManaged.end())
+				return;
 			if (port.direction == PortDirection::Input)
 			{
 				if (const auto descriptorType = BufferPortDescriptorTypeOf(port.type))
@@ -629,7 +631,7 @@ RenderGraph::ExecutionResult RenderGraph::SequentialExecute(vk::CommandBuffer cm
 				throw;
 			}
 
-			render::NeuralImageRequest request;
+			render::NeuralPassRequest request;
 			try
 			{
 				request = MakeNeuralRequest(*node, *neuralPass, neural->selection, *neural, cache);
@@ -640,8 +642,7 @@ RenderGraph::ExecutionResult RenderGraph::SequentialExecute(vk::CommandBuffer cm
 				throw;
 			}
 
-			RunNeuralInference(*neural, *neuralPass, request,
-			                  neural->selection.backend == bridge::Backend::CUDA);
+			RunNeuralInference(*neural, *neuralPass, request);
 
 			// The main command buffer was submitted for the readback; restart it
 			// for the write half and the remaining passes.
@@ -1156,7 +1157,7 @@ RenderGraph::ExecutionResult RenderGraph::ParallelExecute(vk::CommandBuffer cmd,
 				throw;
 			}
 
-			render::NeuralImageRequest request;
+			render::NeuralPassRequest request;
 			try
 			{
 				request = MakeNeuralRequest(*node, *neuralPass, neural->selection, *neural, cache);
@@ -1167,8 +1168,7 @@ RenderGraph::ExecutionResult RenderGraph::ParallelExecute(vk::CommandBuffer cmd,
 				throw;
 			}
 
-			RunNeuralInference(*neural, *neuralPass, request,
-			                  neural->selection.backend == bridge::Backend::CUDA);
+			RunNeuralInference(*neural, *neuralPass, request);
 
 			try
 			{
@@ -1246,43 +1246,41 @@ RenderGraph::ExecutionResult RenderGraph::ParallelExecute(vk::CommandBuffer cmd,
 	return result;
 }
 
-std::optional<render::NeuralCamera> RenderGraph::ResolveCameraInput(const NodeT& node,
-                                                                    const RenderCache& cache) const
+render::NeuralPassRequest RenderGraph::MakeNeuralRequest(const NodeT& node,
+                                                         const NeuralPass& neuralPass,
+                                                         const bridge::BackendSelection& selection,
+                                                         const NeuralExecution& neural,
+                                                         const RenderCache& cache) const
 {
-	for (const auto& input : node.inputs)
-	{
-		if (!input->IsConnected() || input->data.type != "CameraUBO")
-			continue;
-		const CameraGPU& camera = cache.GetCameraGPU();
-		if (!camera.IsValid())
-			throw std::runtime_error("RenderGraph: camera input is not initialized");
-		const CameraUBOData& data = camera.GetData();
-		render::NeuralCamera result;
-		std::memcpy(result.viewProj.data(), &data.viewProj[0][0],
-		            sizeof(result.viewProj));
-		std::memcpy(result.view.data(), &data.view[0][0],
-		            sizeof(result.view));
-		return result;
-	}
-	return std::nullopt;
-}
-
-render::NeuralImageRequest RenderGraph::MakeNeuralRequest(const NodeT& node,
-                                                          const NeuralPass& neuralPass,
-                                                          const bridge::BackendSelection& selection,
-                                                          const NeuralExecution& neural,
-                                                          const RenderCache& cache) const
-{
-	render::NeuralImageRequest request;
+	(void)node;
+	render::NeuralPassRequest request;
 	request.source = neuralPass.Source();
-	request.input = neuralPass.InputView();
-	request.output = neuralPass.OutputView();
-	request.width = neuralPass.Width();
-	request.height = neuralPass.Height();
+	request.inputs = neuralPass.InputBindings();
+	request.outputs = neuralPass.OutputBindings();
 	request.selection = selection;
 	request.preference = neural.preference;
 	request.deviceUUID = selection.deviceUUID;
-	request.camera = ResolveCameraInput(node, cache);
+
+	std::optional<render::NeuralCamera> cameraSnapshot;
+	for (render::NeuralInputBinding& input : request.inputs)
+	{
+		if (input.kind != render::NeuralBindingKind::Camera)
+			continue;
+		if (!cameraSnapshot)
+		{
+			const CameraGPU& camera = cache.GetCameraGPU();
+			if (!camera.IsValid())
+				throw std::runtime_error("RenderGraph: camera input is not initialized");
+			const CameraUBOData& data = camera.GetData();
+			render::NeuralCamera snapshot;
+			std::memcpy(snapshot.viewProj.data(), &data.viewProj[0][0],
+			            sizeof(snapshot.viewProj));
+			std::memcpy(snapshot.view.data(), &data.view[0][0],
+			            sizeof(snapshot.view));
+			cameraSnapshot = snapshot;
+		}
+		input.camera = *cameraSnapshot;
+	}
 	return request;
 }
 

@@ -93,6 +93,8 @@ std::unique_ptr<Pass> PassFactory::Create(std::string_view kind,
 	{
 		if (!shader || shader->GetType() != ShaderType::NEURAL)
 			throw std::invalid_argument("NeuralPass requires an uploaded neural shader");
+		if (!shader->GetNeuralManifest())
+			throw std::invalid_argument("NeuralPass requires a published neural manifest");
 		const std::string keyPrefix = node.empty()
 		                                  ? std::string("NeuralPass")
 		                                  : "NeuralPass/" + std::string(node);

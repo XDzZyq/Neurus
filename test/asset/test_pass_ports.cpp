@@ -110,6 +110,8 @@ TEST(CPUPorts, TypePredicates)
 	EXPECT_TRUE(neurus::IsSamplerPortType("sampler2D"));
 	EXPECT_TRUE(neurus::IsSamplerPortType("sampler2DArray"));
 	EXPECT_TRUE(neurus::IsSamplerPortType("samplerCube"));
+	EXPECT_TRUE(neurus::IsSamplerPortType("usampler2D"));
+	EXPECT_TRUE(neurus::IsSamplerPortType("isampler2D"));
 	EXPECT_FALSE(neurus::IsSamplerPortType("image2D"));
 
 	EXPECT_TRUE(neurus::IsStorageImagePortType("image2D"));

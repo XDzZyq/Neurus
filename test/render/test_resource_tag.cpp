@@ -40,7 +40,8 @@ TEST(ResourceTag, PhysicalImageConfiguration)
 	const vk::ImageUsageFlags color =
 		vk::ImageUsageFlagBits::eColorAttachment
 		| vk::ImageUsageFlagBits::eSampled
-		| vk::ImageUsageFlagBits::eTransferSrc;
+		| vk::ImageUsageFlagBits::eTransferSrc
+		| vk::ImageUsageFlagBits::eTransferDst;
 	const vk::ImageUsageFlags storage =
 		vk::ImageUsageFlagBits::eStorage
 		| vk::ImageUsageFlagBits::eSampled
@@ -49,7 +50,8 @@ TEST(ResourceTag, PhysicalImageConfiguration)
 	const vk::ImageUsageFlags depth =
 		vk::ImageUsageFlagBits::eDepthStencilAttachment
 		| vk::ImageUsageFlagBits::eSampled
-		| vk::ImageUsageFlagBits::eTransferSrc;
+		| vk::ImageUsageFlagBits::eTransferSrc
+		| vk::ImageUsageFlagBits::eTransferDst;
 
 	struct ImageCase
 	{
@@ -94,4 +96,25 @@ TEST(ResourceTag, LogicalHasNoImageConfiguration)
 	EXPECT_TRUE(neurus::IsLogicalTag(tag));
 	EXPECT_EQ(neurus::UsageFromTag(tag), vk::ImageUsageFlags{});
 	EXPECT_THROW((void)neurus::FormatFromTag(tag), std::invalid_argument);
+}
+
+TEST(ResourceTag, NeuralOutputUsagesAllowBufferToImageWrites)
+{
+	using namespace neurus;
+	const struct
+	{
+		const char* name;
+		GraphOutputTag tag;
+	} cases[] = {
+		{"color sampled", Tag(GraphFormat::Rgba8Srgb, GraphUsage::ColorSampled)},
+		{"storage sampled", Tag(GraphFormat::Rgba16f, GraphUsage::StorageSampled)},
+		{"depth sampled", Tag(GraphFormat::D32Sfloat, GraphUsage::DepthSampled)},
+	};
+	for (const auto& entry : cases)
+	{
+		SCOPED_TRACE(entry.name);
+		const vk::ImageUsageFlags usage = UsageFromTag(entry.tag);
+		EXPECT_TRUE(usage & vk::ImageUsageFlagBits::eTransferSrc);
+		EXPECT_TRUE(usage & vk::ImageUsageFlagBits::eTransferDst);
+	}
 }

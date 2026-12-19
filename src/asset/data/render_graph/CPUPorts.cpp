@@ -330,7 +330,9 @@ std::vector<CPUPort> CPUPorts::Outputs() const
 
 bool IsSamplerPortType(const std::string_view type)
 {
-	return type.starts_with("sampler");
+	return type.starts_with("sampler")
+	    || type.starts_with("usampler")
+	    || type.starts_with("isampler");
 }
 
 bool IsStorageImagePortType(const std::string_view type)

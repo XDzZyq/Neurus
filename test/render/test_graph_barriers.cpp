@@ -11,6 +11,7 @@
 #include "render/Image.hpp"
 #include "render/buffers/GPUBuffer.hpp"
 #include "render/render_graph/GraphBarrierPlan.hpp"
+#include "render/render_graph/RenderExecutionPlan.hpp"
 
 #include <algorithm>
 #include <array>
@@ -577,6 +578,118 @@ TEST_F(GraphBarrierPlanner, ExternalWriteForcesOutputBarrier)
 	CommitGraphBarrierPlan(plan);
 	EXPECT_EQ(outputBuffer.State(), BufferState::TransferSrc);
 	EXPECT_EQ(outputImage.State(), ImageState::TransferDst);
+}
+
+TEST_F(GraphBarrierPlanner, MultiPortNeuralPhasesStayInTheirPhase)
+{
+	if (!m_hasVulkan)
+		GTEST_SKIP() << "No Vulkan-capable GPU found.";
+
+	Image inputColor = makeColorImage();
+	Image inputMask = makeColorImage();
+	Image outputColor = makeColorImage();
+	Image outputMask = makeColorImage();
+	GPUBuffer inputColorBuffer = makeBuffer();
+	GPUBuffer inputMaskBuffer = makeBuffer();
+	GPUBuffer outputColorBuffer = makeBuffer();
+	GPUBuffer outputMaskBuffer = makeBuffer();
+
+	GraphNodeAccess node;
+	node.images.push_back(makeImageAccess(&inputColor, GraphImageUsage::TransferRead,
+	                                      GraphAccessPhase::NeuralRead));
+	node.images.push_back(makeImageAccess(&inputMask, GraphImageUsage::TransferRead,
+	                                      GraphAccessPhase::NeuralRead));
+	node.images.push_back(makeImageAccess(&outputColor, GraphImageUsage::TransferWrite,
+	                                      GraphAccessPhase::NeuralWrite));
+	node.images.push_back(makeImageAccess(&outputMask, GraphImageUsage::TransferWrite,
+	                                      GraphAccessPhase::NeuralWrite));
+	node.buffers.push_back(makeBufferAccess(&inputColorBuffer, GraphBufferUsage::TransferWrite,
+	                                        GraphAccessPhase::NeuralRead,
+	                                        GraphAccessTiming::Before));
+	node.buffers.push_back(makeBufferAccess(&inputColorBuffer, GraphBufferUsage::HostRead,
+	                                        GraphAccessPhase::NeuralRead,
+	                                        GraphAccessTiming::After));
+	node.buffers.push_back(makeBufferAccess(&inputMaskBuffer, GraphBufferUsage::TransferWrite,
+	                                        GraphAccessPhase::NeuralRead,
+	                                        GraphAccessTiming::Before));
+	node.buffers.push_back(makeBufferAccess(&inputMaskBuffer, GraphBufferUsage::HostRead,
+	                                        GraphAccessPhase::NeuralRead,
+	                                        GraphAccessTiming::After));
+	node.buffers.push_back(makeBufferAccess(&outputColorBuffer, GraphBufferUsage::HostWrite,
+	                                        GraphAccessPhase::NeuralWrite,
+	                                        GraphAccessTiming::Before));
+	node.buffers.push_back(makeBufferAccess(&outputColorBuffer, GraphBufferUsage::TransferRead,
+	                                        GraphAccessPhase::NeuralWrite,
+	                                        GraphAccessTiming::Before));
+	node.buffers.push_back(makeBufferAccess(&outputMaskBuffer, GraphBufferUsage::HostWrite,
+	                                        GraphAccessPhase::NeuralWrite,
+	                                        GraphAccessTiming::Before));
+	node.buffers.push_back(makeBufferAccess(&outputMaskBuffer, GraphBufferUsage::TransferRead,
+	                                        GraphAccessPhase::NeuralWrite,
+	                                        GraphAccessTiming::Before));
+
+	GraphNodeAccess grouped = node;
+	GroupGraphAccessesByPhase(grouped);
+	ASSERT_EQ(grouped.images.size(), 4u);
+	EXPECT_EQ(grouped.images[0].phase, GraphAccessPhase::NeuralRead);
+	EXPECT_EQ(grouped.images[1].phase, GraphAccessPhase::NeuralRead);
+	EXPECT_EQ(grouped.images[2].phase, GraphAccessPhase::NeuralWrite);
+	EXPECT_EQ(grouped.images[3].phase, GraphAccessPhase::NeuralWrite);
+	ASSERT_EQ(grouped.buffers.size(), 8u);
+	EXPECT_EQ(grouped.buffers[0].phase, GraphAccessPhase::NeuralRead);
+	EXPECT_EQ(grouped.buffers[1].phase, GraphAccessPhase::NeuralRead);
+	EXPECT_EQ(grouped.buffers[2].phase, GraphAccessPhase::NeuralRead);
+	EXPECT_EQ(grouped.buffers[3].phase, GraphAccessPhase::NeuralRead);
+	EXPECT_EQ(grouped.buffers[4].phase, GraphAccessPhase::NeuralWrite);
+	EXPECT_EQ(grouped.buffers[5].phase, GraphAccessPhase::NeuralWrite);
+	EXPECT_EQ(grouped.buffers[6].phase, GraphAccessPhase::NeuralWrite);
+	EXPECT_EQ(grouped.buffers[7].phase, GraphAccessPhase::NeuralWrite);
+
+	const std::vector<GraphNodeAccess> nodes = {grouped};
+	const GraphBarrierPlan plan = PlanGraphBarriers(nodes);
+	ASSERT_EQ(plan.nodes.size(), 1u);
+	const GraphNodeBarrierPlan& nodePlan = plan.nodes[0];
+	EXPECT_TRUE(nodePlan.passBefore.images.empty());
+	EXPECT_TRUE(nodePlan.passAfter.images.empty());
+	EXPECT_TRUE(nodePlan.passBefore.buffers.empty());
+	EXPECT_TRUE(nodePlan.passAfter.buffers.empty());
+
+	ASSERT_EQ(nodePlan.neuralReadBefore.images.size(), 2u);
+	EXPECT_EQ(nodePlan.neuralReadBefore.images[0].image, &inputColor);
+	EXPECT_EQ(nodePlan.neuralReadBefore.images[0].after, ImageState::TransferSrc);
+	EXPECT_EQ(nodePlan.neuralReadBefore.images[1].image, &inputMask);
+	EXPECT_EQ(nodePlan.neuralReadBefore.images[1].after, ImageState::TransferSrc);
+	ASSERT_EQ(nodePlan.neuralReadBefore.buffers.size(), 2u);
+	EXPECT_EQ(nodePlan.neuralReadBefore.buffers[0].after, BufferState::TransferDst);
+	EXPECT_EQ(nodePlan.neuralReadBefore.buffers[1].after, BufferState::TransferDst);
+	ASSERT_EQ(nodePlan.neuralReadAfter.buffers.size(), 2u);
+	EXPECT_EQ(nodePlan.neuralReadAfter.buffers[0].before, BufferState::TransferDst);
+	EXPECT_EQ(nodePlan.neuralReadAfter.buffers[0].after, BufferState::HostRead);
+	EXPECT_EQ(nodePlan.neuralReadAfter.buffers[1].before, BufferState::TransferDst);
+	EXPECT_EQ(nodePlan.neuralReadAfter.buffers[1].after, BufferState::HostRead);
+	ASSERT_EQ(nodePlan.neuralWriteBefore.images.size(), 2u);
+	EXPECT_EQ(nodePlan.neuralWriteBefore.images[0].image, &outputColor);
+	EXPECT_EQ(nodePlan.neuralWriteBefore.images[0].after, ImageState::TransferDst);
+	EXPECT_EQ(nodePlan.neuralWriteBefore.images[1].image, &outputMask);
+	EXPECT_EQ(nodePlan.neuralWriteBefore.images[1].after, ImageState::TransferDst);
+	ASSERT_EQ(nodePlan.neuralWriteBefore.buffers.size(), 2u);
+	EXPECT_EQ(nodePlan.neuralWriteBefore.buffers[0].before, BufferState::HostWrite);
+	EXPECT_EQ(nodePlan.neuralWriteBefore.buffers[0].after, BufferState::TransferSrc);
+	EXPECT_EQ(nodePlan.neuralWriteBefore.buffers[1].before, BufferState::HostWrite);
+	EXPECT_EQ(nodePlan.neuralWriteBefore.buffers[1].after, BufferState::TransferSrc);
+	EXPECT_TRUE(nodePlan.neuralWriteAfter.images.empty());
+	EXPECT_TRUE(nodePlan.neuralWriteAfter.buffers.empty());
+
+	const auto imageFinal = plan.finalImageStates;
+	EXPECT_EQ(imageFinal.at(&inputColor), ImageState::TransferSrc);
+	EXPECT_EQ(imageFinal.at(&inputMask), ImageState::TransferSrc);
+	EXPECT_EQ(imageFinal.at(&outputColor), ImageState::TransferDst);
+	EXPECT_EQ(imageFinal.at(&outputMask), ImageState::TransferDst);
+	const auto bufferFinal = plan.finalBufferStates;
+	EXPECT_EQ(bufferFinal.at(&inputColorBuffer), BufferState::HostRead);
+	EXPECT_EQ(bufferFinal.at(&inputMaskBuffer), BufferState::HostRead);
+	EXPECT_EQ(bufferFinal.at(&outputColorBuffer), BufferState::TransferSrc);
+	EXPECT_EQ(bufferFinal.at(&outputMaskBuffer), BufferState::TransferSrc);
 }
 
 TEST_F(GraphBarrierPlanner, PredecessorsPointForwardOnly)

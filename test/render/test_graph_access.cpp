@@ -7,6 +7,8 @@
 
 #include "shared/TestVulkanShared.hpp"
 #include "render/render_graph/GraphAccess.hpp"
+#include "render/render_graph/GraphBarrierPlan.hpp"
+#include "render/render_graph/RenderExecutionPlan.hpp"
 
 #include <array>
 #include <optional>
@@ -160,4 +162,57 @@ TEST_F(GraphAccessDeviceTest, ClassifiesPortsAndAppliesOverrides)
 	ASSERT_TRUE(out[6].clearWhenUndefined.has_value());
 	for (int i = 0; i < 4; ++i)
 		EXPECT_EQ(out[6].clearWhenUndefined->float32[i], clearColor.float32[i]);
+}
+
+TEST_F(GraphAccessDeviceTest, AppliesPerPortOverridesAndGroupsByPhase)
+{
+	if (!m_hasVulkan) GTEST_SKIP() << "No Vulkan-capable GPU found.";
+
+	auto& pd = PhysicalDevice();
+	Image color(*m_device, pd, {32, 32}, vk::Format::eR8G8B8A8Unorm,
+	            vk::ImageUsageFlagBits::eSampled |
+	                vk::ImageUsageFlagBits::eTransferSrc |
+	                vk::ImageUsageFlagBits::eTransferDst,
+	            1);
+	Image depth(*m_device, pd, {32, 32}, vk::Format::eD32Sfloat,
+	            vk::ImageUsageFlagBits::eDepthStencilAttachment |
+	                vk::ImageUsageFlagBits::eSampled |
+	                vk::ImageUsageFlagBits::eTransferSrc |
+	                vk::ImageUsageFlagBits::eTransferDst,
+	            1, Image::ImageType::eDepthStencil);
+
+	const std::vector<GraphPortAccessOverride> overrides = {
+		{"colorIn", GraphImageUsage::TransferRead, GraphAccessPhase::NeuralRead},
+		{"countsIn", GraphImageUsage::TransferRead, GraphAccessPhase::NeuralRead},
+		{"colorOut", GraphImageUsage::TransferWrite, GraphAccessPhase::NeuralWrite},
+		{"countsOut", GraphImageUsage::TransferWrite, GraphAccessPhase::NeuralWrite},
+	};
+
+	std::vector<GraphImageAccess> out;
+	AppendPortImageAccess("colorIn", PortDirection::Input, "sampler2D", &color, overrides,
+	                      GraphAccessPhase::Pass, out);
+	AppendPortImageAccess("countsIn", PortDirection::Input, "usampler2D", &depth, overrides,
+	                      GraphAccessPhase::Pass, out);
+	AppendPortImageAccess("colorOut", PortDirection::Output, "image2D", &color, overrides,
+	                      GraphAccessPhase::Pass, out);
+	AppendPortImageAccess("countsOut", PortDirection::Output, "image2D", &depth, overrides,
+	                      GraphAccessPhase::Pass, out);
+	ASSERT_EQ(out.size(), 4u);
+
+	GraphNodeAccess access;
+	access.images = out;
+	GroupGraphAccessesByPhase(access);
+	ASSERT_EQ(access.images.size(), 4u);
+	EXPECT_EQ(access.images[0].image, &color);
+	EXPECT_EQ(access.images[0].usage, GraphImageUsage::TransferRead);
+	EXPECT_EQ(access.images[0].phase, GraphAccessPhase::NeuralRead);
+	EXPECT_EQ(access.images[1].image, &depth);
+	EXPECT_EQ(access.images[1].usage, GraphImageUsage::TransferRead);
+	EXPECT_EQ(access.images[1].phase, GraphAccessPhase::NeuralRead);
+	EXPECT_EQ(access.images[2].image, &color);
+	EXPECT_EQ(access.images[2].usage, GraphImageUsage::TransferWrite);
+	EXPECT_EQ(access.images[2].phase, GraphAccessPhase::NeuralWrite);
+	EXPECT_EQ(access.images[3].image, &depth);
+	EXPECT_EQ(access.images[3].usage, GraphImageUsage::TransferWrite);
+	EXPECT_EQ(access.images[3].phase, GraphAccessPhase::NeuralWrite);
 }

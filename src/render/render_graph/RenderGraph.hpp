@@ -237,15 +237,6 @@ public:
 	                        const NeuralExecution* neural = nullptr,
 	                        const ParallelExecution* parallel = nullptr);
 
-	/**
-	 * @brief Resolves a node's connected CameraUBO input into CPU matrices.
-	 *
-	 * Returns nullopt when @p node has no connected CameraUBO input.
-	 * @throws std::runtime_error when the camera resource is not initialized.
-	 */
-	std::optional<render::NeuralCamera> ResolveCameraInput(const NodeT& node,
-	                                                      const RenderCache& cache) const;
-
 	/** @return Number of registered passes. */
 	size_t PassCount() const;
 
@@ -292,11 +283,11 @@ private:
 	                                FrameProfile& frameProfile,
 	                                const NeuralExecution* neural,
 	                                const ParallelExecution& parallel);
-	render::NeuralImageRequest MakeNeuralRequest(const NodeT& node,
-	                                             const NeuralPass& neuralPass,
-	                                             const bridge::BackendSelection& selection,
-	                                             const NeuralExecution& neural,
-	                                             const RenderCache& cache) const;
+	render::NeuralPassRequest MakeNeuralRequest(const NodeT& node,
+	                                            const NeuralPass& neuralPass,
+	                                            const bridge::BackendSelection& selection,
+	                                            const NeuralExecution& neural,
+	                                            const RenderCache& cache) const;
 
 	GraphT               m_graph;
 	std::vector<NodeT*>  m_compiled;

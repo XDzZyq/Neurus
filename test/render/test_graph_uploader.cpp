@@ -12,6 +12,7 @@
 
 #include "render/RenderCache.hpp"
 #include "render/UploadManager.hpp"
+#include "render/passes/NeuralPass.hpp"
 #include "render/render_graph/GraphUploader.hpp"
 #include "render/render_graph/PassFactory.hpp"
 #include "render/render_graph/RenderGraph.hpp"
@@ -576,6 +577,17 @@ TEST_F(GraphUploaderTest, MultipleNeuralPassesCompileWithDynamicSockets)
 	ASSERT_EQ((*runtime)->outputs.size(), 2u);
 	EXPECT_EQ((*runtime)->outputs[0]->name, "mainOut");
 	EXPECT_EQ((*runtime)->outputs[1]->name, "countsOut");
+
+	auto* runtimePass = dynamic_cast<neurus::NeuralPass*>((*runtime)->data.Pass()->pass);
+	ASSERT_NE(runtimePass, nullptr);
+	ASSERT_EQ(runtimePass->InputBindings().size(), 1u);
+	EXPECT_EQ(runtimePass->InputBindings()[0].name, "image");
+	EXPECT_EQ(runtimePass->InputBindings()[0].modelDType, "float16");
+	ASSERT_EQ(runtimePass->OutputBindings().size(), 2u);
+	EXPECT_EQ(runtimePass->OutputBindings()[0].name, "mainOut");
+	EXPECT_EQ(runtimePass->OutputBindings()[0].modelDType, "float16");
+	EXPECT_EQ(runtimePass->OutputBindings()[1].name, "countsOut");
+	EXPECT_EQ(runtimePass->OutputBindings()[1].modelDType, "int32");
 }
 
 TEST_F(GraphUploaderTest, NeuralUploadValidatesManifestVersionAndSockets)

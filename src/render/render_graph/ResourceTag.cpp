@@ -43,16 +43,18 @@ vk::ImageUsageFlags UsageFromTag(const GraphOutputTag& tag)
 	case GraphUsage::ColorSampled:
 		return vk::ImageUsageFlagBits::eColorAttachment
 		     | vk::ImageUsageFlagBits::eSampled
-		     | vk::ImageUsageFlagBits::eTransferSrc;
+		     | vk::ImageUsageFlagBits::eTransferSrc
+		     | vk::ImageUsageFlagBits::eTransferDst;  // buffer-to-image writes and clears
 	case GraphUsage::StorageSampled:
 		return vk::ImageUsageFlagBits::eStorage
 		     | vk::ImageUsageFlagBits::eSampled
 		     | vk::ImageUsageFlagBits::eTransferSrc
-		     | vk::ImageUsageFlagBits::eTransferDst;  // clear unwritten graph inputs before sampling
+		     | vk::ImageUsageFlagBits::eTransferDst;  // buffer-to-image writes, clears and sampling
 	case GraphUsage::DepthSampled:
 		return vk::ImageUsageFlagBits::eDepthStencilAttachment
 		     | vk::ImageUsageFlagBits::eSampled
-		     | vk::ImageUsageFlagBits::eTransferSrc;
+		     | vk::ImageUsageFlagBits::eTransferSrc
+		     | vk::ImageUsageFlagBits::eTransferDst;  // buffer-to-image writes and clears
 	case GraphUsage::Logical:
 		return {};
 	}
