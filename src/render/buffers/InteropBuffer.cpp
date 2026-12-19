@@ -10,12 +10,13 @@ InteropBuffer::InteropBuffer(const vk::raii::Device& device,
                              const vk::raii::PhysicalDevice& physicalDevice,
                              vk::DeviceSize size,
                              vk::ExternalMemoryHandleTypeFlagBits handleType,
-                             const char* debugName)
+                             const char* debugName,
+                             vk::BufferUsageFlags usageFlags)
 {
 	if (handleType == vk::ExternalMemoryHandleTypeFlagBits{})
 		throw std::invalid_argument("InteropBuffer requires an external memory handle type");
 	createBuffer(device, physicalDevice, size,
-	             vk::BufferUsageFlagBits::eTransferSrc | vk::BufferUsageFlagBits::eTransferDst,
+	             usageFlags,
 	             vk::MemoryPropertyFlagBits::eDeviceLocal, debugName, handleType);
 	b_external = std::make_unique<bridge::ExternalBuffer>(
 		static_cast<VkDevice>(**b_device), static_cast<VkDeviceMemory>(**b_memory),

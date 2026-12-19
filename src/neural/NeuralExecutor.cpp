@@ -402,6 +402,24 @@ void NeuralExecutor::RunNeuralPass(const render::NeuralPassRequest& request)
 	}
 }
 
+void NeuralExecutor::Synchronize()
+{
+	bridge::BackendSelection selection{bridge::Backend::CPU, 0, {}};
+	{
+		std::lock_guard lock(m_cacheMutex);
+		if (m_cache)
+			selection = m_cache->selection;
+	}
+	try
+	{
+		bridge::Synchronize(selection);
+	}
+	catch (const std::exception& error)
+	{
+		NEURUS_ERR("NeuralExecutor: backend synchronization failed: " << error.what());
+	}
+}
+
 render::NeuralPassExecutor NeuralExecutor::MakeHooks()
 {
 	render::NeuralPassExecutor hooks;
@@ -419,6 +437,7 @@ render::NeuralPassExecutor NeuralExecutor::MakeHooks()
 	{
 		RunNeuralPass(request);
 	};
+	hooks.synchronize = [this] { Synchronize(); };
 	return hooks;
 }
 

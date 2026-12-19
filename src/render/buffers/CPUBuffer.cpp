@@ -48,6 +48,18 @@ CPUBuffer::~CPUBuffer()
 // Write
 // ---------------------------------------------------------------------------
 
+std::optional<bridge::ExternalMemoryView> CPUBuffer::ExternalMemory() const
+{
+	if (!h_mapped)
+		return std::nullopt;
+	bridge::ExternalMemoryView view;
+	view.kind = bridge::ExternalMemoryKind::HostPointer;
+	view.nativeHandle = static_cast<std::uint64_t>(
+		reinterpret_cast<std::uintptr_t>(h_mapped));
+	view.allocationSize = static_cast<std::uint64_t>(b_allocationSize);
+	return view;
+}
+
 void CPUBuffer::Write(const void* data, vk::DeviceSize size)
 {
 	if (size > b_size)

@@ -1,11 +1,39 @@
 #pragma once
 
+#include "neurus_bridge/ExternalMemory.hpp"
+
 #include <vulkan/vulkan_raii.hpp>
 
+#include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace neurus {
+
+/**
+ * @brief Memory/storage strategy for a data-node storage buffer.
+ *
+ * DeviceLocal is the default GPU-only allocation. DeviceExportable is a
+ * device-local allocation exported through Neurus-Bridge for accelerator
+ * zero-copy access. HostVisibleExternal is a permanently mapped coherent
+ * allocation exposed as a host pointer.
+ */
+enum class StorageBufferMode
+{
+	DeviceLocal,
+	DeviceExportable,
+	HostVisibleExternal,
+};
+
+/**
+ * @brief Queries the platform's default exportable storage-buffer handle type.
+ *
+ * Returns a zero flag value when the physical device cannot export storage
+ * buffers or when no platform external-memory handle is available.
+ */
+vk::ExternalMemoryHandleTypeFlagBits DefaultStorageBufferExternalHandleType(
+	const vk::raii::PhysicalDevice& physicalDevice);
 
 /**
  * @brief Logical state of a GPU buffer for barrier tracking.
@@ -73,6 +101,28 @@ public:
 	 * After unmap, the mapped pointer becomes invalid.
 	 */
 	virtual void Unmap() = 0;
+
+	// --- External-memory view (acceleration interop) ---
+
+	/**
+	 * @brief Returns the external-memory view for this allocation, if any.
+	 *
+	 * Host-visible allocations expose a HostPointer mapped address; exportable
+	 * device-local allocations expose an OpaqueHandle. Allocations without an
+	 * external view return std::nullopt.
+	 */
+	virtual std::optional<bridge::ExternalMemoryView> ExternalMemory() const
+	{
+		return std::nullopt;
+	}
+
+	/**
+	 * @brief Allocation generation for the external view.
+	 *
+	 * Stable across in-place updates and changes when the backing allocation is
+	 * recreated. Returns 0 when the buffer has no external view.
+	 */
+	virtual std::uint64_t ExternalGeneration() const { return 0; }
 
 	// --- Common non-virtual accessors ---
 
@@ -144,6 +194,7 @@ protected:
 	vk::BufferUsageFlags b_usageFlags;
 	vk::MemoryPropertyFlags b_memoryProperties;
 	std::string b_debugName;
+	std::uint64_t b_generation = 0;
 
 	BufferState b_state = BufferState::Undefined;
 };

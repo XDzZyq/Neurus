@@ -60,10 +60,12 @@ std::shared_ptr<const ShaderGPU> RenderCache::EnsureDefaultShader(const std::str
 
 RenderCache::RenderCache(const vk::raii::Device& device,
                        const vk::raii::PhysicalDevice& physicalDevice,
-                       std::shared_ptr<const BuiltInRenderData> renderDefaults)
+                       std::shared_ptr<const BuiltInRenderData> renderDefaults,
+                       vk::ExternalMemoryHandleTypeFlagBits externalMemoryHandleType)
 	: m_renderDefaults(renderDefaults ? std::move(renderDefaults) : std::make_shared<const BuiltInRenderData>())
 	, rc_device(&device)
 	, rc_physicalDevice(&physicalDevice)
+	, rc_externalMemoryHandleType(externalMemoryHandleType)
 	, rc_cameraGPU(std::make_unique<CameraGPU>(device, physicalDevice))
 	, rc_debugCache(std::make_unique<DebugCache>(device, physicalDevice))
 	, rc_gizmoCache(std::make_unique<GizmoCache>(device, physicalDevice))
@@ -76,7 +78,29 @@ RenderCache::~RenderCache() = default;
 void RenderCache::SetLightingCache(std::unique_ptr<LightingCache> lightingCache)
 {
 	rc_lightingCache = std::move(lightingCache);
+	if (rc_lightingCache)
+	{
+		if (rc_externalMemoryHandleType != vk::ExternalMemoryHandleTypeFlagBits{})
+			rc_lightingCache->SetExternalMemoryHandleType(rc_externalMemoryHandleType);
+		if (rc_lightingStorageModeConfigured &&
+		    rc_lightingCache->StorageMode() != rc_lightingStorageMode)
+		{
+			rc_lightingCache->SetStorageMode(rc_lightingStorageMode);
+		}
+		else if (!rc_lightingStorageModeConfigured)
+		{
+			rc_lightingStorageMode = rc_lightingCache->StorageMode();
+		}
+	}
 	NEURUS_LOG("[RenderCache] LightingCache set");
+}
+
+void RenderCache::SetLightingStorageMode(const StorageBufferMode mode)
+{
+	if (rc_lightingCache && rc_lightingCache->StorageMode() != mode)
+		rc_lightingCache->SetStorageMode(mode);
+	rc_lightingStorageMode = mode;
+	rc_lightingStorageModeConfigured = true;
 }
 
 // ---------------------------------------------------------------------------
@@ -543,6 +567,8 @@ void RenderCache::Clean()
 	rc_uidToShadowLayer.clear();
 	rc_hasLightingAssignments = false;
 	rc_lightingCache.reset();
+	rc_lightingStorageMode = StorageBufferMode::DeviceLocal;
+	rc_lightingStorageModeConfigured = false;
 	rc_pipelineCache.Clear();
 }
 
@@ -903,9 +929,11 @@ bool RenderCache::UpdateLightingReallocates(const std::unordered_map<int, LightU
 		return false;
 
 	// ArrayBuffer::Upload resizes only when the count exceeds the capacity, and
-	// Resize is what destroys the old GPUBuffer. Equal or smaller counts write
-	// over the existing allocation, and a zero capacity has no buffer to
-	// destroy, so neither is a replacement.
+	// Resize is what destroys the old backing buffer (GPUBuffer or CPUBuffer).
+	// Equal or smaller counts write over the existing allocation, and a zero
+	// capacity has no buffer to destroy, so neither is a replacement. Storage
+	// mode switches preserve capacity and are drained by the renderer before
+	// RenderCache::SetLightingStorageMode, so they do not enter this answer.
 	const auto grows = [](const size_t count, const uint32_t capacity)
 	{
 		return capacity > 0 && static_cast<uint32_t>(count) > capacity;

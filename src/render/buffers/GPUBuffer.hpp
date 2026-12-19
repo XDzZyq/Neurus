@@ -9,6 +9,11 @@
 
 namespace neurus {
 
+namespace bridge
+{
+class ExternalBuffer;
+}
+
 class SharedQueue;
 
 /**
@@ -43,9 +48,15 @@ public:
 	          uint32_t queueFamilyIndex,
 	          vk::DeviceSize size,
 	          vk::BufferUsageFlags usageFlags,
-	          const char* debugName = nullptr);
+	          const char* debugName = nullptr,
+	          vk::ExternalMemoryHandleTypeFlagBits externalHandleType = {});
+	~GPUBuffer() override;
 
-	// Inherits non-copyable / movable from Buffer — no need to re-delete
+	// Non-copyable; movable (the base owns the resources).
+	GPUBuffer(const GPUBuffer&) = delete;
+	GPUBuffer& operator=(const GPUBuffer&) = delete;
+	GPUBuffer(GPUBuffer&&) noexcept;
+	GPUBuffer& operator=(GPUBuffer&&) noexcept;
 
 	/**
 	 * @brief Uploads host data using the Map/Unmap staging pattern.
@@ -76,11 +87,18 @@ public:
 	 */
 	void Unmap() override;
 
+	/** @brief Exposes the exported handle for exportable allocations. */
+	std::optional<bridge::ExternalMemoryView> ExternalMemory() const override;
+
+	/** @brief Allocation generation for exportable allocations, or 0. */
+	std::uint64_t ExternalGeneration() const override;
+
 private:
 	SharedQueue* b_queue = nullptr;        ///< Borrowed; must outlive this buffer.
 	uint32_t b_queueFamilyIndex = 0;
 
 	std::unique_ptr<StagingBuffer> b_staging;
+	std::unique_ptr<bridge::ExternalBuffer> b_external;
 };
 
 } // namespace neurus

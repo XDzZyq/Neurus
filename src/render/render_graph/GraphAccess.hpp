@@ -78,6 +78,7 @@ enum class GraphBufferUsage
 	HostRead,      ///< HostRead, read-only.
 	HostWrite,     ///< Marks an external host write; no barrier command.
 	ExternalWrite, ///< Marks an external device write; forces the next barrier.
+	ExternalRead,  ///< Marks an external device read in General; forces visibility.
 };
 
 /**
@@ -111,8 +112,8 @@ ImageState RequiredImageState(GraphImageUsage usage);
 /**
  * @brief Maps a buffer usage to the BufferState the planner transitions to.
  *
- * ExternalWrite carries no destination state of its own; it maps to the
- * conservative all-command state while the planner treats it as a write marker.
+ * ExternalWrite and ExternalRead carry no distinct destination state beyond the
+ * conservative all-command General state used for external device access.
  */
 BufferState RequiredBufferState(GraphBufferUsage usage);
 

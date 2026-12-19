@@ -79,30 +79,54 @@ DataOutputResolution ResolveAreaLightLut(const std::string_view port, RenderCach
 DataOutputResolution ResolveLightingData(const std::string_view port,
                                          RenderCache& cache)
 {
-	const LightingCache* lighting = cache.GetLightingCache();
+	LightingCache* lighting = cache.GetLightingCache();
 	if (!lighting)
 		return {};
 
-	const GPUBuffer* storage = nullptr;
+	Buffer* storage = nullptr;
+	vk::DeviceSize logicalBytes = 0;
 	if (port == "pointLights")
-		storage = lighting->GetPointLightSSBO();
+	{
+		storage = lighting->GetPointLightBuffer();
+		logicalBytes = static_cast<vk::DeviceSize>(lighting->GetPointLightCount()) *
+		               sizeof(PointLightStruct);
+	}
 	else if (port == "sunLights")
-		storage = lighting->GetSunLightSSBO();
+	{
+		storage = lighting->GetSunLightBuffer();
+		logicalBytes = static_cast<vk::DeviceSize>(lighting->GetSunLightCount()) *
+		               sizeof(SunLightStruct);
+	}
 	else if (port == "spotLights")
-		storage = lighting->GetSpotLightSSBO();
+	{
+		storage = lighting->GetSpotLightBuffer();
+		logicalBytes = static_cast<vk::DeviceSize>(lighting->GetSpotLightCount()) *
+		               sizeof(SpotLightStruct);
+	}
 	else if (port == "areaLights")
-		storage = lighting->GetAreaLightSSBO();
+	{
+		storage = lighting->GetAreaLightBuffer();
+		logicalBytes = static_cast<vk::DeviceSize>(lighting->GetAreaLightCount()) *
+		               sizeof(AreaLightStruct);
+	}
 	else
+	{
 		return {};
-	if (!storage)
+	}
+	if (!storage || logicalBytes == 0)
 		return {};
 
 	DataOutputResolution result;
 	result.descriptorType = vk::DescriptorType::eStorageBuffer;
-	result.buffer = storage->GetDescriptorInfo();
-	// The provider owns a mutable device buffer; graph tracking commits its
-	// state through the tracked Buffer pointer.
-	result.trackedBuffer = const_cast<GPUBuffer*>(storage);
+	// The backing buffer retains capacity after light counts shrink; resolve the
+	// descriptor range to the current logical light bytes so consumers (such as
+	// neural TensorSpec inference) see the live light payload.
+	result.buffer = storage->GetDescriptorInfo(0, logicalBytes);
+	// The provider owns a mutable buffer; graph tracking commits its state
+	// through the tracked Buffer pointer.
+	result.trackedBuffer = storage;
+	result.externalBufferView = storage->ExternalMemory();
+	result.externalBufferGeneration = storage->ExternalGeneration();
 	return result.valid() ? result : DataOutputResolution{};
 }
 

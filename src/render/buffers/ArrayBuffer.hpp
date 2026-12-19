@@ -1,11 +1,13 @@
 #pragma once
 
+#include "CPUBuffer.hpp"
 #include "GPUBuffer.hpp"
 #include "render/SharedQueue.hpp"
 
 #include <algorithm>
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <vector>
 
@@ -41,13 +43,15 @@ public:
 	            SharedQueue& queue,
 	            uint32_t queueFamilyIndex,
 	            vk::BufferUsageFlags usageFlags,
-	            const char* debugName = nullptr)
+	            const char* debugName = nullptr,
+	            vk::ExternalMemoryHandleTypeFlagBits externalHandleType = {})
 		: m_device(device)
 		, m_physicalDevice(physicalDevice)
 		, m_queue(&queue)
 		, m_queueFamilyIndex(queueFamilyIndex)
 		, m_usageFlags(usageFlags)
 		, m_debugName(debugName)
+		, m_externalHandleType(externalHandleType)
 	{
 	}
 
@@ -76,15 +80,48 @@ public:
 
 	/**
 	 * @brief Returns a non-owning pointer to the underlying GPUBuffer.
-	 * @return Pointer to GPUBuffer, or nullptr when uninitialised.
+	 * @return Pointer to GPUBuffer, or nullptr when uninitialised or host-visible.
 	 */
-	const GPUBuffer* gpuBuffer() const { return m_buffer.get(); }
+	const GPUBuffer* gpuBuffer() const
+	{
+		return dynamic_cast<const GPUBuffer*>(m_buffer.get());
+	}
 
 	/**
 	 * @brief Returns the raw vk::Buffer handle.
 	 * @return Valid handle, or nullptr when uninitialised.
 	 */
 	vk::Buffer buffer() const { return m_buffer ? m_buffer->buffer() : nullptr; }
+
+	// --- Storage mode / external view ---
+
+	/** @brief Returns the active storage strategy. */
+	StorageBufferMode StorageMode() const { return m_storageMode; }
+
+	/** @brief Switches storage strategy, recreating the backing buffer at the same capacity. */
+	void SetStorageMode(StorageBufferMode mode);
+
+	/** @brief Sets the handle type used when DeviceExportable storage is selected. */
+	void SetExternalMemoryHandleType(vk::ExternalMemoryHandleTypeFlagBits handleType)
+	{
+		m_externalHandleType = handleType;
+	}
+
+	/** @brief Returns the backing buffer, or nullptr when uninitialised. */
+	Buffer* BufferResource() { return m_buffer.get(); }
+	const Buffer* BufferResource() const { return m_buffer.get(); }
+
+	/** @brief Returns the backing buffer's external view, if any. */
+	std::optional<bridge::ExternalMemoryView> ExternalMemory() const
+	{
+		return m_buffer ? m_buffer->ExternalMemory() : std::nullopt;
+	}
+
+	/** @brief Returns the backing allocation's external generation, or 0. */
+	std::uint64_t ExternalGeneration() const
+	{
+		return m_buffer ? m_buffer->ExternalGeneration() : 0;
+	}
 
 	// --- Operations ---
 
@@ -116,59 +153,18 @@ public:
 			return;
 		}
 
-		// --- Create new GPUBuffer ---
+		// --- Create new backing buffer ---
 		// eTransferSrc lets the buffer serve as the copy source in a future
 		// Resize().
-		auto newBuffer = std::make_unique<GPUBuffer>(
-			m_device, m_physicalDevice, *m_queue, m_queueFamilyIndex,
-			newSizeBytes,
-			m_usageFlags | vk::BufferUsageFlagBits::eTransferSrc,
-			m_debugName);
+		auto newBuffer = CreateBacking(m_storageMode, newSizeBytes);
 
 		// --- Copy old content into new buffer (if any) ---
 		if (m_buffer && m_size > 0)
 		{
 			const uint32_t copyElements = (std::min)(m_size, newSize);
 			const vk::DeviceSize copyBytes = static_cast<vk::DeviceSize>(copyElements) * sizeof(T);
-
 			if (copyBytes > 0)
-			{
-				// --- Transient command pool & one-shot command buffer ---
-				vk::CommandPoolCreateInfo poolCI(
-					vk::CommandPoolCreateFlagBits::eTransient,
-					m_queueFamilyIndex);
-				vk::raii::CommandPool cmdPool(m_device, poolCI);
-
-				vk::CommandBufferAllocateInfo allocInfo(
-					*cmdPool,
-					vk::CommandBufferLevel::ePrimary, 1);
-				vk::raii::CommandBuffers cmdBufs(m_device, allocInfo);
-
-				vk::CommandBufferBeginInfo beginInfo(
-					vk::CommandBufferUsageFlagBits::eOneTimeSubmit);
-				cmdBufs[0].begin(beginInfo);
-
-				vk::BufferCopy copyRegion(0, 0, copyBytes);
-				cmdBufs[0].copyBuffer(
-					m_buffer->buffer(),
-					newBuffer->buffer(),
-					copyRegion);
-
-				// Memory barrier: make the copy visible to subsequent
-				// operations on the new buffer.
-				vk::MemoryBarrier barrier(
-					vk::AccessFlagBits::eTransferWrite,
-					vk::AccessFlagBits::eMemoryRead | vk::AccessFlagBits::eMemoryWrite);
-				cmdBufs[0].pipelineBarrier(
-					vk::PipelineStageFlagBits::eTransfer,
-					vk::PipelineStageFlagBits::eAllCommands,
-					{}, {barrier}, {}, {});
-
-				cmdBufs[0].end();
-
-				vk::SubmitInfo submitInfo({}, {}, *cmdBufs[0]);
-				m_queue->SubmitAndWait(submitInfo);
-			}
+				CopyContents(*m_buffer, *newBuffer, copyBytes);
 		}
 
 		// --- Swap in the new buffer ---
@@ -209,6 +205,7 @@ public:
 		void* mapped = m_buffer->Map();
 		std::memcpy(mapped, array.data(), static_cast<size_t>(byteSize));
 		m_buffer->Unmap();
+		MarkHostWriteIfNeeded();
 
 		m_size = count;
 	}
@@ -235,9 +232,82 @@ public:
 		void* mapped = m_buffer->Map();
 		std::memcpy(static_cast<char*>(mapped) + offset, &element, sizeof(T));
 		m_buffer->Unmap();
+		MarkHostWriteIfNeeded();
 	}
 
 private:
+	std::unique_ptr<Buffer> CreateBacking(StorageBufferMode mode, vk::DeviceSize bytes)
+	{
+		if (bytes == 0)
+			throw std::invalid_argument("ArrayBuffer: backing buffer size must be non-zero");
+		if (mode == StorageBufferMode::HostVisibleExternal)
+		{
+			return std::make_unique<CPUBuffer>(
+				m_device, m_physicalDevice, bytes,
+				m_usageFlags | vk::BufferUsageFlagBits::eTransferSrc |
+				    vk::BufferUsageFlagBits::eTransferDst,
+				m_debugName);
+		}
+		vk::ExternalMemoryHandleTypeFlagBits handleType = vk::ExternalMemoryHandleTypeFlagBits{};
+		if (mode == StorageBufferMode::DeviceExportable)
+		{
+			if (m_externalHandleType == vk::ExternalMemoryHandleTypeFlagBits{})
+				m_externalHandleType = DefaultStorageBufferExternalHandleType(m_physicalDevice);
+			if (m_externalHandleType == vk::ExternalMemoryHandleTypeFlagBits{})
+			{
+				throw std::invalid_argument(
+					"ArrayBuffer: DeviceExportable storage requires an external memory handle type");
+			}
+			handleType = m_externalHandleType;
+		}
+		return std::make_unique<GPUBuffer>(
+			m_device, m_physicalDevice, *m_queue, m_queueFamilyIndex,
+			bytes,
+			m_usageFlags | vk::BufferUsageFlagBits::eTransferSrc,
+			m_debugName, handleType);
+	}
+
+	void CopyContents(const Buffer& source, Buffer& destination, vk::DeviceSize copyBytes)
+	{
+		vk::CommandPoolCreateInfo poolCI(
+			vk::CommandPoolCreateFlagBits::eTransient,
+			m_queueFamilyIndex);
+		vk::raii::CommandPool cmdPool(m_device, poolCI);
+
+		vk::CommandBufferAllocateInfo allocInfo(
+			*cmdPool,
+			vk::CommandBufferLevel::ePrimary, 1);
+		vk::raii::CommandBuffers cmdBufs(m_device, allocInfo);
+
+		vk::CommandBufferBeginInfo beginInfo(
+			vk::CommandBufferUsageFlagBits::eOneTimeSubmit);
+		cmdBufs[0].begin(beginInfo);
+
+		vk::BufferCopy copyRegion(0, 0, copyBytes);
+		cmdBufs[0].copyBuffer(source.buffer(), destination.buffer(), copyRegion);
+
+		// Memory barrier: make the copy visible to subsequent operations on the
+		// new buffer.
+		vk::MemoryBarrier barrier(
+			vk::AccessFlagBits::eTransferWrite,
+			vk::AccessFlagBits::eMemoryRead | vk::AccessFlagBits::eMemoryWrite);
+		cmdBufs[0].pipelineBarrier(
+			vk::PipelineStageFlagBits::eTransfer,
+			vk::PipelineStageFlagBits::eAllCommands,
+			{}, {barrier}, {}, {});
+
+		cmdBufs[0].end();
+
+		vk::SubmitInfo submitInfo({}, {}, *cmdBufs[0]);
+		m_queue->SubmitAndWait(submitInfo);
+	}
+
+	void MarkHostWriteIfNeeded()
+	{
+		if (m_storageMode == StorageBufferMode::HostVisibleExternal && m_buffer)
+			m_buffer->MarkHostWrite();
+	}
+
 	// --- Borrowed Vulkan handles (must outlive this object) ---
 	const vk::raii::Device& m_device;
 	const vk::raii::PhysicalDevice& m_physicalDevice;
@@ -247,11 +317,47 @@ private:
 	const char* m_debugName;
 
 	// --- Owned GPU buffer ---
-	std::unique_ptr<GPUBuffer> m_buffer;
+	std::unique_ptr<Buffer> m_buffer;
 
 	// --- Metadata ---
 	uint32_t m_size = 0;       ///< Logical element count
 	uint32_t m_capacity = 0;   ///< Allocated element count
+	StorageBufferMode m_storageMode = StorageBufferMode::DeviceLocal;
+	vk::ExternalMemoryHandleTypeFlagBits m_externalHandleType =
+		vk::ExternalMemoryHandleTypeFlagBits{};
 };
+
+template<typename T>
+void ArrayBuffer<T>::SetStorageMode(const StorageBufferMode mode)
+{
+	if (mode == m_storageMode)
+		return;
+	if (mode == StorageBufferMode::DeviceExportable &&
+	    m_externalHandleType == vk::ExternalMemoryHandleTypeFlagBits{})
+	{
+		m_externalHandleType = DefaultStorageBufferExternalHandleType(m_physicalDevice);
+		if (m_externalHandleType == vk::ExternalMemoryHandleTypeFlagBits{})
+		{
+			throw std::invalid_argument(
+				"ArrayBuffer: DeviceExportable storage requires an external memory handle type");
+		}
+	}
+
+	if (m_capacity == 0)
+	{
+		m_storageMode = mode;
+		return;
+	}
+
+	const vk::DeviceSize bytes = static_cast<vk::DeviceSize>(m_capacity) * sizeof(T);
+	std::unique_ptr<Buffer> newBuffer = CreateBacking(mode, bytes);
+	if (m_buffer && m_size > 0)
+	{
+		const vk::DeviceSize copyBytes = static_cast<vk::DeviceSize>(m_size) * sizeof(T);
+		CopyContents(*m_buffer, *newBuffer, copyBytes);
+	}
+	m_buffer = std::move(newBuffer);
+	m_storageMode = mode;
+}
 
 } // namespace neurus

@@ -10,6 +10,7 @@
 #include "render_graph/ResourceTag.hpp"
 
 #include "../RenderCache.hpp"
+#include "../passes/NeuralPass.hpp"
 #include "asset/data/render_graph/CPUPorts.hpp"
 #include "render_api/RenderContext.hpp"
 
@@ -131,6 +132,12 @@ void RenderExecutionPlan::Compile(const RenderGraph& graph)
 					}
 					else if (IsBufferPortType(input->data.type))
 					{
+						// NeuralPass collects its own per-port buffer accesses at
+						// NeuralRead/NeuralWrite phases; emitting a static
+						// ShaderRead/Pass access here would duplicate and
+						// mis-phase them.
+						if (dynamic_cast<const NeuralPass*>(body->pass) != nullptr)
+							continue;
 						RenderPlanBufferAccess access;
 						access.resourceKey = key;
 						access.resourcePort = producerPort.name;

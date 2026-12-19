@@ -147,10 +147,13 @@ void RenderRequestExecutor::handle(const render::UpdateLightingRequest& request)
 	// A rewrite that fits the existing buffers only overwrites memory a recorded
 	// frame may read, which is why it rides the drain's slot fence wait. Growth
 	// is different: ArrayBuffer::Upload resizes, and Resize destroys the old
-	// GPUBuffer that a submitted frame may still be reading. Drain the frames
-	// first, so the replacement happens with nothing recorded against the old
-	// buffer. A first allocation destroys nothing and is left alone, so this
-	// waits only when the light set actually outgrows its allocation.
+	// backing buffer (GPUBuffer or CPUBuffer) that a submitted frame may still
+	// be reading. Drain the frames first, so the replacement happens with
+	// nothing recorded against the old buffer. A first allocation destroys
+	// nothing and is left alone, so this waits only when the light set actually
+	// outgrows its allocation. Storage-mode switches preserve capacity and are
+	// drained and synchronized by the renderer before
+	// RenderCache::SetLightingStorageMode, so they need no separate path here.
 	std::unordered_map<int, LightUpload> lights;
 	for (const auto& [uid, light] : request.lights)
 	{

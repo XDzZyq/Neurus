@@ -44,9 +44,15 @@ TEST(GraphAccessMapping, MapsBufferUsagesIncludingShaderReadAndPseudoWrites)
 	EXPECT_EQ(RequiredBufferState(GraphBufferUsage::ShaderRead), BufferState::ShaderRead);
 	EXPECT_EQ(RequiredBufferState(GraphBufferUsage::HostRead), BufferState::HostRead);
 	EXPECT_EQ(RequiredBufferState(GraphBufferUsage::HostWrite), BufferState::HostWrite);
+	EXPECT_EQ(RequiredBufferState(GraphBufferUsage::ExternalWrite), BufferState::General);
+	EXPECT_EQ(RequiredBufferState(GraphBufferUsage::ExternalRead), BufferState::General);
 	EXPECT_TRUE(GraphBufferUsageReads(GraphBufferUsage::ShaderRead));
 	EXPECT_FALSE(GraphBufferUsageWrites(GraphBufferUsage::ShaderRead));
 	EXPECT_FALSE(GraphBufferUsageReads(GraphBufferUsage::HostWrite));
+	EXPECT_TRUE(GraphBufferUsageReads(GraphBufferUsage::ExternalRead));
+	EXPECT_FALSE(GraphBufferUsageWrites(GraphBufferUsage::ExternalRead));
+	EXPECT_FALSE(GraphBufferUsageReads(GraphBufferUsage::ExternalWrite));
+	EXPECT_TRUE(GraphBufferUsageWrites(GraphBufferUsage::ExternalWrite));
 }
 
 TEST(GraphAccessMapping, ClassifiesDepthImageFormats)

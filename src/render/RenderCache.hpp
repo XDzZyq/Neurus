@@ -131,7 +131,8 @@ public:
 	 */
 	RenderCache(const vk::raii::Device& device,
 	            const vk::raii::PhysicalDevice& physicalDevice,
-	            std::shared_ptr<const BuiltInRenderData> renderDefaults = {});
+	            std::shared_ptr<const BuiltInRenderData> renderDefaults = {},
+	            vk::ExternalMemoryHandleTypeFlagBits externalMemoryHandleType = {});
 	~RenderCache();
 
 	/**
@@ -142,6 +143,17 @@ public:
 	 * @param lightingCache  Fully constructed LightingCache (moved in).
 	 */
 	void SetLightingCache(std::unique_ptr<LightingCache> lightingCache);
+
+	/**
+	 * @brief Switches the lighting SSBO storage strategy.
+	 *
+	 * Forwards to the attached LightingCache, recreating its arrays and
+	 * re-uploading the retained light vectors. The caller must drain in-flight
+	 * frames and synchronize any accelerator consumer before switching.
+	 *
+	 * @param mode  Target storage mode for all four light SSBOs.
+	 */
+	void SetLightingStorageMode(StorageBufferMode mode);
 
 
 	// --- Non-copyable, movable ---
@@ -818,6 +830,9 @@ private:
 
 	// --- Lighting SSBO storage (owned) ---
 	std::unique_ptr<LightingCache> rc_lightingCache;
+	vk::ExternalMemoryHandleTypeFlagBits rc_externalMemoryHandleType = {};
+	StorageBufferMode rc_lightingStorageMode = StorageBufferMode::DeviceLocal;
+	bool rc_lightingStorageModeConfigured = false;
 
 	// --- Shared camera UBO (owned, created eagerly: every frame writes it) ---
 	std::unique_ptr<CameraGPU> rc_cameraGPU;

@@ -28,6 +28,7 @@ struct BufferLifetime
 {
 	BufferState           state = BufferState::Undefined;
 	bool                  externalWritePending = false;
+	bool                  externalReadPending = false;
 	std::optional<size_t> lastWriter;
 	std::optional<size_t> transitionOwner;
 	std::vector<size_t>   activeReaders;
@@ -174,6 +175,7 @@ void PlanBufferAccess(const GraphBufferAccess& access,
 		life.lastWriter = nodeIndex;
 		life.transitionOwner.reset();
 		life.externalWritePending = false;
+		life.externalReadPending = false;
 		life.activeReaders.clear();
 		return;
 	}
@@ -185,14 +187,32 @@ void PlanBufferAccess(const GraphBufferAccess& access,
 		life.lastWriter = nodeIndex;
 		life.transitionOwner.reset();
 		life.externalWritePending = true;
+		life.externalReadPending = false;
 		life.activeReaders.clear();
+		return;
+	}
+
+	if (access.usage == GraphBufferUsage::ExternalRead)
+	{
+		// External device read: transition to General so prior Vulkan writes are
+		// visible to the importer, always emit the barrier, and force the next
+		// access to barrier after the external consumer observes the buffer.
+		if (life.lastWriter)
+			AddPredecessor(node.workPredecessors, *life.lastWriter, nodeIndex);
+		AddPredecessors(node.workPredecessors, life.activeReaders, nodeIndex);
+		ops.buffers.push_back({&buffer, life.state, BufferState::General});
+		life.state = BufferState::General;
+		life.transitionOwner = nodeIndex;
+		life.externalWritePending = false;
+		life.externalReadPending = true;
+		AppendUnique(life.activeReaders, nodeIndex);
 		return;
 	}
 
 	const BufferState required = RequiredBufferState(access.usage);
 	const bool reads = GraphBufferUsageReads(access.usage);
 	const bool writes = GraphBufferUsageWrites(access.usage);
-	const bool forced = life.externalWritePending;
+	const bool forced = life.externalWritePending || life.externalReadPending;
 
 	if (writes)
 	{
@@ -202,6 +222,7 @@ void PlanBufferAccess(const GraphBufferAccess& access,
 		life.lastWriter = nodeIndex;
 		life.transitionOwner = nodeIndex;
 		life.externalWritePending = false;
+		life.externalReadPending = false;
 		life.activeReaders.clear();
 		return;
 	}
@@ -217,7 +238,7 @@ void PlanBufferAccess(const GraphBufferAccess& access,
 
 	if (transition)
 	{
-		if (changesState)
+		if (changesState || forced)
 			AddPredecessors(node.workPredecessors, life.activeReaders, nodeIndex);
 		ops.buffers.push_back({&buffer, life.state, required});
 		life.state = required;
@@ -229,6 +250,7 @@ void PlanBufferAccess(const GraphBufferAccess& access,
 	}
 
 	life.externalWritePending = false;
+	life.externalReadPending = false;
 	AppendUnique(life.activeReaders, nodeIndex);
 }
 

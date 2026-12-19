@@ -24,6 +24,7 @@
 #include "render_api/RenderFrameSnapshot.hpp"
 #include "asset/data/render_graph/CPUPorts.hpp"
 #include "asset/data/render_graph/DataKinds.hpp"
+#include "neurus_bridge/VulkanInterop.hpp"
 
 #include <glm/glm.hpp>
 
@@ -509,4 +510,215 @@ TEST_F(DataResourcesTest, GraphExecuteRejectsUnavailableDataOutput)
 	if (threw)
 		EXPECT_NE(message.find("data output 'lut.ltc1' is unavailable"),
 		          std::string::npos) << message;
+}
+
+// ===========================================================================
+// LightingData tracked buffers and external views
+// ===========================================================================
+
+TEST_F(DataResourcesTest, LightingDataResolvesTrackedBufferViewsAcrossModes)
+{
+	if (!HasVulkan())
+		GTEST_SKIP() << "No Vulkan-capable GPU found.";
+
+	auto lightingCache = std::make_unique<LightingCache>(
+		*m_device, PhysicalDevice(), *m_queue, m_graphicsQueueFamily);
+	LightingCache* lighting = lightingCache.get();
+	m_cache->SetLightingCache(std::move(lightingCache));
+
+	std::vector<PointLightStruct> points(4);
+	points[0].power = 3.0f;
+	points[0].radius = 4.0f;
+	points[1].power = 7.0f;
+	points[1].radius = 8.0f;
+	points[2].power = 9.0f;
+	points[2].radius = 10.0f;
+	points[3].power = 13.0f;
+	points[3].radius = 14.0f;
+	lighting->UpdatePointLights(points);
+	// Shrink the logical light count while retaining the 4-element capacity.
+	points.resize(2);
+	lighting->UpdatePointLights(points);
+	EXPECT_EQ(lighting->GetPointLightCount(), 2u);
+	EXPECT_EQ(lighting->GetPointLightCapacity(), 4u);
+	PointLightStruct updated = points[1];
+	updated.power = 11.0f;
+	lighting->UpdatePointLight(updated, 1);
+
+	RenderContext ctx;
+	const RenderGraph::DataBody body{"LightingData"};
+	const vk::DeviceSize logicalBytes = 2u * sizeof(PointLightStruct);
+	const vk::DeviceSize capacityBytes = 4u * sizeof(PointLightStruct);
+
+	DataOutputResolution resolved = body.ResolveOutput("pointLights", *m_cache, ctx);
+	ASSERT_TRUE(resolved.valid());
+	ASSERT_NE(resolved.trackedBuffer, nullptr);
+	EXPECT_EQ(resolved.descriptorType, vk::DescriptorType::eStorageBuffer);
+	EXPECT_EQ(resolved.buffer.range, logicalBytes);
+	EXPECT_GE(resolved.trackedBuffer->size(), capacityBytes);
+	EXPECT_FALSE(resolved.trackedBuffer->ExternalMemory().has_value());
+	EXPECT_EQ(resolved.trackedBuffer->ExternalGeneration(), 0u);
+	EXPECT_FALSE(resolved.externalBufferView.has_value());
+	EXPECT_EQ(resolved.externalBufferGeneration, 0u);
+
+	lighting->SetStorageMode(StorageBufferMode::HostVisibleExternal);
+	EXPECT_EQ(lighting->StorageMode(), StorageBufferMode::HostVisibleExternal);
+	resolved = body.ResolveOutput("pointLights", *m_cache, ctx);
+	ASSERT_TRUE(resolved.valid());
+	ASSERT_NE(resolved.trackedBuffer, nullptr);
+	EXPECT_EQ(resolved.buffer.range, logicalBytes);
+	EXPECT_GE(resolved.trackedBuffer->size(), capacityBytes);
+	const auto hostView = resolved.trackedBuffer->ExternalMemory();
+	ASSERT_TRUE(hostView.has_value());
+	EXPECT_EQ(hostView->kind, bridge::ExternalMemoryKind::HostPointer);
+	EXPECT_NE(hostView->nativeHandle, 0u);
+	EXPECT_GE(hostView->allocationSize, static_cast<std::uint64_t>(capacityBytes));
+	const std::uint64_t hostGeneration = resolved.trackedBuffer->ExternalGeneration();
+	EXPECT_NE(hostGeneration, 0u);
+	EXPECT_EQ(resolved.externalBufferGeneration, hostGeneration);
+	ASSERT_TRUE(resolved.externalBufferView.has_value());
+	EXPECT_EQ(resolved.externalBufferView->nativeHandle, hostView->nativeHandle);
+	EXPECT_EQ(resolved.externalBufferView->allocationSize, hostView->allocationSize);
+	const auto* hostLights = reinterpret_cast<const PointLightStruct*>(
+		static_cast<std::uintptr_t>(hostView->nativeHandle));
+	ASSERT_NE(hostLights, nullptr);
+	EXPECT_FLOAT_EQ(hostLights[0].power, 3.0f);
+	EXPECT_FLOAT_EQ(hostLights[1].power, 11.0f);
+	EXPECT_FLOAT_EQ(hostLights[1].radius, 8.0f);
+
+	lighting->SetStorageMode(StorageBufferMode::DeviceLocal);
+	resolved = body.ResolveOutput("pointLights", *m_cache, ctx);
+	ASSERT_TRUE(resolved.valid());
+	ASSERT_NE(resolved.trackedBuffer, nullptr);
+	EXPECT_EQ(resolved.buffer.range, logicalBytes);
+	EXPECT_GE(resolved.trackedBuffer->size(), capacityBytes);
+	EXPECT_FALSE(resolved.trackedBuffer->ExternalMemory().has_value());
+	EXPECT_EQ(resolved.trackedBuffer->ExternalGeneration(), 0u);
+	EXPECT_FALSE(resolved.externalBufferView.has_value());
+	EXPECT_EQ(resolved.externalBufferGeneration, 0u);
+	EXPECT_EQ(lighting->GetPointLightCount(), 2u);
+
+	// Zero logical lights while capacity is retained must resolve unavailable.
+	lighting->UpdatePointLights({});
+	EXPECT_EQ(lighting->GetPointLightCount(), 0u);
+	EXPECT_EQ(lighting->GetPointLightCapacity(), 4u);
+	const DataOutputResolution empty = body.ResolveOutput("pointLights", *m_cache, ctx);
+	EXPECT_FALSE(empty.valid());
+	EXPECT_EQ(empty.trackedBuffer, nullptr);
+}
+
+TEST_F(DataResourcesTest, EmptyLightingDataHasNoTrackedExternalBuffer)
+{
+	if (!HasVulkan())
+		GTEST_SKIP() << "No Vulkan-capable GPU found.";
+
+	auto lightingCache = std::make_unique<LightingCache>(
+		*m_device, PhysicalDevice(), *m_queue, m_graphicsQueueFamily);
+	LightingCache* lighting = lightingCache.get();
+	m_cache->SetLightingCache(std::move(lightingCache));
+	lighting->SetStorageMode(StorageBufferMode::HostVisibleExternal);
+
+	RenderContext ctx;
+	const RenderGraph::DataBody body{"LightingData"};
+	EXPECT_FALSE(body.ResolveOutput("pointLights", *m_cache, ctx).valid());
+	EXPECT_EQ(lighting->GetPointLightBuffer(), nullptr);
+	EXPECT_EQ(lighting->GetPointLightCapacity(), 0u);
+
+	lighting->UpdatePointLights({});
+	EXPECT_EQ(lighting->GetPointLightBuffer(), nullptr);
+	EXPECT_EQ(lighting->GetPointLightCapacity(), 0u);
+	EXPECT_FALSE(body.ResolveOutput("pointLights", *m_cache, ctx).valid());
+
+	lighting->SetStorageMode(StorageBufferMode::DeviceLocal);
+	EXPECT_EQ(lighting->GetPointLightBuffer(), nullptr);
+	EXPECT_FALSE(body.ResolveOutput("pointLights", *m_cache, ctx).valid());
+}
+
+namespace {
+
+struct ExportableDataDevice
+{
+	bool Create(const vk::raii::PhysicalDevice& physicalDevice, const uint32_t queueFamily)
+	{
+		const bridge::VulkanInteropPlan plan = bridge::QueryVulkanInterop(
+			static_cast<VkPhysicalDevice>(*physicalDevice));
+		if (!plan.storageBufferExternalMemory || plan.externalHandleType == 0)
+			return false;
+		std::vector<std::string> extensionNames = plan.deviceExtensions;
+		std::vector<const char*> extensions;
+		extensions.reserve(extensionNames.size());
+		for (const std::string& name : extensionNames)
+			extensions.push_back(name.c_str());
+		const auto supportedFeatures = physicalDevice.getFeatures2<
+			vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceSynchronization2Features>();
+		if (!supportedFeatures.get<vk::PhysicalDeviceSynchronization2Features>().synchronization2)
+			return false;
+		float priority = 1.0f;
+		vk::DeviceQueueCreateInfo queueInfo({}, queueFamily, 1, &priority);
+		vk::PhysicalDeviceSynchronization2Features sync2;
+		sync2.synchronization2 = VK_TRUE;
+		vk::DeviceCreateInfo createInfo;
+		createInfo.queueCreateInfoCount = 1;
+		createInfo.pQueueCreateInfos = &queueInfo;
+		createInfo.enabledExtensionCount = static_cast<uint32_t>(extensions.size());
+		createInfo.ppEnabledExtensionNames = extensions.empty() ? nullptr : extensions.data();
+		createInfo.pNext = &sync2;
+		device = std::make_unique<vk::raii::Device>(physicalDevice, createInfo);
+		queue = std::make_unique<SharedQueue>(
+			*device, device->getQueue(queueFamily, 0), queueFamily);
+		handleType = static_cast<vk::ExternalMemoryHandleTypeFlagBits>(plan.externalHandleType);
+		return true;
+	}
+
+	std::unique_ptr<vk::raii::Device> device;
+	std::unique_ptr<SharedQueue> queue;
+	vk::ExternalMemoryHandleTypeFlagBits handleType{};
+};
+
+} // anonymous namespace
+
+TEST_F(DataResourcesTest, LightingDataDeviceExportableResolvesOpaqueHandleView)
+{
+	if (!HasVulkan())
+		GTEST_SKIP() << "No Vulkan-capable GPU found.";
+
+	ExportableDataDevice exportDevice;
+	if (!exportDevice.Create(PhysicalDevice(), m_graphicsQueueFamily))
+		GTEST_SKIP() << "Vulkan storage-buffer external-memory export is unsupported.";
+
+	auto cache = std::make_unique<RenderCache>(
+		*exportDevice.device, PhysicalDevice(), std::shared_ptr<const BuiltInRenderData>{},
+		exportDevice.handleType);
+	auto lightingCache = std::make_unique<LightingCache>(
+		*exportDevice.device, PhysicalDevice(), *exportDevice.queue, m_graphicsQueueFamily);
+	LightingCache* lighting = lightingCache.get();
+	cache->SetLightingCache(std::move(lightingCache));
+
+	std::vector<SunLightStruct> suns(2);
+	suns[0].power = 5.0f;
+	suns[1].power = 9.0f;
+	lighting->UpdateSunLights(suns);
+	cache->SetLightingStorageMode(StorageBufferMode::DeviceExportable);
+	EXPECT_EQ(lighting->StorageMode(), StorageBufferMode::DeviceExportable);
+
+	RenderContext ctx;
+	const RenderGraph::DataBody body{"LightingData"};
+	const DataOutputResolution resolved = body.ResolveOutput("sunLights", *cache, ctx);
+	ASSERT_TRUE(resolved.valid());
+	ASSERT_NE(resolved.trackedBuffer, nullptr);
+	const vk::DeviceSize logicalBytes = 2u * sizeof(SunLightStruct);
+	EXPECT_EQ(resolved.buffer.range, logicalBytes);
+	const auto view = resolved.trackedBuffer->ExternalMemory();
+	ASSERT_TRUE(view.has_value());
+	EXPECT_EQ(view->kind, bridge::ExternalMemoryKind::OpaqueHandle);
+	EXPECT_NE(view->nativeHandle, 0u);
+	EXPECT_GE(view->allocationSize, static_cast<std::uint64_t>(logicalBytes));
+	const std::uint64_t generation = resolved.trackedBuffer->ExternalGeneration();
+	EXPECT_NE(generation, 0u);
+	EXPECT_EQ(resolved.externalBufferGeneration, generation);
+	ASSERT_TRUE(resolved.externalBufferView.has_value());
+	EXPECT_EQ(resolved.externalBufferView->kind, bridge::ExternalMemoryKind::OpaqueHandle);
+	EXPECT_EQ(resolved.externalBufferView->nativeHandle, view->nativeHandle);
+	EXPECT_EQ(resolved.externalBufferView->allocationSize, view->allocationSize);
+	EXPECT_EQ(lighting->GetSunLightCount(), 2u);
 }

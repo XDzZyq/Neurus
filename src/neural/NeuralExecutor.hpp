@@ -49,6 +49,14 @@ public:
 	 */
 	void RunNeuralPass(const render::NeuralPassRequest& request);
 
+	/**
+	 * @brief Synchronizes the cached/current backend selection through Bridge.
+	 *
+	 * A CPU selection is a no-op. Synchronization failures are logged and
+	 * swallowed so renderer control paths never terminate on a failed probe.
+	 */
+	void Synchronize();
+
 	/// @brief Build renderer-facing callbacks bound to this executor.
 	render::NeuralPassExecutor MakeHooks();
 

@@ -23,11 +23,19 @@ public:
 	              const vk::raii::PhysicalDevice& physicalDevice,
 	              vk::DeviceSize size,
 	              vk::ExternalMemoryHandleTypeFlagBits handleType,
-	              const char* debugName);
+	              const char* debugName,
+	              vk::BufferUsageFlags usageFlags =
+	                  vk::BufferUsageFlagBits::eTransferSrc |
+	                  vk::BufferUsageFlagBits::eTransferDst);
 	~InteropBuffer() override;
 
 	std::uint64_t ExportHandle() const;
 	bridge::ExternalMemoryView View() const;
+	std::optional<bridge::ExternalMemoryView> ExternalMemory() const override
+	{
+		return View();
+	}
+	std::uint64_t ExternalGeneration() const override { return b_generation; }
 	vk::DeviceSize AllocationSize() const { return b_allocationSize; }
 	void Upload(const void*, vk::DeviceSize) override;
 	void* Map() override;

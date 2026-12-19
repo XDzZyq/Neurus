@@ -59,6 +59,7 @@ BufferState RequiredBufferState(const GraphBufferUsage usage)
 	case GraphBufferUsage::HostWrite:
 		return BufferState::HostWrite;
 	case GraphBufferUsage::ExternalWrite:
+	case GraphBufferUsage::ExternalRead:
 		return BufferState::General;
 	}
 
@@ -108,6 +109,7 @@ bool GraphBufferUsageReads(const GraphBufferUsage usage)
 	case GraphBufferUsage::TransferRead:
 	case GraphBufferUsage::ShaderRead:
 	case GraphBufferUsage::HostRead:
+	case GraphBufferUsage::ExternalRead:
 		return true;
 	case GraphBufferUsage::TransferWrite:
 	case GraphBufferUsage::HostWrite:
@@ -129,6 +131,7 @@ bool GraphBufferUsageWrites(const GraphBufferUsage usage)
 	case GraphBufferUsage::TransferRead:
 	case GraphBufferUsage::ShaderRead:
 	case GraphBufferUsage::HostRead:
+	case GraphBufferUsage::ExternalRead:
 		return false;
 	}
 

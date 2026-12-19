@@ -55,6 +55,20 @@
 
 namespace neurus {
 
+namespace {
+
+const char* StorageBufferModeName(const StorageBufferMode mode)
+{
+	switch (mode)
+	{
+	case StorageBufferMode::DeviceLocal: return "device-local";
+	case StorageBufferMode::DeviceExportable: return "device-exportable";
+	case StorageBufferMode::HostVisibleExternal: return "host-visible-external";
+	}
+	return "unknown";
+}
+
+} // namespace
 
 // ---------------------------------------------------------------------------
 // Construction
@@ -143,8 +157,14 @@ void DeferredRenderer::InitializePipeline(std::shared_ptr<const BuiltInRenderDat
 	// --- 0. Create the optional GPU timestamp query pool (no-op if unsupported) ---
 	r_profiler.Initialize(device, physicalDevice, queueFamilyIndex, kMaxFramesInFlight);
 
+	const auto externalHandleType = r_vulkanInterop.externalMemory
+		? static_cast<vk::ExternalMemoryHandleTypeFlagBits>(r_vulkanInterop.externalHandleType)
+		: vk::ExternalMemoryHandleTypeFlagBits{};
+	r_externalMemoryHandleType = externalHandleType;
+
 	// --- 2. Create G-Buffer attachment cache (lazy creation on first access) ---
-	r_renderCache = std::make_unique<RenderCache>(device, physicalDevice, renderDefaults);
+	r_renderCache = std::make_unique<RenderCache>(
+		device, physicalDevice, renderDefaults, externalHandleType);
 
 	// --- 2b. Create the screenshot capture service ---
 	// Same Vulkan handles the renderer draws with; its capture methods sync the
@@ -154,9 +174,6 @@ void DeferredRenderer::InitializePipeline(std::shared_ptr<const BuiltInRenderDat
 		r_device, r_physicalDevice, graphicsQueue, r_queueFamilyIndex);
 
 	// --- 3. Wire the pass factory and graph uploader ---
-	const auto externalHandleType = r_vulkanInterop.externalMemory
-		? static_cast<vk::ExternalMemoryHandleTypeFlagBits>(r_vulkanInterop.externalHandleType)
-		: vk::ExternalMemoryHandleTypeFlagBits{};
 	r_passFactory = std::make_unique<PassFactory>(
 		device, physicalDevice, kMaxFramesInFlight, graphicsQueue, queueFamilyIndex, *r_renderCache,
 		externalHandleType);
@@ -363,8 +380,88 @@ void DeferredRenderer::ResolveNeuralBackend()
 	{
 		const bridge::BackendSelection resolved =
 			r_neuralExecutor.resolveBackend(r_neuralBackend, r_neuralDeviceUUID);
-		if (resolved.backend == bridge::Backend::CUDA && r_vulkanInterop.externalMemory)
+		const bool storageExportAvailable =
+			r_vulkanInterop.externalMemory &&
+			r_vulkanInterop.storageBufferExternalMemory &&
+			r_externalMemoryHandleType != vk::ExternalMemoryHandleTypeFlagBits{};
+		if (resolved.backend == bridge::Backend::CUDA && storageExportAvailable)
 			selection = resolved;
+	}
+
+	// No neural executor means no storage consumer: keep the device-local default.
+	const bool hasNeuralExecutor =
+		static_cast<bool>(r_neuralExecutor.resolveBackend) ||
+		static_cast<bool>(r_neuralExecutor.run);
+	const StorageBufferMode targetMode =
+		!hasNeuralExecutor
+		    ? StorageBufferMode::DeviceLocal
+		    : (selection.backend == bridge::Backend::CUDA
+		           ? StorageBufferMode::DeviceExportable
+		           : StorageBufferMode::HostVisibleExternal);
+
+	if (targetMode != r_lightingStorageMode)
+	{
+		DrainInFlightFrames();
+		bool synchronized = true;
+		if (r_neuralExecutor.synchronize)
+		{
+			try
+			{
+				r_neuralExecutor.synchronize();
+			}
+			catch (const std::exception& error)
+			{
+				NEURUS_ERR("[DeferredRenderer] Neural backend synchronization before storage "
+				           "mode switch failed: " << error.what());
+				synchronized = false;
+			}
+			catch (...)
+			{
+				NEURUS_ERR("[DeferredRenderer] Neural backend synchronization before storage "
+				           "mode switch failed");
+				synchronized = false;
+			}
+		}
+
+		if (synchronized)
+		{
+			try
+			{
+				r_renderCache->SetLightingStorageMode(targetMode);
+				r_lightingStorageMode = targetMode;
+				NEURUS_LOG("[DeferredRenderer] Lighting storage mode switched to "
+				           << StorageBufferModeName(targetMode));
+			}
+			catch (const std::exception& error)
+			{
+				NEURUS_ERR("[DeferredRenderer] Lighting storage mode switch to "
+				           << StorageBufferModeName(targetMode) << " failed: " << error.what());
+				if (targetMode == StorageBufferMode::DeviceExportable)
+				{
+					// Exportable device storage is unusable on this allocation; fall
+					// back to CPU execution with host-visible storage.
+					selection = bridge::BackendSelection{
+						bridge::Backend::CPU, 0, r_neuralDeviceUUID};
+					try
+					{
+						r_renderCache->SetLightingStorageMode(
+							StorageBufferMode::HostVisibleExternal);
+						r_lightingStorageMode = StorageBufferMode::HostVisibleExternal;
+					}
+					catch (const std::exception& fallbackError)
+					{
+						NEURUS_ERR("[DeferredRenderer] Lighting storage fallback failed: "
+						           << fallbackError.what());
+					}
+				}
+			}
+		}
+		else
+		{
+			// The accelerator could not be synchronized; keep the previous
+			// selection and storage mode rather than freeing live handles.
+			selection = r_neuralSelection;
+		}
 	}
 	r_neuralSelection = selection;
 }

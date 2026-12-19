@@ -9,6 +9,7 @@
 
 #include "render/Barrier.hpp"
 #include "render/Image.hpp"
+#include "render/buffers/CPUBuffer.hpp"
 #include "render/buffers/GPUBuffer.hpp"
 #include "render/render_graph/GraphBarrierPlan.hpp"
 #include "render/render_graph/RenderExecutionPlan.hpp"
@@ -690,6 +691,139 @@ TEST_F(GraphBarrierPlanner, MultiPortNeuralPhasesStayInTheirPhase)
 	EXPECT_EQ(bufferFinal.at(&inputMaskBuffer), BufferState::HostRead);
 	EXPECT_EQ(bufferFinal.at(&outputColorBuffer), BufferState::TransferSrc);
 	EXPECT_EQ(bufferFinal.at(&outputMaskBuffer), BufferState::TransferSrc);
+}
+
+TEST_F(GraphBarrierPlanner, ExternalReadTransitionsAndForcesFollowingReadBarrier)
+{
+	if (!m_hasVulkan)
+		GTEST_SKIP() << "No Vulkan-capable GPU found.";
+
+	GPUBuffer buffer = makeBuffer();
+	GraphNodeAccess writer;
+	writer.buffers.push_back(makeBufferAccess(&buffer, GraphBufferUsage::TransferWrite));
+	GraphNodeAccess externalRead;
+	externalRead.buffers.push_back(makeBufferAccess(&buffer, GraphBufferUsage::ExternalRead,
+	                                                GraphAccessPhase::NeuralRead,
+	                                                GraphAccessTiming::Before));
+	GraphNodeAccess followingRead;
+	followingRead.buffers.push_back(makeBufferAccess(&buffer, GraphBufferUsage::ShaderRead,
+	                                                 GraphAccessPhase::Pass));
+
+	const std::vector<GraphNodeAccess> nodes = {writer, externalRead, followingRead};
+	const GraphBarrierPlan plan = PlanGraphBarriers(nodes);
+
+	ASSERT_EQ(plan.nodes.size(), 3u);
+	ASSERT_EQ(plan.nodes[0].passBefore.buffers.size(), 1u);
+	EXPECT_EQ(plan.nodes[0].passBefore.buffers[0].before, BufferState::Undefined);
+	EXPECT_EQ(plan.nodes[0].passBefore.buffers[0].after, BufferState::TransferDst);
+
+	ASSERT_EQ(plan.nodes[1].neuralReadBefore.buffers.size(), 1u);
+	EXPECT_EQ(plan.nodes[1].neuralReadBefore.buffers[0].buffer, &buffer);
+	EXPECT_EQ(plan.nodes[1].neuralReadBefore.buffers[0].before, BufferState::TransferDst);
+	EXPECT_EQ(plan.nodes[1].neuralReadBefore.buffers[0].after, BufferState::General);
+	EXPECT_TRUE(containsPred(plan.nodes[1].workPredecessors, 0u));
+	EXPECT_TRUE(plan.nodes[1].passBefore.buffers.empty());
+	EXPECT_TRUE(plan.nodes[1].passAfter.buffers.empty());
+
+	ASSERT_EQ(plan.nodes[2].passBefore.buffers.size(), 1u);
+	EXPECT_EQ(plan.nodes[2].passBefore.buffers[0].buffer, &buffer);
+	EXPECT_EQ(plan.nodes[2].passBefore.buffers[0].before, BufferState::General);
+	EXPECT_EQ(plan.nodes[2].passBefore.buffers[0].after, BufferState::ShaderRead);
+	EXPECT_TRUE(containsPred(plan.nodes[2].workPredecessors, 0u));
+	EXPECT_TRUE(containsPred(plan.nodes[2].workPredecessors, 1u));
+
+	const auto finalState = plan.finalBufferStates.find(&buffer);
+	ASSERT_NE(finalState, plan.finalBufferStates.end());
+	EXPECT_EQ(finalState->second, BufferState::ShaderRead);
+
+	// An ExternalRead on an already-General buffer still emits a visibility
+	// barrier, and a second external read is ordered behind it.
+	GPUBuffer generalBuffer = makeBuffer();
+	Barrier::SetState(generalBuffer, BufferState::General);
+	GraphNodeAccess firstExternal;
+	firstExternal.buffers.push_back(makeBufferAccess(&generalBuffer,
+	                                                 GraphBufferUsage::ExternalRead,
+	                                                 GraphAccessPhase::NeuralRead,
+	                                                 GraphAccessTiming::Before));
+	GraphNodeAccess secondExternal;
+	secondExternal.buffers.push_back(makeBufferAccess(&generalBuffer,
+	                                                  GraphBufferUsage::ExternalRead,
+	                                                  GraphAccessPhase::NeuralRead,
+	                                                  GraphAccessTiming::Before));
+	const std::vector<GraphNodeAccess> repeated = {firstExternal, secondExternal};
+	const GraphBarrierPlan repeatedPlan = PlanGraphBarriers(repeated);
+	ASSERT_EQ(repeatedPlan.nodes[0].neuralReadBefore.buffers.size(), 1u);
+	EXPECT_EQ(repeatedPlan.nodes[0].neuralReadBefore.buffers[0].before, BufferState::General);
+	EXPECT_EQ(repeatedPlan.nodes[0].neuralReadBefore.buffers[0].after, BufferState::General);
+	ASSERT_EQ(repeatedPlan.nodes[1].neuralReadBefore.buffers.size(), 1u);
+	EXPECT_EQ(repeatedPlan.nodes[1].neuralReadBefore.buffers[0].before, BufferState::General);
+	EXPECT_EQ(repeatedPlan.nodes[1].neuralReadBefore.buffers[0].after, BufferState::General);
+	EXPECT_TRUE(containsPred(repeatedPlan.nodes[1].workPredecessors, 0u));
+}
+
+TEST_F(GraphBarrierPlanner, HostReadOnHostVisibleStorageTransitionsInNeuralRead)
+{
+	if (!m_hasVulkan)
+		GTEST_SKIP() << "No Vulkan-capable GPU found.";
+
+	CPUBuffer buffer(*m_device, PhysicalDevice(), 128,
+	                 vk::BufferUsageFlagBits::eStorageBuffer |
+	                     vk::BufferUsageFlagBits::eTransferSrc |
+	                     vk::BufferUsageFlagBits::eTransferDst,
+	                 "HostStorageBarrier");
+	ASSERT_EQ(buffer.State(), BufferState::HostWrite);
+
+	GraphNodeAccess node;
+	node.buffers.push_back(makeBufferAccess(&buffer, GraphBufferUsage::TransferWrite,
+	                                        GraphAccessPhase::NeuralRead,
+	                                        GraphAccessTiming::Before));
+	node.buffers.push_back(makeBufferAccess(&buffer, GraphBufferUsage::HostRead,
+	                                        GraphAccessPhase::NeuralRead,
+	                                        GraphAccessTiming::After));
+	const std::vector<GraphNodeAccess> nodes = {node};
+	const GraphBarrierPlan plan = PlanGraphBarriers(nodes);
+
+	ASSERT_EQ(plan.nodes.size(), 1u);
+	const GraphNodeBarrierPlan& nodePlan = plan.nodes[0];
+	ASSERT_EQ(nodePlan.neuralReadBefore.buffers.size(), 1u);
+	EXPECT_EQ(nodePlan.neuralReadBefore.buffers[0].buffer, &buffer);
+	EXPECT_EQ(nodePlan.neuralReadBefore.buffers[0].before, BufferState::HostWrite);
+	EXPECT_EQ(nodePlan.neuralReadBefore.buffers[0].after, BufferState::TransferDst);
+	ASSERT_EQ(nodePlan.neuralReadAfter.buffers.size(), 1u);
+	EXPECT_EQ(nodePlan.neuralReadAfter.buffers[0].buffer, &buffer);
+	EXPECT_EQ(nodePlan.neuralReadAfter.buffers[0].before, BufferState::TransferDst);
+	EXPECT_EQ(nodePlan.neuralReadAfter.buffers[0].after, BufferState::HostRead);
+	EXPECT_TRUE(nodePlan.passBefore.buffers.empty());
+	EXPECT_TRUE(nodePlan.passAfter.buffers.empty());
+
+	auto& cmd = BeginCmd();
+	EmitGraphPhaseOps(*cmd, nodePlan.neuralReadBefore);
+	EmitGraphPhaseOps(*cmd, nodePlan.neuralReadAfter);
+	EndSubmitWait(cmd);
+	CommitGraphBarrierPlan(plan);
+	EXPECT_EQ(buffer.State(), BufferState::HostRead);
+	ASSERT_NE(buffer.Map(), nullptr);
+}
+
+TEST_F(GraphBarrierPlanner, NeuralReadBufferAccessIsNotPlannedInPassPhase)
+{
+	if (!m_hasVulkan)
+		GTEST_SKIP() << "No Vulkan-capable GPU found.";
+
+	GPUBuffer buffer = makeBuffer();
+	GraphNodeAccess node;
+	node.buffers.push_back(makeBufferAccess(&buffer, GraphBufferUsage::HostRead,
+	                                        GraphAccessPhase::NeuralRead,
+	                                        GraphAccessTiming::After));
+	const std::vector<GraphNodeAccess> nodes = {node};
+	const GraphBarrierPlan plan = PlanGraphBarriers(nodes);
+
+	ASSERT_EQ(plan.nodes.size(), 1u);
+	EXPECT_TRUE(plan.nodes[0].passBefore.buffers.empty());
+	EXPECT_TRUE(plan.nodes[0].passAfter.buffers.empty());
+	EXPECT_TRUE(plan.nodes[0].neuralReadBefore.buffers.empty());
+	ASSERT_EQ(plan.nodes[0].neuralReadAfter.buffers.size(), 1u);
+	EXPECT_EQ(plan.nodes[0].neuralReadAfter.buffers[0].after, BufferState::HostRead);
 }
 
 TEST_F(GraphBarrierPlanner, PredecessorsPointForwardOnly)

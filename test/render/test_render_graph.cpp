@@ -10,6 +10,7 @@
 
 #include <gtest/gtest.h>
 
+#include "render/DeferredRenderer.hpp"
 #include "render/render_graph/RenderGraph.hpp"
 #include "render/passes/NeuralPass.hpp"
 #include "render/passes/Pass.hpp"
@@ -26,6 +27,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -98,6 +100,19 @@ NeuralPortSpec NeuralCameraPort(std::string name)
 	spec.kind = NeuralPortKind::Camera;
 	spec.name = std::move(name);
 	spec.type = "CameraUBO";
+	return spec;
+}
+
+NeuralPortSpec NeuralBufferPort(std::string name, std::string type = "StorageBuffer",
+                                std::string dtype = "float32")
+{
+	NeuralPortSpec spec;
+	spec.kind = NeuralPortKind::Buffer;
+	spec.name = std::move(name);
+	spec.type = std::move(type);
+	spec.modelDType = dtype;
+	spec.storageDType = dtype;
+	spec.shape = {std::string("N"), std::int64_t{12}};
 	return spec;
 }
 
@@ -2136,4 +2151,202 @@ TEST_F(NeuralPassAccessTest, InferenceFailureCancelsWithoutPassThrough)
 	EXPECT_EQ(consumer.m_records.load(), 1);
 	EXPECT_EQ(source.State(), ImageState::TransferSrc);
 	EXPECT_EQ(output.State(), ImageState::ColorShaderRead);
+}
+
+TEST_F(NeuralPassAccessTest, NeuralBufferInputsSuppressStaticPassBufferAccess)
+{
+	if (!m_hasVulkan)
+		GTEST_SKIP() << "No Vulkan-capable GPU found.";
+
+	NeuralManifest manifest;
+	manifest.inputs.push_back(NeuralBufferPort("weights"));
+	manifest.outputs.push_back(NeuralImagePort("outColor", GraphFormat::Rgba16f,
+	                                           GraphUsage::StorageSampled, "float16", true));
+	const std::shared_ptr<ShaderGPU> shader = MakeNeuralTestShader(*m_device, manifest);
+	NeuralPass neural(shader);
+	RenderGraph graph;
+	auto* lightingData = graph.AddDataSource("LightingData", "lights");
+	auto* neuralNode = graph.AddPass(&neural, NeuralPassPorts(manifest), {}, "neural");
+	ASSERT_NE(neuralNode, nullptr);
+	ASSERT_TRUE(graph.Connect(lightingData, "pointLights", neuralNode, "weights"));
+	ASSERT_NO_THROW(graph.Compile());
+
+	const RenderPlanNode* entry = graph.ExecutionPlan().FindNode("neural");
+	ASSERT_NE(entry, nullptr);
+	EXPECT_TRUE(entry->buffers.empty())
+		<< "NeuralPass buffer inputs must not get a duplicate static ShaderRead access";
+}
+
+TEST_F(NeuralPassAccessTest, BackendSwitchDrainsRecreatesLightingStorageAndUpdatesGeneration)
+{
+	if (!m_hasVulkan)
+		GTEST_SKIP() << "No Vulkan-capable GPU found.";
+
+	auto renderer = std::make_unique<DeferredRenderer>(
+		*m_device, PhysicalDevice(), *m_queue, m_graphicsQueueFamily,
+		vk::Extent2D{16, 16});
+	auto lightingCache = std::make_unique<LightingCache>(
+		*m_device, PhysicalDevice(), *m_queue, m_graphicsQueueFamily);
+	LightingCache* lighting = lightingCache.get();
+	renderer->GetRenderCache().SetLightingCache(std::move(lightingCache));
+
+	std::unordered_map<int, LightUpload> lights;
+	PointLightStruct point{};
+	point.power = 6.0f;
+	point.radius = 2.5f;
+	point.shadowMapIndex = -1;
+	lights.emplace(1, LightUpload{point, false});
+	renderer->GetRenderCache().UpdateLighting(lights);
+	ASSERT_NE(lighting->GetPointLightBuffer(), nullptr);
+	EXPECT_EQ(lighting->StorageMode(), StorageBufferMode::DeviceLocal);
+	Buffer* const oldBuffer = lighting->GetPointLightBuffer();
+	const std::uint64_t oldGeneration = oldBuffer->ExternalGeneration();
+	EXPECT_EQ(oldGeneration, 0u);
+	EXPECT_FALSE(oldBuffer->ExternalMemory().has_value());
+
+	int syncCalls = 0;
+	render::NeuralPassExecutor executor;
+	executor.resolveBackend = [](const bridge::BackendPreference,
+	                             const bridge::DeviceUUID& uuid)
+	{
+		return bridge::BackendSelection{bridge::Backend::CPU, 0, uuid};
+	};
+	executor.isAvailable = [](bridge::BackendPreference, const bridge::DeviceUUID&)
+	{
+		return true;
+	};
+	executor.run = [](const render::NeuralPassRequest&) {};
+	executor.synchronize = [&]()
+	{
+		++syncCalls;
+		// The accelerator is synchronized before the storage switch recreates
+		// anything: the old device-local allocation must still be live.
+		EXPECT_EQ(lighting->StorageMode(), StorageBufferMode::DeviceLocal);
+		EXPECT_EQ(lighting->GetPointLightBuffer(), oldBuffer);
+	};
+	renderer->SetNeuralExecutor(std::move(executor));
+
+	EXPECT_EQ(syncCalls, 1);
+	EXPECT_EQ(lighting->StorageMode(), StorageBufferMode::HostVisibleExternal);
+	Buffer* const hostBuffer = lighting->GetPointLightBuffer();
+	ASSERT_NE(hostBuffer, nullptr);
+	EXPECT_NE(hostBuffer, oldBuffer);
+	const auto hostView = hostBuffer->ExternalMemory();
+	ASSERT_TRUE(hostView.has_value());
+	EXPECT_EQ(hostView->kind, bridge::ExternalMemoryKind::HostPointer);
+	const std::uint64_t hostGeneration = hostBuffer->ExternalGeneration();
+	EXPECT_NE(hostGeneration, 0u);
+	EXPECT_NE(hostGeneration, oldGeneration);
+	EXPECT_EQ(hostBuffer->GetDescriptorInfo().range, sizeof(PointLightStruct));
+	EXPECT_GE(hostView->allocationSize,
+	          static_cast<std::uint64_t>(sizeof(PointLightStruct)));
+	const auto* hostPoints = reinterpret_cast<const PointLightStruct*>(
+		static_cast<std::uintptr_t>(hostView->nativeHandle));
+	ASSERT_NE(hostPoints, nullptr);
+	EXPECT_FLOAT_EQ(hostPoints[0].power, 6.0f);
+	EXPECT_FLOAT_EQ(hostPoints[0].radius, 2.5f);
+	EXPECT_EQ(lighting->GetPointLightCount(), 1u);
+	EXPECT_EQ(lighting->GetPointLightCapacity(), 1u);
+
+	// Preference changes that keep the same selection must not switch again.
+	renderer->HandleNeuralBackend(NeuralBackend::CPU);
+	renderer->HandleNeuralBackend(NeuralBackend::Automatic);
+	EXPECT_EQ(syncCalls, 1);
+	EXPECT_EQ(lighting->GetPointLightBuffer(), hostBuffer);
+	EXPECT_EQ(hostBuffer->ExternalGeneration(), hostGeneration);
+	EXPECT_EQ(lighting->StorageMode(), StorageBufferMode::HostVisibleExternal);
+
+	// Removing the executor restores device-local storage and invalidates the
+	// previous host-visible view.
+	const std::uint64_t staleHostGeneration = hostGeneration;
+	renderer->SetNeuralExecutor({});
+	EXPECT_EQ(lighting->StorageMode(), StorageBufferMode::DeviceLocal);
+	Buffer* const deviceBuffer = lighting->GetPointLightBuffer();
+	ASSERT_NE(deviceBuffer, nullptr);
+	EXPECT_NE(deviceBuffer, hostBuffer);
+	EXPECT_FALSE(deviceBuffer->ExternalMemory().has_value());
+	EXPECT_EQ(deviceBuffer->ExternalGeneration(), 0u);
+	EXPECT_NE(deviceBuffer->GetDescriptorInfo().range,
+	          static_cast<vk::DeviceSize>(0));
+	EXPECT_NE(staleHostGeneration, 0u);
+	EXPECT_EQ(lighting->GetPointLightCount(), 1u);
+	EXPECT_EQ(lighting->GetPointLightCapacity(), 1u);
+}
+
+TEST_F(NeuralPassAccessTest, CudaSelectionRequiresStorageBufferExportCapability)
+{
+	if (!m_hasVulkan)
+		GTEST_SKIP() << "No Vulkan-capable GPU found.";
+
+	bridge::VulkanInteropPlan interop;
+	interop.backend = bridge::Backend::CUDA;
+	interop.externalMemory = true;
+	interop.storageBufferExternalMemory = false;
+	interop.externalHandleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
+
+	auto renderer = std::make_unique<DeferredRenderer>(
+		*m_device, PhysicalDevice(), *m_queue, m_graphicsQueueFamily,
+		vk::Extent2D{16, 16}, nullptr, interop);
+	auto lightingCache = std::make_unique<LightingCache>(
+		*m_device, PhysicalDevice(), *m_queue, m_graphicsQueueFamily);
+	LightingCache* lighting = lightingCache.get();
+	renderer->GetRenderCache().SetLightingCache(std::move(lightingCache));
+
+	int syncCalls = 0;
+	render::NeuralPassExecutor executor;
+	executor.resolveBackend = [](const bridge::BackendPreference,
+	                             const bridge::DeviceUUID& uuid)
+	{
+		return bridge::BackendSelection{bridge::Backend::CUDA, 0, uuid};
+	};
+	executor.isAvailable = [](bridge::BackendPreference, const bridge::DeviceUUID&)
+	{
+		return true;
+	};
+	executor.run = [](const render::NeuralPassRequest&) {};
+	executor.synchronize = [&]() { ++syncCalls; };
+	renderer->SetNeuralExecutor(std::move(executor));
+
+	// Storage-buffer export is unavailable, so CUDA falls back to CPU and the
+	// lighting SSBOs use host-visible external storage.
+	EXPECT_EQ(syncCalls, 1);
+	EXPECT_EQ(lighting->StorageMode(), StorageBufferMode::HostVisibleExternal);
+}
+
+TEST_F(NeuralPassAccessTest, BackendSwitchLeavesEmptyLightingStorageUnallocated)
+{
+	if (!m_hasVulkan)
+		GTEST_SKIP() << "No Vulkan-capable GPU found.";
+
+	auto renderer = std::make_unique<DeferredRenderer>(
+		*m_device, PhysicalDevice(), *m_queue, m_graphicsQueueFamily,
+		vk::Extent2D{16, 16});
+	auto lightingCache = std::make_unique<LightingCache>(
+		*m_device, PhysicalDevice(), *m_queue, m_graphicsQueueFamily);
+	LightingCache* lighting = lightingCache.get();
+	renderer->GetRenderCache().SetLightingCache(std::move(lightingCache));
+
+	int syncCalls = 0;
+	render::NeuralPassExecutor executor;
+	executor.resolveBackend = [](const bridge::BackendPreference,
+	                             const bridge::DeviceUUID& uuid)
+	{
+		return bridge::BackendSelection{bridge::Backend::CPU, 0, uuid};
+	};
+	executor.isAvailable = [](bridge::BackendPreference, const bridge::DeviceUUID&)
+	{
+		return true;
+	};
+	executor.run = [](const render::NeuralPassRequest&) {};
+	executor.synchronize = [&]() { ++syncCalls; };
+	renderer->SetNeuralExecutor(std::move(executor));
+
+	EXPECT_EQ(syncCalls, 1);
+	EXPECT_EQ(lighting->StorageMode(), StorageBufferMode::HostVisibleExternal);
+	EXPECT_EQ(lighting->GetPointLightBuffer(), nullptr);
+	EXPECT_EQ(lighting->GetPointLightCapacity(), 0u);
+	renderer->GetRenderCache().UpdateLighting({});
+	EXPECT_EQ(lighting->GetPointLightBuffer(), nullptr);
+	EXPECT_EQ(lighting->GetPointLightCapacity(), 0u);
+	EXPECT_EQ(lighting->GetPointLightCount(), 0u);
 }

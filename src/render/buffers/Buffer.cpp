@@ -1,11 +1,29 @@
 #include "Buffer.hpp"
 
 #include "core/Log.hpp"
+#include "neurus_bridge/VulkanInterop.hpp"
 
+#include <atomic>
 #include <stdexcept>
 #include <cstring>
 
 namespace neurus {
+
+vk::ExternalMemoryHandleTypeFlagBits DefaultStorageBufferExternalHandleType(
+	const vk::raii::PhysicalDevice& physicalDevice)
+{
+	const bridge::VulkanInteropPlan plan =
+		bridge::QueryVulkanInterop(static_cast<VkPhysicalDevice>(*physicalDevice));
+	if (!plan.storageBufferExternalMemory || plan.externalHandleType == 0)
+		return vk::ExternalMemoryHandleTypeFlagBits{};
+	return static_cast<vk::ExternalMemoryHandleTypeFlagBits>(plan.externalHandleType);
+}
+
+namespace {
+
+std::atomic<std::uint64_t> g_nextBufferGeneration{0};
+
+} // namespace
 
 // ---------------------------------------------------------------------------
 // Internal helpers (anonymous namespace)
@@ -55,6 +73,7 @@ void Buffer::createBuffer(const vk::raii::Device& device,
 	b_usageFlags = usageFlags;
 	b_memoryProperties = memoryProperties;
 	b_debugName = debugName ? debugName : "";
+	b_generation = ++g_nextBufferGeneration;
 
 	// --- Create buffer ---
 	vk::BufferCreateInfo bufferCI({}, b_size, b_usageFlags);
@@ -131,11 +150,13 @@ Buffer::Buffer(Buffer&& other) noexcept
 	, b_usageFlags(other.b_usageFlags)
 	, b_memoryProperties(other.b_memoryProperties)
 	, b_debugName(std::move(other.b_debugName))
+	, b_generation(other.b_generation)
 	, b_state(other.b_state)
 {
 	// Invalidate the moved-from object
 	other.b_size = 0;
 	other.b_allocationSize = 0;
+	other.b_generation = 0;
 	other.b_state = BufferState::Undefined;
 }
 
@@ -152,11 +173,13 @@ Buffer& Buffer::operator=(Buffer&& other) noexcept
 		b_usageFlags = other.b_usageFlags;
 		b_memoryProperties = other.b_memoryProperties;
 		b_debugName = std::move(other.b_debugName);
+		b_generation = other.b_generation;
 		b_state = other.b_state;
 
 		// Invalidate the moved-from object
 		other.b_size = 0;
 		other.b_allocationSize = 0;
+		other.b_generation = 0;
 		other.b_state = BufferState::Undefined;
 	}
 

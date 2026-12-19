@@ -12,9 +12,12 @@
 
 #include "../Image.hpp"
 #include "../buffers/Buffer.hpp"
+#include "neurus_bridge/ExternalMemory.hpp"
 
 #include <vulkan/vulkan.hpp>
 
+#include <cstdint>
+#include <optional>
 #include <string_view>
 
 namespace neurus {
@@ -34,6 +37,10 @@ struct DataOutputResolution
 	vk::DescriptorImageInfo image{};
 	Image* trackedImage = nullptr;
 	Buffer* trackedBuffer = nullptr;
+	/// @brief External-memory view of the tracked buffer, when it exposes one.
+	std::optional<bridge::ExternalMemoryView> externalBufferView = std::nullopt;
+	/// @brief Allocation generation of the external-memory view, or 0.
+	std::uint64_t externalBufferGeneration = 0;
 
 	/// @brief True when the resolution carries a usable descriptor of its kind.
 	bool valid() const;

@@ -387,6 +387,8 @@ private:
 	NeuralBackend r_neuralBackend = NeuralBackend::Automatic;
 	bridge::BackendSelection r_neuralSelection{bridge::Backend::CPU, 0, {}};
 	bridge::DeviceUUID r_neuralDeviceUUID{};
+	StorageBufferMode r_lightingStorageMode = StorageBufferMode::DeviceLocal;
+	vk::ExternalMemoryHandleTypeFlagBits r_externalMemoryHandleType{};
 	uint32_t r_queueFamilyIndex;
 
 	// --- Output target (swapchain or headless) ---
