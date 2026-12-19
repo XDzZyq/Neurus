@@ -65,7 +65,8 @@ bool IsNeuralDraftDiagnostic(const CPUGraphDiagnostic& diagnostic)
 // Interactive edits may wire a dynamic interface before its compiled artifact
 // matches the graph. RenderManager still validates publication independently.
 void AllowDraftDiagnostics(const RenderManager& render, std::vector<CPUGraphDiagnostic>& diagnostics,
-                           const std::set<int>& artifactShaders, bool allowCustom)
+                           const std::set<int>& artifactShaders,
+                           const std::set<int>& assignedNeuralShaders, bool allowCustom)
 {
 	for (const auto& node : render.Graph().nodes)
 	{
@@ -88,9 +89,10 @@ void AllowDraftDiagnostics(const RenderManager& render, std::vector<CPUGraphDiag
 			}
 			continue;
 		}
-		// Only the neural shader being compiled may carry a draft interface;
-		// unrelated neural nodes keep strict validation.
-		if (!artifactShaders.contains(pass->shader->GetObjectID())) continue;
+		// Only the neural shader being compiled or assigned may carry a draft
+		// interface; unrelated neural nodes keep strict validation.
+		const int shaderUid = pass->shader->GetObjectID();
+		if (!artifactShaders.contains(shaderUid) && !assignedNeuralShaders.contains(shaderUid)) continue;
 		try
 		{
 			ValidatePassShader(node->data.Kind(), *pass->shader, render.Defaults());
@@ -101,8 +103,8 @@ void AllowDraftDiagnostics(const RenderManager& render, std::vector<CPUGraphDiag
 			continue;
 		}
 		// Connected obsolete sockets and newly declared unconnected inputs stay
-		// as drafts while the manifest change is being wired; all unrelated graph
-		// diagnostics remain blocking.
+		// as drafts while the manifest change or assignment is being wired; all
+		// unrelated graph diagnostics remain blocking.
 		std::erase_if(diagnostics, [&](const auto& d) {
 			return d.node == node->name && IsNeuralDraftDiagnostic(d);
 		});
@@ -122,7 +124,7 @@ GraphEditController::GraphEditController(const ControllerContext& ctx)
 	events.Subscribe<editor::event::OperationReplayFailed>([this](const auto&) { Reset(); });
 	events.Subscribe<editor::event::OperationCommitRequested>([this, &ctx](const auto& e) {
 		Flush(ctx);
-		if (m_topologyChanged || !m_shaderUids.empty() || m_publish)
+		if (m_topologyChanged || !m_shaderUids.empty() || !m_neuralDraftShaders.empty() || m_publish)
 			Commit(ctx, !e.grouped || e.historyReplay, m_publish);
 	});
 	events.Subscribe<editor::event::OperationCommitFinished>([this](const auto&) { Reset(); });
@@ -161,6 +163,12 @@ GraphEditController::GraphEditController(const ControllerContext& ctx)
 		if (m_compensating) return;
 		m_shaderUids.insert(e.uid);
 		m_topologyChanged |= e.portsChanged;
+	});
+	events.Subscribe<editor::event::GraphShaderAssigned>([this, &ctx](const auto& e) {
+		if (m_compensating || !e.shaderUid) return;
+		const auto shader = ctx.resources.Get<ShaderData>(e.shaderUid);
+		if (shader && shader->GetType() == ShaderType::NEURAL)
+			m_neuralDraftShaders.insert(e.shaderUid);
 	});
 	events.Subscribe<editor::event::ShaderCompiled>([this, &ctx](const auto& e) {
 		if (m_compensating || e.uploaded || !ctx.render || !ctx.render->ReferencesShader(e.shaderObjectId)) return;
@@ -216,6 +224,7 @@ void GraphEditController::Reset()
 {
 	m_pending.clear();
 	m_shaderUids.clear();
+	m_neuralDraftShaders.clear();
 	m_creations.clear();
 	m_topologyChanged = m_grouped = m_compensating = m_publish = false;
 }
@@ -269,8 +278,9 @@ void GraphEditController::Commit(const ControllerContext& ctx, bool allowDrafts,
 	auto& render = *ctx.render;
 	render.InvalidateGraphView();
 	auto diagnostics = Diagnostics(render, requireCompiled);
-	if (!requireCompiled && !diagnostics.empty() && (allowDrafts || !m_shaderUids.empty()))
-		AllowDraftDiagnostics(render, diagnostics, m_shaderUids, allowDrafts);
+	if (!requireCompiled && !diagnostics.empty()
+	    && (allowDrafts || !m_shaderUids.empty() || !m_neuralDraftShaders.empty()))
+		AllowDraftDiagnostics(render, diagnostics, m_shaderUids, m_neuralDraftShaders, allowDrafts);
 	if (!diagnostics.empty())
 	{
 		const auto& d = diagnostics.front();

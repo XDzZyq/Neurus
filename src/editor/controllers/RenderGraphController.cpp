@@ -632,6 +632,7 @@ void RenderGraphController::Init(ControllerContext& ctx)
 	ctx.events.Subscribe<editor::event::GraphNodeShaderSetRequested>([&ctx](const auto& e) {
 		ChangeNodeShader(ctx, e);
 		ctx.events.Emit(editor::event::GraphDocumentChanged{});
+		ctx.events.Emit(editor::event::GraphShaderAssigned{e.shaderUid});
 	});
 	ctx.events.Subscribe<editor::event::GraphNodeRenameRequested>([&ctx](const auto& e) {
 		auto& graph = Document(ctx, e.graphUid);

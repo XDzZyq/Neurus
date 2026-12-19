@@ -146,6 +146,19 @@ constexpr const char* kRenamedOutputManifest = R"({
 	]
 })";
 
+constexpr const char* kReplacedOutputManifest = R"({
+	"inputs": [
+		{"kind": "image", "name": "image", "type": "sampler2D", "model_dtype": "float16",
+		 "storage_dtype": "float16", "shape": ["H", "W", 4], "format": "rgba16f",
+		 "usage": "storage_sampled"}
+	],
+	"outputs": [
+		{"kind": "image", "name": "nextOut", "type": "image2D", "model_dtype": "float16",
+		 "storage_dtype": "float16", "shape": ["H", "W", 4], "format": "rgba16f",
+		 "usage": "storage_sampled"}
+	]
+})";
+
 constexpr const char* kSingleInputManifest = R"({
 	"inputs": [
 		{"kind": "image", "name": "image", "type": "sampler2D", "model_dtype": "float16",
@@ -1735,6 +1748,59 @@ TEST(NeuralShaderGraph, NeuralUndoRedoRestoresProgramAndPorts)
 	ASSERT_NE(editor.GetRenderGraph().FindNode(neural.name)->FindOutput("nextOut"), nullptr);
 	ASSERT_NE(editor.GetRenderGraph().FindNode(neural.name)->FindOutput("outputImage"), nullptr);
 	ASSERT_TRUE(editor.GetRenderGraph().FindNode(neural.name)->FindInput("image")->IsConnected());
+}
+
+TEST(NeuralShaderGraph, NeuralCompileRetainsConnectedObsoleteOutputThroughUndoRedo)
+{
+	Editor editor(nullptr);
+	editor.Initialize();
+	editor.NewScene();
+	auto& events = editor.GetEventQueue();
+	events.Emit(editor::intent::CreateRenderGraph{});
+	const auto neural = AddNeuralNode(editor, "neural");
+	ASSERT_TRUE(neural.shader);
+	ConnectGraph(editor, "compose", "outputComposed", "neural", "image");
+	ConnectGraph(editor, "neural", "outputImage", "", "color");
+	const std::string originalSource = neural.shader->GetCompiledCode();
+	const auto originalManifest = neural.shader->GetManifest();
+
+	editor.SetNeuralManifestExtractor([](std::string_view) {
+		return ParseNeuralManifest(kReplacedOutputManifest);
+	});
+	const std::string newSource = "class NeuralPass:\n    pass # replaced output\n";
+	events.Emit(editor::intent::SetNeuralShaderCode{neural.shaderUid, newSource});
+	std::string error;
+	events.Emit(editor::intent::CompileNeuralShader{neural.shaderUid, &error});
+	ASSERT_TRUE(error.empty()) << error;
+	EXPECT_EQ(neural.shader->GetCompiledCode(), newSource);
+	EXPECT_EQ(neural.shader->GetManifest(), ParseNeuralManifest(kReplacedOutputManifest));
+	const auto* compiled = editor.GetRenderGraph().FindNode(neural.name);
+	ASSERT_NE(compiled, nullptr);
+	ASSERT_NE(compiled->FindOutput("outputImage"), nullptr);
+	ASSERT_NE(compiled->FindOutput("nextOut"), nullptr);
+	EXPECT_EQ(editor.GetRenderGraph().sceneOutputs.at("color").port, "outputImage");
+	EXPECT_TRUE(HasGraphDiagnostic(
+		ValidateCPUGraph(editor.GetRenderGraph(), editor.GetRenderManager().Defaults()),
+		"neural", "outputImage", "no longer declared"));
+
+	editor.GetOperations().Undo();
+	EXPECT_EQ(neural.shader->GetCompiledCode(), originalSource);
+	EXPECT_EQ(neural.shader->GetManifest(), originalManifest);
+	EXPECT_EQ(editor.GetRenderGraph().FindNode(neural.name)->FindOutput("nextOut"), nullptr);
+	ASSERT_NE(editor.GetRenderGraph().FindNode(neural.name)->FindOutput("outputImage"), nullptr);
+	EXPECT_EQ(editor.GetRenderGraph().sceneOutputs.at("color").node, neural.name);
+	EXPECT_EQ(editor.GetRenderGraph().sceneOutputs.at("color").port, "outputImage");
+	EXPECT_TRUE(ValidateCPUGraph(editor.GetRenderGraph(), editor.GetRenderManager().Defaults()).empty());
+
+	editor.GetOperations().Redo();
+	EXPECT_EQ(neural.shader->GetCompiledCode(), newSource);
+	EXPECT_EQ(neural.shader->GetManifest(), ParseNeuralManifest(kReplacedOutputManifest));
+	ASSERT_NE(editor.GetRenderGraph().FindNode(neural.name)->FindOutput("outputImage"), nullptr);
+	ASSERT_NE(editor.GetRenderGraph().FindNode(neural.name)->FindOutput("nextOut"), nullptr);
+	EXPECT_EQ(editor.GetRenderGraph().sceneOutputs.at("color").port, "outputImage");
+	EXPECT_TRUE(HasGraphDiagnostic(
+		ValidateCPUGraph(editor.GetRenderGraph(), editor.GetRenderManager().Defaults()),
+		"neural", "outputImage", "no longer declared"));
 }
 
 TEST(NeuralShaderGraph, NeuralCompileKeepsConnectedObsoleteSocketsAsDiagnostics)

@@ -4849,6 +4849,10 @@ TEST(EditorRenderGraph, NeuralShaderAssignmentRejectsUncompiledAndRestoresSocket
 	auto wide = editor.GetResourceManager().Load<neurus::NeuralShader>("wide", "wide source");
 	wide->SetCompiledProgram("wide source", expanded);
 	const int wideUid = wide->GetObjectID();
+	const int wideVersion = wide->GetVersion();
+	int shaderCompiled = 0;
+	events.Subscribe<neurus::editor::event::ShaderCompiled>(
+		[&](const neurus::editor::event::ShaderCompiled&) { ++shaderCompiled; });
 	events.Emit(neurus::editor::intent::SetRenderGraphShader{"neural", wideUid, &error});
 	ASSERT_TRUE(error.empty()) << error;
 	const auto* node = editor.GetRenderGraph().FindNode("neural");
@@ -4856,6 +4860,8 @@ TEST(EditorRenderGraph, NeuralShaderAssignmentRejectsUncompiledAndRestoresSocket
 	ASSERT_NE(node->FindInput("mask"), nullptr);
 	ASSERT_NE(node->FindOutput("extraOut"), nullptr);
 	EXPECT_EQ(node->data.Pass()->shader->GetObjectID(), wideUid);
+	EXPECT_EQ(wide->GetVersion(), wideVersion);
+	EXPECT_EQ(shaderCompiled, 0);
 
 	editor.GetOperations().Undo();
 	node = editor.GetRenderGraph().FindNode("neural");
@@ -4865,6 +4871,8 @@ TEST(EditorRenderGraph, NeuralShaderAssignmentRejectsUncompiledAndRestoresSocket
 	ASSERT_NE(node->FindInput("image"), nullptr);
 	ASSERT_NE(node->FindOutput("outputImage"), nullptr);
 	EXPECT_NE(node->data.Pass()->shader->GetObjectID(), wideUid);
+	EXPECT_EQ(wide->GetVersion(), wideVersion);
+	EXPECT_EQ(shaderCompiled, 0);
 
 	editor.GetOperations().Redo();
 	node = editor.GetRenderGraph().FindNode("neural");
@@ -4872,6 +4880,8 @@ TEST(EditorRenderGraph, NeuralShaderAssignmentRejectsUncompiledAndRestoresSocket
 	ASSERT_NE(node->FindInput("mask"), nullptr);
 	ASSERT_NE(node->FindOutput("extraOut"), nullptr);
 	EXPECT_EQ(node->data.Pass()->shader->GetObjectID(), wideUid);
+	EXPECT_EQ(wide->GetVersion(), wideVersion);
+	EXPECT_EQ(shaderCompiled, 0);
 
 	auto draft = editor.GetResourceManager().Load<neurus::NeuralShader>("draft", "draft source");
 	std::string assignError;
