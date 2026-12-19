@@ -1,15 +1,14 @@
 """C++-facing neural pass runtime over pre-imported DLPack producers.
 
 The C++ ``NeuralExecutor`` resolves the backend, imports the external-memory
-buffers through Neurus-Bridge, and passes DLPack capsules to ``run``. This
-module only wraps those producers with Torch, loads/caches the model, and
-executes it into the output buffer. Heavy imports are lazy so importing this
-module itself does not load torch. Model implementations must not retain
-references to the input or output tensors passed to ``execute_into``: their
-imported buffers are released as soon as the call returns.
+buffers through Neurus-Bridge, and passes DLPack producers for the image
+buffers and an optional CPU camera buffer to ``run``. This module wraps those
+producers with Torch, moves the camera to the selected backend device, loads and
+caches the model, and executes it into the output buffer. Heavy imports are lazy
+so importing this module itself does not load torch. Model implementations must
+not retain references to the input or output tensors passed to ``execute_into``:
+their imported buffers are released as soon as the call returns.
 """
-
-import struct
 
 _BACKENDS = frozenset({"cpu", "cuda"})
 
@@ -17,49 +16,21 @@ _EXECUTOR = None
 _EXECUTOR_KEY = None
 
 
-def _parse_camera_matrix(value, name):
-    if len(value) != 128:
-        raise ValueError(
-            f"{name}: expected 128 hexadecimal characters, received {len(value)}"
-        )
-    try:
-        matrix_bytes = bytes.fromhex(value)
-    except ValueError as error:
-        raise ValueError(f"{name}: invalid hexadecimal matrix") from error
-    if len(matrix_bytes) != 64:
-        raise ValueError(f"{name}: expected 64 bytes, received {len(matrix_bytes)}")
-    return struct.unpack("<16f", matrix_bytes)
-
-
-def _decode_camera(view_proj_hex, view_hex, device):
-    if not isinstance(view_proj_hex, str):
-        raise ValueError(
-            f"camera_view_proj_hex must be a string, received {type(view_proj_hex).__name__}"
-        )
-    if not isinstance(view_hex, str):
-        raise ValueError(
-            f"camera_view_hex must be a string, received {type(view_hex).__name__}"
-        )
-    if not view_proj_hex and not view_hex:
+def _decode_camera(producer, device):
+    if producer is None:
         return None
-    if not view_proj_hex or not view_hex:
-        raise ValueError("camera matrices must both be empty or both be provided")
-    view_proj_values = _parse_camera_matrix(view_proj_hex, "camera_view_proj_hex")
-    view_values = _parse_camera_matrix(view_hex, "camera_view_hex")
 
     import torch
     from .camera import Camera
 
-    def to_matrix(values):
-        return (
-            torch.tensor(values, dtype=torch.float32)
-            .reshape(4, 4)
-            .t()
-            .contiguous()
-            .to(device)
-        )
-
-    return Camera(to_matrix(view_proj_values), to_matrix(view_values))
+    raw = torch.from_dlpack(producer).to(device)
+    if tuple(raw.shape) != (2, 4, 4):
+        raise ValueError(f"camera: expected shape (2, 4, 4), received {tuple(raw.shape)}")
+    if raw.dtype != torch.float32:
+        raise ValueError(f"camera: expected dtype float32, received {raw.dtype}")
+    if raw.device != device:
+        raise ValueError(f"camera: expected device {device}, received {raw.device}")
+    return Camera(raw[0].t(), raw[1].t())
 
 
 def _parse_int(value, name):
@@ -141,13 +112,14 @@ def _executor_for(source, backend, device_index, device):
 
 
 def run(source, backend, device_index, width, height,
-        camera_view_proj_hex, camera_view_hex,
-        input_producer, output_producer):
+        input_producer, output_producer, camera_producer=None):
     """Execute one image request over pre-imported DLPack producers.
 
-    ``input_producer`` and ``output_producer`` are DLPack capsules or objects
-    implementing the DLPack protocol. C++ owns backend selection, external
-    memory import and synchronization.
+    ``input_producer``, ``output_producer`` and optional ``camera_producer`` are
+    DLPack capsules or objects implementing the DLPack protocol. The camera
+    producer is always a CPU buffer from C++ and is moved to ``device`` so it
+    matches the selected backend. C++ owns backend selection, external-memory
+    import and synchronization.
     """
     if not isinstance(source, str) or not source:
         raise ValueError("source must be a non-empty Python source string")
@@ -167,7 +139,7 @@ def run(source, backend, device_index, width, height,
     import torch
 
     device = torch.device("cpu") if backend == "cpu" else torch.device("cuda", device_index_value)
-    camera = _decode_camera(camera_view_proj_hex, camera_view_hex, device)
+    camera = _decode_camera(camera_producer, device)
     shape = (height_value, width_value, 4)
     input_tensor = torch.from_dlpack(input_producer)
     output_tensor = torch.from_dlpack(output_producer)

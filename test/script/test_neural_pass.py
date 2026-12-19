@@ -1,4 +1,3 @@
-import struct
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -387,8 +386,8 @@ def _cpu_external(tensor, width, height):
     )
 
 
-def _run_cpu_external(source, width=2, height=3, camera_view_proj_hex="",
-                      camera_view_hex="", as_capsules=False):
+def _run_cpu_external(source, width=2, height=3, camera_producer=None,
+                      as_capsules=False):
     source_tensor = torch.randn(height, width, 4, dtype=torch.float16)
     output_tensor = torch.zeros_like(source_tensor)
     input_producer = _cpu_external(source_tensor, width, height)
@@ -398,8 +397,7 @@ def _run_cpu_external(source, width=2, height=3, camera_view_proj_hex="",
         output_producer = output_producer.__dlpack__()
     result = neural_runtime.run(
         source, "cpu", "0", str(width), str(height),
-        camera_view_proj_hex, camera_view_hex,
-        input_producer, output_producer)
+        input_producer, output_producer, camera_producer)
     assert result == ""
     return source_tensor, output_tensor
 
@@ -441,14 +439,15 @@ class NeuralPass(Pass):
 """
 
 
-def _encode_camera_matrix(matrix):
-    # CameraUBO stores GLSL column-major floats; C++ hex-encodes their
-    # little-endian bytes.
-    column_major = matrix.reshape(4, 4).t().contiguous()
-    return struct.pack("<16f", *column_major.flatten().tolist()).hex()
+def _camera_producer(view_proj, view):
+    buffer = NeurusBridge().allocate((2, 4, 4), "float32")
+    data = torch.from_dlpack(buffer)
+    data[0].copy_(view_proj.t())
+    data[1].copy_(view.t())
+    return buffer
 
 
-def test_runtime_camera_hex_decodes_mathematical_row_major_matrices():
+def test_runtime_camera_dlpack_preserves_row_major_matrices():
     view_proj = torch.tensor([
         [1.0, 2.0, 0.0, 0.0],
         [3.0, 1.0, 0.0, 0.0],
@@ -461,10 +460,10 @@ def test_runtime_camera_hex_decodes_mathematical_row_major_matrices():
         [0.0, 0.0, 1.0, 0.0],
         [0.0, 0.0, 0.0, 1.0],
     ])
+    camera = _camera_producer(view_proj, view)
     source, output = _run_cpu_external(
         _CAMERA_SOURCE,
-        camera_view_proj_hex=_encode_camera_matrix(view_proj),
-        camera_view_hex=_encode_camera_matrix(view),
+        camera_producer=camera.__dlpack__(),
     )
     # If transpose were skipped, swapped upper/lower entries would give:
     # 3*2 + 2*1 + 7*4 + 5*8 = 76 instead of 83.
@@ -478,22 +477,25 @@ def test_runtime_camera_argument_validation():
     output = torch.zeros_like(source)
     input_producer = _cpu_external(source, 1, 1)
     output_producer = _cpu_external(output, 1, 1)
-    identity_hex = _encode_camera_matrix(torch.eye(4))
-    base = [_SCALE_SOURCE, "cpu", "0", "1", "1"]
-    with pytest.raises(ValueError, match="both"):
-        neural_runtime.run(*base, identity_hex, "", input_producer, output_producer)
-    with pytest.raises(ValueError, match="both"):
-        neural_runtime.run(*base, "", identity_hex, input_producer, output_producer)
-    with pytest.raises(ValueError, match="hexadecimal"):
-        neural_runtime.run(*base, "00", identity_hex, input_producer, output_producer)
-    with pytest.raises(ValueError, match="hexadecimal"):
-        neural_runtime.run(*base, "zz" * 64, identity_hex, input_producer, output_producer)
-    with pytest.raises(ValueError, match="string"):
-        neural_runtime.run(*base, 123, identity_hex, input_producer, output_producer)
-    with pytest.raises(ValueError, match="string"):
-        neural_runtime.run(*base, identity_hex, None, input_producer, output_producer)
+    camera = _camera_producer(torch.eye(4), torch.eye(4))
+    bad_shape = NeurusBridge().allocate((4, 4), "float32")
+    bad_dtype = NeurusBridge().allocate((2, 4, 4), "float16")
+    with pytest.raises(ValueError, match="camera: expected shape"):
+        neural_runtime.run(
+            _SCALE_SOURCE, "cpu", "0", "1", "1",
+            input_producer, output_producer, bad_shape)
+    with pytest.raises(ValueError, match="camera: expected dtype"):
+        neural_runtime.run(
+            _SCALE_SOURCE, "cpu", "0", "1", "1",
+            input_producer, output_producer, bad_dtype)
     with pytest.raises(ValueError, match="not declared"):
-        neural_runtime.run(*base, identity_hex, identity_hex, input_producer, output_producer)
+        neural_runtime.run(
+            _SCALE_SOURCE, "cpu", "0", "1", "1",
+            input_producer, output_producer, camera)
+    with pytest.raises(ValueError, match="missing camera input"):
+        neural_runtime.run(
+            _CAMERA_SOURCE, "cpu", "0", "1", "1",
+            input_producer, output_producer, None)
 
 
 def test_runtime_argument_validation():
@@ -503,7 +505,7 @@ def test_runtime_argument_validation():
     output = torch.zeros_like(source)
     input_producer = _cpu_external(source, 1, 1)
     output_producer = _cpu_external(output, 1, 1)
-    base = [_SCALE_SOURCE, "cpu", "0", "1", "1", "", "", input_producer, output_producer]
+    base = [_SCALE_SOURCE, "cpu", "0", "1", "1", input_producer, output_producer]
     mutation_cases = [
         (0, "", "source"),
         (1, "metal", "backend"),
@@ -526,12 +528,12 @@ def test_runtime_rejects_tensor_contract_mismatches():
     output_producer = _cpu_external(output, 2, 2)
     with pytest.raises(ValueError, match="image: expected shape"):
         neural_runtime.run(
-            _SCALE_SOURCE, "cpu", "0", "1", "1", "", "",
+            _SCALE_SOURCE, "cpu", "0", "1", "1",
             input_producer, output_producer)
     float_output = DLPackProducer(torch.zeros(1, 1, 4, dtype=torch.float32))
     with pytest.raises(ValueError, match="outputImage: expected dtype"):
         neural_runtime.run(
-            _SCALE_SOURCE, "cpu", "0", "1", "1", "", "",
+            _SCALE_SOURCE, "cpu", "0", "1", "1",
             _cpu_external(torch.zeros(1, 1, 4, dtype=torch.float16), 1, 1),
             float_output)
 

@@ -6,9 +6,9 @@
 #include "neural/NeuralExecutor.hpp"
 
 #include <array>
-#include <bit>
 #include <charconv>
 #include <cstdint>
+#include <cstring>
 #include <exception>
 #include <stdexcept>
 #include <string>
@@ -17,6 +17,7 @@
 
 #include "core/Log.hpp"
 #include "neurus_bridge/Import.hpp"
+#include "neurus_bridge/TensorBuffer.hpp"
 
 namespace neurus::neural
 {
@@ -24,24 +25,6 @@ namespace
 {
 
 constexpr const char* kRuntimeModule = "neurus.render.neural.runtime";
-
-std::string MatrixHex(const std::array<float, 16>& matrix)
-{
-	static constexpr char kDigits[] = "0123456789abcdef";
-	std::string text;
-	text.reserve(matrix.size() * 8);
-	for (const float value : matrix)
-	{
-		const std::uint32_t bits = std::bit_cast<std::uint32_t>(value);
-		for (int shift = 0; shift < 32; shift += 8)
-		{
-			const std::uint8_t byte = static_cast<std::uint8_t>(bits >> shift);
-			text.push_back(kDigits[byte >> 4]);
-			text.push_back(kDigits[byte & 0x0f]);
-		}
-	}
-	return text;
-}
 
 void DestroyManagedTensor(void* tensor)
 {
@@ -53,6 +36,7 @@ void DestroyManagedTensor(void* tensor)
 class ExportedManagedTensor
 {
 public:
+	ExportedManagedTensor() = default;
 	explicit ExportedManagedTensor(DLManagedTensor* tensor) : m_tensor(tensor) {}
 	~ExportedManagedTensor()
 	{
@@ -62,6 +46,20 @@ public:
 
 	ExportedManagedTensor(const ExportedManagedTensor&) = delete;
 	ExportedManagedTensor& operator=(const ExportedManagedTensor&) = delete;
+	ExportedManagedTensor(ExportedManagedTensor&& other) noexcept
+		: m_tensor(std::exchange(other.m_tensor, nullptr))
+	{
+	}
+	ExportedManagedTensor& operator=(ExportedManagedTensor&& other) noexcept
+	{
+		if (this != &other)
+		{
+			if (m_tensor)
+				m_tensor->deleter(m_tensor);
+			m_tensor = std::exchange(other.m_tensor, nullptr);
+		}
+		return *this;
+	}
 
 	DLManagedTensor* Release()
 	{
@@ -69,7 +67,7 @@ public:
 	}
 
 private:
-	DLManagedTensor* m_tensor;
+	DLManagedTensor* m_tensor = nullptr;
 };
 
 }  // namespace
@@ -239,23 +237,30 @@ void NeuralExecutor::RunNeuralImage(const render::NeuralImageRequest& request)
 			bridge::ImportExternalMemory(selection, request.output, tensorSpec);
 		ExportedManagedTensor inputManaged(inputTensor.ExportDLPack());
 		ExportedManagedTensor outputManaged(outputTensor.ExportDLPack());
+		ExportedManagedTensor cameraManaged;
+		if (request.camera)
+		{
+			bridge::TensorBuffer cameraBuffer(
+				bridge::TensorSpec{{2, 4, 4}, bridge::DType::Float32});
+			auto* data = static_cast<float*>(cameraBuffer.Data());
+			std::memcpy(data, request.camera->viewProj.data(),
+			            sizeof(request.camera->viewProj));
+			std::memcpy(data + 16, request.camera->view.data(),
+			            sizeof(request.camera->view));
+			cameraManaged = ExportedManagedTensor(cameraBuffer.ExportDLPack());
+		}
 
-		const std::string cameraViewProjHex = request.camera
-			? MatrixHex(request.camera->viewProj) : std::string{};
-		const std::string cameraViewHex = request.camera
-			? MatrixHex(request.camera->view) : std::string{};
-		const std::array<std::string, 7> args{
+		const std::array<std::string, 5> args{
 			std::string(request.source),
 			std::string(bridge::BackendName(selection.backend)),
 			std::to_string(selection.deviceIndex),
 			std::to_string(request.width),
 			std::to_string(request.height),
-			cameraViewProjHex,
-			cameraViewHex,
 		};
-		const std::array<script::PythonDLPackArgument, 2> dlpackArgs{{
+		const std::array<script::PythonDLPackArgument, 3> dlpackArgs{{
 			{inputManaged.Release(), DestroyManagedTensor},
 			{outputManaged.Release(), DestroyManagedTensor},
+			{cameraManaged.Release(), request.camera ? DestroyManagedTensor : nullptr},
 		}};
 		result = m_runtime.CallWithDLPack(kRuntimeModule, "run", args, dlpackArgs);
 	}
