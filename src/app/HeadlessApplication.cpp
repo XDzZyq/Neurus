@@ -150,7 +150,7 @@ int HeadlessApplication::Run()
 		app_renderer = std::make_unique<DeferredRenderer>(
 			app_vkContext->device(), app_vkContext->physicalDevice(),
 			app_vkContext->graphicsQueue(), app_vkContext->graphicsQueueFamily(), extent,
-			app_core->RenderDefaults(), app_vkContext->vulkanInterop());
+			app_core->RenderDefaults());
 		app_renderThread = std::make_unique<RenderThread>(*app_renderer);
 
 		app_uploader = std::make_unique<UploadManager>(

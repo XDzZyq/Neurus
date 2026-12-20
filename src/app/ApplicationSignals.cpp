@@ -144,23 +144,13 @@ void Application::WireSignals()
 	                 });
 	QObject::connect(&uiEvents, &UIEvents::neuralBackendAvailabilityRequested,
 	                 app_mainWindow.get(), [this] {
-		bool available = false;
-		const bridge::VulkanInteropPlan& interop = app_vkContext->vulkanInterop();
-		const bool storageExportAvailable =
-			app_vkContext->externalMemoryEnabled() &&
-			interop.storageBufferExternalMemory &&
-			static_cast<vk::ExternalMemoryHandleTypeFlagBits>(interop.externalHandleType) !=
-				vk::ExternalMemoryHandleTypeFlagBits{};
-		if (storageExportAvailable)
-		{
-			const auto properties = app_vkContext->physicalDevice().getProperties2<
-				vk::PhysicalDeviceProperties2, vk::PhysicalDeviceIDProperties>();
-			const auto& deviceUUID = properties.get<vk::PhysicalDeviceIDProperties>().deviceUUID;
-			bridge::DeviceUUID uuid{};
-			std::copy(deviceUUID.begin(), deviceUUID.end(), uuid.begin());
-			available = app_core->Neural().IsAvailable(
-				bridge::BackendPreference::CUDA, uuid);
-		}
+		const auto properties = app_vkContext->physicalDevice().getProperties2<
+			vk::PhysicalDeviceProperties2, vk::PhysicalDeviceIDProperties>();
+		const auto& deviceUUID = properties.get<vk::PhysicalDeviceIDProperties>().deviceUUID;
+		bridge::DeviceUUID uuid{};
+		std::copy(deviceUUID.begin(), deviceUUID.end(), uuid.begin());
+		const bool available = app_core->Neural().IsAvailable(
+			bridge::BackendPreference::CUDA, uuid);
 		app_mainWindow->SetCUDABackendAvailable(available);
 	});
 	QObject::connect(&uiEvents, &UIEvents::neuralBackendChangeRequested,

@@ -214,9 +214,10 @@ def run(source, backend, device_index, port_layout, *producers):
     ``model_dtype``) followed by outputs (``name``, ``model_dtype``,
     ``storage_dtype``); ``producers`` matches that order. Image inputs and
     outputs are converted only when their dtype differs from the requested
-    model/storage dtype. Buffer inputs stay zero-copy. Camera producers are
-    always moved to ``device`` and decoded into ``Camera`` instances. C++ owns
-    backend selection, external-memory import and synchronization.
+    model/storage dtype. Buffer inputs are passed in their storage layout
+    without dtype conversion. Camera producers are always moved to ``device``
+    and decoded into ``Camera`` instances. C++ owns backend selection,
+    external-memory import and synchronization.
     """
     _validate_source(source)
     if not isinstance(backend, str) or backend not in _BACKENDS:

@@ -1,29 +1,11 @@
 #include "Buffer.hpp"
 
 #include "core/Log.hpp"
-#include "neurus_bridge/VulkanInterop.hpp"
 
-#include <atomic>
 #include <stdexcept>
 #include <cstring>
 
 namespace neurus {
-
-vk::ExternalMemoryHandleTypeFlagBits DefaultStorageBufferExternalHandleType(
-	const vk::raii::PhysicalDevice& physicalDevice)
-{
-	const bridge::VulkanInteropPlan plan =
-		bridge::QueryVulkanInterop(static_cast<VkPhysicalDevice>(*physicalDevice));
-	if (!plan.storageBufferExternalMemory || plan.externalHandleType == 0)
-		return vk::ExternalMemoryHandleTypeFlagBits{};
-	return static_cast<vk::ExternalMemoryHandleTypeFlagBits>(plan.externalHandleType);
-}
-
-namespace {
-
-std::atomic<std::uint64_t> g_nextBufferGeneration{0};
-
-} // namespace
 
 // ---------------------------------------------------------------------------
 // Internal helpers (anonymous namespace)
@@ -64,8 +46,7 @@ void Buffer::createBuffer(const vk::raii::Device& device,
                           vk::DeviceSize size,
                           vk::BufferUsageFlags usageFlags,
                           vk::MemoryPropertyFlags memoryProperties,
-                          const char* debugName,
-                          vk::ExternalMemoryHandleTypeFlagBits externalHandleType)
+                          const char* debugName)
 {
 	b_device = &device;
 	b_physicalDevice = &physicalDevice;
@@ -73,13 +54,9 @@ void Buffer::createBuffer(const vk::raii::Device& device,
 	b_usageFlags = usageFlags;
 	b_memoryProperties = memoryProperties;
 	b_debugName = debugName ? debugName : "";
-	b_generation = ++g_nextBufferGeneration;
 
 	// --- Create buffer ---
 	vk::BufferCreateInfo bufferCI({}, b_size, b_usageFlags);
-	vk::ExternalMemoryBufferCreateInfo externalBufferInfo(externalHandleType);
-	if (externalHandleType != vk::ExternalMemoryHandleTypeFlagBits{})
-		bufferCI.pNext = &externalBufferInfo;
 	b_buffer = std::make_unique<vk::raii::Buffer>(*b_device, bufferCI);
 
 	// --- Query memory requirements ---
@@ -93,13 +70,6 @@ void Buffer::createBuffer(const vk::raii::Device& device,
 
 	// --- Allocate device memory ---
 	vk::MemoryAllocateInfo allocInfo(memReqs.size, memTypeIndex);
-	vk::ExportMemoryAllocateInfo exportInfo(externalHandleType);
-	vk::MemoryDedicatedAllocateInfo dedicatedInfo({}, **b_buffer);
-	if (externalHandleType != vk::ExternalMemoryHandleTypeFlagBits{})
-	{
-		exportInfo.pNext = &dedicatedInfo;
-		allocInfo.pNext = &exportInfo;
-	}
 	b_memory = std::make_unique<vk::raii::DeviceMemory>(*b_device, allocInfo);
 
 	// --- Bind memory to buffer ---
@@ -150,13 +120,11 @@ Buffer::Buffer(Buffer&& other) noexcept
 	, b_usageFlags(other.b_usageFlags)
 	, b_memoryProperties(other.b_memoryProperties)
 	, b_debugName(std::move(other.b_debugName))
-	, b_generation(other.b_generation)
 	, b_state(other.b_state)
 {
 	// Invalidate the moved-from object
 	other.b_size = 0;
 	other.b_allocationSize = 0;
-	other.b_generation = 0;
 	other.b_state = BufferState::Undefined;
 }
 
@@ -173,13 +141,11 @@ Buffer& Buffer::operator=(Buffer&& other) noexcept
 		b_usageFlags = other.b_usageFlags;
 		b_memoryProperties = other.b_memoryProperties;
 		b_debugName = std::move(other.b_debugName);
-		b_generation = other.b_generation;
 		b_state = other.b_state;
 
 		// Invalidate the moved-from object
 		other.b_size = 0;
 		other.b_allocationSize = 0;
-		other.b_generation = 0;
 		other.b_state = BufferState::Undefined;
 	}
 

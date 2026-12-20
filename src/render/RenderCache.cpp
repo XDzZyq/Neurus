@@ -1,7 +1,5 @@
 #include "RenderCache.hpp"
 #include "UploadManager.hpp"
-#include "buffers/CPUBuffer.hpp"
-#include "buffers/InteropBuffer.hpp"
 #include "shader/BuiltInRenderData.hpp"
 
 #include "core/Log.hpp"
@@ -60,16 +58,17 @@ std::shared_ptr<const ShaderGPU> RenderCache::EnsureDefaultShader(const std::str
 
 RenderCache::RenderCache(const vk::raii::Device& device,
                        const vk::raii::PhysicalDevice& physicalDevice,
-                       std::shared_ptr<const BuiltInRenderData> renderDefaults,
-                       vk::ExternalMemoryHandleTypeFlagBits externalMemoryHandleType)
+                       std::shared_ptr<const BuiltInRenderData> renderDefaults)
 	: m_renderDefaults(renderDefaults ? std::move(renderDefaults) : std::make_shared<const BuiltInRenderData>())
 	, rc_device(&device)
 	, rc_physicalDevice(&physicalDevice)
-	, rc_externalMemoryHandleType(externalMemoryHandleType)
 	, rc_cameraGPU(std::make_unique<CameraGPU>(device, physicalDevice))
 	, rc_debugCache(std::make_unique<DebugCache>(device, physicalDevice))
 	, rc_gizmoCache(std::make_unique<GizmoCache>(device, physicalDevice))
 {
+	rc_neuralBuffers = std::make_unique<bridge::ExternalBufferPool>(
+		static_cast<VkDevice>(*device),
+		static_cast<VkPhysicalDevice>(*physicalDevice));
 	NEURUS_LOG("[RenderCache] Created");
 }
 
@@ -78,29 +77,7 @@ RenderCache::~RenderCache() = default;
 void RenderCache::SetLightingCache(std::unique_ptr<LightingCache> lightingCache)
 {
 	rc_lightingCache = std::move(lightingCache);
-	if (rc_lightingCache)
-	{
-		if (rc_externalMemoryHandleType != vk::ExternalMemoryHandleTypeFlagBits{})
-			rc_lightingCache->SetExternalMemoryHandleType(rc_externalMemoryHandleType);
-		if (rc_lightingStorageModeConfigured &&
-		    rc_lightingCache->StorageMode() != rc_lightingStorageMode)
-		{
-			rc_lightingCache->SetStorageMode(rc_lightingStorageMode);
-		}
-		else if (!rc_lightingStorageModeConfigured)
-		{
-			rc_lightingStorageMode = rc_lightingCache->StorageMode();
-		}
-	}
 	NEURUS_LOG("[RenderCache] LightingCache set");
-}
-
-void RenderCache::SetLightingStorageMode(const StorageBufferMode mode)
-{
-	if (rc_lightingCache && rc_lightingCache->StorageMode() != mode)
-		rc_lightingCache->SetStorageMode(mode);
-	rc_lightingStorageMode = mode;
-	rc_lightingStorageModeConfigured = true;
 }
 
 // ---------------------------------------------------------------------------
@@ -159,6 +136,8 @@ void RenderCache::PlanResource(std::string key, GraphOutputTag tag)
 
 void RenderCache::InstallResourcePlan(ResourcePlan plan)
 {
+	// Screen-space resources only; the neural pool survives plan installation
+	// and is cleared explicitly by the renderer after drain and synchronization.
 	CleanScreenSpace();
 	rc_graphPlan = std::move(plan);
 }
@@ -428,117 +407,26 @@ void RenderCache::UseMeshGPU(const int objectId, MeshGPU meshGPU)
 }
 
 // ---------------------------------------------------------------------------
-// External-memory buffer pool
+// Neural transport buffer pool
 // ---------------------------------------------------------------------------
 
-RenderCache::ExternalBufferLease RenderCache::AcquireExternalBuffer(const std::string_view key,
-                                                                    const vk::DeviceSize size,
-                                                                    const bool hostVisible,
-                                                                    vk::ExternalMemoryHandleTypeFlagBits handleType,
-                                                                    const char* debugName)
+bool RenderCache::SupportsNeuralBackend(const bridge::BackendSelection& selection) const
 {
-	if (size == 0)
-		throw std::invalid_argument("RenderCache::AcquireExternalBuffer: size must be non-zero");
-	if (!hostVisible && handleType == vk::ExternalMemoryHandleTypeFlagBits{})
-		throw std::invalid_argument("RenderCache::AcquireExternalBuffer: device-external buffer requires a handle type");
-
-	// Host-visible entries have no export handle; ignore any handle type the
-	// caller passed so mode changes still key cleanly.
-	const vk::ExternalMemoryHandleTypeFlagBits effectiveHandleType =
-		hostVisible ? vk::ExternalMemoryHandleTypeFlagBits{} : handleType;
-
-	const std::string mapKey(key);
-	if (const auto existing = rc_externalBuffers.find(mapKey); existing != rc_externalBuffers.end())
-	{
-		const ExternalBufferEntry& entry = existing->second;
-		if (entry.size == size &&
-		    entry.hostVisible == hostVisible &&
-		    entry.handleType == effectiveHandleType)
-		{
-			return {entry.buffer.get(), entry.view, entry.size, entry.handleType,
-			        entry.hostVisible, entry.generation};
-		}
-	}
-
-	ExternalBufferEntry entry;
-	entry.size = size;
-	entry.hostVisible = hostVisible;
-	entry.handleType = effectiveHandleType;
-	entry.generation = ++rc_nextExternalBufferGeneration;
-
-	const std::string fallbackName = mapKey.empty() ? std::string("ExternalBuffer") : mapKey;
-	const char* effectiveDebugName = debugName ? debugName : fallbackName.c_str();
-
-	if (hostVisible)
-	{
-		auto buffer = std::make_unique<CPUBuffer>(
-			*rc_device, *rc_physicalDevice, size,
-			vk::BufferUsageFlagBits::eTransferSrc | vk::BufferUsageFlagBits::eTransferDst,
-			effectiveDebugName);
-		bridge::ExternalMemoryView view;
-		view.kind = bridge::ExternalMemoryKind::HostPointer;
-		view.nativeHandle = static_cast<std::uint64_t>(
-			reinterpret_cast<std::uintptr_t>(buffer->Data()));
-		view.allocationSize = static_cast<std::uint64_t>(size);
-		entry.view = view;
-		entry.buffer = std::move(buffer);
-	}
-	else
-	{
-		auto buffer = std::make_unique<InteropBuffer>(
-			*rc_device, *rc_physicalDevice, size, effectiveHandleType, effectiveDebugName);
-		entry.view = buffer->View();
-		entry.buffer = std::move(buffer);
-	}
-
-	const ExternalBufferLease lease{entry.buffer.get(), entry.view, entry.size, entry.handleType,
-	                                entry.hostVisible, entry.generation};
-	rc_externalBuffers.insert_or_assign(mapKey, std::move(entry));
-	NEURUS_LOG("[RenderCache] External buffer '" << mapKey << "' "
-	           << (hostVisible ? "host-visible" : "device-external")
-	           << " size=" << size << " generation=" << lease.generation);
-	return lease;
+	return rc_neuralBuffers->Supports(selection);
 }
 
-Buffer& RenderCache::GetExternalBuffer(const std::string_view key,
-                                      const vk::DeviceSize size,
-                                      const bool hostVisible,
-                                      const vk::ExternalMemoryHandleTypeFlagBits handleType,
-                                      const char* debugName)
+std::shared_ptr<bridge::ExternalBuffer> RenderCache::AcquireNeuralBuffer(
+	const std::string_view key, const vk::DeviceSize size,
+	const bridge::BackendSelection& selection)
 {
-	const ExternalBufferLease lease = AcquireExternalBuffer(key, size, hostVisible, handleType, debugName);
-	return *lease.buffer;
+	const std::string debugName(key);
+	return rc_neuralBuffers->Acquire(
+		key, static_cast<std::uint64_t>(size), selection, debugName.c_str());
 }
 
-bridge::ExternalMemoryView RenderCache::ExternalBufferView(const std::string_view key) const
+void RenderCache::ClearNeuralBuffers()
 {
-	const auto it = rc_externalBuffers.find(std::string(key));
-	if (it == rc_externalBuffers.end())
-		throw std::out_of_range("RenderCache::ExternalBufferView: unknown key: " + std::string(key));
-	return it->second.view;
-}
-
-std::uint64_t RenderCache::ExternalBufferGeneration(const std::string_view key) const
-{
-	const auto it = rc_externalBuffers.find(std::string(key));
-	return it == rc_externalBuffers.end() ? 0 : it->second.generation;
-}
-
-RenderCache::ExternalBufferLease RenderCache::FindExternalBuffer(const std::string_view key) const
-{
-	const auto it = rc_externalBuffers.find(std::string(key));
-	if (it == rc_externalBuffers.end())
-		return {};
-	const ExternalBufferEntry& entry = it->second;
-	return {entry.buffer.get(), entry.view, entry.size, entry.handleType,
-	        entry.hostVisible, entry.generation};
-}
-
-bool RenderCache::IsExternalBufferCurrent(const std::string_view key,
-                                          const std::uint64_t generation) const
-{
-	const auto it = rc_externalBuffers.find(std::string(key));
-	return it != rc_externalBuffers.end() && it->second.generation == generation;
+	rc_neuralBuffers->Clear();
 }
 
 // ---------------------------------------------------------------------------
@@ -555,10 +443,10 @@ void RenderCache::Clean()
 	rc_resources.clear();
 	rc_graphPlan = {};
 	rc_fallbackEnvironmentCube.reset();
-	// External-memory pool entries own vk::raii allocations and exported
-	// handles; the caller drained the device and synchronized accelerator
-	// consumers before calling Clean().
-	rc_externalBuffers.clear();
+	// Neural pool entries own Vulkan allocations and external handles; the
+	// caller drained the device and synchronized accelerator consumers before
+	// calling Clean().
+	ClearNeuralBuffers();
 	// Fresh empty tables rather than clears: a frame still holding the old one
 	// keeps drawing from it until its fence is seen signalled.
 	rc_meshGPUs = std::make_shared<const MeshTable>();
@@ -567,8 +455,6 @@ void RenderCache::Clean()
 	rc_uidToShadowLayer.clear();
 	rc_hasLightingAssignments = false;
 	rc_lightingCache.reset();
-	rc_lightingStorageMode = StorageBufferMode::DeviceLocal;
-	rc_lightingStorageModeConfigured = false;
 	rc_pipelineCache.Clear();
 }
 
@@ -601,10 +487,9 @@ void RenderCache::CleanScreenSpace()
 	rc_attachments.clear();
 	rc_resources.clear();
 	rc_shadowIntensityArray.reset();
-	// Drop pooled external buffers so the next neural frame allocates at the
-	// new extent. Callers drain in-flight frames and accelerator consumers
-	// before clearing: entries own Vulkan allocations and exported handles.
-	rc_externalBuffers.clear();
+	// Neural transport buffers are left intact; the renderer calls
+	// ClearNeuralBuffers() explicitly after draining frames and synchronizing
+	// accelerator consumers on resize.
 	// rc_uidTo*Index maps preserved — shadow indexing survives resize
 	// rc_meshGPUs preserved — mesh GPU buffers survive resize
 	// rc_environmentGPUs preserved — IBL cubemaps survive resize
@@ -929,11 +814,9 @@ bool RenderCache::UpdateLightingReallocates(const std::unordered_map<int, LightU
 		return false;
 
 	// ArrayBuffer::Upload resizes only when the count exceeds the capacity, and
-	// Resize is what destroys the old backing buffer (GPUBuffer or CPUBuffer).
-	// Equal or smaller counts write over the existing allocation, and a zero
-	// capacity has no buffer to destroy, so neither is a replacement. Storage
-	// mode switches preserve capacity and are drained by the renderer before
-	// RenderCache::SetLightingStorageMode, so they do not enter this answer.
+	// Resize is what destroys the old backing GPUBuffer. Equal or smaller counts
+	// write over the existing allocation, and a zero capacity has no buffer to
+	// destroy, so neither is a replacement.
 	const auto grows = [](const size_t count, const uint32_t capacity)
 	{
 		return capacity > 0 && static_cast<uint32_t>(count) > capacity;

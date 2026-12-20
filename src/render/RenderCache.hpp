@@ -1,7 +1,6 @@
 #pragma once
 
 #include "Image.hpp"
-#include "buffers/Buffer.hpp"
 #include "resources/ShaderGPU.hpp"
 #include "asset/data/render_graph/GraphOutputTag.hpp"
 #include "resources/MeshGPU.hpp"
@@ -12,7 +11,9 @@
 #include "resources/DebugCache.hpp"
 #include "resources/GizmoCache.hpp"
 #include "resources/PipelineCache.hpp"
-#include "neurus_bridge/ExternalMemory.hpp"
+#include "neurus_bridge/Backend.hpp"
+#include "neurus_bridge/ExternalBuffer.hpp"
+#include "neurus_bridge/ExternalBufferPool.hpp"
 
 #include <vulkan/vulkan_raii.hpp>
 
@@ -131,8 +132,7 @@ public:
 	 */
 	RenderCache(const vk::raii::Device& device,
 	            const vk::raii::PhysicalDevice& physicalDevice,
-	            std::shared_ptr<const BuiltInRenderData> renderDefaults = {},
-	            vk::ExternalMemoryHandleTypeFlagBits externalMemoryHandleType = {});
+	            std::shared_ptr<const BuiltInRenderData> renderDefaults = {});
 	~RenderCache();
 
 	/**
@@ -143,18 +143,6 @@ public:
 	 * @param lightingCache  Fully constructed LightingCache (moved in).
 	 */
 	void SetLightingCache(std::unique_ptr<LightingCache> lightingCache);
-
-	/**
-	 * @brief Switches the lighting SSBO storage strategy.
-	 *
-	 * Forwards to the attached LightingCache, recreating its arrays and
-	 * re-uploading the retained light vectors. The caller must drain in-flight
-	 * frames and synchronize any accelerator consumer before switching.
-	 *
-	 * @param mode  Target storage mode for all four light SSBOs.
-	 */
-	void SetLightingStorageMode(StorageBufferMode mode);
-
 
 	// --- Non-copyable, movable ---
 	RenderCache(const RenderCache&) = delete;
@@ -366,13 +354,13 @@ public:
 	 * @brief Full teardown of ALL cached resources.
 	 *
 	 * Clears every attachment, shadow cubemap, shadow intensity entry, and
-	 * pooled external-memory buffer. Equivalent to a fresh RenderCache. The
-	 * external pool drops its entries and their allocations; the next
-	 * AcquireExternalBuffer() starts a new generation.
+	 * pooled neural transport buffer. Equivalent to a fresh RenderCache. The
+	 * neural pool drops its entries and their allocations; the next
+	 * AcquireNeuralBuffer() starts a new generation.
 	 *
 	 * @note Call on application shutdown or when the device is lost.
 	 * @note The caller must have drained the graphics queue and synchronized any
-	 *       accelerator consumer first - the entries own vk::raii resources and
+	 *       accelerator consumer first - the entries own Vulkan allocations and
 	 *       external handles.
 	 */
 	void Clean();
@@ -460,41 +448,18 @@ public:
 	 */
 	Texture& GetFallbackEnvironmentCube();
 
-	// --- External-memory buffer pool ---
+	// --- Neural transport buffer pool ---
+
+	/** @brief True when the Bridge pool supports @p selection on this device. */
+	bool SupportsNeuralBackend(const bridge::BackendSelection& selection) const;
 
 	/**
-	 * @brief Non-owning lease on one pooled external-memory buffer.
+	 * @brief Returns (creating or recreating as needed) a pooled neural buffer.
 	 *
-	 * The lease identifies the exact allocation by @c generation. Split-phase
-	 * consumers acquire their leases during render-thread frame preparation and
-	 * rely on the pool invariant that an acquired entry must not be recreated or
-	 * cleared until that frame's recording completes.
-	 */
-	struct ExternalBufferLease
-	{
-		Buffer* buffer = nullptr;
-		bridge::ExternalMemoryView view;
-		vk::DeviceSize size = 0;
-		vk::ExternalMemoryHandleTypeFlagBits handleType = {};
-		bool hostVisible = false;
-		std::uint64_t generation = 0;
-
-		explicit operator bool() const noexcept { return buffer != nullptr; }
-	};
-
-	/**
-	 * @brief Returns (creating or recreating as needed) a pooled external buffer.
-	 *
-	 * The pool key is @p key; byte size, memory mode and (for device-external
-	 * entries) handle type are keyed metadata. A change to any of them recreates
-	 * the buffer and advances its generation, dropping the previous allocation.
-	 *
-	 * Host-visible entries are permanently mapped, coherent @c CPUBuffer
-	 * instances with transfer-source/transfer-destination usage and expose an
-	 * @c ExternalMemoryKind::HostPointer view whose handle is the stable mapped
-	 * address. Device-external entries are device-local @c InteropBuffer
-	 * instances exported with @p handleType and expose an
-	 * @c ExternalMemoryKind::OpaqueHandle view.
+	 * A matching key, byte size and backend selection reuses the pooled buffer
+	 * and generation. A mismatch allocates a new buffer with a monotonic nonzero
+	 * generation before replacing the entry; outstanding shared_ptr leases remain
+	 * valid after replacement and ClearNeuralBuffers().
 	 *
 	 * Entries acquired during render-thread frame preparation must not be
 	 * recreated or cleared until that frame's recording completes.
@@ -502,48 +467,25 @@ public:
 	 * @pre No in-flight GPU or accelerator work still references an entry being
 	 *      recreated; the renderer drains the frame slot before recording.
 	 *
-	 * @param key         Role/name key (for example "NeuralPass::Input").
-	 * @param size        Required size in bytes; must be non-zero.
-	 * @param hostVisible True for host-visible mapped memory, false for
-	 *                    device-local exported memory.
-	 * @param handleType  External-memory handle type for device-external
-	 *                    entries; required when @p hostVisible is false and
-	 *                    ignored otherwise.
-	 * @param debugName   Optional debug name for a newly created buffer.
-	 * @return Non-owning lease to the live entry.
+	 * @param key        Role/name key (for example "NeuralPass::Input::x").
+	 * @param size       Required size in bytes; must be non-zero.
+	 * @param selection  Bridge backend selection for the allocation.
+	 * @return Shared transport buffer owned by the pool and the caller's lease.
 	 */
-	ExternalBufferLease AcquireExternalBuffer(std::string_view key,
-	                                          vk::DeviceSize size,
-	                                          bool hostVisible,
-	                                          vk::ExternalMemoryHandleTypeFlagBits handleType,
-	                                          const char* debugName);
+	std::shared_ptr<bridge::ExternalBuffer> AcquireNeuralBuffer(
+		std::string_view key, vk::DeviceSize size,
+		const bridge::BackendSelection& selection);
 
 	/**
-	 * @brief Convenience accessor returning the pooled buffer itself.
+	 * @brief Drops all pooled neural buffers and their allocations.
 	 *
-	 * Same behavior as AcquireExternalBuffer(); obtain the matching view and
-	 * generation with ExternalBufferView()/ExternalBufferGeneration().
+	 * Outstanding shared_ptr leases stay valid. The next AcquireNeuralBuffer()
+	 * starts a new generation.
+	 *
+	 * @pre The caller has drained in-flight frames and synchronized accelerator
+	 *      consumers; entries own Vulkan allocations and external handles.
 	 */
-	Buffer& GetExternalBuffer(std::string_view key,
-	                          vk::DeviceSize size,
-	                          bool hostVisible,
-	                          vk::ExternalMemoryHandleTypeFlagBits handleType,
-	                          const char* debugName);
-
-	/**
-	 * @brief Returns the external-memory view of the live entry for @p key.
-	 * @throws std::out_of_range when no pooled entry exists for @p key.
-	 */
-	bridge::ExternalMemoryView ExternalBufferView(std::string_view key) const;
-
-	/** @brief Returns the generation of the live entry for @p key, or 0 when absent. */
-	std::uint64_t ExternalBufferGeneration(std::string_view key) const;
-
-	/** @brief Returns the live entry for @p key without creating it, or an empty lease. */
-	ExternalBufferLease FindExternalBuffer(std::string_view key) const;
-
-	/** @brief True when @p key names a live entry with exactly @p generation. */
-	bool IsExternalBufferCurrent(std::string_view key, std::uint64_t generation) const;
+	void ClearNeuralBuffers();
 
 	/**
 	 * @brief Removes the cached EnvironmentGPU for a given env ID.
@@ -748,18 +690,15 @@ public:
 	const GizmoCache& GetGizmoCache() const { return *rc_gizmoCache; }
 
 	/**
-	 * @brief Clear screen-space attachments (G-Buffer), shadow intensities and
-	 *        pooled external-memory buffers.
+	 * @brief Clear screen-space attachments (G-Buffer) and shadow intensities.
 	 *
 	 * Shadow cubemaps survive (they retain their fixed resolution); the
-	 * discarded attachments are re-created lazily on the next frame. The
-	 * external-memory pool is cleared so a new extent allocates matching
-	 * buffers.
+	 * discarded attachments are re-created lazily on the next frame. The neural
+	 * buffer pool is left intact; the renderer calls ClearNeuralBuffers() after
+	 * draining frames and synchronizing accelerator consumers on resize.
 	 *
 	 * @note Call on swapchain resize.
-	 * @note The caller must have drained in-flight frames and synchronized any
-	 *       accelerator consumer first, because the cleared entries own
-	 *       vk::raii resources and external handles.
+	 * @note The caller must have drained in-flight frames before calling.
 	 */
 	void CleanScreenSpace();
 
@@ -785,17 +724,6 @@ private:
 
 	/** @brief Creates a planned resource image at the given extent and inserts it. */
 	Image& createResource(const std::string& key, vk::Extent2D extent);
-
-	/** @brief One pooled external-memory allocation and its keyed metadata. */
-	struct ExternalBufferEntry
-	{
-		std::unique_ptr<Buffer> buffer;
-		bridge::ExternalMemoryView view;
-		vk::DeviceSize size = 0;
-		vk::ExternalMemoryHandleTypeFlagBits handleType = {};
-		bool hostVisible = false;
-		std::uint64_t generation = 0;
-	};
 
 	// --- References (non-owning) ---
 	const vk::raii::Device* rc_device;
@@ -830,9 +758,6 @@ private:
 
 	// --- Lighting SSBO storage (owned) ---
 	std::unique_ptr<LightingCache> rc_lightingCache;
-	vk::ExternalMemoryHandleTypeFlagBits rc_externalMemoryHandleType = {};
-	StorageBufferMode rc_lightingStorageMode = StorageBufferMode::DeviceLocal;
-	bool rc_lightingStorageModeConfigured = false;
 
 	// --- Shared camera UBO (owned, created eagerly: every frame writes it) ---
 	std::unique_ptr<CameraGPU> rc_cameraGPU;
@@ -843,9 +768,8 @@ private:
 	// --- Gizmo guide geometry (owned; allocates nothing until first Update) ---
 	std::unique_ptr<GizmoCache> rc_gizmoCache;
 
-	// --- Pooled external-memory buffers (keyed by role/name) ---
-	std::unordered_map<std::string, ExternalBufferEntry> rc_externalBuffers;
-	std::uint64_t rc_nextExternalBufferGeneration = 0;
+	// --- Pooled neural transport buffers (keyed by role/name) ---
+	std::unique_ptr<bridge::ExternalBufferPool> rc_neuralBuffers;
 
 	// --- Light UID → SSBO index / shadow index maps (populated by UpdateLighting) ---
 	std::unordered_map<int, uint32_t> rc_uidToSSBOIdx;     ///< uid → SSBO element index

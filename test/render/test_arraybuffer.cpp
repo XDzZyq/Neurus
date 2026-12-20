@@ -1,12 +1,10 @@
 #include "shared/TestVulkanShared.hpp"
 
 #include "render/buffers/ArrayBuffer.hpp"
-#include "neurus_bridge/VulkanInterop.hpp"
 
 #include <cstring>
 #include <memory>
 #include <stdexcept>
-#include <string>
 #include <vector>
 
 using namespace neurus;
@@ -450,214 +448,62 @@ TEST_F(ArrayBufferGPUTest, ResizeAfterUpdate_PreservesUpdatedData)
 	EXPECT_EQ(result[1], data[1]);   // unchanged element preserved
 }
 
-// ===========================================================================
-// Storage-buffer modes
-// ===========================================================================
-
-namespace {
-
-const TestElement* HostElements(const Buffer& buffer)
-{
-	const auto view = buffer.ExternalMemory();
-	if (!view || view->kind != bridge::ExternalMemoryKind::HostPointer)
-		return nullptr;
-	return reinterpret_cast<const TestElement*>(
-		static_cast<std::uintptr_t>(view->nativeHandle));
-}
-
-void ExpectElements(const std::vector<TestElement>& actual,
-                    const std::vector<TestElement>& expected)
-{
-	ASSERT_EQ(actual.size(), expected.size());
-	for (std::size_t index = 0; index < expected.size(); ++index)
-		EXPECT_EQ(actual[index], expected[index]) << "element " << index;
-}
-
-} // anonymous namespace
-
-TEST_F(ArrayBufferGPUTest, HostVisibleExternal_UploadUpdateResizeAndRelease)
+TEST_F(ArrayBufferGPUTest, ResizeAndUploadKeepTransferSourceUsage)
 {
 	if (!m_hasVulkan) GTEST_SKIP() << "No Vulkan-capable GPU found.";
 
 	ArrayBuffer<TestElement> buf(*m_device, PhysicalDevice(), *m_queue,
 	                             m_graphicsQueueFamily,
 	                             vk::BufferUsageFlagBits::eStorageBuffer,
-	                             "HostVisibleArray");
-	EXPECT_EQ(buf.StorageMode(), StorageBufferMode::DeviceLocal);
-	buf.SetStorageMode(StorageBufferMode::HostVisibleExternal);
-	EXPECT_EQ(buf.StorageMode(), StorageBufferMode::HostVisibleExternal);
-	EXPECT_TRUE(buf.empty());
-	EXPECT_FALSE(buf.ExternalMemory().has_value());
-	EXPECT_EQ(buf.ExternalGeneration(), 0u);
-	EXPECT_EQ(buf.BufferResource(), nullptr);
+	                             "TransferSourceArray");
 
 	const std::vector<TestElement> data = {
 		{ 1.0f, 2.0f, 3.0f, 10, 0.5f, 0.0f },
 		{ -1.0f, -2.0f, -3.0f, 20, 0.8f, 0.0f },
 	};
+	const auto copyBackingToHost = [&](const uint32_t elementCount)
+	{
+		const vk::DeviceSize byteSize =
+			static_cast<vk::DeviceSize>(elementCount) * sizeof(TestElement);
+		vk::raii::Buffer staging(*m_device,
+			vk::BufferCreateInfo({}, byteSize, vk::BufferUsageFlagBits::eTransferDst));
+		const auto memReqs = staging.getMemoryRequirements();
+		const uint32_t memTypeIdx = FindMemoryType(PhysicalDevice(), memReqs.memoryTypeBits,
+		                                           vk::MemoryPropertyFlagBits::eHostVisible |
+		                                           vk::MemoryPropertyFlagBits::eHostCoherent);
+		vk::raii::DeviceMemory memory(*m_device,
+			vk::MemoryAllocateInfo(memReqs.size, memTypeIdx));
+		staging.bindMemory(*memory, 0);
+
+		{
+			auto& cmd = BeginCmd();
+			// Copy straight from the ArrayBuffer's raw handle so a missing
+			// TRANSFER_SRC usage is caught as an invalid command.
+			cmd.copyBuffer(buf.buffer(), *staging, vk::BufferCopy(0, 0, byteSize));
+			EndSubmitWait(cmd);
+		}
+
+		std::vector<TestElement> result(elementCount);
+		void* mapped = memory.mapMemory(0, byteSize);
+		std::memcpy(result.data(), mapped, static_cast<size_t>(byteSize));
+		memory.unmapMemory();
+		return result;
+	};
+
 	buf.Upload(data);
-	EXPECT_EQ(buf.size(), 2u);
-	EXPECT_EQ(buf.capacity(), 2u);
-	EXPECT_EQ(buf.gpuBuffer(), nullptr);
-	ASSERT_NE(buf.BufferResource(), nullptr);
+	ASSERT_EQ(buf.size(), 2u);
+	EXPECT_NE(buf.gpuBuffer(), nullptr);
 
-	const auto view = buf.ExternalMemory();
-	ASSERT_TRUE(view.has_value());
-	EXPECT_EQ(view->kind, bridge::ExternalMemoryKind::HostPointer);
-	EXPECT_NE(view->nativeHandle, 0u);
-	const vk::DeviceSize logicalBytes = 2u * sizeof(TestElement);
-	EXPECT_EQ(buf.BufferResource()->GetDescriptorInfo().range, logicalBytes);
-	EXPECT_GE(view->allocationSize, static_cast<std::uint64_t>(logicalBytes));
-	EXPECT_EQ(view->nativeHandle,
-	          static_cast<std::uint64_t>(
-	              reinterpret_cast<std::uintptr_t>(buf.BufferResource()->Map())));
-	const std::uint64_t generation = buf.ExternalGeneration();
-	EXPECT_NE(generation, 0u);
-	const auto* host = HostElements(*buf.BufferResource());
-	ASSERT_NE(host, nullptr);
-	EXPECT_EQ(host[0], data[0]);
-	EXPECT_EQ(host[1], data[1]);
-
-	const TestElement replacement = { 9.0f, 8.0f, 7.0f, 99, 0.25f, 0.0f };
-	buf.Update(replacement, 1);
-	EXPECT_EQ(buf.ExternalGeneration(), generation);
-	EXPECT_EQ(buf.ExternalMemory()->nativeHandle, view->nativeHandle);
-	EXPECT_EQ(HostElements(*buf.BufferResource())[1], replacement);
+	const std::vector<TestElement> uploaded = copyBackingToHost(2);
+	EXPECT_EQ(uploaded[0], data[0]);
+	EXPECT_EQ(uploaded[1], data[1]);
 
 	buf.Resize(4);
-	EXPECT_EQ(buf.size(), 2u);
+	ASSERT_EQ(buf.size(), 2u);
 	EXPECT_EQ(buf.capacity(), 4u);
-	const std::uint64_t grownGeneration = buf.ExternalGeneration();
-	EXPECT_NE(grownGeneration, generation);
-	const auto grownView = buf.ExternalMemory();
-	ASSERT_TRUE(grownView.has_value());
-	EXPECT_EQ(grownView->kind, bridge::ExternalMemoryKind::HostPointer);
-	EXPECT_GE(grownView->allocationSize,
-	          static_cast<std::uint64_t>(4u * sizeof(TestElement)));
-	EXPECT_NE(grownView->nativeHandle, view->nativeHandle);
-	// Buffer descriptor info covers the whole backing allocation (capacity),
-	// while size() remains the logical element count (2).
-	EXPECT_EQ(buf.BufferResource()->GetDescriptorInfo().range,
-	          static_cast<vk::DeviceSize>(4u * sizeof(TestElement)));
-	const auto* grownHost = HostElements(*buf.BufferResource());
-	ASSERT_NE(grownHost, nullptr);
-	EXPECT_EQ(grownHost[0], data[0]);
-	EXPECT_EQ(grownHost[1], replacement);
+	EXPECT_NE(buf.gpuBuffer(), nullptr);
 
-	buf.Resize(0);
-	EXPECT_TRUE(buf.empty());
-	EXPECT_EQ(buf.size(), 0u);
-	EXPECT_EQ(buf.capacity(), 0u);
-	EXPECT_EQ(buf.BufferResource(), nullptr);
-	EXPECT_FALSE(buf.ExternalMemory().has_value());
-	EXPECT_EQ(buf.ExternalGeneration(), 0u);
-	EXPECT_EQ(buf.StorageMode(), StorageBufferMode::HostVisibleExternal);
-}
-
-TEST_F(ArrayBufferGPUTest, DeviceExportable_UploadUpdateAndModeSwitch)
-{
-	if (!m_hasVulkan) GTEST_SKIP() << "No Vulkan-capable GPU found.";
-
-	neurus::test::ExportableDevice context;
-	if (!context.Create(PhysicalDevice(), m_graphicsQueueFamily))
-		GTEST_SKIP() << "Vulkan storage-buffer external-memory export is unsupported.";
-
-	ArrayBuffer<TestElement> buf(*context.device, PhysicalDevice(), *context.queue,
-	                             m_graphicsQueueFamily,
-	                             vk::BufferUsageFlagBits::eStorageBuffer,
-	                             "ExportArray");
-	EXPECT_EQ(buf.StorageMode(), StorageBufferMode::DeviceLocal);
-	EXPECT_FALSE(buf.ExternalMemory().has_value());
-	buf.SetStorageMode(StorageBufferMode::DeviceExportable);
-	EXPECT_EQ(buf.StorageMode(), StorageBufferMode::DeviceExportable);
-	EXPECT_TRUE(buf.empty());
-	EXPECT_EQ(buf.ExternalGeneration(), 0u);
-
-	const std::vector<TestElement> data = {
-		{ 4.0f, 5.0f, 6.0f, 30, 0.4f, 0.0f },
-		{ -4.0f, -5.0f, -6.0f, 40, 0.6f, 0.0f },
-	};
-	buf.Upload(data);
-	EXPECT_EQ(buf.size(), 2u);
-	EXPECT_EQ(buf.capacity(), 2u);
-	ASSERT_NE(buf.gpuBuffer(), nullptr);
-	const auto exportView = buf.ExternalMemory();
-	ASSERT_TRUE(exportView.has_value());
-	EXPECT_EQ(exportView->kind, bridge::ExternalMemoryKind::OpaqueHandle);
-	EXPECT_NE(exportView->nativeHandle, 0u);
-	const vk::DeviceSize logicalBytes = 2u * sizeof(TestElement);
-	EXPECT_EQ(buf.BufferResource()->GetDescriptorInfo().range, logicalBytes);
-	EXPECT_GE(exportView->allocationSize, static_cast<std::uint64_t>(logicalBytes));
-	const std::uint64_t exportGeneration = buf.ExternalGeneration();
-	EXPECT_NE(exportGeneration, 0u);
-	ExpectElements(context.Readback<TestElement>(PhysicalDevice(), m_graphicsQueueFamily,
-	                                             *buf.BufferResource(), 2),
-	               data);
-
-	const TestElement replacement = { 11.0f, 12.0f, 13.0f, 77, 0.75f, 0.0f };
-	buf.Update(replacement, 1);
-	EXPECT_EQ(buf.ExternalGeneration(), exportGeneration);
-	EXPECT_EQ(buf.ExternalMemory()->nativeHandle, exportView->nativeHandle);
-	std::vector<TestElement> updated = data;
-	updated[1] = replacement;
-	ExpectElements(context.Readback<TestElement>(PhysicalDevice(), m_graphicsQueueFamily,
-	                                             *buf.BufferResource(), 2),
-	               updated);
-
-	buf.SetStorageMode(StorageBufferMode::HostVisibleExternal);
-	EXPECT_EQ(buf.StorageMode(), StorageBufferMode::HostVisibleExternal);
-	EXPECT_EQ(buf.capacity(), 2u);
-	EXPECT_EQ(buf.size(), 2u);
-	EXPECT_EQ(buf.gpuBuffer(), nullptr);
-	const auto hostView = buf.ExternalMemory();
-	ASSERT_TRUE(hostView.has_value());
-	EXPECT_EQ(hostView->kind, bridge::ExternalMemoryKind::HostPointer);
-	const std::uint64_t hostGeneration = buf.ExternalGeneration();
-	EXPECT_NE(hostGeneration, exportGeneration);
-	const auto* host = HostElements(*buf.BufferResource());
-	ASSERT_NE(host, nullptr);
-	EXPECT_EQ(host[0], updated[0]);
-	EXPECT_EQ(host[1], updated[1]);
-	buf.Update(replacement, 0);
-	EXPECT_EQ(buf.ExternalGeneration(), hostGeneration);
-	EXPECT_EQ(HostElements(*buf.BufferResource())[0], replacement);
-
-	buf.SetStorageMode(StorageBufferMode::DeviceExportable);
-	EXPECT_EQ(buf.StorageMode(), StorageBufferMode::DeviceExportable);
-	EXPECT_EQ(buf.capacity(), 2u);
-	EXPECT_EQ(buf.size(), 2u);
-	ASSERT_NE(buf.gpuBuffer(), nullptr);
-	const auto reexportView = buf.ExternalMemory();
-	ASSERT_TRUE(reexportView.has_value());
-	EXPECT_EQ(reexportView->kind, bridge::ExternalMemoryKind::OpaqueHandle);
-	EXPECT_NE(buf.ExternalGeneration(), hostGeneration);
-	ExpectElements(context.Readback<TestElement>(PhysicalDevice(), m_graphicsQueueFamily,
-	                                             *buf.BufferResource(), 2),
-	               (std::vector<TestElement>{replacement, updated[1]}));
-}
-
-TEST_F(ArrayBufferGPUTest, DeviceExportable_ResolvesHandleTypeFromCapability)
-{
-	if (!m_hasVulkan) GTEST_SKIP() << "No Vulkan-capable GPU found.";
-
-	const bridge::VulkanInteropPlan plan = bridge::QueryVulkanInterop(
-		static_cast<VkPhysicalDevice>(*PhysicalDevice()));
-	ArrayBuffer<TestElement> buf(*m_device, PhysicalDevice(), *m_queue,
-	                             m_graphicsQueueFamily,
-	                             vk::BufferUsageFlagBits::eStorageBuffer);
-	if (!plan.storageBufferExternalMemory || plan.externalHandleType == 0)
-	{
-		EXPECT_THROW(buf.SetStorageMode(StorageBufferMode::DeviceExportable),
-		             std::invalid_argument);
-		EXPECT_EQ(buf.StorageMode(), StorageBufferMode::DeviceLocal);
-		EXPECT_TRUE(buf.empty());
-		return;
-	}
-	EXPECT_NO_THROW(buf.SetStorageMode(StorageBufferMode::DeviceExportable));
-	EXPECT_EQ(buf.StorageMode(), StorageBufferMode::DeviceExportable);
-	EXPECT_TRUE(buf.empty());
-	// Writing a non-empty array on this device would require the extension to be
-	// enabled; capability resolution itself must not allocate.
-	EXPECT_EQ(buf.ExternalGeneration(), 0u);
-	EXPECT_FALSE(buf.ExternalMemory().has_value());
+	const std::vector<TestElement> resized = copyBackingToHost(2);
+	EXPECT_EQ(resized[0], data[0]);
+	EXPECT_EQ(resized[1], data[1]);
 }

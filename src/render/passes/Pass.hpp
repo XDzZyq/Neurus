@@ -190,8 +190,8 @@ public:
 	 * @brief Prepares per-frame graph resources before any node records.
 	 *
 	 * Runs on the render thread during per-frame resource planning, before
-	 * worker recording. The default is a no-op; passes with external buffers
-	 * acquire and validate them here.
+	 * worker recording. The default is a no-op; passes with per-frame pooled
+	 * Bridge transport resources acquire and validate them here.
 	 */
 	virtual void PrepareGraphFrame(const PassFrame& frame)
 	{

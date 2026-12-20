@@ -83,29 +83,29 @@ DataOutputResolution ResolveLightingData(const std::string_view port,
 	if (!lighting)
 		return {};
 
-	Buffer* storage = nullptr;
+	GPUBuffer* storage = nullptr;
 	vk::DeviceSize logicalBytes = 0;
 	if (port == "pointLights")
 	{
-		storage = lighting->GetPointLightBuffer();
+		storage = const_cast<GPUBuffer*>(lighting->GetPointLightSSBO());
 		logicalBytes = static_cast<vk::DeviceSize>(lighting->GetPointLightCount()) *
 		               sizeof(PointLightStruct);
 	}
 	else if (port == "sunLights")
 	{
-		storage = lighting->GetSunLightBuffer();
+		storage = const_cast<GPUBuffer*>(lighting->GetSunLightSSBO());
 		logicalBytes = static_cast<vk::DeviceSize>(lighting->GetSunLightCount()) *
 		               sizeof(SunLightStruct);
 	}
 	else if (port == "spotLights")
 	{
-		storage = lighting->GetSpotLightBuffer();
+		storage = const_cast<GPUBuffer*>(lighting->GetSpotLightSSBO());
 		logicalBytes = static_cast<vk::DeviceSize>(lighting->GetSpotLightCount()) *
 		               sizeof(SpotLightStruct);
 	}
 	else if (port == "areaLights")
 	{
-		storage = lighting->GetAreaLightBuffer();
+		storage = const_cast<GPUBuffer*>(lighting->GetAreaLightSSBO());
 		logicalBytes = static_cast<vk::DeviceSize>(lighting->GetAreaLightCount()) *
 		               sizeof(AreaLightStruct);
 	}
@@ -125,8 +125,6 @@ DataOutputResolution ResolveLightingData(const std::string_view port,
 	// The provider owns a mutable buffer; graph tracking commits its state
 	// through the tracked Buffer pointer.
 	result.trackedBuffer = storage;
-	result.externalBufferView = storage->ExternalMemory();
-	result.externalBufferGeneration = storage->ExternalGeneration();
 	return result.valid() ? result : DataOutputResolution{};
 }
 

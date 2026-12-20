@@ -74,10 +74,10 @@ inline std::vector<neurus::GraphImageBinding> BuildTestImageBindings(
 }
 
 /**
- * @brief Optional secondary device with storage-buffer external-memory export.
+ * @brief Optional secondary device with transfer-buffer external-memory export.
  *
  * Capability-gated: Create() returns false when the physical device lacks
- * storage-buffer export, the platform handle type, synchronization2, or (when
+ * transfer-buffer export, the platform handle type, synchronization2, or (when
  * requested) timeline semaphores. The created queue is dedicated to this
  * device and borrows it; destruction order is queue then device.
  */
@@ -90,7 +90,7 @@ struct ExportableDevice
 		const neurus::bridge::VulkanInteropPlan plan =
 			neurus::bridge::QueryVulkanInterop(
 				static_cast<VkPhysicalDevice>(*physicalDevice));
-		if (!plan.storageBufferExternalMemory || plan.externalHandleType == 0)
+		if (!plan.externalMemory || plan.externalHandleType == 0)
 			return false;
 
 		std::vector<std::string> extensionNames = plan.deviceExtensions;
@@ -111,20 +111,52 @@ struct ExportableDevice
 				return false;
 		}
 
+		// Mirror the feature set the shared fixture enables so a DeferredRenderer
+		// built on this secondary device can create its graphics pipelines.
+		const auto multiviewFeatures = physicalDevice.getFeatures2<
+			vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceMultiviewFeatures>();
+		if (!multiviewFeatures.get<vk::PhysicalDeviceMultiviewFeatures>().multiview)
+			return false;
+		const auto dynamicRenderingFeatures = physicalDevice.getFeatures2<
+			vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceDynamicRenderingFeatures>();
+		if (!dynamicRenderingFeatures.get<vk::PhysicalDeviceDynamicRenderingFeatures>().dynamicRendering)
+			return false;
+		const auto demoteFeatures = physicalDevice.getFeatures2<
+			vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceShaderDemoteToHelperInvocationFeatures>();
+		if (!demoteFeatures.get<vk::PhysicalDeviceShaderDemoteToHelperInvocationFeatures>()
+		         .shaderDemoteToHelperInvocation)
+			return false;
+		const vk::PhysicalDeviceFeatures supported = physicalDevice.getFeatures();
+		vk::PhysicalDeviceFeatures features;
+		features.fillModeNonSolid = supported.fillModeNonSolid;
+		features.largePoints = supported.largePoints;
+
 		float priority = 1.0f;
 		vk::DeviceQueueCreateInfo queueInfo({}, queueFamily, 1, &priority);
+		vk::PhysicalDeviceDescriptorIndexingFeatures descriptorIndexing;
+		descriptorIndexing.descriptorBindingPartiallyBound = VK_TRUE;
+		vk::PhysicalDeviceTimelineSemaphoreFeatures timeline;
+		timeline.timelineSemaphore = requireTimelineSemaphore ? VK_TRUE : VK_FALSE;
+		descriptorIndexing.pNext = &timeline;
 		vk::PhysicalDeviceSynchronization2Features sync2;
 		sync2.synchronization2 = VK_TRUE;
-		vk::PhysicalDeviceTimelineSemaphoreFeatures timeline;
-		timeline.timelineSemaphore = VK_TRUE;
 		timeline.pNext = &sync2;
+		vk::PhysicalDeviceShaderDemoteToHelperInvocationFeatures demote;
+		demote.shaderDemoteToHelperInvocation = VK_TRUE;
+		sync2.pNext = &demote;
+		vk::PhysicalDeviceDynamicRenderingFeatures dynamicRendering;
+		dynamicRendering.dynamicRendering = VK_TRUE;
+		demote.pNext = &dynamicRendering;
+		vk::PhysicalDeviceMultiviewFeatures multiview;
+		multiview.multiview = VK_TRUE;
+		dynamicRendering.pNext = &multiview;
 		vk::DeviceCreateInfo createInfo;
 		createInfo.queueCreateInfoCount = 1;
 		createInfo.pQueueCreateInfos = &queueInfo;
 		createInfo.enabledExtensionCount = static_cast<uint32_t>(extensions.size());
 		createInfo.ppEnabledExtensionNames = extensions.empty() ? nullptr : extensions.data();
-		createInfo.pNext = requireTimelineSemaphore ? static_cast<void*>(&timeline)
-		                                           : static_cast<void*>(&sync2);
+		createInfo.pEnabledFeatures = &features;
+		createInfo.pNext = &descriptorIndexing;
 		try
 		{
 			device = std::make_unique<vk::raii::Device>(physicalDevice, createInfo);
@@ -137,8 +169,6 @@ struct ExportableDevice
 			queue.reset();
 			return false;
 		}
-		handleType = static_cast<vk::ExternalMemoryHandleTypeFlagBits>(
-			plan.externalHandleType);
 		return true;
 	}
 
@@ -193,7 +223,6 @@ struct ExportableDevice
 
 	std::unique_ptr<vk::raii::Device> device;
 	std::unique_ptr<neurus::SharedQueue> queue;
-	vk::ExternalMemoryHandleTypeFlagBits handleType{};
 };
 
 } // namespace neurus::test
@@ -553,9 +582,7 @@ protected:
 			const auto resolved = source.ResolveOutput(outputPort, cache, ctx);
 			if (!resolved.valid() || !resolved.IsBuffer())
 				return;
-			resources.SetInputBuffer(declared->name, resolved.buffer, resolved.trackedBuffer,
-			                         resolved.externalBufferView,
-			                         resolved.externalBufferGeneration);
+			resources.SetInputBuffer(declared->name, resolved.buffer, resolved.trackedBuffer);
 			bufferBindings.push_back({declared->name, declared->binding, type, declared->optional});
 		};
 		const neurus::RenderGraph::DataBody lightingSource{"LightingData"};

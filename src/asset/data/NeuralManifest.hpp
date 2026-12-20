@@ -46,7 +46,7 @@ struct NeuralPortSpec
 	NeuralPortKind kind = NeuralPortKind::Image;
 	std::string name;
 	std::string type;          ///< Socket type: sampler2D/usampler2D, image2D, CameraUBO, StorageBuffer/UniformBuffer
-	std::string modelDType;    ///< Model-facing dtype; for buffers the actual zero-copy layout dtype
+	std::string modelDType;    ///< Model-facing dtype; for buffers the actual storage layout dtype
 	std::string storageDType;  ///< Graph image storage dtype; for buffers equal to modelDType
 	std::vector<NeuralDimension> shape;
 	GraphFormat format = GraphFormat::None;

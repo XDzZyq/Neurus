@@ -57,15 +57,12 @@ namespace neurus {
 
 namespace {
 
-const char* StorageBufferModeName(const StorageBufferMode mode)
+bool SameSelection(const bridge::BackendSelection& left,
+                   const bridge::BackendSelection& right)
 {
-	switch (mode)
-	{
-	case StorageBufferMode::DeviceLocal: return "device-local";
-	case StorageBufferMode::DeviceExportable: return "device-exportable";
-	case StorageBufferMode::HostVisibleExternal: return "host-visible-external";
-	}
-	return "unknown";
+	return left.backend == right.backend &&
+	       left.deviceIndex == right.deviceIndex &&
+	       left.deviceUUID == right.deviceUUID;
 }
 
 } // namespace
@@ -77,12 +74,10 @@ const char* StorageBufferModeName(const StorageBufferMode mode)
 DeferredRenderer::DeferredRenderer(const vk::raii::Device& device,
                                    const vk::raii::PhysicalDevice& physicalDevice,
                                    SharedQueue& graphicsQueue,
-                                   uint32_t queueFamilyIndex,
-                                   bridge::VulkanInteropPlan vulkanInterop)
+                                   uint32_t queueFamilyIndex)
 	: r_device(device)
 	, r_physicalDevice(physicalDevice)
 	, r_graphicsQueue(&graphicsQueue)
-	, r_vulkanInterop(std::move(vulkanInterop))
 	, r_queueFamilyIndex(queueFamilyIndex)
 	, r_commandPool(createCommandPool(device, queueFamilyIndex))
 	, r_renderTimeline(device, "DeferredRenderer::RenderTimeline")
@@ -97,9 +92,8 @@ DeferredRenderer::DeferredRenderer(const vk::raii::Device& device,
                                     uint32_t width,
                                     uint32_t height,
                                     std::shared_ptr<const BuiltInRenderData> renderDefaults,
-                                    bool swapchainMaintenanceEnabled,
-                                    bridge::VulkanInteropPlan vulkanInterop)
-	: DeferredRenderer(device, physicalDevice, graphicsQueue, queueFamilyIndex, std::move(vulkanInterop))
+                                    bool swapchainMaintenanceEnabled)
+	: DeferredRenderer(device, physicalDevice, graphicsQueue, queueFamilyIndex)
 {
 	// --- 1. Window output target ---
 	// The swapchain validates that the surface grants TRANSFER_DST, which the
@@ -115,9 +109,8 @@ DeferredRenderer::DeferredRenderer(const vk::raii::Device& device,
                                     SharedQueue& graphicsQueue,
                                     uint32_t queueFamilyIndex,
                                     vk::Extent2D extent,
-                                    std::shared_ptr<const BuiltInRenderData> renderDefaults,
-                                    bridge::VulkanInteropPlan vulkanInterop)
-	: DeferredRenderer(device, physicalDevice, graphicsQueue, queueFamilyIndex, std::move(vulkanInterop))
+                                    std::shared_ptr<const BuiltInRenderData> renderDefaults)
+	: DeferredRenderer(device, physicalDevice, graphicsQueue, queueFamilyIndex)
 {
 	// --- 1. Headless output target ---
 	// No surface, no acquire, no present: the last image of a frame is the
@@ -153,18 +146,16 @@ void DeferredRenderer::InitializePipeline(std::shared_ptr<const BuiltInRenderDat
 		const auto& rawUUID = properties.get<vk::PhysicalDeviceIDProperties>().deviceUUID;
 		std::copy(rawUUID.begin(), rawUUID.end(), r_neuralDeviceUUID.begin());
 	}
+	// Seed the initial CPU selection with the resolved UUID so the first CPU
+	// resolution matches and does not trigger an initial drain/sync/clear.
+	r_neuralSelection = bridge::BackendSelection{bridge::Backend::CPU, 0, r_neuralDeviceUUID};
 
 	// --- 0. Create the optional GPU timestamp query pool (no-op if unsupported) ---
 	r_profiler.Initialize(device, physicalDevice, queueFamilyIndex, kMaxFramesInFlight);
 
-	const auto externalHandleType = r_vulkanInterop.externalMemory
-		? static_cast<vk::ExternalMemoryHandleTypeFlagBits>(r_vulkanInterop.externalHandleType)
-		: vk::ExternalMemoryHandleTypeFlagBits{};
-	r_externalMemoryHandleType = externalHandleType;
-
 	// --- 2. Create G-Buffer attachment cache (lazy creation on first access) ---
 	r_renderCache = std::make_unique<RenderCache>(
-		device, physicalDevice, renderDefaults, externalHandleType);
+		device, physicalDevice, renderDefaults);
 
 	// --- 2b. Create the screenshot capture service ---
 	// Same Vulkan handles the renderer draws with; its capture methods sync the
@@ -175,8 +166,7 @@ void DeferredRenderer::InitializePipeline(std::shared_ptr<const BuiltInRenderDat
 
 	// --- 3. Wire the pass factory and graph uploader ---
 	r_passFactory = std::make_unique<PassFactory>(
-		device, physicalDevice, kMaxFramesInFlight, graphicsQueue, queueFamilyIndex, *r_renderCache,
-		externalHandleType);
+		device, physicalDevice, kMaxFramesInFlight, graphicsQueue, queueFamilyIndex, *r_renderCache);
 
 	NEURUS_LOG("[DeferredRenderer] Scene pass cache ready; GPU passes are created on demand");
 
@@ -371,7 +361,7 @@ FrameWork DeferredRenderer::NextWork() const
 	return FrameWork::Idle;
 }
 
-void DeferredRenderer::ResolveNeuralBackend(std::function<void()> evictedSynchronize)
+bool DeferredRenderer::ResolveNeuralBackend(std::function<void()> evictedSynchronize)
 {
 	// TODO: route the backend preference through an Editor render request so
 	// the user can configure it later; resolve eagerly when requests arrive.
@@ -380,135 +370,85 @@ void DeferredRenderer::ResolveNeuralBackend(std::function<void()> evictedSynchro
 	{
 		const bridge::BackendSelection resolved =
 			r_neuralExecutor.resolveBackend(r_neuralBackend, r_neuralDeviceUUID);
-		const bool storageExportAvailable =
-			r_vulkanInterop.externalMemory &&
-			r_vulkanInterop.storageBufferExternalMemory &&
-			r_externalMemoryHandleType != vk::ExternalMemoryHandleTypeFlagBits{};
 		if (resolved.backend == bridge::Backend::CUDA)
 		{
-			if (storageExportAvailable)
+			if (r_renderCache->SupportsNeuralBackend(resolved))
 			{
 				selection = resolved;
-				r_loggedCudaStorageFallback = false;
+				r_loggedCudaTransportFallback = false;
 			}
-			else if (!r_loggedCudaStorageFallback)
+			else if (!r_loggedCudaTransportFallback)
 			{
-				r_loggedCudaStorageFallback = true;
-				if (!r_vulkanInterop.externalMemory)
-					NEURUS_LOG("[DeferredRenderer] CUDA neural backend rejected: "
-					           "external memory is disabled - falling back to CPU");
-				else if (!r_vulkanInterop.storageBufferExternalMemory)
-					NEURUS_LOG("[DeferredRenderer] CUDA neural backend rejected: storage "
-					           "buffer external memory export is unsupported - falling back to CPU");
-				else
-					NEURUS_LOG("[DeferredRenderer] CUDA neural backend rejected: no "
-					           "external memory handle type is available - falling back to CPU");
+				r_loggedCudaTransportFallback = true;
+				NEURUS_LOG("[DeferredRenderer] CUDA neural backend rejected: Vulkan "
+				           "transport export is unsupported - falling back to CPU");
 			}
 		}
 		else
 		{
-			r_loggedCudaStorageFallback = false;
+			r_loggedCudaTransportFallback = false;
+			selection = resolved;
 		}
 	}
 
-	// No neural executor means no storage consumer: keep the device-local default.
-	const bool hasNeuralExecutor =
-		static_cast<bool>(r_neuralExecutor.resolveBackend) ||
-		static_cast<bool>(r_neuralExecutor.run);
-	const StorageBufferMode targetMode =
-		!hasNeuralExecutor
-		    ? StorageBufferMode::DeviceLocal
-		    : (selection.backend == bridge::Backend::CUDA
-		           ? StorageBufferMode::DeviceExportable
-		           : StorageBufferMode::HostVisibleExternal);
+	if (SameSelection(selection, r_neuralSelection))
+		return true;
 
-	if (targetMode != r_lightingStorageMode)
+	DrainInFlightFrames();
+	std::function<void()> synchronize = std::move(evictedSynchronize);
+	if (!synchronize)
 	{
-		DrainInFlightFrames();
-		std::function<void()> synchronize = std::move(evictedSynchronize);
-		if (!synchronize)
+		if (r_neuralExecutor.synchronizePrevious)
+			synchronize = r_neuralExecutor.synchronizePrevious;
+		else if (r_neuralExecutor.synchronize)
+			synchronize = r_neuralExecutor.synchronize;
+	}
+	bool synchronized = true;
+	if (synchronize)
+	{
+		try
 		{
-			if (r_neuralExecutor.synchronizePrevious)
-				synchronize = r_neuralExecutor.synchronizePrevious;
-			else if (r_neuralExecutor.synchronize)
-				synchronize = r_neuralExecutor.synchronize;
+			synchronize();
 		}
-		bool synchronized = true;
-		if (synchronize)
+		catch (const std::exception& error)
 		{
-			try
-			{
-				synchronize();
-			}
-			catch (const std::exception& error)
-			{
-				NEURUS_ERR("[DeferredRenderer] Neural backend synchronization before storage "
-				           "mode switch failed: " << error.what());
-				synchronized = false;
-			}
-			catch (...)
-			{
-				NEURUS_ERR("[DeferredRenderer] Neural backend synchronization before storage "
-				           "mode switch failed");
-				synchronized = false;
-			}
+			NEURUS_ERR("[DeferredRenderer] Neural backend synchronization before transport "
+			           "buffer switch failed: " << error.what());
+			synchronized = false;
 		}
-
-		if (synchronized)
+		catch (...)
 		{
-			try
-			{
-				r_renderCache->SetLightingStorageMode(targetMode);
-				r_lightingStorageMode = targetMode;
-				NEURUS_LOG("[DeferredRenderer] Lighting storage mode switched to "
-				           << StorageBufferModeName(targetMode));
-			}
-			catch (const std::exception& error)
-			{
-				NEURUS_ERR("[DeferredRenderer] Lighting storage mode switch to "
-				           << StorageBufferModeName(targetMode) << " failed: " << error.what());
-				if (targetMode == StorageBufferMode::DeviceExportable)
-				{
-					// Exportable device storage is unusable on this allocation; fall
-					// back to CPU execution with host-visible storage.
-					selection = bridge::BackendSelection{
-						bridge::Backend::CPU, 0, r_neuralDeviceUUID};
-					try
-					{
-						r_renderCache->SetLightingStorageMode(
-							StorageBufferMode::HostVisibleExternal);
-						r_lightingStorageMode = StorageBufferMode::HostVisibleExternal;
-					}
-					catch (const std::exception& fallbackError)
-					{
-						NEURUS_ERR("[DeferredRenderer] Lighting storage fallback failed: "
-						           << fallbackError.what());
-					}
-				}
-			}
-		}
-		else
-		{
-			// The accelerator could not be synchronized; keep the previous
-			// selection and storage mode rather than freeing live handles.
-			selection = r_neuralSelection;
+			NEURUS_ERR("[DeferredRenderer] Neural backend synchronization before transport "
+			           "buffer switch failed");
+			synchronized = false;
 		}
 	}
+	if (!synchronized)
+		return false;
+
 	r_neuralSelection = selection;
+	r_renderCache->ClearNeuralBuffers();
+	return true;
 }
 
 void DeferredRenderer::SetNeuralExecutor(render::NeuralPassExecutor executor)
 {
+	render::NeuralPassExecutor previous = std::move(r_neuralExecutor);
 	std::function<void()> evictedSynchronize;
 	if (r_neuralSelection.backend == bridge::Backend::CUDA)
 	{
-		if (r_neuralExecutor.synchronize)
-			evictedSynchronize = r_neuralExecutor.synchronize;
-		else if (r_neuralExecutor.synchronizePrevious)
-			evictedSynchronize = r_neuralExecutor.synchronizePrevious;
+		if (previous.synchronize)
+			evictedSynchronize = previous.synchronize;
+		else if (previous.synchronizePrevious)
+			evictedSynchronize = previous.synchronizePrevious;
 	}
 	r_neuralExecutor = std::move(executor);
-	ResolveNeuralBackend(std::move(evictedSynchronize));
+	if (!ResolveNeuralBackend(std::move(evictedSynchronize)))
+	{
+		// The retained active selection still belongs to the evicted executor;
+		// keep its synchronization path rather than the rejected replacement.
+		r_neuralExecutor = std::move(previous);
+	}
 }
 
 void DeferredRenderer::HandleNeuralBackend(NeuralBackend backend)
@@ -1073,12 +1013,38 @@ vk::Extent2D DeferredRenderer::sceneCapacity(vk::Extent2D viewport) const
 
 void DeferredRenderer::resizeScene(vk::Extent2D viewport)
 {
-	// Clear screen-space attachments (G-Buffer + shadow intensities).
-	// Shadow cubemaps survive resize.  Attachments are re-created lazily
-	// on first GetAttachment() call in the next frame.
+	// Screen-space attachments and the neural transport pool are tied to the
+	// render extent. Shadow cubemaps survive resize; attachments are re-created
+	// lazily on the next GetAttachment() call. Drain in-flight frames and
+	// synchronize accelerator consumers before dropping the pooled transport
+	// buffers; on failure keep the pool rather than freeing live handles.
 	const vk::Extent2D capacity = sceneCapacity(viewport);
 	if (capacity != r_sceneExtent)
+	{
+		DrainInFlightFrames();
+		bool synchronized = true;
+		if (r_neuralExecutor.synchronize)
+		{
+			try
+			{
+				r_neuralExecutor.synchronize();
+			}
+			catch (const std::exception& error)
+			{
+				NEURUS_ERR("[DeferredRenderer] Neural backend synchronization before resize failed: "
+				           << error.what());
+				synchronized = false;
+			}
+			catch (...)
+			{
+				NEURUS_ERR("[DeferredRenderer] Neural backend synchronization before resize failed");
+				synchronized = false;
+			}
+		}
+		if (synchronized)
+			r_renderCache->ClearNeuralBuffers();
 		r_renderCache->CleanScreenSpace();
+	}
 	r_sceneExtent = capacity;
 
 	// Resizing can change the camera projection even when the old images fit.

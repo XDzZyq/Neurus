@@ -83,9 +83,7 @@ PassResources ResolvePassResources(const RenderGraph::NodeT& node,
 			if (resolved.IsBuffer())
 			{
 				resources.SetInputBuffer(input->data.name, resolved.buffer,
-				                         resolved.trackedBuffer,
-				                         resolved.externalBufferView,
-				                         resolved.externalBufferGeneration);
+				                         resolved.trackedBuffer);
 				continue;
 			}
 			if (resolved.IsImage())
@@ -144,6 +142,26 @@ PassResources ResolvePassResources(const RenderGraph::NodeT& node,
 bool HasPhaseOps(const GraphPhaseOps& ops)
 {
 	return !ops.images.empty() || !ops.buffers.empty();
+}
+
+/// @brief Commits phases already submitted before neural inference starts.
+void CommitSubmittedNeuralReadPhases(const GraphBarrierPlan& plan, const size_t neuralIndex)
+{
+	for (size_t index = 0; index < neuralIndex; ++index)
+	{
+		const GraphNodeBarrierPlan& node = plan.nodes[index];
+		CommitGraphPhaseOps(node.passBefore);
+		CommitGraphPhaseOps(node.passAfter);
+		CommitGraphPhaseOps(node.neuralReadBefore);
+		CommitGraphPhaseOps(node.neuralReadAfter);
+		CommitGraphPhaseOps(node.neuralWriteBefore);
+		CommitGraphPhaseOps(node.neuralWriteAfter);
+	}
+	const GraphNodeBarrierPlan& current = plan.nodes[neuralIndex];
+	CommitGraphPhaseOps(current.passBefore);
+	CommitGraphPhaseOps(current.passAfter);
+	CommitGraphPhaseOps(current.neuralReadBefore);
+	CommitGraphPhaseOps(current.neuralReadAfter);
 }
 
 /// @brief Restarts a command buffer for a neural pass's write half.
@@ -559,7 +577,7 @@ RenderGraph::ExecutionResult RenderGraph::SequentialExecute(vk::CommandBuffer cm
 
 		NeuralPass* neuralPass = NeuralPassOf(node);
 		if (neuralPass)
-			neuralPass->UseExternalMemory(neural->selection.backend == bridge::Backend::CUDA);
+			neuralPass->SetNeuralBackend(neural->selection);
 
 		PassResources resources = ResolvePassResources(*node, cache, ctx);
 		PassFrame frame{cache, ctx, std::move(resources), ctx.frameIndex};
@@ -632,6 +650,12 @@ RenderGraph::ExecutionResult RenderGraph::SequentialExecute(vk::CommandBuffer cm
 				neuralPass->Cancel();
 				throw;
 			}
+
+			// The readback submission covered every earlier phase and this node's
+			// read half, and its timeline wait proved they completed. Commit those
+			// tracked states before inference can fail so a retry sees the GPU state
+			// the submitted command buffer actually reached.
+			CommitSubmittedNeuralReadPhases(barrierPlan, index);
 
 			render::NeuralPassRequest request;
 			try
@@ -776,7 +800,7 @@ RenderGraph::ExecutionResult RenderGraph::ParallelExecute(vk::CommandBuffer cmd,
 		const RenderPlanNode& planNode = planNodes[index];
 
 		if (entry.neuralPass)
-			entry.neuralPass->UseExternalMemory(neural->selection.backend == bridge::Backend::CUDA);
+			entry.neuralPass->SetNeuralBackend(neural->selection);
 
 		PassResources resources = ResolvePassResources(*node, cache, ctx);
 		PassFrame frame{cache, ctx, std::move(resources), ctx.frameIndex};

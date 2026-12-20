@@ -119,34 +119,6 @@ bool SameSelection(const bridge::BackendSelection& lhs,
 	       lhs.deviceUUID == rhs.deviceUUID;
 }
 
-void ValidateExternalView(const bridge::BackendSelection& selection,
-                          const bridge::ExternalMemoryView& view)
-{
-	switch (selection.backend)
-	{
-	case bridge::Backend::CPU:
-		if (view.kind != bridge::ExternalMemoryKind::HostPointer)
-		{
-			throw std::invalid_argument(
-				"NeuralPass: CPU execution requires host-pointer external memory");
-		}
-		break;
-	case bridge::Backend::CUDA:
-		if (view.kind != bridge::ExternalMemoryKind::OpaqueHandle)
-		{
-			throw std::invalid_argument(
-				"NeuralPass: CUDA execution requires opaque-handle external memory");
-		}
-		break;
-	default:
-		throw std::invalid_argument("NeuralPass: unsupported execution backend");
-	}
-	if (view.nativeHandle == 0 || view.allocationSize == 0)
-	{
-		throw std::invalid_argument("NeuralPass: external memory view is empty");
-	}
-}
-
 }  // namespace
 
 NeuralExecutor::NeuralExecutor(script::PythonRuntime& runtime)
@@ -305,7 +277,6 @@ void NeuralExecutor::RunNeuralPass(const render::NeuralPassRequest& request)
 				                            "' requires a model dtype");
 			}
 			ValidateTensorSpec("input", input.name, input.tensor);
-			ValidateExternalView(selection, input.view);
 			break;
 		case render::NeuralBindingKind::Camera:
 			break;
@@ -333,7 +304,6 @@ void NeuralExecutor::RunNeuralPass(const render::NeuralPassRequest& request)
 			                            "' requires a model dtype");
 		}
 		ValidateTensorSpec("output", output.name, output.tensor);
-		ValidateExternalView(selection, output.view);
 	}
 
 	nlohmann::json layout;
@@ -411,6 +381,18 @@ void NeuralExecutor::RunNeuralPass(const render::NeuralPassRequest& request)
 		};
 		result = m_runtime.CallWithDLPack(kRuntimeModule, "run", args, dlpackArgs);
 	}
+	catch (const std::invalid_argument& error)
+	{
+		try
+		{
+			bridge::Synchronize(selection);
+		}
+		catch (const std::exception& syncError)
+		{
+			NEURUS_ERR("NeuralPass: backend synchronization failed: " << syncError.what());
+		}
+		throw std::invalid_argument(std::string("NeuralPass: ") + error.what());
+	}
 	catch (const std::exception& error)
 	{
 		try
@@ -439,11 +421,31 @@ void NeuralExecutor::RunNeuralPass(const render::NeuralPassRequest& request)
 
 void NeuralExecutor::Synchronize()
 {
+	std::optional<bridge::BackendSelection> previous;
 	bridge::BackendSelection selection{bridge::Backend::CPU, 0, {}};
 	{
 		std::lock_guard lock(m_cacheMutex);
+		previous = m_previousSelection;
 		if (m_cache)
 			selection = m_cache->selection;
+	}
+	if (previous)
+	{
+		bridge::Synchronize(*previous);
+		if (!SameSelection(*previous, selection))
+		{
+			// The cached selection differs from the still-active previous one: it
+			// is a rejected candidate that was never committed. Keep the active
+			// marker until the renderer commits or reverts the candidate, and
+			// never synchronize or clear the pool based on the rejected candidate.
+			return;
+		}
+		{
+			std::lock_guard lock(m_cacheMutex);
+			if (m_previousSelection && SameSelection(*m_previousSelection, *previous))
+				m_previousSelection.reset();
+		}
+		return;
 	}
 	bridge::Synchronize(selection);
 }

@@ -50,11 +50,19 @@ public:
 	void RunNeuralPass(const render::NeuralPassRequest& request);
 
 	/**
-	 * @brief Synchronizes the cached/current backend selection through Bridge.
+	 * @brief Synchronizes the active/pending backend selection through Bridge.
 	 *
-	 * A CPU selection is a no-op. Failures propagate to the caller so a
-	 * renderer switching storage modes can retain the previous allocation and
-	 * selection instead of freeing memory an unsynchronized accelerator imports.
+	 * After a failed selection switch the previous active selection remains
+	 * pending while the cache holds the rejected candidate. When the pending
+	 * previous selection differs from the cached candidate, only the active
+	 * previous selection is synchronized; the differing marker persists until
+	 * the renderer commits or reverts the candidate, and the rejected candidate
+	 * is neither synchronized nor allowed to clear the active pool. When the
+	 * previous and cached selections match, they are synchronized once and the
+	 * marker is cleared after success. With no pending previous selection, the
+	 * cached selection is synchronized (CPU is a no-op). Failures propagate so
+	 * the renderer can retain the previous pool and selection instead of freeing
+	 * memory an unsynchronized accelerator imports.
 	 */
 	void Synchronize();
 
@@ -62,10 +70,11 @@ public:
 	 * @brief Synchronizes the backend selection evicted by the last resolve.
 	 *
 	 * Records the previously cached selection in ResolveBackend() before it is
-	 * replaced, so a renderer switching storage modes synchronizes the old
+	 * replaced, so a renderer switching transport buffers synchronizes the old
 	 * accelerator (for example CUDA on a CUDA -> CPU switch) rather than the new
 	 * selection. Failures propagate; the pending selection is cleared only after
-	 * a successful synchronization.
+	 * a successful synchronization, and the renderer commits the candidate only
+	 * after this call succeeds.
 	 */
 	void SynchronizePreviousSelection();
 

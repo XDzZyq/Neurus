@@ -5,7 +5,6 @@
 #include "render/buffers/Buffer.hpp"
 #include "render/render_graph/ResourceTag.hpp"
 #include "render/resources/ShaderGPU.hpp"
-#include "core/Log.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -25,11 +24,11 @@ const char* PortRole(const bool output)
 	return output ? "output" : "input";
 }
 
-vk::ImageAspectFlags AspectForFormat(const vk::Format format)
+VkImageAspectFlags AspectForFormat(const vk::Format format)
 {
 	return format == vk::Format::eD32Sfloat
-		? vk::ImageAspectFlags(vk::ImageAspectFlagBits::eDepth)
-		: vk::ImageAspectFlags(vk::ImageAspectFlagBits::eColor);
+		? VK_IMAGE_ASPECT_DEPTH_BIT
+		: VK_IMAGE_ASPECT_COLOR_BIT;
 }
 
 [[noreturn]] void BufferError(const NeuralPortSpec& spec, const std::string& detail)
@@ -156,11 +155,9 @@ std::vector<int64_t> ResolveBufferShape(const NeuralPortSpec& spec,
 
 } // anonymous namespace
 
-NeuralPass::NeuralPass(std::shared_ptr<const ShaderGPU> shader,
-                       vk::ExternalMemoryHandleTypeFlagBits externalMemoryHandleType,
-                       std::string keyPrefix)
+NeuralPass::NeuralPass(std::shared_ptr<const ShaderGPU> shader, std::string keyPrefix)
 	: m_shader(std::move(shader))
-	, m_externalMemoryHandleType(externalMemoryHandleType)
+	, m_keyPrefix(std::move(keyPrefix))
 {
 	if (!m_shader)
 		throw std::invalid_argument("NeuralPass requires an uploaded neural shader");
@@ -192,7 +189,7 @@ NeuralPass::NeuralPass(std::shared_ptr<const ShaderGPU> shader,
 				throw std::invalid_argument(
 					"NeuralPass input '" + spec.name + "' requires a supported image format");
 			const GraphOutputTag tag{spec.format, spec.usage, GraphExtent::Render, GraphLayers::Single};
-			record.image.key = keyPrefix + "::Input::" + spec.name;
+			record.image.key = m_keyPrefix + "::Input::" + spec.name;
 			record.image.vkFormat = FormatFromTag(tag);
 			record.image.channels = info->channels;
 			record.image.bytesPerPixel = info->bytesPerPixel;
@@ -226,7 +223,7 @@ NeuralPass::NeuralPass(std::shared_ptr<const ShaderGPU> shader,
 		OutputPortRecord record;
 		record.spec = &spec;
 		const GraphOutputTag tag{spec.format, spec.usage, GraphExtent::Render, GraphLayers::Single};
-		record.image.key = keyPrefix + "::Output::" + spec.name;
+		record.image.key = m_keyPrefix + "::Output::" + spec.name;
 		record.image.vkFormat = FormatFromTag(tag);
 		record.image.channels = info->channels;
 		record.image.bytesPerPixel = info->bytesPerPixel;
@@ -245,13 +242,9 @@ const std::string& NeuralPass::Source() const
 	return m_shader->GetStage(ShaderType::NEURAL).code;
 }
 
-void NeuralPass::UseExternalMemory(const bool enabled)
+void NeuralPass::SetNeuralBackend(const bridge::BackendSelection& selection)
 {
-	if (m_useExternalMemory == enabled)
-		return;
-	m_useExternalMemory = enabled;
-	m_externalBuffersLogged = false;
-	m_externalExecutionLogged = false;
+	m_selection = selection;
 }
 
 PassStats NeuralPass::Record(vk::CommandBuffer, const PassFrame&)
@@ -264,20 +257,20 @@ void NeuralPass::ClearPendingState()
 	for (InputPortRecord& port : m_inputPorts)
 	{
 		port.image.image = nullptr;
-		port.image.buffer = {};
+		port.image.buffer.reset();
 		port.image.extent = vk::Extent2D{0, 0};
 		port.image.size = 0;
 		port.image.tensor = {};
-		port.buffer.buffer = nullptr;
-		port.buffer.view = {};
-		port.buffer.generation = 0;
+		port.buffer.source = nullptr;
+		port.buffer.descriptor = vk::DescriptorBufferInfo{};
 		port.buffer.logicalSize = 0;
+		port.buffer.buffer.reset();
 		port.buffer.tensor = {};
 	}
 	for (OutputPortRecord& port : m_outputPorts)
 	{
 		port.image.image = nullptr;
-		port.image.buffer = {};
+		port.image.buffer.reset();
 		port.image.extent = vk::Extent2D{0, 0};
 		port.image.size = 0;
 		port.image.tensor = {};
@@ -305,8 +298,6 @@ void NeuralPass::PrepareImagePort(ImagePortState& state,
                                   const NeuralPortSpec& spec,
                                   Image* image,
                                   const PassFrame& frame,
-                                  const bool hostVisible,
-                                  const vk::ExternalMemoryHandleTypeFlagBits handleType,
                                   std::optional<vk::Extent2D>& sharedExtent,
                                   const bool output)
 {
@@ -345,14 +336,14 @@ void NeuralPass::PrepareImagePort(ImagePortState& state,
 	if (size == 0)
 		throw std::runtime_error("NeuralPass requires a non-empty image extent");
 
-	RenderCache::ExternalBufferLease lease = frame.cache.AcquireExternalBuffer(
-		state.key, size, hostVisible, handleType, state.key.c_str());
-	if (!lease || lease.size != size)
-		throw std::runtime_error("NeuralPass failed to acquire matching external buffer for '"
+	std::shared_ptr<bridge::ExternalBuffer> buffer =
+		frame.cache.AcquireNeuralBuffer(state.key, size, m_selection);
+	if (!buffer || buffer->ByteSize() != static_cast<std::uint64_t>(size))
+		throw std::runtime_error("NeuralPass failed to acquire matching neural transport buffer for '"
 		                         + spec.name + "'");
 
 	state.image = image;
-	state.buffer = lease;
+	state.buffer = std::move(buffer);
 	state.extent = extent;
 	state.size = size;
 	state.tensor.shape = {
@@ -365,8 +356,7 @@ void NeuralPass::PrepareImagePort(ImagePortState& state,
 
 void NeuralPass::PrepareBufferPort(BufferPortState& state,
                                    const NeuralPortSpec& spec,
-                                   const PassFrame& frame,
-                                   const bool useExternalMemory)
+                                   const PassFrame& frame)
 {
 	const vk::DescriptorBufferInfo* descriptor = frame.resources.InputBuffer(spec.name);
 	if (!descriptor)
@@ -375,44 +365,21 @@ void NeuralPass::PrepareBufferPort(BufferPortState& state,
 	if (!tracked)
 		throw std::runtime_error("NeuralPass buffer input '" + spec.name
 		                         + "' requires a tracked data-node buffer resource");
-	const std::optional<bridge::ExternalMemoryView> externalView =
-		frame.resources.InputBufferExternalView(spec.name);
-	if (!externalView)
-		throw std::runtime_error("NeuralPass buffer input '" + spec.name
-		                         + "' has no external-memory view");
-	const bridge::ExternalMemoryView view = *externalView;
-	if (useExternalMemory && view.kind != bridge::ExternalMemoryKind::OpaqueHandle)
-		throw std::runtime_error("NeuralPass buffer input '" + spec.name
-		                         + "' requires an opaque-handle external view on the CUDA backend");
-	if (!useExternalMemory && view.kind != bridge::ExternalMemoryKind::HostPointer)
-		throw std::runtime_error("NeuralPass buffer input '" + spec.name
-		                         + "' requires a host-pointer external view on the CPU backend");
-	if (view.nativeHandle == 0 || view.allocationSize == 0)
-		throw std::runtime_error("NeuralPass buffer input '" + spec.name
-		                         + "' has an empty external-memory view");
-	const std::uint64_t generation = frame.resources.InputBufferExternalGeneration(spec.name);
-	if (generation == 0)
-		throw std::runtime_error("NeuralPass buffer input '" + spec.name
-		                         + "' has no external-memory allocation generation");
-	if (generation != tracked->ExternalGeneration())
-		throw std::runtime_error("NeuralPass buffer input '" + spec.name
-		                         + "' external-memory view is stale (generation mismatch)");
-	const std::optional<bridge::ExternalMemoryView> currentView = tracked->ExternalMemory();
-	if (!currentView || currentView->kind != view.kind
-	    || currentView->nativeHandle != view.nativeHandle
-	    || view.allocationSize > currentView->allocationSize)
-		throw std::runtime_error("NeuralPass buffer input '" + spec.name
-		                         + "' external-memory view is stale (allocation changed)");
 	if (!descriptor->buffer)
 		throw std::runtime_error("NeuralPass buffer input '" + spec.name
 		                         + "' has no buffer descriptor");
+	if (descriptor->offset > tracked->size())
+		throw std::runtime_error("NeuralPass buffer input '" + spec.name
+		                         + "' descriptor offset exceeds its buffer size");
 	vk::DeviceSize logicalBytes = descriptor->range;
 	if (logicalBytes == VK_WHOLE_SIZE)
 	{
-		if (descriptor->offset > tracked->size())
-			throw std::runtime_error("NeuralPass buffer input '" + spec.name
-			                         + "' descriptor offset exceeds its buffer size");
 		logicalBytes = tracked->size() - descriptor->offset;
+	}
+	else if (logicalBytes > tracked->size() - descriptor->offset)
+	{
+		throw std::runtime_error("NeuralPass buffer input '" + spec.name
+		                         + "' descriptor range exceeds its buffer size");
 	}
 	if (logicalBytes == 0)
 		throw std::runtime_error("NeuralPass buffer input '" + spec.name
@@ -450,17 +417,18 @@ void NeuralPass::PrepareBufferPort(BufferPortState& state,
 	if (static_cast<std::uint64_t>(tensorBytes) != static_cast<std::uint64_t>(logicalBytes))
 		throw std::runtime_error("NeuralPass buffer input '" + spec.name
 		                         + "' resolved tensor size does not match its byte size");
-	if (view.allocationSize < static_cast<std::uint64_t>(tensorBytes))
-		throw std::runtime_error("NeuralPass buffer input '" + spec.name
-		                         + "' external-memory allocation size "
-		                         + std::to_string(view.allocationSize)
-		                         + " is smaller than its tensor size "
-		                         + std::to_string(tensorBytes) + " bytes");
 
-	state.buffer = tracked;
-	state.view = view;
-	state.generation = generation;
+	const std::string key = m_keyPrefix + "::Buffer::" + spec.name;
+	std::shared_ptr<bridge::ExternalBuffer> buffer =
+		frame.cache.AcquireNeuralBuffer(key, logicalBytes, m_selection);
+	if (!buffer || buffer->ByteSize() != static_cast<std::uint64_t>(logicalBytes))
+		throw std::runtime_error("NeuralPass buffer input '" + spec.name
+		                         + "' failed to acquire matching neural transport buffer");
+
+	state.source = tracked;
+	state.descriptor = *descriptor;
 	state.logicalSize = logicalBytes;
+	state.buffer = std::move(buffer);
 	state.tensor = std::move(tensor);
 }
 
@@ -469,12 +437,6 @@ void NeuralPass::PrepareGraphFrame(const PassFrame& frame)
 	ClearPendingState();
 	try
 	{
-		if (m_useExternalMemory && m_externalMemoryHandleType == vk::ExternalMemoryHandleTypeFlagBits{})
-			throw std::runtime_error("NeuralPass external memory requires a handle type");
-
-		const bool hostVisible = !m_useExternalMemory;
-		const vk::ExternalMemoryHandleTypeFlagBits handleType =
-			m_useExternalMemory ? m_externalMemoryHandleType : vk::ExternalMemoryHandleTypeFlagBits{};
 		std::optional<vk::Extent2D> sharedExtent;
 
 		for (size_t index = 0; index < m_inputPorts.size(); ++index)
@@ -490,9 +452,8 @@ void NeuralPass::PrepareGraphFrame(const PassFrame& frame)
 				if (!image)
 					throw std::runtime_error(
 						"NeuralPass requires connected image input '" + spec.name + "'");
-				PrepareImagePort(port.image, spec, image, frame, hostVisible, handleType,
-				                 sharedExtent, false);
-				binding.view = port.image.buffer.view;
+				PrepareImagePort(port.image, spec, image, frame, sharedExtent, false);
+				binding.view = port.image.buffer->View();
 				binding.tensor = port.image.tensor;
 				binding.camera = {};
 				break;
@@ -504,8 +465,8 @@ void NeuralPass::PrepareGraphFrame(const PassFrame& frame)
 				break;
 			case NeuralPortKind::Buffer:
 			{
-				PrepareBufferPort(port.buffer, spec, frame, m_useExternalMemory);
-				binding.view = port.buffer.view;
+				PrepareBufferPort(port.buffer, spec, frame);
+				binding.view = port.buffer.buffer->View();
 				binding.tensor = port.buffer.tensor;
 				binding.camera = {};
 				break;
@@ -521,39 +482,10 @@ void NeuralPass::PrepareGraphFrame(const PassFrame& frame)
 			if (!image)
 				throw std::runtime_error(
 					"NeuralPass requires connected image output '" + spec.name + "'");
-			PrepareImagePort(port.image, spec, image, frame, hostVisible, handleType,
-			                 sharedExtent, true);
+			PrepareImagePort(port.image, spec, image, frame, sharedExtent, true);
 			render::NeuralOutputBinding& binding = m_outputBindings[index];
-			binding.view = port.image.buffer.view;
+			binding.view = port.image.buffer->View();
 			binding.tensor = port.image.tensor;
-		}
-
-		vk::DeviceSize totalBytes = 0;
-		vk::Extent2D loggedExtent{0, 0};
-		bool haveExtent = false;
-		const auto addLogged = [&](const ImagePortState& state)
-		{
-			totalBytes += state.size;
-			if (!haveExtent)
-			{
-				loggedExtent = state.extent;
-				haveExtent = true;
-			}
-		};
-		for (const InputPortRecord& port : m_inputPorts)
-			if (port.spec->kind == NeuralPortKind::Image)
-				addLogged(port.image);
-		for (const OutputPortRecord& port : m_outputPorts)
-			addLogged(port.image);
-
-		if (m_useExternalMemory && haveExtent &&
-		    (!m_externalBuffersLogged || m_loggedExternalSize != totalBytes))
-		{
-			NEURUS_LOG("[NeuralPass] shared GPU buffers " << loggedExtent.width << "x"
-			           << loggedExtent.height << " (" << (m_inputPorts.size() + m_outputPorts.size())
-			           << " ports)");
-			m_loggedExternalSize = totalBytes;
-			m_externalBuffersLogged = true;
 		}
 	}
 	catch (...)
@@ -600,13 +532,12 @@ void NeuralPass::CollectGraphAccesses(const PassFrame& frame,
 		switch (port.spec->kind)
 		{
 		case NeuralPortKind::Image:
-			if (!port.image.buffer.buffer)
+			if (!port.image.image || !port.image.buffer || port.image.size == 0)
 				throw std::logic_error(
 					"NeuralPass::CollectGraphAccesses called before PrepareGraphFrame");
 			break;
 		case NeuralPortKind::Buffer:
-			if (!port.buffer.buffer || port.buffer.view.nativeHandle == 0
-			    || port.buffer.generation == 0 || port.buffer.logicalSize == 0)
+			if (!port.buffer.source || !port.buffer.buffer || port.buffer.logicalSize == 0)
 				throw std::logic_error(
 					"NeuralPass::CollectGraphAccesses called before PrepareGraphFrame");
 			break;
@@ -616,73 +547,21 @@ void NeuralPass::CollectGraphAccesses(const PassFrame& frame,
 	}
 	for (const OutputPortRecord& port : m_outputPorts)
 	{
-		if (!port.image.buffer.buffer)
+		if (!port.image.image || !port.image.buffer || port.image.size == 0)
 			throw std::logic_error("NeuralPass::CollectGraphAccesses called before PrepareGraphFrame");
 	}
 
 	for (const InputPortRecord& port : m_inputPorts)
 	{
-		if (port.spec->kind == NeuralPortKind::Image)
-		{
-			GraphBufferAccess inputWrite;
-			inputWrite.buffer = port.image.buffer.buffer;
-			inputWrite.usage = GraphBufferUsage::TransferWrite;
-			inputWrite.phase = GraphAccessPhase::NeuralRead;
-			inputWrite.timing = GraphAccessTiming::Before;
-			buffers.push_back(inputWrite);
-
-			if (port.image.buffer.view.kind == bridge::ExternalMemoryKind::HostPointer)
-			{
-				GraphBufferAccess inputHostRead;
-				inputHostRead.buffer = port.image.buffer.buffer;
-				inputHostRead.usage = GraphBufferUsage::HostRead;
-				inputHostRead.phase = GraphAccessPhase::NeuralRead;
-				inputHostRead.timing = GraphAccessTiming::After;
-				buffers.push_back(inputHostRead);
-			}
-			continue;
-		}
 		if (port.spec->kind != NeuralPortKind::Buffer)
 			continue;
 
-		GraphBufferAccess inputBuffer;
-		inputBuffer.buffer = port.buffer.buffer;
-		inputBuffer.phase = GraphAccessPhase::NeuralRead;
-		if (port.buffer.view.kind == bridge::ExternalMemoryKind::HostPointer)
-		{
-			inputBuffer.usage = GraphBufferUsage::HostRead;
-			inputBuffer.timing = GraphAccessTiming::After;
-		}
-		else if (port.buffer.view.kind == bridge::ExternalMemoryKind::OpaqueHandle)
-		{
-			inputBuffer.usage = GraphBufferUsage::ExternalRead;
-			inputBuffer.timing = GraphAccessTiming::Before;
-		}
-		else
-		{
-			throw std::logic_error(
-				"NeuralPass::CollectGraphAccesses: unsupported buffer external-memory kind");
-		}
-		buffers.push_back(inputBuffer);
-	}
-
-	for (const OutputPortRecord& port : m_outputPorts)
-	{
-		GraphBufferAccess outputExternalWrite;
-		outputExternalWrite.buffer = port.image.buffer.buffer;
-		outputExternalWrite.usage = port.image.buffer.hostVisible
-			? GraphBufferUsage::HostWrite
-			: GraphBufferUsage::ExternalWrite;
-		outputExternalWrite.phase = GraphAccessPhase::NeuralWrite;
-		outputExternalWrite.timing = GraphAccessTiming::Before;
-		buffers.push_back(outputExternalWrite);
-
-		GraphBufferAccess outputTransferRead;
-		outputTransferRead.buffer = port.image.buffer.buffer;
-		outputTransferRead.usage = GraphBufferUsage::TransferRead;
-		outputTransferRead.phase = GraphAccessPhase::NeuralWrite;
-		outputTransferRead.timing = GraphAccessTiming::Before;
-		buffers.push_back(outputTransferRead);
+		GraphBufferAccess sourceRead;
+		sourceRead.buffer = port.buffer.source;
+		sourceRead.usage = GraphBufferUsage::TransferRead;
+		sourceRead.phase = GraphAccessPhase::NeuralRead;
+		sourceRead.timing = GraphAccessTiming::Before;
+		buffers.push_back(sourceRead);
 	}
 }
 
@@ -690,19 +569,33 @@ void NeuralPass::RecordRead(vk::CommandBuffer cmd)
 {
 	try
 	{
+		const VkCommandBuffer rawCmd = static_cast<VkCommandBuffer>(cmd);
 		for (const InputPortRecord& port : m_inputPorts)
 		{
-			if (port.spec->kind != NeuralPortKind::Image)
+			if (port.spec->kind == NeuralPortKind::Image)
+			{
+				const ImagePortState& state = port.image;
+				if (!state.image || !state.buffer || state.size == 0)
+					throw std::logic_error("NeuralPass::RecordRead called before PrepareGraphFrame");
+				const bridge::ExternalImageCopyRegion region{
+					static_cast<VkImage>(*state.image->ImageHandle()),
+					static_cast<VkFormat>(state.vkFormat),
+					AspectForFormat(state.vkFormat),
+					VkExtent2D{state.extent.width, state.extent.height}};
+				state.buffer->RecordImageToBuffer(rawCmd, region);
 				continue;
-			const ImagePortState& state = port.image;
-			if (!state.image || !state.buffer.buffer || state.size == 0)
-				throw std::logic_error("NeuralPass::RecordRead called before PrepareGraphFrame");
+			}
+			if (port.spec->kind != NeuralPortKind::Buffer)
+				continue;
 
-			const vk::BufferImageCopy region({}, {}, {},
-				vk::ImageSubresourceLayers(AspectForFormat(state.vkFormat), 0, 0, 1),
-				vk::Offset3D{}, vk::Extent3D(state.extent.width, state.extent.height, 1));
-			cmd.copyImageToBuffer(*state.image->ImageHandle(), vk::ImageLayout::eTransferSrcOptimal,
-			                      state.buffer.buffer->buffer(), region);
+			const BufferPortState& state = port.buffer;
+			if (!state.source || !state.buffer || state.logicalSize == 0)
+				throw std::logic_error("NeuralPass::RecordRead called before PrepareGraphFrame");
+			state.buffer->RecordBufferToBuffer(
+				rawCmd,
+				static_cast<VkBuffer>(state.source->buffer()),
+				static_cast<VkDeviceSize>(state.descriptor.offset),
+				static_cast<VkDeviceSize>(state.logicalSize));
 		}
 	}
 	catch (...)
@@ -716,15 +609,10 @@ void NeuralPass::MarkOutputReady()
 {
 	for (const OutputPortRecord& port : m_outputPorts)
 	{
-		if (!port.image.buffer.buffer || !port.image.image)
+		if (!port.image.image || !port.image.buffer || port.image.size == 0)
 			throw std::logic_error("NeuralPass has no prepared output buffer");
 	}
 	m_outputReady = true;
-	if (m_useExternalMemory && !m_externalExecutionLogged)
-	{
-		NEURUS_LOG("[NeuralPass] inference completed on shared GPU memory");
-		m_externalExecutionLogged = true;
-	}
 }
 
 void NeuralPass::RecordWrite(vk::CommandBuffer cmd)
@@ -735,17 +623,19 @@ void NeuralPass::RecordWrite(vk::CommandBuffer cmd)
 			throw std::logic_error("NeuralPass has no staged output");
 		for (const OutputPortRecord& port : m_outputPorts)
 		{
-			if (!port.image.image || !port.image.buffer.buffer)
+			if (!port.image.image || !port.image.buffer || port.image.size == 0)
 				throw std::logic_error("NeuralPass has no staged output");
 		}
+		const VkCommandBuffer rawCmd = static_cast<VkCommandBuffer>(cmd);
 		for (const OutputPortRecord& port : m_outputPorts)
 		{
 			const ImagePortState& state = port.image;
-			const vk::BufferImageCopy region({}, {}, {},
-				vk::ImageSubresourceLayers(AspectForFormat(state.vkFormat), 0, 0, 1),
-				vk::Offset3D{}, vk::Extent3D(state.extent.width, state.extent.height, 1));
-			cmd.copyBufferToImage(state.buffer.buffer->buffer(), *state.image->ImageHandle(),
-			                      vk::ImageLayout::eTransferDstOptimal, region);
+			const bridge::ExternalImageCopyRegion region{
+				static_cast<VkImage>(*state.image->ImageHandle()),
+				static_cast<VkFormat>(state.vkFormat),
+				AspectForFormat(state.vkFormat),
+				VkExtent2D{state.extent.width, state.extent.height}};
+			state.buffer->RecordBufferToImage(rawCmd, region);
 		}
 		ClearPendingState();
 	}

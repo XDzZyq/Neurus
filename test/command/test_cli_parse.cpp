@@ -142,7 +142,7 @@ TEST(CliParse, JsonFormatDoesNotChangeHelpOrVersion)
 		EXPECT_EQ(code, static_cast<int>(CliExit::Ok));
 		EXPECT_TRUE(error.empty());
 		if (flag == "--version") EXPECT_EQ(output, "0.1.0\n");
-		else EXPECT_NE(output.find("Usage:"), std::string::npos);
+		else EXPECT_NE(output.find("neurus [OPTIONS] SUBCOMMAND"), std::string::npos);
 	}
 }
 

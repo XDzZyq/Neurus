@@ -115,6 +115,16 @@ GraphBarrierPlan PlanGraphBarriers(std::span<const GraphNodeAccess> nodes);
 void EmitGraphPhaseOps(vk::CommandBuffer cmd, const GraphPhaseOps& ops);
 
 /**
+ * @brief Commits the tracked states reached by one executed phase.
+ *
+ * Applies each image and buffer operation's after state without emitting a
+ * barrier, in the same order as EmitGraphPhaseOps(). Null operands are skipped.
+ *
+ * @param ops  Phase operations whose after states become tracked states.
+ */
+void CommitGraphPhaseOps(const GraphPhaseOps& ops);
+
+/**
  * @brief Commits the plan's final tracked image and buffer states.
  *
  * Call after all nodes recorded and emitted their planned operations.

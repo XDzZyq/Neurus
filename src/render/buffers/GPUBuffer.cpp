@@ -1,6 +1,5 @@
 #include "GPUBuffer.hpp"
 
-#include "neurus_bridge/ExternalBuffer.hpp"
 #include "render/Barrier.hpp"
 #include "render/SharedQueue.hpp"
 #include "core/Log.hpp"
@@ -21,8 +20,7 @@ GPUBuffer::GPUBuffer(const vk::raii::Device& device,
                      uint32_t queueFamilyIndex,
                      vk::DeviceSize size,
                      vk::BufferUsageFlags usageFlags,
-                     const char* debugName,
-                     vk::ExternalMemoryHandleTypeFlagBits externalHandleType)
+                     const char* debugName)
 	: b_queue(&queue)
 	, b_queueFamilyIndex(queueFamilyIndex)
 {
@@ -30,19 +28,7 @@ GPUBuffer::GPUBuffer(const vk::raii::Device& device,
 	             size,
 	             usageFlags | vk::BufferUsageFlagBits::eTransferDst,
 	             vk::MemoryPropertyFlagBits::eDeviceLocal,
-	             debugName,
-	             externalHandleType);
-	if (externalHandleType != vk::ExternalMemoryHandleTypeFlagBits{})
-	{
-		b_external = std::make_unique<bridge::ExternalBuffer>(
-			static_cast<VkDevice>(**b_device),
-			static_cast<VkDeviceMemory>(**b_memory),
-			static_cast<std::uint64_t>(b_allocationSize),
-			static_cast<VkExternalMemoryHandleTypeFlagBits>(externalHandleType));
-		// Fail the allocation here, before any caller publishes the buffer, if
-		// the driver cannot export the handle type.
-		(void)b_external->Handle();
-	}
+	             debugName);
 	b_staging = std::make_unique<StagingBuffer>(*b_device,
 		                                        *b_physicalDevice,
 		                                        b_size,
@@ -57,18 +43,6 @@ GPUBuffer::~GPUBuffer() = default;
 GPUBuffer::GPUBuffer(GPUBuffer&& other) noexcept = default;
 
 GPUBuffer& GPUBuffer::operator=(GPUBuffer&& other) noexcept = default;
-
-std::optional<bridge::ExternalMemoryView> GPUBuffer::ExternalMemory() const
-{
-	if (!b_external)
-		return std::nullopt;
-	return b_external->View();
-}
-
-std::uint64_t GPUBuffer::ExternalGeneration() const
-{
-	return b_external ? b_generation : 0;
-}
 
 // ---------------------------------------------------------------------------
 // Upload (Map + memcpy + Unmap)

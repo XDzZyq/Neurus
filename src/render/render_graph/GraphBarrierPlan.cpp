@@ -327,6 +327,22 @@ void EmitGraphPhaseOps(vk::CommandBuffer cmd, const GraphPhaseOps& ops)
 	}
 }
 
+void CommitGraphPhaseOps(const GraphPhaseOps& ops)
+{
+	for (const GraphImageBarrierOp& op : ops.images)
+	{
+		if (!op.image)
+			continue;
+		Barrier::SetState(*op.image, op.after);
+	}
+	for (const GraphBufferBarrierOp& op : ops.buffers)
+	{
+		if (!op.buffer)
+			continue;
+		Barrier::SetState(*op.buffer, op.after);
+	}
+}
+
 void CommitGraphBarrierPlan(const GraphBarrierPlan& plan)
 {
 	for (const auto& [image, state] : plan.finalImageStates)

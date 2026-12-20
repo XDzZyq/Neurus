@@ -24,7 +24,6 @@
 #include "render_api/RenderFrameSnapshot.hpp"
 #include "asset/data/render_graph/CPUPorts.hpp"
 #include "asset/data/render_graph/DataKinds.hpp"
-#include "neurus_bridge/VulkanInterop.hpp"
 
 #include <glm/glm.hpp>
 
@@ -119,13 +118,6 @@ public:
 			bufferInfo = *buffer;
 		}
 		bufferResource = frame.resources.InputBufferResource("LightBuffer");
-		const auto externalView =
-			frame.resources.InputBufferExternalView("LightBuffer");
-		hasExternalView = externalView.has_value();
-		if (externalView)
-			externalBufferView = *externalView;
-		externalGeneration =
-			frame.resources.InputBufferExternalGeneration("LightBuffer");
 		return {};
 	}
 
@@ -137,9 +129,6 @@ public:
 	bool hasBuffer = false;
 	vk::DescriptorBufferInfo bufferInfo{};
 	const Buffer* bufferResource = nullptr;
-	bool hasExternalView = false;
-	bridge::ExternalMemoryView externalBufferView{};
-	std::uint64_t externalGeneration = 0;
 };
 
 class DataResourcesTest : public VulkanTestShared
@@ -355,6 +344,7 @@ TEST_F(DataResourcesTest, LightingDataResolvesStorageBuffers)
 	EXPECT_FALSE(resolved.IsImage());
 	EXPECT_EQ(resolved.descriptorType, vk::DescriptorType::eStorageBuffer);
 	EXPECT_EQ(resolved.buffer.buffer, pointSSBO->buffer());
+	EXPECT_EQ(resolved.buffer.range, sizeof(PointLightStruct));
 	EXPECT_EQ(resolved.trackedBuffer, static_cast<const Buffer*>(pointSSBO));
 	EXPECT_EQ(resolved.trackedImage, nullptr);
 	EXPECT_FALSE(body.ResolveOutput("sunLights", *m_cache, ctx).valid());
@@ -476,9 +466,8 @@ TEST_F(DataResourcesTest, GraphExecuteResolvesLightingDataStorageBuffer)
 	EXPECT_TRUE(pass.recorded);
 	EXPECT_TRUE(pass.hasBuffer);
 	EXPECT_EQ(pass.bufferInfo.buffer, pointSSBO->buffer());
+	EXPECT_EQ(pass.bufferInfo.range, sizeof(PointLightStruct));
 	EXPECT_EQ(pass.bufferResource, static_cast<const Buffer*>(pointSSBO));
-	EXPECT_FALSE(pass.hasExternalView);
-	EXPECT_EQ(pass.externalGeneration, 0u);
 	EXPECT_EQ(pointSSBO->State(), BufferState::ShaderRead);
 	const GraphBarrierPlan& plan = graph.LastBarrierPlan();
 	ASSERT_EQ(plan.nodes.size(), 1u);
@@ -486,50 +475,6 @@ TEST_F(DataResourcesTest, GraphExecuteResolvesLightingDataStorageBuffer)
 	EXPECT_EQ(plan.nodes[0].passBefore.buffers[0].buffer, static_cast<const Buffer*>(pointSSBO));
 	EXPECT_EQ(plan.nodes[0].passBefore.buffers[0].before, BufferState::TransferDst);
 	EXPECT_EQ(plan.nodes[0].passBefore.buffers[0].after, BufferState::ShaderRead);
-}
-
-TEST_F(DataResourcesTest, GraphExecuteRetainsLightingDataExternalViewAndGeneration)
-{
-	if (!HasVulkan())
-		GTEST_SKIP() << "No Vulkan-capable GPU found.";
-
-	auto lightingCache = std::make_unique<LightingCache>(
-		*m_device, PhysicalDevice(), *m_queue, m_graphicsQueueFamily);
-	LightingCache* lighting = lightingCache.get();
-	m_cache->SetLightingCache(std::move(lightingCache));
-	m_cache->SetLightingStorageMode(StorageBufferMode::HostVisibleExternal);
-	const std::vector<PointLightStruct> lights(1);
-	lighting->UpdatePointLights(lights);
-	const Buffer* pointBuffer = lighting->GetPointLightBuffer();
-	ASSERT_NE(pointBuffer, nullptr);
-	const auto expectedView = pointBuffer->ExternalMemory();
-	ASSERT_TRUE(expectedView.has_value());
-	const std::uint64_t expectedGeneration = pointBuffer->ExternalGeneration();
-	ASSERT_NE(expectedGeneration, 0u);
-
-	CPUPorts inputs;
-	inputs.ports = {{"LightBuffer", PortDirection::Input, "StorageBuffer", 5, 0}};
-	CapturePass pass;
-	RenderGraph graph;
-	auto* data = graph.AddDataSource("LightingData", "lights");
-	auto* node = graph.AddPass(&pass, inputs, {}, "capture");
-	ASSERT_TRUE(graph.Connect(data, "pointLights", node, "LightBuffer"));
-	ASSERT_NO_THROW(graph.Compile());
-
-	RenderContext ctx;
-	GPUProfiler profiler;
-	FrameProfile profile;
-	auto& cmd = BeginCmd();
-	graph.Execute(*cmd, *m_cache, ctx, profiler, profile);
-	EndSubmitWait(cmd);
-
-	ASSERT_TRUE(pass.recorded);
-	EXPECT_EQ(pass.bufferResource, pointBuffer);
-	EXPECT_TRUE(pass.hasExternalView);
-	EXPECT_EQ(pass.externalBufferView.kind, bridge::ExternalMemoryKind::HostPointer);
-	EXPECT_EQ(pass.externalBufferView.nativeHandle, expectedView->nativeHandle);
-	EXPECT_EQ(pass.externalBufferView.allocationSize, expectedView->allocationSize);
-	EXPECT_EQ(pass.externalGeneration, expectedGeneration);
 }
 
 TEST_F(DataResourcesTest, GraphExecuteRejectsUnavailableDataOutput)
@@ -569,10 +514,10 @@ TEST_F(DataResourcesTest, GraphExecuteRejectsUnavailableDataOutput)
 }
 
 // ===========================================================================
-// LightingData tracked buffers and external views
+// LightingData tracked buffers and logical byte ranges
 // ===========================================================================
 
-TEST_F(DataResourcesTest, LightingDataResolvesTrackedBufferViewsAcrossModes)
+TEST_F(DataResourcesTest, LightingDataResolvesLogicalRangeAndTrackedBuffer)
 {
 	if (!HasVulkan())
 		GTEST_SKIP() << "No Vulkan-capable GPU found.";
@@ -592,11 +537,14 @@ TEST_F(DataResourcesTest, LightingDataResolvesTrackedBufferViewsAcrossModes)
 	points[3].power = 13.0f;
 	points[3].radius = 14.0f;
 	lighting->UpdatePointLights(points);
+	const GPUBuffer* pointSSBO = lighting->GetPointLightSSBO();
+	ASSERT_NE(pointSSBO, nullptr);
 	// Shrink the logical light count while retaining the 4-element capacity.
 	points.resize(2);
 	lighting->UpdatePointLights(points);
 	EXPECT_EQ(lighting->GetPointLightCount(), 2u);
 	EXPECT_EQ(lighting->GetPointLightCapacity(), 4u);
+	EXPECT_EQ(lighting->GetPointLightSSBO(), pointSSBO);
 	PointLightStruct updated = points[1];
 	updated.power = 11.0f;
 	lighting->UpdatePointLight(updated, 1);
@@ -610,60 +558,23 @@ TEST_F(DataResourcesTest, LightingDataResolvesTrackedBufferViewsAcrossModes)
 	ASSERT_TRUE(resolved.valid());
 	ASSERT_NE(resolved.trackedBuffer, nullptr);
 	EXPECT_EQ(resolved.descriptorType, vk::DescriptorType::eStorageBuffer);
+	EXPECT_EQ(resolved.buffer.buffer, pointSSBO->buffer());
 	EXPECT_EQ(resolved.buffer.range, logicalBytes);
 	EXPECT_GE(resolved.trackedBuffer->size(), capacityBytes);
-	EXPECT_FALSE(resolved.trackedBuffer->ExternalMemory().has_value());
-	EXPECT_EQ(resolved.trackedBuffer->ExternalGeneration(), 0u);
-	EXPECT_FALSE(resolved.externalBufferView.has_value());
-	EXPECT_EQ(resolved.externalBufferGeneration, 0u);
-
-	lighting->SetStorageMode(StorageBufferMode::HostVisibleExternal);
-	EXPECT_EQ(lighting->StorageMode(), StorageBufferMode::HostVisibleExternal);
-	resolved = body.ResolveOutput("pointLights", *m_cache, ctx);
-	ASSERT_TRUE(resolved.valid());
-	ASSERT_NE(resolved.trackedBuffer, nullptr);
-	EXPECT_EQ(resolved.buffer.range, logicalBytes);
-	EXPECT_GE(resolved.trackedBuffer->size(), capacityBytes);
-	const auto hostView = resolved.trackedBuffer->ExternalMemory();
-	ASSERT_TRUE(hostView.has_value());
-	EXPECT_EQ(hostView->kind, bridge::ExternalMemoryKind::HostPointer);
-	EXPECT_NE(hostView->nativeHandle, 0u);
-	EXPECT_GE(hostView->allocationSize, static_cast<std::uint64_t>(capacityBytes));
-	const std::uint64_t hostGeneration = resolved.trackedBuffer->ExternalGeneration();
-	EXPECT_NE(hostGeneration, 0u);
-	EXPECT_EQ(resolved.externalBufferGeneration, hostGeneration);
-	ASSERT_TRUE(resolved.externalBufferView.has_value());
-	EXPECT_EQ(resolved.externalBufferView->nativeHandle, hostView->nativeHandle);
-	EXPECT_EQ(resolved.externalBufferView->allocationSize, hostView->allocationSize);
-	const auto* hostLights = reinterpret_cast<const PointLightStruct*>(
-		static_cast<std::uintptr_t>(hostView->nativeHandle));
-	ASSERT_NE(hostLights, nullptr);
-	EXPECT_FLOAT_EQ(hostLights[0].power, 3.0f);
-	EXPECT_FLOAT_EQ(hostLights[1].power, 11.0f);
-	EXPECT_FLOAT_EQ(hostLights[1].radius, 8.0f);
-
-	lighting->SetStorageMode(StorageBufferMode::DeviceLocal);
-	resolved = body.ResolveOutput("pointLights", *m_cache, ctx);
-	ASSERT_TRUE(resolved.valid());
-	ASSERT_NE(resolved.trackedBuffer, nullptr);
-	EXPECT_EQ(resolved.buffer.range, logicalBytes);
-	EXPECT_GE(resolved.trackedBuffer->size(), capacityBytes);
-	EXPECT_FALSE(resolved.trackedBuffer->ExternalMemory().has_value());
-	EXPECT_EQ(resolved.trackedBuffer->ExternalGeneration(), 0u);
-	EXPECT_FALSE(resolved.externalBufferView.has_value());
-	EXPECT_EQ(resolved.externalBufferGeneration, 0u);
-	EXPECT_EQ(lighting->GetPointLightCount(), 2u);
+	EXPECT_EQ(resolved.trackedBuffer, static_cast<const Buffer*>(pointSSBO));
+	EXPECT_EQ(resolved.trackedImage, nullptr);
 
 	// Zero logical lights while capacity is retained must resolve unavailable.
 	lighting->UpdatePointLights({});
 	EXPECT_EQ(lighting->GetPointLightCount(), 0u);
 	EXPECT_EQ(lighting->GetPointLightCapacity(), 4u);
+	EXPECT_NE(lighting->GetPointLightSSBO(), nullptr);
 	const DataOutputResolution empty = body.ResolveOutput("pointLights", *m_cache, ctx);
 	EXPECT_FALSE(empty.valid());
 	EXPECT_EQ(empty.trackedBuffer, nullptr);
 }
 
-TEST_F(DataResourcesTest, EmptyLightingDataHasNoTrackedExternalBuffer)
+TEST_F(DataResourcesTest, EmptyLightingDataHasNoTrackedBuffer)
 {
 	if (!HasVulkan())
 		GTEST_SKIP() << "No Vulkan-capable GPU found.";
@@ -672,66 +583,100 @@ TEST_F(DataResourcesTest, EmptyLightingDataHasNoTrackedExternalBuffer)
 		*m_device, PhysicalDevice(), *m_queue, m_graphicsQueueFamily);
 	LightingCache* lighting = lightingCache.get();
 	m_cache->SetLightingCache(std::move(lightingCache));
-	lighting->SetStorageMode(StorageBufferMode::HostVisibleExternal);
 
 	RenderContext ctx;
 	const RenderGraph::DataBody body{"LightingData"};
 	EXPECT_FALSE(body.ResolveOutput("pointLights", *m_cache, ctx).valid());
-	EXPECT_EQ(lighting->GetPointLightBuffer(), nullptr);
+	EXPECT_EQ(lighting->GetPointLightSSBO(), nullptr);
+	EXPECT_EQ(lighting->GetPointLightCount(), 0u);
 	EXPECT_EQ(lighting->GetPointLightCapacity(), 0u);
 
 	lighting->UpdatePointLights({});
-	EXPECT_EQ(lighting->GetPointLightBuffer(), nullptr);
+	EXPECT_EQ(lighting->GetPointLightSSBO(), nullptr);
+	EXPECT_EQ(lighting->GetPointLightCount(), 0u);
 	EXPECT_EQ(lighting->GetPointLightCapacity(), 0u);
-	EXPECT_FALSE(body.ResolveOutput("pointLights", *m_cache, ctx).valid());
-
-	lighting->SetStorageMode(StorageBufferMode::DeviceLocal);
-	EXPECT_EQ(lighting->GetPointLightBuffer(), nullptr);
 	EXPECT_FALSE(body.ResolveOutput("pointLights", *m_cache, ctx).valid());
 }
 
-TEST_F(DataResourcesTest, LightingDataDeviceExportableResolvesOpaqueHandleView)
+TEST_F(DataResourcesTest, LightingDataResolvesAllLightKindsCountsAndCapacities)
 {
 	if (!HasVulkan())
 		GTEST_SKIP() << "No Vulkan-capable GPU found.";
 
-	neurus::test::ExportableDevice exportDevice;
-	if (!exportDevice.Create(PhysicalDevice(), m_graphicsQueueFamily))
-		GTEST_SKIP() << "Vulkan storage-buffer external-memory export is unsupported.";
-
-	auto cache = std::make_unique<RenderCache>(
-		*exportDevice.device, PhysicalDevice(), std::shared_ptr<const BuiltInRenderData>{},
-		exportDevice.handleType);
 	auto lightingCache = std::make_unique<LightingCache>(
-		*exportDevice.device, PhysicalDevice(), *exportDevice.queue, m_graphicsQueueFamily);
+		*m_device, PhysicalDevice(), *m_queue, m_graphicsQueueFamily);
 	LightingCache* lighting = lightingCache.get();
-	cache->SetLightingCache(std::move(lightingCache));
+	m_cache->SetLightingCache(std::move(lightingCache));
 
-	std::vector<SunLightStruct> suns(2);
-	suns[0].power = 5.0f;
-	suns[1].power = 9.0f;
+	const std::vector<PointLightStruct> points(2);
+	const std::vector<SunLightStruct> suns(1);
+	const std::vector<SpotLightStruct> spots(3);
+	const std::vector<AreaLightStruct> areas(4);
+	lighting->UpdatePointLights(points);
 	lighting->UpdateSunLights(suns);
-	cache->SetLightingStorageMode(StorageBufferMode::DeviceExportable);
-	EXPECT_EQ(lighting->StorageMode(), StorageBufferMode::DeviceExportable);
+	lighting->UpdateSpotLights(spots);
+	lighting->UpdateAreaLights(areas);
+
+	EXPECT_EQ(lighting->GetPointLightCount(), 2u);
+	EXPECT_EQ(lighting->GetPointLightCapacity(), 2u);
+	EXPECT_EQ(lighting->GetSunLightCount(), 1u);
+	EXPECT_EQ(lighting->GetSunLightCapacity(), 1u);
+	EXPECT_EQ(lighting->GetSpotLightCount(), 3u);
+	EXPECT_EQ(lighting->GetSpotLightCapacity(), 3u);
+	EXPECT_EQ(lighting->GetAreaLightCount(), 4u);
+	EXPECT_EQ(lighting->GetAreaLightCapacity(), 4u);
 
 	RenderContext ctx;
 	const RenderGraph::DataBody body{"LightingData"};
-	const DataOutputResolution resolved = body.ResolveOutput("sunLights", *cache, ctx);
-	ASSERT_TRUE(resolved.valid());
-	ASSERT_NE(resolved.trackedBuffer, nullptr);
-	const vk::DeviceSize logicalBytes = 2u * sizeof(SunLightStruct);
-	EXPECT_EQ(resolved.buffer.range, logicalBytes);
-	const auto view = resolved.trackedBuffer->ExternalMemory();
-	ASSERT_TRUE(view.has_value());
-	EXPECT_EQ(view->kind, bridge::ExternalMemoryKind::OpaqueHandle);
-	EXPECT_NE(view->nativeHandle, 0u);
-	EXPECT_GE(view->allocationSize, static_cast<std::uint64_t>(logicalBytes));
-	const std::uint64_t generation = resolved.trackedBuffer->ExternalGeneration();
-	EXPECT_NE(generation, 0u);
-	EXPECT_EQ(resolved.externalBufferGeneration, generation);
-	ASSERT_TRUE(resolved.externalBufferView.has_value());
-	EXPECT_EQ(resolved.externalBufferView->kind, bridge::ExternalMemoryKind::OpaqueHandle);
-	EXPECT_EQ(resolved.externalBufferView->nativeHandle, view->nativeHandle);
-	EXPECT_EQ(resolved.externalBufferView->allocationSize, view->allocationSize);
-	EXPECT_EQ(lighting->GetSunLightCount(), 2u);
+	const auto expectPort = [&](const char* port, const GPUBuffer* expectedSSBO,
+	                            const vk::DeviceSize expectedBytes)
+	{
+		SCOPED_TRACE(port);
+		ASSERT_NE(expectedSSBO, nullptr);
+		const DataOutputResolution resolved = body.ResolveOutput(port, *m_cache, ctx);
+		ASSERT_TRUE(resolved.valid());
+		EXPECT_EQ(resolved.descriptorType, vk::DescriptorType::eStorageBuffer);
+		EXPECT_EQ(resolved.buffer.buffer, expectedSSBO->buffer());
+		EXPECT_EQ(resolved.buffer.range, expectedBytes);
+		EXPECT_EQ(resolved.trackedBuffer, static_cast<const Buffer*>(expectedSSBO));
+		EXPECT_EQ(resolved.trackedImage, nullptr);
+	};
+	expectPort("pointLights", lighting->GetPointLightSSBO(),
+	           2u * sizeof(PointLightStruct));
+	expectPort("sunLights", lighting->GetSunLightSSBO(),
+	           1u * sizeof(SunLightStruct));
+	expectPort("spotLights", lighting->GetSpotLightSSBO(),
+	           3u * sizeof(SpotLightStruct));
+	expectPort("areaLights", lighting->GetAreaLightSSBO(),
+	           4u * sizeof(AreaLightStruct));
+
+	PointLightStruct point = points[0];
+	point.power = 6.0f;
+	lighting->UpdatePointLight(point, 0);
+	SunLightStruct sun = suns[0];
+	sun.power = 6.0f;
+	lighting->UpdateSunLight(sun, 0);
+	SpotLightStruct spot = spots[0];
+	spot.power = 6.0f;
+	lighting->UpdateSpotLight(spot, 0);
+	AreaLightStruct area = areas[0];
+	area.power = 6.0f;
+	lighting->UpdateAreaLight(area, 0);
+
+	EXPECT_EQ(lighting->GetPointLightCount(), 2u);
+	EXPECT_EQ(lighting->GetPointLightCapacity(), 2u);
+	EXPECT_EQ(lighting->GetSunLightCount(), 1u);
+	EXPECT_EQ(lighting->GetSunLightCapacity(), 1u);
+	EXPECT_EQ(lighting->GetSpotLightCount(), 3u);
+	EXPECT_EQ(lighting->GetSpotLightCapacity(), 3u);
+	EXPECT_EQ(lighting->GetAreaLightCount(), 4u);
+	EXPECT_EQ(lighting->GetAreaLightCapacity(), 4u);
+	expectPort("pointLights", lighting->GetPointLightSSBO(),
+	           2u * sizeof(PointLightStruct));
+	expectPort("sunLights", lighting->GetSunLightSSBO(),
+	           1u * sizeof(SunLightStruct));
+	expectPort("spotLights", lighting->GetSpotLightSSBO(),
+	           3u * sizeof(SpotLightStruct));
+	expectPort("areaLights", lighting->GetAreaLightSSBO(),
+	           4u * sizeof(AreaLightStruct));
 }

@@ -2,8 +2,6 @@
 
 #include "shared/TestVulkanShared.hpp"
 
-#include "render/buffers/CPUBuffer.hpp"
-#include "render/buffers/InteropBuffer.hpp"
 #include "render/buffers/StagingBuffer.hpp"
 #include "render/buffers/GPUBuffer.hpp"
 #include "render/buffers/UniformBuffer.hpp"
@@ -375,10 +373,10 @@ TEST_F(BufferTest, BufferAccessor_ReturnsValidHandle)
 }
 
 // ===========================================================================
-// External storage views
+// Vulkan interop capability
 // ===========================================================================
 
-TEST_F(BufferTest, VulkanInteropPlanReportsConsistentStorageCapability)
+TEST_F(BufferTest, VulkanInteropPlanReportsConsistentExportCapability)
 {
 	if (!m_hasVulkan)
 	{
@@ -387,8 +385,6 @@ TEST_F(BufferTest, VulkanInteropPlanReportsConsistentStorageCapability)
 
 	const bridge::VulkanInteropPlan plan = bridge::QueryVulkanInterop(
 		static_cast<VkPhysicalDevice>(*PhysicalDevice()));
-	if (plan.storageBufferExternalMemory)
-		EXPECT_TRUE(plan.externalMemory);
 	if (!plan.externalMemory)
 	{
 		EXPECT_EQ(plan.backend, bridge::Backend::CPU);
@@ -401,127 +397,4 @@ TEST_F(BufferTest, VulkanInteropPlanReportsConsistentStorageCapability)
 	EXPECT_FALSE(plan.deviceExtensions.empty());
 	EXPECT_NE(plan.externalHandleType,
 	          static_cast<VkExternalMemoryHandleTypeFlagBits>(0));
-}
-
-TEST_F(BufferTest, CPUBuffer_HostVisibleStorageExposesHostPointerView)
-{
-	if (!m_hasVulkan)
-	{
-		GTEST_SKIP() << "No Vulkan-capable GPU found.";
-	}
-
-	constexpr vk::DeviceSize kSize = 256;
-	CPUBuffer buf(*m_device, PhysicalDevice(), kSize,
-	              vk::BufferUsageFlagBits::eStorageBuffer |
-	                  vk::BufferUsageFlagBits::eTransferSrc |
-	                  vk::BufferUsageFlagBits::eTransferDst,
-	              "HostStorage");
-	const auto view = buf.ExternalMemory();
-	ASSERT_TRUE(view.has_value());
-	EXPECT_EQ(view->kind, bridge::ExternalMemoryKind::HostPointer);
-	EXPECT_EQ(view->nativeHandle,
-	          static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(buf.Data())));
-	EXPECT_EQ(view->nativeHandle,
-	          static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(buf.Map())));
-	EXPECT_GE(view->allocationSize, static_cast<std::uint64_t>(kSize));
-
-	const std::uint64_t generation = buf.ExternalGeneration();
-	EXPECT_NE(generation, 0u);
-	buf.Write(nullptr, 0);
-	EXPECT_EQ(buf.ExternalGeneration(), generation);
-	EXPECT_EQ(buf.ExternalMemory()->nativeHandle, view->nativeHandle);
-
-	CPUBuffer recreated(*m_device, PhysicalDevice(), kSize,
-	                    vk::BufferUsageFlagBits::eStorageBuffer, "HostStorage2");
-	EXPECT_NE(recreated.ExternalGeneration(), generation);
-}
-
-TEST_F(BufferTest, GPUBuffer_DeviceLocalHasNoExternalView)
-{
-	if (!m_hasVulkan)
-	{
-		GTEST_SKIP() << "No Vulkan-capable GPU found.";
-	}
-
-	GPUBuffer buf(*m_device, PhysicalDevice(), *m_queue, m_graphicsQueueFamily, 64,
-	              vk::BufferUsageFlagBits::eStorageBuffer, "LocalStorage");
-	EXPECT_FALSE(buf.ExternalMemory().has_value());
-	EXPECT_EQ(buf.ExternalGeneration(), 0u);
-}
-
-TEST_F(BufferTest, ExportableGPUBuffer_ExposesOpaqueHandleAndGeneration)
-{
-	if (!m_hasVulkan)
-	{
-		GTEST_SKIP() << "No Vulkan-capable GPU found.";
-	}
-
-	neurus::test::ExportableDevice context;
-	if (!context.Create(PhysicalDevice(), m_graphicsQueueFamily))
-	{
-		GTEST_SKIP() << "Vulkan storage-buffer external-memory export is unsupported.";
-	}
-
-	constexpr vk::DeviceSize kSize = 256;
-	const vk::BufferUsageFlags usage = vk::BufferUsageFlags(
-		vk::BufferUsageFlagBits::eStorageBuffer) |
-		vk::BufferUsageFlagBits::eTransferSrc |
-		vk::BufferUsageFlagBits::eTransferDst;
-	GPUBuffer buf(*context.device, PhysicalDevice(), *context.queue,
-	              m_graphicsQueueFamily, kSize, usage, "ExportStorage",
-	              context.handleType);
-	const auto view = buf.ExternalMemory();
-	ASSERT_TRUE(view.has_value());
-	EXPECT_EQ(view->kind, bridge::ExternalMemoryKind::OpaqueHandle);
-	EXPECT_NE(view->nativeHandle, 0u);
-	EXPECT_GE(view->allocationSize, static_cast<std::uint64_t>(kSize));
-
-	const std::uint64_t generation = buf.ExternalGeneration();
-	EXPECT_NE(generation, 0u);
-	EXPECT_EQ(buf.ExternalMemory()->nativeHandle, view->nativeHandle);
-	EXPECT_EQ(buf.ExternalGeneration(), generation);
-
-	GPUBuffer recreation(*context.device, PhysicalDevice(), *context.queue,
-	                     m_graphicsQueueFamily, kSize, usage, "ExportStorage2",
-	                     context.handleType);
-	EXPECT_NE(recreation.ExternalGeneration(), generation);
-	ASSERT_TRUE(recreation.ExternalMemory().has_value());
-	EXPECT_EQ(recreation.ExternalMemory()->kind, bridge::ExternalMemoryKind::OpaqueHandle);
-}
-
-TEST_F(BufferTest, ExportableInteropBuffer_AcceptsUsageAndExposesView)
-{
-	if (!m_hasVulkan)
-	{
-		GTEST_SKIP() << "No Vulkan-capable GPU found.";
-	}
-
-	neurus::test::ExportableDevice context;
-	if (!context.Create(PhysicalDevice(), m_graphicsQueueFamily))
-	{
-		GTEST_SKIP() << "Vulkan storage-buffer external-memory export is unsupported.";
-	}
-
-	constexpr vk::DeviceSize kSize = 128;
-	InteropBuffer buf(*context.device, PhysicalDevice(), kSize, context.handleType,
-	                  "InteropStorage",
-	                  vk::BufferUsageFlagBits::eStorageBuffer |
-	                      vk::BufferUsageFlagBits::eTransferSrc |
-	                      vk::BufferUsageFlagBits::eTransferDst);
-	EXPECT_EQ(buf.GetDescriptorInfo().range, kSize);
-	EXPECT_GE(buf.AllocationSize(), kSize);
-	const auto view = buf.ExternalMemory();
-	ASSERT_TRUE(view.has_value());
-	EXPECT_EQ(view->kind, bridge::ExternalMemoryKind::OpaqueHandle);
-	EXPECT_NE(view->nativeHandle, 0u);
-	EXPECT_EQ(buf.ExportHandle(), view->nativeHandle);
-	EXPECT_GE(view->allocationSize, static_cast<std::uint64_t>(kSize));
-	const std::uint64_t generation = buf.ExternalGeneration();
-	EXPECT_NE(generation, 0u);
-
-	InteropBuffer recreation(*context.device, PhysicalDevice(), kSize, context.handleType,
-	                         "InteropStorage2");
-	EXPECT_NE(recreation.ExternalGeneration(), generation);
-	ASSERT_TRUE(recreation.ExternalMemory().has_value());
-	EXPECT_EQ(recreation.ExternalMemory()->kind, bridge::ExternalMemoryKind::OpaqueHandle);
 }

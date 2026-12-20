@@ -27,15 +27,13 @@ PassFactory::PassFactory(const vk::raii::Device& device,
                            const uint32_t numSets,
                            SharedQueue& graphicsQueue,
                            const uint32_t queueFamilyIndex,
-                           RenderCache& cache,
-                           vk::ExternalMemoryHandleTypeFlagBits externalMemoryHandleType)
+                           RenderCache& cache)
 	: m_cache(cache)
 	, m_device(device)
 	, m_physicalDevice(physicalDevice)
 	, m_numSets(numSets)
 	, m_graphicsQueue(graphicsQueue)
 	, m_queueFamilyIndex(queueFamilyIndex)
-	, m_externalMemoryHandleType(externalMemoryHandleType)
 {
 }
 
@@ -98,7 +96,7 @@ std::unique_ptr<Pass> PassFactory::Create(std::string_view kind,
 		const std::string keyPrefix = node.empty()
 		                                  ? std::string("NeuralPass")
 		                                  : "NeuralPass/" + std::string(node);
-		return std::make_unique<NeuralPass>(std::move(shader), m_externalMemoryHandleType, keyPrefix);
+		return std::make_unique<NeuralPass>(std::move(shader), keyPrefix);
 	}
 	if (kind == "GeometryPass")
 	{

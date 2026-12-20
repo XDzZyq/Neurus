@@ -9,12 +9,8 @@
 
 #pragma once
 
-#include "neurus_bridge/ExternalMemory.hpp"
-
 #include <vulkan/vulkan.hpp>
 
-#include <cstdint>
-#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -44,9 +40,7 @@ public:
 	void SetInput(std::string name, Image* image);
 	void SetOutput(std::string name, Image* image);
 	void SetInputBuffer(std::string_view name, vk::DescriptorBufferInfo descriptor,
-	                    Buffer* tracked = nullptr,
-	                    std::optional<bridge::ExternalMemoryView> externalView = std::nullopt,
-	                    std::uint64_t externalGeneration = 0);
+	                    Buffer* tracked = nullptr);
 	void SetInputImageDescriptor(std::string name, vk::DescriptorImageInfo info,
 	                             vk::DescriptorType type);
 
@@ -65,19 +59,11 @@ public:
 	/// @brief Tracked buffer behind a data-node buffer input, or nullptr.
 	const Buffer* InputBufferResource(std::string_view port) const;
 
-	/// @brief External-memory view paired with a data-node buffer input, if any.
-	std::optional<bridge::ExternalMemoryView> InputBufferExternalView(std::string_view port) const;
-
-	/// @brief Allocation generation paired with a data-node buffer input, or 0.
-	std::uint64_t InputBufferExternalGeneration(std::string_view port) const;
-
 private:
 	std::unordered_map<std::string, Image*> m_inputs;
 	std::unordered_map<std::string, Image*> m_outputs;
 	std::unordered_map<std::string, vk::DescriptorBufferInfo> m_inputBuffers;
 	std::unordered_map<std::string, Buffer*> m_inputBufferResources;
-	std::unordered_map<std::string, std::optional<bridge::ExternalMemoryView>> m_inputBufferExternalViews;
-	std::unordered_map<std::string, std::uint64_t> m_inputBufferExternalGenerations;
 	std::unordered_map<std::string, DataInputImageDescriptor> m_inputImageDescriptors;
 };
 

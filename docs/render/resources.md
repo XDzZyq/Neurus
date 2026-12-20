@@ -196,66 +196,87 @@ The shadow intensity array (R8_UNORM, layered 2D_ARRAY) is created via `RenderCa
 - `RenderCache::RemoveEnvironmentGPU(envId)` installs a table without the entry; the cubemaps live on in any table a submitted frame still holds.
 - The `Environment` data node resolves its `irradiance`/`prefiltered` outputs to the selected environment's cubemap textures, or to `RenderCache::GetFallbackEnvironmentCube()` when no environment is selected. The fallback cube is owned by `RenderCache`; `LightingPass` declares `clearWhenUndefined` on its fallback-image reads so the graph clears the cube if it is still Undefined.
 
-## Storage buffers and external views
+## Storage buffers
 
-Renderer storage buffers are `Buffer` subclasses (`src/render/buffers/`):
-`CPUBuffer` is a permanently mapped host-visible coherent allocation
-(`ExternalMemoryKind::HostPointer`), `GPUBuffer` is device-local with staging
-(`OpaqueHandle` only when allocated with an external handle type), and
-`InteropBuffer` is a dedicated device-local export allocation. `Buffer`
-exposes `ExternalMemory()` (empty when the allocation has no external view) and
-`ExternalGeneration()` (zero without an external view; otherwise the generated
-allocation identity). `Buffer::createBuffer` adds
-`VkExternalMemoryBufferCreateInfo` and a dedicated `VkExportMemoryAllocateInfo`
-when a handle type is supplied; `GPUBuffer` creates the Bridge
-`ExternalBuffer` handle and fails allocation if the driver cannot export it.
-Bridge's `QueryVulkanInterop` reports the required device extensions, handle
-type and storage-buffer exportability (`VulkanInteropPlan::storageBufferExternalMemory`);
-`DefaultStorageBufferExternalHandleType` returns a handle only when that plan
-reports storage-buffer export, and device-local default allocations expose no
-external view.
+Renderer storage buffers are ordinary Vulkan `Buffer` subclasses
+(`src/render/buffers/`): `CPUBuffer` is a permanently mapped host-visible
+coherent allocation, and `GPUBuffer` is device-local with staging. There is no
+storage-mode switch, external-memory view or allocation generation on `Buffer`;
+renderer storage buffers are normal device-local or host-visible resources.
 
-`ArrayBuffer<T>` selects its backing through `StorageBufferMode`
-(`src/render/buffers/Buffer.hpp`):
-
-| Mode | Backing | External view |
-|---|---|---|
-| `DeviceLocal` (default) | `GPUBuffer` | none (`ExternalGeneration()` is 0) |
-| `DeviceExportable` | `GPUBuffer` with a dedicated exportable allocation | `OpaqueHandle` via Bridge `ExternalBuffer` |
-| `HostVisibleExternal` | mapped `CPUBuffer` | `HostPointer` (mapped address) |
+`ArrayBuffer<T>` owns one lazily created device-local `GPUBuffer` and adds
+`eTransferSrc | eTransferDst` to its usage flags so every array can serve as a
+copy source or destination:
 
 - `ArrayBuffer<T>::Upload` grows the capacity through `Resize` when the new
   element count exceeds it, then writes in place; `Update` overwrites one
   element; `Resize` copies old contents to a new backing and releases the old
   one at zero size. `size()` is the logical element count and `capacity()` the
-  allocated element count.
-- `SetStorageMode` recreates an allocated backing at the same capacity, copies
-  existing contents and changes the mode; `SetExternalMemoryHandleType`
-  configures the export handle for later `DeviceExportable` allocations.
-- In-place writes (`Upload`/`Update`/`Write`) preserve the backing allocation,
-  its external handle and `ExternalGeneration()`. Resize, backing recreation or
-  a storage-mode switch creates a new allocation and advances the generation.
-- `BufferResource()` returns the non-owning backing `Buffer*` (null when
-  uninitialised) in every mode; `ExternalMemory()`/`ExternalGeneration()`
-  forward the backing allocation. `GetDescriptorInfo(offset, range)` names a
-  logical descriptor range that may be smaller than the driver allocation size
-  (`ExternalMemoryView::allocationSize` is the allocation, not the logical
-  range).
-- The keyed pool in `RenderCache` (`AcquireExternalBuffer`, etc.) is separate
-  from data-node storage: it owns host-visible `CPUBuffer` or device-external
-  `InteropBuffer` entries keyed per consumer role, with the same
-  generation-on-recreate rule.
+  allocated element count; `gpuBuffer()` and `buffer()` expose the tracked
+  backing or null before allocation.
+- In-place writes (`Upload`/`Update`) preserve the backing allocation. Resize or
+  backing recreation swaps the `VkBuffer` handle, so consumers resolve the
+  tracked buffer again each frame instead of caching a descriptor across
+  resizes.
+- Logical ranges may be smaller than the driver allocation. Data-node providers
+  resolve a logical descriptor range (`count * sizeof(struct)` for light SSBOs)
+  while graph tracking names the whole tracked `Buffer`.
+
+## Neural transport buffers
+
+Neural inputs and outputs do not use renderer `Buffer` subclasses. `RenderCache`
+owns `std::unique_ptr<bridge::ExternalBufferPool>` (`rc_neuralBuffers`),
+constructed from the cache's raw device and physical-device handles, and exposes
+a thin wrapper:
+
+- `RenderCache::SupportsNeuralBackend(selection)` asks
+  `bridge::ExternalBufferPool::Supports(selection)`. CPU selections with device
+  index 0 are supported; invalid backend/index selections return false. CUDA is
+  supported only when the backend is `CUDA`, the device index is non-negative,
+  and the physical device reports transfer-buffer exportability
+  (`QueryVulkanInterop(physicalDevice).externalMemory` and a nonzero
+  `externalHandleType`); unsupported CUDA selections return false. This is the
+  single gate for CUDA transport capability.
+- `RenderCache::AcquireNeuralBuffer(key, size, selection)` calls the pool's
+  `Acquire`. A matching key, byte size and backend selection reuses the pooled
+  `std::shared_ptr<bridge::ExternalBuffer>` and generation; a mismatch allocates
+  a new buffer with a monotonic nonzero generation, replaces the entry and
+  retains the replaced allocation in retired storage until `Clear()`. Outstanding
+  shared-pointer leases stay valid after replacement and clear.
+- `RenderCache::ClearNeuralBuffers()` calls the pool's `Clear()`. The caller
+  must have drained in-flight frames and synchronized accelerator imports;
+  `CleanScreenSpace()` leaves the pool intact, and `Clean()` clears the pooled
+  entries through `ClearNeuralBuffers()` as part of full teardown while keeping
+  the pool object.
+
+Bridge owns the transport path and allocation internally from the
+`BackendSelection`: CPU selections allocate mapped coherent host-visible
+transfer buffers (`TRANSFER_SRC | TRANSFER_DST`) exposed as `HostPointer` views;
+CUDA selections allocate dedicated device-local exportable transfer buffers
+with the plan's handle type exposed as `OpaqueHandle` views and close the
+exported handle on destruction. `ExternalBuffer` records tightly packed copies
+and the barriers for its internal buffer into a caller-supplied command buffer;
+it never records image barriers, queue submissions or host waits. Neurus owns
+the normal `VkImage`/`VkBuffer` resources, graph layout transitions and
+normal-resource barriers, command submission, host waits, and the drain,
+synchronize and clear lifecycle.
+
+The renderer drains in-flight frames and synchronizes the neural backend before
+clearing the pool on a scene-extent resize or a backend-selection change. A
+synchronization failure retains the previous selection and pool rather than
+freeing live handles (a resize still cleans screen-space resources).
+`DeferredRenderer` holds no `VulkanInteropPlan`, storage-mode or
+external-handle fields; CUDA resolution queries only `SupportsNeuralBackend`.
 
 ## LightingCache
 
-`LightingCache` (`src/render/resources/LightingCache.hpp`) manages the point, sun, spot and area light SSBOs as four `ArrayBuffer<T>` instances - defaulting to `DeviceLocal` and switchable to `DeviceExportable` or `HostVisibleExternal` - plus the two LTC lookup textures (`GetLTC(1)`/`GetLTC(2)`).
+`LightingCache` (`src/render/resources/LightingCache.hpp`) manages the point, sun, spot and area light SSBOs as four normal device-local `ArrayBuffer<T>` instances (each backed by a `GPUBuffer`), plus the two LTC lookup textures (`GetLTC(1)`/`GetLTC(2)`).
 
-- Built by `UploadManager` (it needs a queue) and handed over with `RenderCache::SetLightingCache(std::unique_ptr<LightingCache>)`, so `RenderCache` never has to store a queue/qfi of its own; `RenderCache` forwards its external handle type and any pending storage mode to the attached cache.
-- Updated via `RenderCache::UpdateLighting(lightDict)` - accepts per-light `LightUpload` values keyed by light UID. Each light kind owns an `ArrayBuffer`; the full `Update*Lights` rebuild stores the vector and uploads it (an empty vector sets the logical count to zero and may retain capacity), and the single-element `Update*Light` overwrites one SSBO element and the retained vector.
-- `SetStorageMode(mode)` switches all four arrays, recreates their allocated backing buffers at the current capacity and re-uploads the retained light vectors; capacity and logical counts are preserved but every external view and generation is invalidated, so the caller must drain in-flight frames and synchronize any accelerator consumer first. `RenderCache::SetLightingStorageMode(mode)` forwards to the attached cache and records the configured mode.
-- `Get*LightBuffer()` returns each SSBO as a mode-neutral tracked `Buffer*` (null when no backing buffer has been allocated); the legacy `Get*SSBO()` accessors return `const GPUBuffer*` and are null in `HostVisibleExternal` or when uninitialised. `Get*LightCount()`/`Get*LightCapacity()` report logical and allocated element counts; a zero logical count still resolves no `LightingData` output.
+- Built by `UploadManager` (it needs a queue) and handed over with `RenderCache::SetLightingCache(std::unique_ptr<LightingCache>)`, so `RenderCache` never has to store a queue/qfi of its own.
+- Updated via `RenderCache::UpdateLighting(lightDict)` - accepts per-light `LightUpload` values keyed by light UID. Each light kind owns an `ArrayBuffer`; the full `Update*Lights` rebuild uploads the supplied vector into the SSBO (an empty vector sets the logical count to zero and may retain capacity), and the single-element `Update*Light` writes one SSBO element through the mapped staging path. `LightingCache` retains no host-side light vectors.
+- `Get*SSBO()` returns each light array as a normal `const GPUBuffer*` (null before allocation or when uninitialised). `Get*LightCount()`/`Get*LightCapacity()` report logical and allocated element counts; a zero logical count still resolves no `LightingData` output.
 - `RenderCache::GetLightingCache()` returns the `LightingCache` for per-frame SSBO binding by `LightingPass`.
-- The `LightingData` data node exposes `pointLights`, `sunLights`, `spotLights` and `areaLights` as `StorageBuffer` outputs resolving these SSBOs; `AreaLightLUT` exposes `ltc1` and `ltc2` as `sampler2D` outputs resolving the LTC textures.
+- The `LightingData` data node exposes `pointLights`, `sunLights`, `spotLights` and `areaLights` as `StorageBuffer` outputs resolving these normal SSBOs; `AreaLightLUT` exposes `ltc1` and `ltc2` as `sampler2D` outputs resolving the LTC textures.
 - Also defines `PointLightStruct`, `SunLightStruct` (std140-compatible, 48 bytes), `SpotLightStruct` and `AreaLightStruct` (64 bytes), and `LightingPushConstants` (176 bytes) - byte-for-byte matches with the GLSL shaders.
 
 Per-member std140/std430 offset tables for the light structs were dropped; only the total sizes are `static_assert`-guarded, so member-by-member offsets now live only on the GLSL side (worth re-documenting).
@@ -271,29 +292,26 @@ values resolve per frame through `ResolveDataOutput()`
 | `Camera` | `camera` (`CameraUBO`) | `CameraGPU` active-frame uniform buffer |
 | `Environment` | `irradiance`, `prefiltered` (`samplerCube`) | `EnvironmentGPU` textures, or the fallback environment cube |
 | `AreaLightLUT` | `ltc1`, `ltc2` (`sampler2D`) | `LightingCache` LTC tables |
-| `LightingData` | `pointLights`, `sunLights`, `spotLights`, `areaLights` (`StorageBuffer`) | `LightingCache` SSBOs |
+| `LightingData` | `pointLights`, `sunLights`, `spotLights`, `areaLights` (`StorageBuffer`) | `LightingCache` normal SSBOs |
 
 Resolving an output returns the descriptor the consumer writes plus the tracked
 `Image*`/`Buffer*` that participates in graph access planning (null for
-untracked handles such as the camera UBO). For a buffer provider it also
-returns the tracked buffer's external-memory view and allocation generation
-(`DataOutputResolution::externalBufferView`/`externalBufferGeneration`).
-`LightingData` resolves each light kind from `Get*LightBuffer()` and its logical
-light count: the descriptor range is `count * sizeof(struct)` (the live light
-payload, not the buffer's larger capacity), and the output is invalid when the
-tracked buffer is missing or the logical light count/byte size is zero.
-`ResolvePassResources` passes descriptor, tracked buffer, external view and
-generation into `PassResources::SetInputBuffer`;
-`InputBufferResource`, `InputBufferExternalView` and
-`InputBufferExternalGeneration` retain them for consumers such as zero-copy
-`NeuralPass` buffer inputs (which check the generation against the live
-`Buffer` before import).
+untracked handles such as the camera UBO). `DataOutputResolution` carries only
+those descriptor and tracked fields; there is no external-memory view or
+allocation generation. `LightingData` resolves each light kind from `Get*SSBO()`
+and its logical light count: the descriptor range is `count * sizeof(struct)`
+(the live light payload, not the buffer's larger capacity), and the output is
+invalid when the tracked buffer is missing or the logical light count/byte size
+is zero. `ResolvePassResources` passes descriptor and tracked buffer into
+`PassResources::SetInputBuffer`; `InputBufferResource` retains the tracked
+`Buffer*` for consumers such as `NeuralPass`, which copies the logical range
+through its pooled Bridge transport buffer.
 
 Data-node outputs are not graph-allocated images and are not installed in
 `RenderCache::ResourcePlan`; their concrete resources participate in the access
-plan by pointer identity and tracked state. A provider must leave an external
-resource in a valid state before execution or declare its access so the planner
-can transition or clear it, as the fallback environment cube does through
+plan by pointer identity and tracked state. A provider must leave its resource
+in a valid state before execution or declare its access so the planner can
+transition or clear it, as the fallback environment cube does through
 `clearWhenUndefined`.
 
 ## CameraGPU

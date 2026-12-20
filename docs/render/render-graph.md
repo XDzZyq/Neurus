@@ -388,7 +388,7 @@ both `rgba16f`/`float16`) with its identity manifest.
   required read-only `StorageBuffer`/`UniformBuffer` input. `dtype` is the
   actual tensor layout dtype and must be bridge-supported (`float16`, `float32`,
   `float64`, `bfloat16`, `int32`, `int64`, `uint8`, `uint32`, `bool`); buffers
-  are zero-copy and never cast.
+  are copied through Bridge transport buffers and never cast.
 
 | Format | Storage dtype / channels | Input socket | Default output usage |
 |---|---|---|---|
@@ -414,65 +414,94 @@ sources. Outputs carry manifest tags and fan out normally; they may feed other
 passes, including other neural image inputs when formats match. The Shader
 Editor shows only Python code for this node.
 
-#### Per-port execution and zero-copy inputs
+#### Per-port execution and Bridge transport
 
 `NeuralPass` stores ordered per-port records from the manifest. Each image port
-has its graph `Image*`, pooled external lease (`CPUBuffer` host-visible on CPU
-or exportable `InteropBuffer` on CUDA, acquired through
-`RenderCache::AcquireExternalBuffer`), extent, channels, bytes per pixel and
-`TensorSpec`, keyed `keyPrefix::Input::<name>` / `keyPrefix::Output::<name>`
-(so multiple neural nodes never share pool keys). On the render thread
-`PrepareGraphFrame()` validates every image port's format, usage, single layer,
-render extent and matching extents across ports (including the depth aspect for
-`d32sfloat`), acquires and validates one pooled external buffer per image
-port, computes per-format byte sizes, captures the camera snapshot and resolves
-buffer ports. `RecordRead`/`RecordWrite` loop the ports and record one
-`vk::BufferImageCopy` per image with that port's extent, format and aspect;
-they emit no barriers and write no buffer state. Every output must be prepared
-before `MarkOutputReady()` permits `RecordWrite`, and `MarkOutputReady()` is
-called only after inference succeeds.
+holds its graph `Image*`, a shared Bridge transport lease
+(`std::shared_ptr<bridge::ExternalBuffer>`, acquired through
+`RenderCache::AcquireNeuralBuffer` with key `keyPrefix::Input::<name>` or
+`keyPrefix::Output::<name>` so multiple neural nodes never share pool keys),
+extent, channels, bytes per pixel, format and `TensorSpec`. Each buffer input
+holds its tracked source `Buffer*`, descriptor, logical byte size, shared Bridge
+transport buffer keyed `keyPrefix::Buffer::<name>`, and `TensorSpec`.
 
-Camera ports read `CameraGPU::GetData()` once per frame and capture the active
-frame matrices in the request; all camera inputs of one pass share that
-snapshot, and `NeuralPass` owns no camera state, camera UBO or extra GPU
-resource. The executor copies the raw column-major matrices into a CPU float32
-DLPack producer shaped `(2, 4, 4)` per camera input; the runtime always moves
-it with `.to(device)`, transposes the two slices and passes `Camera` instances
-whose row-major `view_proj`/`view` match the shared `CameraUBO`.
+`RenderGraph::Execute` calls `NeuralPass::SetNeuralBackend(neural->selection)`
+on both the sequential and parallel execution paths before
+`PrepareGraphFrame()`, so every transport buffer acquired through
+`RenderCache::AcquireNeuralBuffer()` uses the resolved
+`bridge::BackendSelection`.
 
-Buffer inputs are zero-copy from the tracked data-node `Buffer`
-(`PassResources::InputBufferResource`), its external-memory view and allocation
-generation. `PrepareBufferPort` validates the descriptor, the tracked buffer,
-the view kind against the selected backend (`HostPointer` on CPU,
-`OpaqueHandle` on CUDA), non-empty handle/allocation, the generation and live
-view against `Buffer::ExternalGeneration()`/`ExternalMemory()`, and the
-descriptor's logical range (`VK_WHOLE_SIZE` resolves against the buffer size;
-zero logical bytes are rejected before any import). The manifest shape resolves
-against the logical byte size: static dimensions must be positive and
-non-overflowing, exactly one dynamic symbol is supported (repeated occurrences
-require an exact integer root), the byte size must divide by the static unit and
-yield a positive dimension within `int64`, the resolved tensor byte size must
-equal the logical byte size, and the allocation size must be at least the
-tensor byte size. A light SSBO such as `pointLights` therefore resolves
-`("N", 12)` float32 from `count * 48` bytes, independent of the buffer's
-larger capacity. `NeuralPass` records no pooled copy for a buffer input:
-`CollectGraphAccesses` adds `HostRead` (timing After) in `NeuralRead` for a
-host-visible CPU view, or `ExternalRead` (timing Before) in `NeuralRead` for a
-CUDA opaque handle, and the static `ShaderRead`/`Pass` access plan entry for a
-NeuralPass buffer input is suppressed. Image-port accesses are declared as
-`GraphPortAccessOverrides` (`TransferRead` in `NeuralRead`, `TransferWrite` in
-`NeuralWrite`) plus the pooled buffer transfer/host/external markers from
-`CollectGraphAccesses`; the graph plans and emits every barrier. `NeuralPass`
-remains self-managed with no Vulkan descriptor bindings for its ports
-(`SelfManagedBindings()` returns `{0}` and `GetIO()` is empty).
+On the render thread `PrepareGraphFrame()` validates every image port's format,
+usage, single layer, render extent and matching extents across ports (including
+the depth aspect for `d32sfloat`), computes per-format byte sizes, acquires one
+pooled transport buffer per image port, leaves camera input bindings unbound,
+and resolves buffer ports. Buffer preparation validates the descriptor and tracked
+data-node buffer, resolves `VK_WHOLE_SIZE` against the buffer size and rejects
+zero logical bytes; the manifest shape resolves against the logical byte size
+(static dimensions must be positive and non-overflowing, exactly one dynamic
+symbol is supported, repeated occurrences require an exact integer root, the
+byte size must divide by the static unit and yield a positive dimension within
+`int64`, and the resolved tensor byte size must equal the logical byte size). A
+light SSBO such as `pointLights` therefore resolves `("N", 12)` float32 from
+`count * 48` bytes, independent of the buffer's larger capacity. It then
+acquires a transport buffer for that logical size. Each input/output binding
+carries `ExternalBuffer::View()` and the resolved `TensorSpec`; a failure clears
+pending state and rethrows.
+
+`RecordRead` calls `ExternalBuffer::RecordImageToBuffer` for each image input
+and `ExternalBuffer::RecordBufferToBuffer` (source buffer at descriptor offset,
+logical byte size) for each buffer input; `RecordWrite` calls
+`ExternalBuffer::RecordBufferToImage` for every output. Image copies pass a
+`bridge::ExternalImageCopyRegion{image, format, aspectMask, extent}` (defaults
+`VK_NULL_HANDLE`, `VK_FORMAT_UNDEFINED`, `VK_IMAGE_ASPECT_COLOR_BIT`, `{0, 0}`).
+Bridge validates the non-null command buffer and image, nonzero extent, a
+supported format whose exact extent × bytes-per-pixel matches the transport
+buffer size, and an aspect mask matching the format: depth aspect
+(`VK_IMAGE_ASPECT_DEPTH_BIT`) for `d32sfloat` (`VK_FORMAT_D32_SFLOAT`) and color
+aspect (`VK_IMAGE_ASPECT_COLOR_BIT`) for color formats. Each image copy records
+one tightly packed mip-0 single-layer `vk::BufferImageCopy` for that extent;
+buffer copies record one `vkCmdCopyBuffer` of the logical byte size. The graph's
+`TransferRead`/`TransferWrite` transitions leave caller images in
+`VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL` (inputs) or
+`VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL` (outputs) before these calls; Bridge
+records no image barriers, only the barriers for its own internal transport
+buffers. The pass records no barriers, no image/buffer state and no
+`vk::BufferImageCopy` itself. The graph still plans normal-resource ordering
+around these calls. Every output must be prepared before `MarkOutputReady()`
+permits `RecordWrite`, and `MarkOutputReady()` is called only after inference
+succeeds.
+
+`RenderGraph::MakeNeuralRequest` reads `CameraGPU::GetData()` once per request
+and copies the active frame matrices into every camera input binding of that
+pass; all camera inputs of one pass share that snapshot, and `NeuralPass` owns
+no camera state, camera UBO or extra GPU resource. The executor copies the raw
+column-major matrices into a CPU float32 DLPack producer shaped `(2, 4, 4)` per
+camera input; the runtime always moves it with `.to(device)`, transposes the
+two slices and passes `Camera` instances whose row-major `view_proj`/`view`
+match the shared `CameraUBO`.
+
+`NeuralPass` declares no accesses for Bridge internal transport buffers. For
+each normal source buffer input, `CollectGraphAccesses` adds
+`GraphBufferAccess{trackedSource, GraphBufferUsage::TransferRead,
+GraphAccessPhase::NeuralRead, GraphAccessTiming::Before}` so the graph
+synchronizes the normal SSBO before Bridge copies it, and suppresses the static
+`ShaderRead`/`Pass` access plan entry for a NeuralPass buffer input. Image-port
+accesses are `GraphPortAccessOverrides` (`TransferRead` in `NeuralRead`,
+`TransferWrite` in `NeuralWrite`); the graph plans and emits every image
+transition and source-buffer barrier, while Bridge owns the barriers for its
+internal buffers. `NeuralPass` emits no `HostRead`/`HostWrite`/`ExternalRead`/
+`ExternalWrite` buffer accesses and remains self-managed with no Vulkan
+descriptor bindings for its ports (`SelfManagedBindings()` returns `{0}` and
+`GetIO()` is empty).
 
 #### Request, executor and runtime
 
 `RenderGraph::Execute` splits each neural node into `NeuralRead` and
-`NeuralWrite` phases: the read submission records the image-to-buffer copies,
-emits `neuralReadAfter`, submits with the graph neural timeline and waits on
-the host; inference runs; the write command buffer emits `neuralWriteBefore`,
-records the copy-back, emits `neuralWriteAfter` and downstream passes follow.
+`NeuralWrite` phases: the read submission records the image-to-buffer and
+buffer-to-buffer copies through Bridge, emits `neuralReadAfter`, submits with
+the graph neural timeline and waits on the host; inference runs; the write
+command buffer emits `neuralWriteBefore`, records the Bridge copy-back, emits
+`neuralWriteAfter` and downstream passes follow.
 `MakeNeuralRequest` fills a `render::NeuralPassRequest` with the compiled
 source, ordered `inputs` (`name`, `kind` = `Image`/`Camera`/`Buffer`, image
 `view`/`TensorSpec`, model dtype, camera snapshot) and ordered `outputs`
@@ -482,34 +511,37 @@ with independent connections; each is resolved independently.
 `DeferredRenderer` only calls `RenderGraph::Execute` like any other graph and
 needs no neural-specific split path.
 
-`NeuralExecutor` validates the request, imports every external view through
-Neurus-Bridge's C++ `ImportExternalMemory(selection, view, TensorSpec)`, builds
-the port-layout JSON (`inputs`: ordered `name`/`kind`/`model_dtype`;
-`outputs`: ordered `name`/`model_dtype`/`storage_dtype`), exports each import
-and each camera CPU `TensorBuffer` `(2, 4, 4)` float32 as a DLPack capsule, and
-calls `PythonRuntime::CallWithDLPack("neurus.render.neural.runtime", "run",
+`NeuralExecutor` validates the request, imports every request view (Bridge
+transport buffer views for image/buffer ports) through Neurus-Bridge's C++
+`ImportExternalMemory(selection, view, TensorSpec)`, builds the port-layout JSON
+(`inputs`: ordered `name`/`kind`/`model_dtype`; `outputs`: ordered
+`name`/`model_dtype`/`storage_dtype`), exports each import and each camera CPU
+`TensorBuffer` `(2, 4, 4)` float32 as a DLPack capsule, and calls
+`PythonRuntime::CallWithDLPack("neurus.render.neural.runtime", "run",
 [source, backend, device_index, port_layout_json], producers)`. Producers are
 ordered inputs in manifest order (image/buffer imports and camera buffers)
 followed by outputs in manifest order. The runtime receives only those four
 strings and the producers: it wraps each with `torch.from_dlpack`, validates
 device and dtype, converts image inputs only when the storage dtype differs
-from the declared model dtype, leaves buffer inputs zero-copy, always moves
-camera producers `.to(device)` and decodes `Camera`, validates target image
-outputs against their expected storage dtype, and calls
-`PassExecutor.execute_into` with the named inputs/outputs and
+from the declared model dtype, leaves buffer inputs in their storage layout
+without dtype conversion, always moves camera producers `.to(device)` and
+decodes `Camera`, validates target image outputs against their expected storage
+dtype, and calls `PassExecutor.execute_into` with the named inputs/outputs and
 `output_storage_dtypes` so output `.to(target.dtype)` happens only when the
 validated model result dtype differs from the target storage dtype. Model
 implementations must not retain input or output tensors past the call: their
-external-memory leases are released when `execute_into` returns. Executor
-cache state remains keyed by source/backend/device. Import leases and exported
-managed tensors stay alive until after `bridge::Synchronize(selection)` on both
-success and failure; a synchronization error on the success path propagates.
-There is no CPU pass-through fallback: any backend resolution, import,
-runtime, validation or write-back error logs, calls `NeuralPass::Cancel()`,
-and rethrows on CPU and CUDA alike, so the frame is cancelled and the output
-graph images are never written.
+transport-buffer leases are released when `execute_into` returns. Executor
+cache state remains keyed by source/backend/device. Bridge import validates
+view kind, backend and size directly; malformed requests or invalid imports
+throw `std::invalid_argument` (wrapped with the `NeuralPass:` prefix). Import
+leases and exported managed tensors stay alive until after
+`bridge::Synchronize(selection)` on both success and failure; a synchronization
+error on the success path propagates. There is no CPU pass-through fallback:
+any backend resolution, import, runtime, validation or write-back error logs,
+calls `NeuralPass::Cancel()`, and rethrows on CPU and CUDA alike, so the frame
+is cancelled and the output graph images are never written.
 
-#### Backend selection and storage mode
+#### Backend selection and transport buffers
 
 The Neural page in Preferences stores `neural_backend`. `DeferredRenderer`
 resolves it through the renderer-owned `render::NeuralPassExecutor` callbacks
@@ -522,30 +554,33 @@ Neurus-Bridge's stateless `SelectBackend`, cross-checks torch's CUDA device
 count and implements the callbacks; `synchronize` waits the current selection
 and `synchronizePrevious` waits the evicted selection once before clearing it.
 
-`DeferredRenderer` maps the resolved backend to data-node storage strategy: no
-neural executor keeps `StorageBufferMode::DeviceLocal`; CPU selects
-`HostVisibleExternal` (permanently mapped coherent storage, `HostPointer`);
-CUDA selects `DeviceExportable` (dedicated device-local exportable storage,
-`OpaqueHandle` through Bridge `ExternalBuffer`). CUDA is accepted only when the
-Vulkan interop plan reports external-memory support, storage-buffer
-exportability (`storageBufferExternalMemory`) and a handle type (the current
-conservative gating), in addition to a matching device UUID and torch CUDA
-device. On a storage-mode change the renderer drains in-flight frames, invokes
-the evicted/previous-selection synchronization callback while the old storage is
-still live, and switches `RenderCache::SetLightingStorageMode`, which recreates
-the light SSBOs and re-uploads the retained light vectors. A synchronization
-failure keeps the previous selection and storage mode (logged); a failed
-exportable switch falls back to CPU selection with host-visible storage. A
-saved CUDA choice on an unsupported device resolves to CPU and remains visible
-in Preferences; changing the preference restarts scene sampling through a
-render-thread control. `VulkanContext` asks Neurus-Bridge for the interop plan
-and enables the returned device extensions.
+`DeferredRenderer` holds no `VulkanInteropPlan`, storage-mode or
+external-handle fields. For a CUDA result it asks only
+`RenderCache::SupportsNeuralBackend(resolved)` (delegating to
+`ExternalBufferPool::Supports`, which requires transfer-buffer exportability
+and a nonzero handle type from `QueryVulkanInterop`); when false it falls back
+to CPU with one generic log line. CPU and CUDA both copy images and SSBOs
+through Bridge-owned transport buffers; there is no lighting storage-mode
+switch or emergency buffer-recreation path. When the resolved selection
+changes, the renderer drains in-flight frames, invokes the
+evicted/previous-selection synchronization callback while the old pool is still
+live, replaces `r_neuralSelection` and calls
+`RenderCache::ClearNeuralBuffers()`; a synchronization failure keeps the
+previous selection and buffer pool (logged). On a scene-extent resize the
+renderer drains in-flight frames, synchronizes the current neural selection,
+clears the neural pool and screen-space resources; a synchronization failure
+keeps the pool. A saved CUDA choice on an unsupported device resolves to CPU
+and remains visible in Preferences; changing the preference restarts scene
+sampling through a render-thread control. `VulkanContext` asks Neurus-Bridge
+for the interop plan and enables the returned device extensions.
 
 External Vulkan/accelerator timeline semaphore waits and signals are future work;
-the current timeline is waited on by the host. Neurus-Bridge provides stateless
-backend selection/import services and handle lifetime; pass contracts, image
-packing, Vulkan allocation, graph execution and neural dispatch remain in
-Neurus. Metal has no GPU sharing backend yet and uses CPU host mapping.
+the current timeline is waited on by the host. Neurus-Bridge owns stateless
+backend selection/import services, transport-buffer allocation/mapping/export,
+copy recording, internal-buffer barriers and pooling; Neurus owns its normal
+Vulkan resources, graph image transitions and normal-resource barriers, command
+submission, host waits, pool drain/synchronize/clear and neural dispatch. Metal
+has no GPU sharing backend yet and uses CPU host mapping.
 
 A pass no longer hand-writes its set layout. Renderer reflection reads the metadata copied by the shader upload request and merges binding numbers, descriptor kinds, stage masks and array counts into Vulkan bindings, including `PARTIALLY_BOUND` for the light SSBOs. Push-constant ranges derive from the same uploaded metadata. Values stay pass-owned; every current push constant is per-mesh, per-light, per-frame or per-selection. Scene pass constructors consume cached GPU shader modules and own their pipelines; graph mapping never reads mutable CPU shader IR or bytecode.
 
@@ -574,13 +609,13 @@ contributes accesses from four sources:
   maps, overlay attachments and transfer buffers;
 - `NeuralPass`: declares per-port accesses split into `NeuralRead` and
   `NeuralWrite` phases. Image ports override the graph image access to
-  `TransferRead`/`TransferWrite`; pooled image buffers add `TransferWrite` plus
-  `HostRead` after timing for host-visible inputs and `TransferRead` plus
-  `HostWrite`/`ExternalWrite` for outputs. Data-node buffer inputs add `HostRead`
-  (After) for CPU host-visible storage or `ExternalRead` (Before) for CUDA
-  opaque-handle storage, and suppress the static `ShaderRead`/`Pass` access.
-  `PrepareGraphFrame()` acquires and validates image external buffers and
-  resolves zero-copy buffer inputs before planning.
+  `TransferRead`/`TransferWrite`; normal source buffer inputs add `TransferRead`
+  with `NeuralRead`/Before timing so the graph synchronizes the SSBO before
+  Bridge copies it, and suppress the static `ShaderRead`/`Pass` access. Bridge
+  internal transport buffers are never graph resources and declare no accesses;
+  the pass emits no `HostRead`/`HostWrite`/`ExternalRead`/`ExternalWrite`
+  buffer accesses. `PrepareGraphFrame()` acquires transport buffers and
+  resolves source buffers before planning.
 
 `GraphAccess.hpp` defines the usage, phase and timing enums and the helpers
 that map them to required image/buffer states.
@@ -607,7 +642,11 @@ emits `neuralReadBefore -> RecordRead -> neuralReadAfter` before the readback
 submission ends and `neuralWriteBefore -> RecordWrite -> neuralWriteAfter` in
 the restarted write command buffer. `Execute()` calls `CommitGraphBarrierPlan`
 to commit final image and buffer states only after every node recorded
-successfully.
+successfully. Before a sequential neural pass runs inference, its completed
+readback submission also commits the phases already executed (earlier nodes and
+that node's read half), so a retry after a request or inference failure keeps
+the states the submitted command buffer actually reached; the parallel path
+commits final states only on success.
 
 A pass `Record`/`RecordRead`/`RecordWrite` must not call
 `Barrier::Transition` for any frame-executed graph resource, nor read

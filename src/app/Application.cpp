@@ -436,8 +436,7 @@ bool Application::InitRenderer()
 			*app_surface,
 			app_mainWindow->getViewportWidth(),
 			app_mainWindow->getViewportHeight(),
-			app_core->RenderDefaults(), app_vkContext->swapchainMaintenanceEnabled(),
-			app_vkContext->vulkanInterop());
+			app_core->RenderDefaults(), app_vkContext->swapchainMaintenanceEnabled());
 	}
 	catch (const std::exception& e)
 	{

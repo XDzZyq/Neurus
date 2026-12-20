@@ -90,8 +90,6 @@ public:
 	 */
 	const vk::PhysicalDeviceFeatures& enabledFeatures() const { return ctx_enabledFeatures; }
 	bool swapchainMaintenanceEnabled() const { return ctx_swapchainMaintenanceEnabled; }
-	const bridge::VulkanInteropPlan& vulkanInterop() const { return ctx_vulkanInterop; }
-	bool externalMemoryEnabled() const { return ctx_vulkanInterop.externalMemory; }
 
 private:
 	static vk::raii::Instance createInstanceInternal(const Options& options, bool* surfaceMaintenance);

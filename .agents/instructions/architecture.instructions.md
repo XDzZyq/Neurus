@@ -238,22 +238,27 @@ for individual resources and RenderGraph when publication depends on other
 uploads. Follow the reference path's payload lifetime, FIFO ordering and GPU
 cache ownership. See the [two upload paths](../../docs/render/resources.md#upload-reference-paths).
 
-Neural ports render through `NeuralPass`: manifest-order image ports acquire
-per-port pooled external leases and copy through graph-owned `NeuralRead` /
-`NeuralWrite` phases; camera ports snapshot `CameraGPU::GetData()` per frame;
-buffer inputs are zero-copy from tracked data-node `Buffer` external views and
-generations (CPU host-visible `HostRead`, CUDA exportable `ExternalRead`), with
-no pooled copy and no static `ShaderRead`/`Pass` access. `NeuralPass` is
-self-managed with no descriptor bindings for its ports.
-`NeuralPassExecutor` callbacks drive `HostVisibleExternal` (CPU),
-`DeviceExportable` (CUDA, requiring Vulkan external-memory and storage-buffer
-export capability) or `DeviceLocal` (no executor) storage. Backend switches
-drain in-flight frames, synchronize the evicted/previous selection while the
-old storage is live, and recreate/re-upload lighting SSBOs before reuse;
-synchronization failure keeps the previous selection/storage mode.
-`NeuralExecutor` keeps imports and managed tensors alive through
-`bridge::Synchronize` and both backends use the same cancel/rethrow error path
-with no CPU pass-through.
+Neural ports render through `NeuralPass`: manifest-order image and buffer ports
+acquire pooled Bridge transport buffers through `RenderCache` and copy through
+`NeuralRead` / `NeuralWrite` phases; camera ports snapshot
+`CameraGPU::GetData()` per request. Image ports use graph-planned `TransferRead` /
+`TransferWrite` transitions; normal source buffer inputs declare `TransferRead`
+with `NeuralRead`/Before timing and suppress the static `ShaderRead`/`Pass`
+access. Bridge owns transport-buffer path selection (CPU mapped host-visible
+`HostPointer` or CUDA dedicated exportable `OpaqueHandle`), copy commands and
+internal-buffer barriers; graph resources never include Bridge internal
+buffers, and no `HostRead`/`HostWrite`/`ExternalRead`/`ExternalWrite` buffer
+accesses are emitted by `NeuralPass`. There is no storage-mode switch or
+zero-copy SSBO/image path. `NeuralPass` is self-managed with no descriptor
+bindings for its ports. `DeferredRenderer` accepts CUDA only through
+`RenderCache::SupportsNeuralBackend` (transfer exportability plus a nonzero
+handle type); backend switches and scene-extent resizes drain in-flight frames
+and synchronize accelerator imports before `ClearNeuralBuffers()`, keeping the
+previous selection and pool if synchronization fails. `NeuralExecutor` validates
+through Bridge import rather than a separate external-view branch, keeps
+imports and managed tensors alive through `bridge::Synchronize`, preserves
+`std::invalid_argument` for malformed requests/imports, and both backends use
+the same cancel/rethrow error path with no CPU pass-through.
 
 ## Vulkan ownership
 
@@ -261,10 +266,22 @@ with no CPU pass-through.
   `QVulkanInstance`) and the `VkSurfaceKHR`, created with
   `platform::CreateSurface` from the viewport's native window handle.
 - Renderer borrows the surface, device and queues and owns everything below
-  them: swapchain, pipelines, command pools and all GPU resources.
+  them: swapchain, pipelines, command pools, ordinary `VkImage`/`VkBuffer`
+  resources, graph layout transitions and normal-resource barriers, command
+  submission and host waits. It owns the `bridge::ExternalBufferPool` inside
+  `RenderCache` and clears it only after draining frames and synchronizing
+  accelerator imports.
+- Neurus-Bridge's optional Vulkan target owns `ExternalBuffer` and
+  `ExternalBufferPool`: backend transport path selection (CPU mapped
+  host-visible or CUDA dedicated exportable), internal buffer allocation/map/
+  export, copy commands and internal-buffer barriers. Renderer, UI, Script and
+  `NeuralExecutor` never choose host-visible vs exportable storage or branch on
+  backend storage modes; `SupportsNeuralBackend` is the single CUDA transport
+  gate and UI knows only whether a backend device exists.
 - UI owns no Vulkan objects; it only exposes the native window handle.
 - No shared ownership of GPU resources across layers. GPU-resource classes
-  `= delete` copy/assign and use `vk::raii` - never a raw `vkDestroy*`.
+  `= delete` copy/assign and use `vk::raii` - never a raw `vkDestroy*`; Bridge
+  Vulkan uses the raw Vulkan C API only inside its own target.
 
 ## Command sessions
 

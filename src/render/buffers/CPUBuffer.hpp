@@ -80,12 +80,6 @@ public:
 	/** @brief No-op: the mapping is held for the buffer's lifetime. */
 	void Unmap() override {}
 
-	/** @brief Exposes the permanent mapping as a HostPointer external view. */
-	std::optional<bridge::ExternalMemoryView> ExternalMemory() const override;
-
-	/** @brief Stable allocation generation for this buffer's mapping. */
-	std::uint64_t ExternalGeneration() const override { return b_generation; }
-
 private:
 	void* h_mapped = nullptr;
 };

@@ -207,7 +207,8 @@ Declare ports in `Pass.__init__`:
   required read-only `StorageBuffer` or `UniformBuffer` input. `dtype` is the
   actual tensor layout dtype and must be bridge-supported (`float16`, `float32`,
   `float64`, `bfloat16`, `int32`, `int64`, `uint8`, `uint32`, `bool`); buffer
-  inputs are zero-copy with no conversion.
+  inputs are copied into Bridge transport buffers and passed with no dtype
+  conversion.
   Connect it from a data-node output of the same type, for example
   `g.connect(g.nodes["lighting_data"].outputs["pointLights"], neural.inputs["points"])`.
   The shape resolves from the logical buffer byte size at execution: static
@@ -300,56 +301,70 @@ backend control arrives, and passes the resolved selection into the graph.
 `NeuralPassExecutor` exposes `resolveBackend`, `isAvailable`, `run`,
 `synchronize` and `synchronizePrevious` callbacks. For each
 `NeuralPassRequest` (compiled source, ordered `Image`/`Camera`/`Buffer` inputs
-with external-memory views, `TensorSpec`, model dtype and camera snapshot,
-ordered image outputs, selection/preference/deviceUUID), `NeuralExecutor`
-imports the external views through C++ `ImportExternalMemory`, builds the
-port-layout JSON, and calls `neurus.render.neural.runtime.run` via
+with Bridge transport-buffer views, `TensorSpec`, model dtype and camera
+snapshot, ordered image outputs, selection/preference/deviceUUID),
+`NeuralExecutor` imports the views through C++ `ImportExternalMemory` (Bridge
+import validates kind, backend and size), builds the port-layout JSON, and
+calls `neurus.render.neural.runtime.run` via
 `PythonRuntime::CallWithDLPack` with four strings (source, backend,
 device_index, port_layout_json) and ordered DLPack producers (inputs in
 manifest order, then outputs). The runtime wraps producers with
 `torch.from_dlpack`, converts image inputs only when the storage dtype differs
-from the model dtype, leaves buffer inputs zero-copy, always moves camera
-producers to the target device, validates outputs, and calls
-`PassExecutor.execute_into`, converting outputs only when the result dtype
-differs from the target storage dtype. C++ keeps every import lease and
-managed tensor alive through `bridge::Synchronize` on success or failure and
-owns synchronization before Vulkan reuses buffers. The runtime never sees raw
-OS handles or selects backends. Any inference, import, validation or
-write-back failure logs, cancels the frame and rethrows on both CPU and CUDA;
-there is no CPU pass-through fallback.
+from the model dtype, leaves buffer inputs in their storage layout without
+dtype conversion, always moves camera producers to the target device,
+validates outputs, and calls `PassExecutor.execute_into`, converting outputs
+only when the result dtype differs from the target storage dtype. C++ keeps
+every import lease and managed tensor alive through `bridge::Synchronize` on
+success or failure and owns synchronization before Vulkan reuses buffers.
+`std::invalid_argument` is preserved for malformed requests and invalid
+imports. The runtime never sees raw OS handles or selects backends. Any
+inference, import, validation or write-back failure logs, cancels the frame
+and rethrows on both CPU and CUDA; there is no CPU pass-through fallback.
 
-Storage buffers are zero-copy: CPU uses host-visible coherent storage buffers
-(`HostPointer`, `HostRead` barrier in `NeuralRead`), while CUDA uses
-exportable device-local storage buffers (`OpaqueHandle`, `ExternalRead`
-barrier in `NeuralRead`) requiring Vulkan external-memory and storage-buffer
-export support. With no neural executor, data-node storage buffers stay
-device-local. Switching the resolved backend drains in-flight frames,
-synchronizes the evicted/previous selection while the old storage is live,
-recreates and re-uploads the lighting SSBOs, and keeps the previous
-selection/storage mode if synchronization fails. Image ports still use
-per-port pooled external buffers and graph-owned transfer barriers
-(`NeuralRead`/`NeuralWrite`); `NeuralPass` owns no GPU allocations and no
-descriptor bindings for its ports. See
+Every image and SSBO port is copied through Bridge-owned transport buffers;
+there is no zero-copy SSBO or image path. Bridge chooses the path internally
+from the backend selection: CPU uses mapped coherent host-visible transfer
+buffers (`HostPointer`), while CUDA uses dedicated device-local exportable
+transfer buffers (`OpaqueHandle`) requiring Vulkan external-memory and
+transfer-buffer export support. Renderer lighting SSBOs stay normal
+device-local buffers, and the graph declares `TransferRead` on a normal source
+buffer before Bridge copies it. `RenderCache` owns the Bridge
+`ExternalBufferPool` and exposes `SupportsNeuralBackend`,
+`AcquireNeuralBuffer` and `ClearNeuralBuffers`; matching entries are reused and
+replaced entries are retained until clear. Switching the resolved backend
+drains in-flight frames, synchronizes the evicted/previous selection while the
+old pool is live, replaces the selection and clears the neural pool; the
+previous selection and pool are retained if synchronization fails. A scene
+extent resize drains frames and synchronizes the current selection, then clears
+the neural pool and screen-space resources; if synchronization fails, the
+neural pool is retained while screen-space resources still clean. The graph
+owns image transitions
+and normal-resource barriers (`NeuralRead`/`NeuralWrite`), Bridge owns
+internal-buffer barriers and copies, and `NeuralPass` owns no GPU allocations
+and no descriptor bindings for its ports. See
 [Neural pass](../render/render-graph.md#neural-pass) for execution,
 synchronization and backend-switch detail. A graph may contain multiple neural
 nodes with independent connections.
 
 Model implementations must not retain the input or output tensors passed to
-`forward`: their external-memory leases are released when `execute_into`
-returns. Neural passes cannot emit buffer outputs, graph image ports remain
-copy-based (no zero-copy graph-image import), and data-node sampler textures
-(IBL cubemaps, LTC tables) are not neural inputs yet. Metal has no GPU sharing
-backend yet and uses CPU host mapping; external timeline semaphore waits and
-signals are future work.
+`forward`: their transport-buffer leases are released when `execute_into`
+returns. Neural passes cannot emit buffer outputs, both image and buffer ports
+use copy-based Bridge transport (no zero-copy import), and data-node sampler
+textures (IBL cubemaps, LTC tables) are not neural inputs yet. Metal has no GPU
+sharing backend yet and uses CPU host mapping; external timeline semaphore
+waits and signals are future work.
 
 Preferences -> Neural can force CPU or select CUDA; Automatic uses CUDA when
-available and otherwise uses CPU. CUDA is disabled in the selector when the
-current Vulkan device and Python environment cannot share memory.
+available and otherwise uses CPU. The selector enables CUDA when
+`Neural().IsAvailable(CUDA, uuid)` finds a matching device; a selected CUDA
+preference whose Vulkan device lacks required transfer export is rejected by
+the renderer through `SupportsNeuralBackend` and falls back to CPU.
 
 `Pass`, `Camera`, `TensorSpec`, `PassExecutor`, and the runtime helpers
 (`describe`, `run`) live in Neurus's `res/python/neurus/render/neural/`.
 Neurus-Bridge supplies stateless backend selection, the native DLPack storage
-connector, and the Vulkan external-memory export and CPU/CUDA import API. The
+connector, and the Vulkan transport-buffer allocation/export/copy/pool API plus
+CPU/CUDA import API. The
 `neural-python` CI job runs the pass contract tests in
 `test/script/test_neural_pass.py` with CPU PyTorch. Runnable samples are
 `samples/neural/render_graph_mlp.py` (multi-port graph with camera and SSBO

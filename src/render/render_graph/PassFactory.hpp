@@ -44,8 +44,7 @@ public:
 	             uint32_t numSets,
 	             SharedQueue& graphicsQueue,
 	             uint32_t queueFamilyIndex,
-	             RenderCache& cache,
-	             vk::ExternalMemoryHandleTypeFlagBits externalMemoryHandleType = {});
+	             RenderCache& cache);
 
 	~PassFactory();
 
@@ -81,7 +80,6 @@ private:
 	uint32_t m_numSets;
 	SharedQueue& m_graphicsQueue;
 	uint32_t m_queueFamilyIndex;
-	vk::ExternalMemoryHandleTypeFlagBits m_externalMemoryHandleType = {};
 	std::unordered_map<std::string, std::unique_ptr<Pass>> m_passes;
 	std::unordered_map<std::string, std::weak_ptr<Pass>> m_nodePasses;
 };

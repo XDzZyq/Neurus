@@ -174,8 +174,7 @@ public:
 	LightingCache(const vk::raii::Device& device,
 	            const vk::raii::PhysicalDevice& physicalDevice,
 	            SharedQueue& graphicsQueue,
-	            uint32_t queueFamilyIndex,
-	            vk::ExternalMemoryHandleTypeFlagBits externalHandleType = {});
+	            uint32_t queueFamilyIndex);
 
 	// Non-copyable — owns GPU resources (reference members prevent move-assign)
 	LightingCache(const LightingCache&) = delete;
@@ -184,33 +183,14 @@ public:
 	// Movable
 	LightingCache(LightingCache&&) noexcept = default;
 
-	/**
-	 * @brief Sets the handle type used for DeviceExportable light SSBOs.
-	 *
-	 * Must be called before switching to DeviceExportable when the cache was
-	 * constructed without a handle type.
-	 */
-	void SetExternalMemoryHandleType(vk::ExternalMemoryHandleTypeFlagBits handleType);
-
-	/** @brief Returns the active storage mode of the light SSBOs. */
-	StorageBufferMode StorageMode() const { return m_storageMode; }
-
-	/**
-	 * @brief Recreates the light SSBOs in @p mode and re-uploads retained lights.
-	 *
-	 * Preserves each SSBO's capacity and logical contents. The caller must
-	 * drain in-flight frames and synchronize any accelerator consumer first;
-	 * recreating an allocation invalidates its external view and generation.
-	 */
-	void SetStorageMode(StorageBufferMode mode);
-
 	// --- Full SSBO rebuild ---
 
 	/**
 	 * @brief Creates or updates the point light SSBO from a pre-built vector.
 	 *
 	 * The vector must already be sorted, with shadowMapIndex populated by the
-	 * caller. An empty vector releases the buffer.
+	 * caller. An empty vector sets the logical count to zero while retaining any
+	 * existing backing allocation.
 	 *
 	 * @param lights  Point light GPU structs (sorted, shadow indices set).
 	 */
@@ -234,13 +214,15 @@ public:
 	 */
 	void UpdateSpotLights(const std::vector<SpotLightStruct>& lights);
 
-	// --- Per-light update (single element, no full rebuild) ---
+	// --- Per-light update (single element) ---
 
 	/**
 	 * @brief Overwrites a single point light element at the given SSBO index.
 	 *
-	 * No full re-upload; the caller supplies the index and a struct with
-	 * shadowMapIndex already stamped.
+	 * The element is written through the mapped staging path of the backing
+	 * GPUBuffer, which copies the backing store to device-local on unmap; the
+	 * caller supplies the index and a struct with shadowMapIndex already
+	 * stamped.
 	 *
 	 * @param light  Updated point light struct.
 	 * @param index  Zero-based SSBO element index.
@@ -272,8 +254,6 @@ public:
 	/** @brief Updates one rectangle emitter. */
 	void UpdateAreaLight(const AreaLightStruct& light, uint32_t index);
 	const GPUBuffer* GetAreaLightSSBO() const;
-	Buffer* GetAreaLightBuffer();
-	const Buffer* GetAreaLightBuffer() const;
 	uint32_t GetAreaLightCount() const;
 	uint32_t GetAreaLightCapacity() const;
 	/** @brief Renderer-owned LTC coefficient texture, table 1 or 2. */
@@ -289,18 +269,6 @@ public:
 
 	/** @brief Returns the spot light SSBO, or nullptr when no spot lights exist. */
 	const GPUBuffer* GetSpotLightSSBO() const;
-
-	/** @brief Returns the point light tracked buffer in any storage mode. */
-	Buffer* GetPointLightBuffer();
-	const Buffer* GetPointLightBuffer() const;
-
-	/** @brief Returns the sun light tracked buffer in any storage mode. */
-	Buffer* GetSunLightBuffer();
-	const Buffer* GetSunLightBuffer() const;
-
-	/** @brief Returns the spot light tracked buffer in any storage mode. */
-	Buffer* GetSpotLightBuffer();
-	const Buffer* GetSpotLightBuffer() const;
 
 	/** @brief Number of point lights in the SSBO. */
 	uint32_t GetPointLightCount() const;
@@ -335,12 +303,6 @@ private:
 	ArrayBuffer<SunLightStruct> m_sunLightSSBO;
 	ArrayBuffer<SpotLightStruct> m_spotLightSSBO;
 	ArrayBuffer<AreaLightStruct> m_areaLightSSBO;
-	StorageBufferMode m_storageMode = StorageBufferMode::DeviceLocal;
-	vk::ExternalMemoryHandleTypeFlagBits m_externalHandleType = {};
-	std::vector<PointLightStruct> m_pointLights;
-	std::vector<SunLightStruct> m_sunLights;
-	std::vector<SpotLightStruct> m_spotLights;
-	std::vector<AreaLightStruct> m_areaLights;
 	Texture m_ltc1;
 	Texture m_ltc2;
 };

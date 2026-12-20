@@ -34,7 +34,6 @@
 #include "IFrameRenderer.hpp"
 #include "render_api/ProfilingData.hpp"
 #include "render_api/NeuralPassExecutor.hpp"
-#include "neurus_bridge/VulkanInterop.hpp"
 #include "RenderCache.hpp"
 #include "TimelineSemaphore.hpp"
 #include "passes/Pass.hpp"
@@ -112,8 +111,7 @@ public:
 	                 uint32_t width,
 	                 uint32_t height,
 	                 std::shared_ptr<const BuiltInRenderData> renderDefaults = {},
-	                 bool swapchainMaintenanceEnabled = false,
-	                 bridge::VulkanInteropPlan vulkanInterop = {});
+	                 bool swapchainMaintenanceEnabled = false);
 
 	/**
 	 * @brief Creates the pipeline for a windowless (headless) renderer.
@@ -131,8 +129,7 @@ public:
 	                 SharedQueue& graphicsQueue,
 	                 uint32_t queueFamilyIndex,
 	                 vk::Extent2D extent,
-	                 std::shared_ptr<const BuiltInRenderData> renderDefaults = {},
-	                 bridge::VulkanInteropPlan vulkanInterop = {});
+	                 std::shared_ptr<const BuiltInRenderData> renderDefaults = {});
 
 	~DeferredRenderer();
 
@@ -356,8 +353,7 @@ private:
 	DeferredRenderer(const vk::raii::Device& device,
 	                 const vk::raii::PhysicalDevice& physicalDevice,
 	                 SharedQueue& graphicsQueue,
-	                 uint32_t queueFamilyIndex,
-	                 bridge::VulkanInteropPlan vulkanInterop);
+	                 uint32_t queueFamilyIndex);
 
 	/**
 	 * @brief Waits every in-flight frame fence, so no recorded frame is still
@@ -378,8 +374,10 @@ private:
 	 * @param evictedSynchronize Optional callback used instead of the current
 	 *        executor's hooks when replacing/removing an executor (the accelerator
 	 *        being torn down belongs to the old callbacks).
+	 * @return False only when synchronization failed and the previous selection
+	 *         and transport pool are retained; true when unchanged or committed.
 	 */
-	void ResolveNeuralBackend(std::function<void()> evictedSynchronize = {});
+	bool ResolveNeuralBackend(std::function<void()> evictedSynchronize = {});
 
 	/** @brief Creates the command pool (static helper for init-list use). */
 	static vk::raii::CommandPool createCommandPool(const vk::raii::Device& device,
@@ -390,15 +388,12 @@ private:
 	const vk::raii::PhysicalDevice& r_physicalDevice;
 	SharedQueue* r_graphicsQueue = nullptr;
 	render::NeuralPassExecutor r_neuralExecutor;
-	bridge::VulkanInteropPlan r_vulkanInterop;
 	NeuralBackend r_neuralBackend = NeuralBackend::Automatic;
 	bridge::BackendSelection r_neuralSelection{bridge::Backend::CPU, 0, {}};
 	bridge::DeviceUUID r_neuralDeviceUUID{};
-	/// @brief Latches the CUDA storage-export fallback log so its reason is
-	///        reported once while the preference keeps resolving to CUDA.
-	bool r_loggedCudaStorageFallback = false;
-	StorageBufferMode r_lightingStorageMode = StorageBufferMode::DeviceLocal;
-	vk::ExternalMemoryHandleTypeFlagBits r_externalMemoryHandleType{};
+	/// @brief Latches the CUDA transport fallback log so it is reported once
+	///        while the preference keeps resolving to unsupported CUDA.
+	bool r_loggedCudaTransportFallback = false;
 	uint32_t r_queueFamilyIndex;
 
 	// --- Output target (swapchain or headless) ---

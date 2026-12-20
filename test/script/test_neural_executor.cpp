@@ -304,12 +304,24 @@ TEST(NeuralExecutor, RejectsWrongMemoryKindOrEmptyViewBeforePython)
 
 	RecordingPythonRuntime runtime;
 	neural::NeuralExecutor executor(runtime);
-	const auto expectRejected = [&](const render::NeuralPassRequest& request)
+	const auto expectRejected = [&](const render::NeuralPassRequest& request,
+	                                const std::string& expected)
 	{
-		EXPECT_THROW(executor.RunNeuralPass(request), std::invalid_argument);
+		try
+		{
+			executor.RunNeuralPass(request);
+			FAIL() << "expected Bridge import validation to reject the request";
+		}
+		catch (const std::invalid_argument& error)
+		{
+			const std::string message = error.what();
+			EXPECT_NE(message.find(expected), std::string::npos) << message;
+		}
 		EXPECT_EQ(runtime.calls, 0);
+		EXPECT_EQ(runtime.tensors.size(), 0u);
 	};
 
+	// Bridge import rejects a wrong external-memory kind for the CPU backend.
 	{
 		render::NeuralPassRequest request = MakeRequest();
 		request.inputs.push_back(ImageInput("color",
@@ -317,16 +329,18 @@ TEST(NeuralExecutor, RejectsWrongMemoryKindOrEmptyViewBeforePython)
 			imageSpec, "float16"));
 		request.outputs.push_back(Output("result", HostView(output.data(), sizeof(output)),
 			imageSpec, "float16"));
-		expectRejected(request);
+		expectRejected(request, "CPU external-memory import requires kind='host'");
 	}
+	// Bridge import rejects an empty host allocation.
 	{
 		render::NeuralPassRequest request = MakeRequest();
 		request.inputs.push_back(BufferInput("weights",
 			HostView(buffer.data(), 0), bufferSpec, "uint32"));
 		request.outputs.push_back(Output("result", HostView(output.data(), sizeof(output)),
 			imageSpec, "float16"));
-		expectRejected(request);
+		expectRejected(request, "Host external-memory tensor requires a nonzero allocation size");
 	}
+	// Bridge import rejects an empty host pointer.
 	{
 		render::NeuralPassRequest request = MakeRequest();
 		request.inputs.push_back(ImageInput("color", HostView(image.data(), sizeof(image)),
@@ -334,8 +348,9 @@ TEST(NeuralExecutor, RejectsWrongMemoryKindOrEmptyViewBeforePython)
 		request.outputs.push_back(Output("result",
 			{bridge::ExternalMemoryKind::HostPointer, 0, sizeof(output)},
 			imageSpec, "float16"));
-		expectRejected(request);
+		expectRejected(request, "Host external-memory tensor requires a nonzero pointer");
 	}
+	// Bridge import rejects a host-pointer view on the CUDA backend.
 	{
 		render::NeuralPassRequest request = MakeRequest();
 		request.selection = bridge::BackendSelection{bridge::Backend::CUDA, 0, {}};
@@ -344,8 +359,9 @@ TEST(NeuralExecutor, RejectsWrongMemoryKindOrEmptyViewBeforePython)
 		request.outputs.push_back(Output("result",
 			{bridge::ExternalMemoryKind::OpaqueHandle, 1, sizeof(output)},
 			imageSpec, "float16"));
-		expectRejected(request);
+		expectRejected(request, "CUDA external-memory import requires kind='opaque'");
 	}
+	// The executor still rejects an invalid backend selection before import.
 	{
 		render::NeuralPassRequest request = MakeRequest();
 		request.selection = bridge::BackendSelection{bridge::Backend::CUDA, -1, {}};
@@ -355,7 +371,7 @@ TEST(NeuralExecutor, RejectsWrongMemoryKindOrEmptyViewBeforePython)
 		request.outputs.push_back(Output("result",
 			{bridge::ExternalMemoryKind::OpaqueHandle, 1, sizeof(output)},
 			imageSpec, "float16"));
-		expectRejected(request);
+		expectRejected(request, "CUDA execution requires a device index");
 	}
 }
 

@@ -231,29 +231,45 @@ validates its sockets, resources and edges from that manifest.
 
 Its execution is per port and graph-owned:
 
+- `RenderGraph::Execute` calls `NeuralPass::SetNeuralBackend(selection)` on
+  both sequential and parallel paths before `PrepareGraphFrame()`, so pooled
+  transport buffers are acquired for the resolved `bridge::BackendSelection`.
 - `PrepareGraphFrame()` runs on the render thread during resource planning and
-  validates and prepares every image and buffer port, clearing pending state;
-  camera inputs stay unbound there. `RenderGraph::MakeNeuralRequest` resolves
-  the active `CameraGPU::GetData()` snapshot per camera binding.
-- Image ports acquire per-port pooled external buffers and record per-port
-  copy extents/formats/aspects in `NeuralRead` (inputs) and `NeuralWrite`
-  (outputs); the graph plans the transfer barriers. `RecordRead`/`RecordWrite`
-  only record copies.
-- Buffer inputs are zero-copy from the tracked data-node `Buffer`, its external
-  view and generation: host-visible CPU storage adds `HostRead` in
-  `NeuralRead`, CUDA exportable storage adds `ExternalRead` in `NeuralRead`, and
-  no pooled copy or static `ShaderRead`/`Pass` access is recorded. Shape
+  validates and prepares every image and buffer port, acquiring pooled Bridge
+  transport buffers and clearing pending state; camera inputs stay unbound
+  there. `RenderGraph::MakeNeuralRequest` reads the active
+  `CameraGPU::GetData()` snapshot once per request and shares it across that
+  pass's camera bindings.
+- Image ports acquire per-port pooled Bridge transport buffers through
+  `RenderCache::AcquireNeuralBuffer` and record per-port copies through
+  `ExternalBuffer::RecordImageToBuffer` (inputs, `NeuralRead`) and
+  `ExternalBuffer::RecordBufferToImage` (outputs, `NeuralWrite`), passing
+  `ExternalImageCopyRegion{image, format, aspectMask, extent}` (defaults
+  `VK_NULL_HANDLE`, `VK_FORMAT_UNDEFINED`, `VK_IMAGE_ASPECT_COLOR_BIT`,
+  `{0, 0}`). Bridge validates the format/extent/aspect (color aspect for color
+  formats, depth aspect for `D32_SFLOAT`), records one tightly packed
+  single-layer `VkBufferImageCopy` for that extent, and owns the internal
+  transport-buffer barriers; the graph plans the normal `TransferRead`/
+  `TransferWrite` image transitions to `TRANSFER_SRC_OPTIMAL`/
+  `TRANSFER_DST_OPTIMAL` before recording, so the caller leaves each image in
+  the layout the copy requires.
+- Buffer inputs are copied from the tracked data-node `Buffer`'s logical
+  descriptor range through a pooled Bridge transport buffer
+  (`RecordBufferToBuffer`). The graph declares `TransferRead` on the normal
+  source buffer with `NeuralRead`/Before timing and suppresses the static
+  `ShaderRead`/`Pass` access; Bridge owns the transport-buffer barriers. Shape
   symbols resolve from the logical descriptor byte range.
 - `NeuralPassRequest` carries ordered image/camera/buffer inputs and image
   outputs to `NeuralExecutor`; `PassExecutor`/runtime validate and convert
-  model-vs-storage dtypes only when they differ, while buffer inputs stay
-  zero-copy. All outputs must be ready before `RecordWrite` copies any result.
+  image model-vs-storage dtypes only when they differ, while buffer inputs are
+  passed in their storage layout without dtype conversion. All outputs must be
+  ready before `RecordWrite` copies any result.
 - Any inference, import, validation or write-back failure logs, cancels the
   pass/frame and rethrows on CPU and CUDA; there is no CPU pass-through
   fallback.
 
 See [Neural pass](render-graph.md#neural-pass) for the manifest, DSL,
-reconciliation, execution and backend/storage-mode contract.
+reconciliation, execution and backend/transport contract.
 
 ## Configuration
 
