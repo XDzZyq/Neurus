@@ -4,17 +4,30 @@ from dataclasses import dataclass
 
 import torch
 
+
+def _bridge_dtype_names():
+    names = {
+        torch.float16: "float16",
+        torch.float32: "float32",
+        torch.float64: "float64",
+        torch.bfloat16: "bfloat16",
+        torch.int32: "int32",
+        torch.int64: "int64",
+        torch.uint8: "uint8",
+        torch.bool: "bool",
+    }
+    for attribute in ("uint32",):
+        dtype = getattr(torch, attribute, None)
+        if isinstance(dtype, torch.dtype):
+            names[dtype] = attribute
+    return names
+
+
 # Bridge-supported allocation dtypes (``execute`` output buffers).
-DTYPES = {
-    torch.float16: "float16",
-    torch.float32: "float32",
-    torch.float64: "float64",
-    torch.bfloat16: "bfloat16",
-    torch.int32: "int32",
-    torch.int64: "int64",
-    torch.uint8: "uint8",
-    torch.bool: "bool",
-}
+DTYPES = _bridge_dtype_names()
+
+# Dtypes the native Bridge understands; buffer declarations are restricted to them.
+BRIDGE_DTYPES = frozenset(DTYPES)
 
 
 def _standard_dtype_names():
@@ -191,7 +204,11 @@ class BufferSpec:
         if not isinstance(self.type, str) or self.type not in ("StorageBuffer", "UniformBuffer"):
             raise ValueError(f"Unsupported buffer type: {self.type!r}")
         object.__setattr__(self, "shape", _validate_shape(self.shape))
-        _dtype_name(self.dtype)
+        if not isinstance(self.dtype, torch.dtype) or self.dtype not in BRIDGE_DTYPES:
+            raise ValueError(
+                f"Unsupported buffer dtype: {self.dtype}; buffer inputs require a "
+                "bridge-supported dtype"
+            )
 
     def validate(self, tensor: torch.Tensor, symbols: dict[str, int], port: str,
                  device: torch.device = torch.device("cpu")):

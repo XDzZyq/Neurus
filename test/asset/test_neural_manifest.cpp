@@ -384,8 +384,33 @@ TEST(NeuralManifest, RejectsMalformedDocumentsAndInvalidPortDefinitions)
 	}
 	{
 		Json document = BaseManifest();
+		document["outputs"][0]["model_dtype"] = "complex64";
+		EXPECT_NO_THROW(neurus::ParseNeuralManifest(document.dump()));
+	}
+	{
+		Json document = BaseManifest();
 		document["inputs"][3]["dtype"] = "not_a_dtype";
 		ExpectInvalid(document);
+	}
+	{
+		Json document = BaseManifest();
+		document["inputs"][3]["dtype"] = "int8";
+		ExpectInvalid(document);
+	}
+	{
+		Json document = BaseManifest();
+		document["inputs"][3]["dtype"] = "uint16";
+		ExpectInvalid(document);
+	}
+	{
+		Json document = BaseManifest();
+		document["inputs"][3]["dtype"] = "complex64";
+		ExpectInvalid(document);
+	}
+	{
+		Json document = BaseManifest();
+		document["inputs"][3]["dtype"] = "uint32";
+		EXPECT_NO_THROW(neurus::ParseNeuralManifest(document.dump()));
 	}
 	{
 		Json document = BaseManifest();
@@ -430,6 +455,21 @@ TEST(NeuralManifest, RejectsMalformedDocumentsAndInvalidPortDefinitions)
 	{
 		Json document = BaseManifest();
 		document["outputs"][0]["name"] = "class";
+		ExpectInvalid(document);
+	}
+	{
+		Json document = BaseManifest();
+		document["inputs"][0]["name"] = "outputs";
+		ExpectInvalid(document);
+	}
+	{
+		Json document = BaseManifest();
+		document["inputs"][3]["name"] = "output_storage_dtypes";
+		ExpectInvalid(document);
+	}
+	{
+		Json document = BaseManifest();
+		document["outputs"][0]["name"] = "outputs";
 		ExpectInvalid(document);
 	}
 	{

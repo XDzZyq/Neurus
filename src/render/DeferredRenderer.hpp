@@ -394,6 +394,9 @@ private:
 	NeuralBackend r_neuralBackend = NeuralBackend::Automatic;
 	bridge::BackendSelection r_neuralSelection{bridge::Backend::CPU, 0, {}};
 	bridge::DeviceUUID r_neuralDeviceUUID{};
+	/// @brief Latches the CUDA storage-export fallback log so its reason is
+	///        reported once while the preference keeps resolving to CUDA.
+	bool r_loggedCudaStorageFallback = false;
 	StorageBufferMode r_lightingStorageMode = StorageBufferMode::DeviceLocal;
 	vk::ExternalMemoryHandleTypeFlagBits r_externalMemoryHandleType{};
 	uint32_t r_queueFamilyIndex;

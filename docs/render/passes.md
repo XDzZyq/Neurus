@@ -231,9 +231,10 @@ validates its sockets, resources and edges from that manifest.
 
 Its execution is per port and graph-owned:
 
-- `PrepareGraphFrame()` runs on the render thread during resource planning,
-  validates every image port and captures the `CameraGPU::GetData()` snapshot
-  per frame for camera inputs.
+- `PrepareGraphFrame()` runs on the render thread during resource planning and
+  validates and prepares every image and buffer port, clearing pending state;
+  camera inputs stay unbound there. `RenderGraph::MakeNeuralRequest` resolves
+  the active `CameraGPU::GetData()` snapshot per camera binding.
 - Image ports acquire per-port pooled external buffers and record per-port
   copy extents/formats/aspects in `NeuralRead` (inputs) and `NeuralWrite`
   (outputs); the graph plans the transfer barriers. `RecordRead`/`RecordWrite`

@@ -384,8 +384,31 @@ void DeferredRenderer::ResolveNeuralBackend(std::function<void()> evictedSynchro
 			r_vulkanInterop.externalMemory &&
 			r_vulkanInterop.storageBufferExternalMemory &&
 			r_externalMemoryHandleType != vk::ExternalMemoryHandleTypeFlagBits{};
-		if (resolved.backend == bridge::Backend::CUDA && storageExportAvailable)
-			selection = resolved;
+		if (resolved.backend == bridge::Backend::CUDA)
+		{
+			if (storageExportAvailable)
+			{
+				selection = resolved;
+				r_loggedCudaStorageFallback = false;
+			}
+			else if (!r_loggedCudaStorageFallback)
+			{
+				r_loggedCudaStorageFallback = true;
+				if (!r_vulkanInterop.externalMemory)
+					NEURUS_LOG("[DeferredRenderer] CUDA neural backend rejected: "
+					           "external memory is disabled - falling back to CPU");
+				else if (!r_vulkanInterop.storageBufferExternalMemory)
+					NEURUS_LOG("[DeferredRenderer] CUDA neural backend rejected: storage "
+					           "buffer external memory export is unsupported - falling back to CPU");
+				else
+					NEURUS_LOG("[DeferredRenderer] CUDA neural backend rejected: no "
+					           "external memory handle type is available - falling back to CPU");
+			}
+		}
+		else
+		{
+			r_loggedCudaStorageFallback = false;
+		}
 	}
 
 	// No neural executor means no storage consumer: keep the device-local default.

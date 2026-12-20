@@ -386,7 +386,9 @@ both `rgba16f`/`float16`) with its identity manifest.
   share the input namespace with images and buffers.
 - `def_buffer_input(name, *, type="StorageBuffer", shape, dtype)` declares a
   required read-only `StorageBuffer`/`UniformBuffer` input. `dtype` is the
-  actual tensor layout dtype; buffers are zero-copy and never cast.
+  actual tensor layout dtype and must be bridge-supported (`float16`, `float32`,
+  `float64`, `bfloat16`, `int32`, `int64`, `uint8`, `uint32`, `bool`); buffers
+  are zero-copy and never cast.
 
 | Format | Storage dtype / channels | Input socket | Default output usage |
 |---|---|---|---|
@@ -398,8 +400,10 @@ both `rgba16f`/`float16`) with its identity manifest.
 | `r32sfloat` | `float32`, 1 | `sampler2D` | `storage_sampled` |
 | `d32sfloat` | `float32`, 1 | `sampler2D` | `depth_sampled` |
 
-Names are unique within the shared image/camera/buffer input namespace; the
-output namespace is separate, so an input and an output may share a name.
+Names are unique within the shared image/camera/buffer input namespace and must
+be valid identifiers other than the executor-reserved `outputs` and
+`output_storage_dtypes`; the output namespace is separate, so an input and an
+output may share a name.
 Image inputs connect to pass-produced physical images of the matching format,
 compatible usage, render extent and single layer, with matching sampler type
 (`usampler2D` for `r32uint`); unconnected required inputs on an active node are

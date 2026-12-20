@@ -7,6 +7,8 @@ from torch import nn
 
 from .specs import BufferSpec, DTYPE_NAMES, TensorSpec
 
+_RESERVED_PORT_NAMES = frozenset({"outputs", "output_storage_dtypes"})
+
 
 class Pass(nn.Module):
     """Implement forward normally. The host executor handles the bridge boundary."""
@@ -115,3 +117,7 @@ class Pass(nn.Module):
     def _validate_port_name(name):
         if not isinstance(name, str) or not name.isidentifier() or keyword.iskeyword(name):
             raise ValueError(f"Invalid port name: {name!r}")
+        if name in _RESERVED_PORT_NAMES:
+            raise ValueError(
+                f"Invalid port name: {name!r} is reserved for executor arguments"
+            )

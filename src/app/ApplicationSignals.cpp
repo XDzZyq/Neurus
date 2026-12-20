@@ -145,7 +145,13 @@ void Application::WireSignals()
 	QObject::connect(&uiEvents, &UIEvents::neuralBackendAvailabilityRequested,
 	                 app_mainWindow.get(), [this] {
 		bool available = false;
-		if (app_vkContext->externalMemoryEnabled())
+		const bridge::VulkanInteropPlan& interop = app_vkContext->vulkanInterop();
+		const bool storageExportAvailable =
+			app_vkContext->externalMemoryEnabled() &&
+			interop.storageBufferExternalMemory &&
+			static_cast<vk::ExternalMemoryHandleTypeFlagBits>(interop.externalHandleType) !=
+				vk::ExternalMemoryHandleTypeFlagBits{};
+		if (storageExportAvailable)
 		{
 			const auto properties = app_vkContext->physicalDevice().getProperties2<
 				vk::PhysicalDeviceProperties2, vk::PhysicalDeviceIDProperties>();

@@ -170,7 +170,9 @@ source plus manifest. Undo/redo restores both and reconciles sockets. A failed
 compile keeps the previous compiled source, manifest and sockets; publication
 with uncompiled edits or a changed or missing compiled manifest is rejected,
 and a connected obsolete socket stays as a diagnostic until it is rewired or
-disconnected. Use `neural.create_shader()` if the node has no assigned shader.
+disconnected. A `NeuralPass` node is created with its compiled identity neural
+shader already assigned; reassigning `shader` requires another compiled
+`NeuralShader` (a shaderless neural node cannot use `create_shader()`).
 Its `Pass` inherits `torch.nn.Module`, and the Shader Editor shows only Python
 code for this node.
 
@@ -203,7 +205,9 @@ Declare ports in `Pass.__init__`:
   `g.connect(g.nodes["camera"].outputs["camera"], neural.inputs["camera"])`.
 - `def_buffer_input(name, *, type="StorageBuffer", shape, dtype)` declares a
   required read-only `StorageBuffer` or `UniformBuffer` input. `dtype` is the
-  actual tensor layout dtype; buffer inputs are zero-copy with no conversion.
+  actual tensor layout dtype and must be bridge-supported (`float16`, `float32`,
+  `float64`, `bfloat16`, `int32`, `int64`, `uint8`, `uint32`, `bool`); buffer
+  inputs are zero-copy with no conversion.
   Connect it from a data-node output of the same type, for example
   `g.connect(g.nodes["lighting_data"].outputs["pointLights"], neural.inputs["points"])`.
   The shape resolves from the logical buffer byte size at execution: static
@@ -212,7 +216,9 @@ Declare ports in `Pass.__init__`:
   64-byte spot/area structs). Zero logical bytes (no lights) reject the input.
 
 Image, camera and buffer inputs share one name namespace; outputs have a
-separate namespace, so an input and an output may share a name. An image input
+separate namespace, so an input and an output may share a name. Port names must
+be valid identifiers and cannot be `outputs` or `output_storage_dtypes`, which
+are reserved for executor arguments. An image input
 needs a pass-produced render-sized single-layer image with matching format and
 compatible usage; a `CameraUBO` input only accepts a Camera node's `camera`
 output; a buffer input only accepts a data-node output of the same type.

@@ -492,6 +492,40 @@ def test_execute_rejects_bridge_unsupported_output_dtype():
         PassExecutor(Int16Output()).execute(x=torch.ones(1, 1, 1))
 
 
+def test_execute_allocates_r32uint_output_through_bridge():
+    class CountPass(Pass):
+        def __init__(self):
+            super().__init__()
+            self.def_input("x", shape=("H", "W", 1), dtype=torch.uint32, format="r32uint")
+            self.def_output("y", shape=("H", "W", 1), dtype=torch.uint32, format="r32uint")
+
+        def forward(self, x):
+            return x
+
+    values = torch.tensor([[[1], [2]], [[3], [4]]], dtype=torch.uint32)
+    outputs = PassExecutor(CountPass()).execute(x=values)
+    result = torch.from_dlpack(outputs["y"])
+    assert result.dtype == torch.uint32
+    assert torch.equal(result, values)
+
+
+def test_buffer_dtype_requires_bridge_support():
+    unsupported = [torch.int8, torch.complex64]
+    if isinstance(getattr(torch, "uint16", None), torch.dtype):
+        unsupported.append(torch.uint16)
+    for dtype in unsupported:
+        with pytest.raises(ValueError, match="buffer dtype"):
+            Pass().def_buffer_input("b", shape=("N", 4), dtype=dtype)
+
+    model = Pass()
+    model.def_input("quantized", shape=("H", "W", 4), dtype=torch.int8, format="rgba16f")
+    model.def_input("complex", shape=("H", "W", 4), dtype=torch.complex64, format="rgba16f")
+    model.def_buffer_input("counts", shape=("N", 4), dtype=torch.uint32)
+    assert model.input_specs["quantized"].dtype == torch.int8
+    assert model.input_specs["complex"].dtype == torch.complex64
+    assert model.buffer_inputs["counts"].dtype == torch.uint32
+
+
 def test_declaration_rejects_invalid_combinations():
     with pytest.raises(ValueError, match="format"):
         Pass().def_input("x", shape=("H", "W", 4), format="rgba32f")
@@ -567,6 +601,19 @@ def test_declaration_rejects_invalid_combinations():
     ):
         with pytest.raises(ValueError, match="Invalid port name"):
             declare()
+
+    for reserved in ("outputs", "output_storage_dtypes"):
+        for declare in (
+            lambda name=reserved: Pass().def_input(
+                name, shape=("H", "W", 4), format="rgba16f"),
+            lambda name=reserved: Pass().def_output(
+                name, shape=("H", "W", 4), format="rgba16f"),
+            lambda name=reserved: Pass().def_camera(name),
+            lambda name=reserved: Pass().def_buffer_input(
+                name, shape=("N", 4), dtype=torch.float32),
+        ):
+            with pytest.raises(ValueError, match="reserved"):
+                declare()
 
     with pytest.raises(ValueError, match="type"):
         Pass().def_buffer_input("b", type="CameraUBO", shape=("N", 4), dtype=torch.float32)

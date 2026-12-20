@@ -44,11 +44,20 @@ constexpr std::array<std::string_view, 15> kDTypeNames = {
 	"bool", "complex64", "complex128",
 };
 
+constexpr std::array<std::string_view, 9> kBridgeDTypeNames = {
+	"float16", "bfloat16", "float32", "float64",
+	"int32", "int64", "uint8", "uint32", "bool",
+};
+
 constexpr std::array<std::string_view, 35> kPythonKeywords = {
 	"False", "None", "True", "and", "as", "assert", "async", "await", "break",
 	"class", "continue", "def", "del", "elif", "else", "except", "finally", "for",
 	"from", "global", "if", "import", "in", "is", "lambda", "nonlocal", "not",
 	"or", "pass", "raise", "return", "try", "while", "with", "yield",
+};
+
+constexpr std::array<std::string_view, 2> kReservedPortNames = {
+	"outputs", "output_storage_dtypes",
 };
 
 [[noreturn]] void Fail(const std::string& message)
@@ -93,12 +102,27 @@ bool ValidPortName(const std::string_view name)
 		if (name == keyword)
 			return false;
 	}
+	for (const auto reserved : kReservedPortNames)
+	{
+		if (name == reserved)
+			return false;
+	}
 	return true;
 }
 
 bool IsSupportedDType(const std::string_view dtype)
 {
 	for (const auto name : kDTypeNames)
+	{
+		if (dtype == name)
+			return true;
+	}
+	return false;
+}
+
+bool IsBridgeDType(const std::string_view dtype)
+{
+	for (const auto name : kBridgeDTypeNames)
 	{
 		if (dtype == name)
 			return true;
@@ -263,7 +287,7 @@ NeuralPortSpec ParsePort(const Json& value, const bool output, std::set<std::str
 			Fail(owner + " buffer type must be 'StorageBuffer' or 'UniformBuffer'");
 		{
 			const auto dtype = RequireString(value, "dtype", owner);
-			if (!IsSupportedDType(dtype))
+			if (!IsBridgeDType(dtype))
 				Fail(owner + " has unsupported dtype '" + dtype + "'");
 			spec.modelDType = dtype;
 			spec.storageDType = dtype;
