@@ -55,18 +55,6 @@
 
 namespace neurus {
 
-namespace {
-
-bool SameSelection(const bridge::BackendSelection& left,
-                   const bridge::BackendSelection& right)
-{
-	return left.backend == right.backend &&
-	       left.deviceIndex == right.deviceIndex &&
-	       left.deviceUUID == right.deviceUUID;
-}
-
-} // namespace
-
 // ---------------------------------------------------------------------------
 // Construction
 // ---------------------------------------------------------------------------
@@ -391,7 +379,7 @@ bool DeferredRenderer::ResolveNeuralBackend(std::function<void()> evictedSynchro
 		}
 	}
 
-	if (SameSelection(selection, r_neuralSelection))
+	if (selection == r_neuralSelection)
 		return true;
 
 	DrainInFlightFrames();

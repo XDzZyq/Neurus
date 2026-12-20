@@ -371,7 +371,17 @@ TEST(NeuralExecutor, RejectsWrongMemoryKindOrEmptyViewBeforePython)
 		request.outputs.push_back(Output("result",
 			{bridge::ExternalMemoryKind::OpaqueHandle, 1, sizeof(output)},
 			imageSpec, "float16"));
-		expectRejected(request, "CUDA execution requires a device index");
+		expectRejected(request, "CUDA backend selection requires a nonnegative device index");
+	}
+	// Bridge validation rejects a CPU selection with a nonzero device index.
+	{
+		render::NeuralPassRequest request = MakeRequest();
+		request.selection = bridge::BackendSelection{bridge::Backend::CPU, 1, {}};
+		request.inputs.push_back(ImageInput("color", HostView(image.data(), sizeof(image)),
+			imageSpec, "float16"));
+		request.outputs.push_back(Output("result", HostView(output.data(), sizeof(output)),
+			imageSpec, "float16"));
+		expectRejected(request, "CPU backend selection requires device index 0");
 	}
 }
 

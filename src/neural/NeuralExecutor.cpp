@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "core/Log.hpp"
+#include "neurus_bridge/Backend.hpp"
 #include "neurus_bridge/Import.hpp"
 #include "neurus_bridge/TensorBuffer.hpp"
 
@@ -109,14 +110,6 @@ void ValidateTensorSpec(const char* role,
 		throw std::invalid_argument(std::string("NeuralPass: ") + role + " port '"
 		                            + std::string(name) + "' has a zero-size tensor spec");
 	}
-}
-
-bool SameSelection(const bridge::BackendSelection& lhs,
-                   const bridge::BackendSelection& rhs)
-{
-	return lhs.backend == rhs.backend &&
-	       lhs.deviceIndex == rhs.deviceIndex &&
-	       lhs.deviceUUID == rhs.deviceUUID;
 }
 
 }  // namespace
@@ -240,18 +233,13 @@ void NeuralExecutor::RunNeuralPass(const render::NeuralPassRequest& request)
 	}
 
 	const bridge::BackendSelection& selection = request.selection;
-	switch (selection.backend)
+	try
 	{
-	case bridge::Backend::CPU:
-		break;
-	case bridge::Backend::CUDA:
-		if (selection.deviceIndex < 0)
-		{
-			throw std::invalid_argument("NeuralPass: CUDA execution requires a device index");
-		}
-		break;
-	default:
-		throw std::invalid_argument("NeuralPass: unsupported execution backend");
+		bridge::ValidateBackendSelection(selection);
+	}
+	catch (const std::invalid_argument& error)
+	{
+		throw std::invalid_argument(std::string("NeuralPass: ") + error.what());
 	}
 
 	std::unordered_set<std::string_view> inputNames;
@@ -432,7 +420,7 @@ void NeuralExecutor::Synchronize()
 	if (previous)
 	{
 		bridge::Synchronize(*previous);
-		if (!SameSelection(*previous, selection))
+		if (*previous != selection)
 		{
 			// The cached selection differs from the still-active previous one: it
 			// is a rejected candidate that was never committed. Keep the active
@@ -442,7 +430,7 @@ void NeuralExecutor::Synchronize()
 		}
 		{
 			std::lock_guard lock(m_cacheMutex);
-			if (m_previousSelection && SameSelection(*m_previousSelection, *previous))
+			if (m_previousSelection && *m_previousSelection == *previous)
 				m_previousSelection.reset();
 		}
 		return;
@@ -462,7 +450,7 @@ void NeuralExecutor::SynchronizePreviousSelection()
 	bridge::Synchronize(*previous);
 	{
 		std::lock_guard lock(m_cacheMutex);
-		if (m_previousSelection && SameSelection(*m_previousSelection, *previous))
+		if (m_previousSelection && *m_previousSelection == *previous)
 			m_previousSelection.reset();
 	}
 }

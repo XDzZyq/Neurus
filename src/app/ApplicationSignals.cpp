@@ -155,12 +155,13 @@ void Application::WireSignals()
 	});
 	QObject::connect(&uiEvents, &UIEvents::neuralBackendChangeRequested,
 	                 app_mainWindow.get(), [this](const QString& backend) {
-		if (backend != QStringLiteral("auto") && backend != QStringLiteral("cpu")
-		    && backend != QStringLiteral("cuda")) return;
-		app_core->Prefs().neuralBackend = backend.toStdString();
+		const std::string value = backend.toStdString();
+		if (value.empty()) return;
+		const auto preference = bridge::TryParseBackendPreference(value);
+		if (!preference) return;
+		app_core->Prefs().neuralBackend = std::string(bridge::BackendPreferenceName(*preference));
 		app_core->Prefs().Save(Preferences::DefaultPath());
-		app_renderThread->PostNeuralBackend(
-			bridge::ParseBackendPreference(backend.toStdString()));
+		app_renderThread->PostNeuralBackend(*preference);
 	});
 	QObject::connect(&uiEvents, &neurus::UIEvents::themeChangeRequested,
 	                 app_mainWindow.get(), [this](const QString& theme) {

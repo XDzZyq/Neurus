@@ -2,6 +2,7 @@
 
 #include "core/Log.hpp"
 #include "core/Serialize.hpp"
+#include "neurus_bridge/Backend.hpp"
 #include "platform/PlatformFile.hpp"
 #include "platform/PlatformPaths.hpp"
 
@@ -146,7 +147,9 @@ Preferences::LoadResult Preferences::Load(const std::string& path)
 
 	if (fresh.theme != "auto" && fresh.theme != "light" && fresh.theme != "dark")
 		fresh.theme = "auto";
-	if (fresh.neuralBackend != "auto" && fresh.neuralBackend != "cpu" && fresh.neuralBackend != "cuda")
+	if (const auto preference = bridge::TryParseBackendPreference(fresh.neuralBackend))
+		fresh.neuralBackend = std::string(bridge::BackendPreferenceName(*preference));
+	else
 		fresh.neuralBackend = "auto";
 	const auto invalidColor = [](const auto& entry) { return !IsStyleColor(entry.first, entry.second); };
 	std::erase_if(fresh.styleLightColors, invalidColor);

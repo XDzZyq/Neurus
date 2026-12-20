@@ -279,6 +279,25 @@ TEST(PreferencesTest, AppearanceModesRoundTripAndInvalidModeUsesAutomatic)
 	EXPECT_TRUE(loaded.reducedMotion);
 }
 
+TEST(PreferencesTest, NeuralBackendCanonicalizesInvalidAndEmptyValues)
+{
+	TempDir dir;
+	const std::string path = dir.filePath("preferences.json");
+	{
+		std::ofstream out(path, std::ios::binary);
+		out << "{ \"neural_backend\": \"metal\" }";
+	}
+	Preferences loaded;
+	ASSERT_EQ(loaded.Load(path), LoadResult::Ok);
+	EXPECT_EQ(loaded.neuralBackend, "auto");
+	{
+		std::ofstream out(path, std::ios::binary);
+		out << "{ \"neural_backend\": \"\" }";
+	}
+	ASSERT_EQ(loaded.Load(path), LoadResult::Ok);
+	EXPECT_EQ(loaded.neuralBackend, "auto");
+}
+
 TEST(PreferencesTest, InvalidStyleColorsAreDiscardedIndividually)
 {
 	TempDir dir;
