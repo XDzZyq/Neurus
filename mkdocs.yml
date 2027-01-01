@@ -9,7 +9,7 @@
 # (requires doxygen and graphviz on PATH for the API reference)
 
 site_name: Neurus
-site_description: C++20 Vulkan-HPP 1.4 real-time renderer built around strict layer isolation
+site_description: Vulkan-PyTorch neural renderer with C++ and a programmable neural rendering pipeline built around strict layer isolation
 site_url: https://xdzzyq.github.io/Neurus/
 site_author: XDzZyq
 
