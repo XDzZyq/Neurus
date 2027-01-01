@@ -65,7 +65,7 @@ UIManager::UIManager(const QString& language, int targetFps,
 	ads::CDockManager::setConfigFlag(ads::CDockManager::FocusHighlighting, true);
 
 	win_dockManager = new ads::CDockManager(this);
-	win_dockManager->setStylesheetColorSchemeBehavior(ads::CDockManager::FollowApplicationPalette);
+	win_dockManager->setColorSchemeMode(ads::CDockManager::ColorSchemeMode::FollowPalette);
 	// Create the status bar up front. QMainWindow::statusBar() creates it on
 	// first use, and the first error notification would then shrink the dock
 	// area and refit every splitter, so the layout of a just-opened project
