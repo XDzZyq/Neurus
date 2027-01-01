@@ -49,6 +49,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <iostream>
 #include <memory>
@@ -386,6 +387,11 @@ TEST_F(ShadowIntensityTest, AreaSingleSampleMatchesTranslatedCubemapSource)
 		const auto layer = m_renderCache->GetShadowIntensityLayer(light->GetObjectID(), {kRes, kRes});
 		if (!layer) throw std::runtime_error("Missing single-sample shadow layer");
 		const auto path = test::ReferencePath::Make("area/AreaSingleSample.png.tmp");
+		struct RemoveOnExit
+		{
+			const std::string& Path;
+			~RemoveOnExit() { std::remove(Path.c_str()); }
+		} cleanup{path};
 		if (!Screenshot::CaptureImageLayer(*m_device, pd, *m_queue, m_graphicsQueueFamily,
 			m_renderCache->GetShadowIntensityArray({kRes, kRes}), *layer, path))
 			throw std::runtime_error("Cannot capture single-sample shadow");
