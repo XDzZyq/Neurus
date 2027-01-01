@@ -144,6 +144,12 @@ ShaderEditorPanel::ShaderEditorPanel(QWidget* parent)
 		updateModePage();
 	});
 	connect(m_compileBtn, &QPushButton::clicked, this, [this]() {
+		if (m_neural)
+		{
+			if (!m_readOnly && m_target.graphUid && !m_target.node.empty())
+				emit neuralCompileRequested({m_target});
+			return;
+		}
 		if (m_readOnly || !m_target.shaderUid || m_refreshStage) return;
 		FinishCodeGesture();
 		emit compileRequested({m_target, static_cast<ShaderType>(m_cachedStageType),
@@ -154,6 +160,12 @@ ShaderEditorPanel::ShaderEditorPanel(QWidget* parent)
 	compileShortcut->setAutoRepeat(false);
 	connect(compileShortcut, &QShortcut::activated, m_compileBtn, &QPushButton::click);
 	connect(m_codeEditor, &CodeEditor::codeChanged, this, [this](const std::string& code) {
+		if (m_neural)
+		{
+			if (!m_readOnly && m_target.graphUid && !m_target.node.empty())
+				emit neuralCodeEdited({m_target, code});
+			return;
+		}
 		if (m_readOnly || !m_target.shaderUid || m_refreshStage) return;
 		BeginCodeGesture();
 		emit codeEdited({m_target, static_cast<ShaderType>(m_cachedStageType), code});
@@ -266,10 +278,55 @@ void ShaderEditorPanel::FinishCodeGesture()
 void ShaderEditorPanel::Refresh(const UIContext& ctx)
 {
 	const auto& view = ctx.activeShader;
-	const bool targetChanged = view.target != m_target;
+	const bool neural = view.neural.has_value();
+	const bool targetChanged = view.target != m_target || neural != m_neural;
 	if (targetChanged) FinishCodeGesture();
 	m_target = view.target;
 	m_readOnly = view.readOnly;
+	if (neural)
+	{
+		if (!m_neural) m_codeEditor->setLanguage(CodeEditor::Language::Python);
+		m_neural = true;
+		setShowCreateButton(false);
+		setShowEmptyState(false);
+		m_modeButtons[kCodeMode]->setChecked(true);
+		m_modeButtons[kGraphMode]->hide();
+		m_modeButtons[kStructureMode]->hide();
+		for (auto* button : m_stageButtons) button->hide();
+		m_displayedStages.clear();
+		m_hasGraph = false;
+		m_createGraphBtn->setEnabled(false);
+		m_diagnostics->setText(QString::fromStdString(view.error));
+		m_contentStack->show();
+		m_blankSpace->hide();
+		m_modeButtons[kCodeMode]->setEnabled(true);
+		m_compileBtn->setEnabled(!m_readOnly && view.neural->compileDirty);
+		m_saveBtn->hide();
+		m_codeEditor->setReadOnly(m_readOnly);
+		m_structureEditor->SetReadOnly(true);
+		m_graphEditor->SetReadOnly(true);
+		updateModePage();
+		if (targetChanged || !m_neuralCodeLoaded || view.neural->revision != m_cachedNeuralRevision)
+		{
+			QSignalBlocker block(m_codeEditor);
+			m_codeEditor->setCode(view.neural->code);
+			m_cachedNeuralRevision = view.neural->revision;
+			m_neuralCodeLoaded = true;
+		}
+		m_cachedShaderVersion = -1;
+		m_refreshStage = false;
+		return;
+	}
+	if (m_neural)
+	{
+		m_neural = false;
+		m_neuralCodeLoaded = false;
+		m_codeEditor->setLanguage(CodeEditor::Language::GLSL);
+		m_modeButtons[kGraphMode]->show();
+		m_modeButtons[kStructureMode]->show();
+		m_saveBtn->show();
+		m_cachedShaderVersion = -1;
+	}
 	setShowCreateButton(view.canCreate);
 	std::vector<ShaderType> availableStages;
 	for (const auto& stage : view.stages) availableStages.push_back(stage.stage);
@@ -363,6 +420,12 @@ void ShaderEditorPanel::populateSections(const ShaderUnit* unit, bool objectChan
 
 void ShaderEditorPanel::updateModePage()
 {
+	if (m_neural)
+	{
+		m_contentStack->setCurrentIndex(kCodeMode);
+		m_diagnostics->setVisible(!m_diagnostics->text().isEmpty());
+		return;
+	}
 	const int mode = m_modeGroup->checkedId();
 	const bool showCreateGraph = mode == kGraphMode && !m_hasGraph;
 	if (showCreateGraph)

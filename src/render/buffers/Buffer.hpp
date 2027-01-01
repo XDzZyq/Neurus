@@ -96,6 +96,16 @@ public:
 	/** @brief Returns the current logical buffer state (for barrier tracking). */
 	BufferState State() const { return b_state; }
 
+	/**
+	 * @brief Marks the buffer as host-written for barrier tracking.
+	 *
+	 * Call after writing directly into a mapped host-visible allocation outside
+	 * CPUBuffer::Write() - for example after a CPU pass copies into it. The
+	 * next barrier then sources Host/HostWrite instead of the state a previous
+	 * GPU frame left behind.
+	 */
+	void MarkHostWrite() { b_state = BufferState::HostWrite; }
+
 protected:
 	/**
 	 * @brief Default constructor for move operations (derived classes only).
@@ -126,9 +136,10 @@ protected:
 	const vk::raii::Device* b_device = nullptr;
 	const vk::raii::PhysicalDevice* b_physicalDevice = nullptr;
 
-	std::unique_ptr<vk::raii::Buffer> b_buffer;
 	std::unique_ptr<vk::raii::DeviceMemory> b_memory;
+	std::unique_ptr<vk::raii::Buffer> b_buffer;
 	vk::DeviceSize b_size = 0;
+	vk::DeviceSize b_allocationSize = 0;
 	vk::BufferUsageFlags b_usageFlags;
 	vk::MemoryPropertyFlags b_memoryProperties;
 	std::string b_debugName;

@@ -18,6 +18,8 @@ void GPUProfiler::Initialize(const vk::raii::Device& device,
 {
 	m_maxFramesInFlight = maxFramesInFlight;
 	m_currentSlot = 0;
+	m_frameBeginPending = false;
+	m_activeSection = kInvalidSection;
 	m_pool.reset();
 	m_available = false;
 
@@ -54,43 +56,81 @@ void GPUProfiler::Initialize(const vk::raii::Device& device,
 	           << " queries, period=" << m_timestampPeriodNs << "ns)");
 }
 
-void GPUProfiler::BeginFrame(vk::CommandBuffer cmd)
+void GPUProfiler::BeginFrame()
 {
 	if (!m_available)
+		return;
+
+	m_slotSections[m_currentSlot].clear();
+	m_activeSection = kInvalidSection;
+	m_frameBeginPending = true;
+}
+
+void GPUProfiler::WriteFrameBegin(vk::CommandBuffer cmd)
+{
+	if (!m_available || !m_frameBeginPending)
 		return;
 
 	const uint32_t base = SlotBase(m_currentSlot);
 	cmd.resetQueryPool(**m_pool, base, QueriesPerFrame());
-	m_slotSections[m_currentSlot].clear();
 	cmd.writeTimestamp(vk::PipelineStageFlagBits::eTopOfPipe, **m_pool, base);
+	m_frameBeginPending = false;
 }
 
 void GPUProfiler::BeginPass(vk::CommandBuffer cmd, std::string_view name)
 {
-	if (!m_available)
-		return;
-
-	auto& sections = m_slotSections[m_currentSlot];
-	const uint32_t i = static_cast<uint32_t>(sections.size());
-	if (i >= kMaxPasses)
-		return; // Overflow guard: silently drop extra passes.
-
-	const uint32_t beginQuery = SlotBase(m_currentSlot) + 2 + 2 * i;
-	sections.push_back(Section{ std::string(name), beginQuery, beginQuery + 1 });
-	cmd.writeTimestamp(vk::PipelineStageFlagBits::eBottomOfPipe, **m_pool, beginQuery);
+	m_activeSection = ReservePass(name);
+	if (m_activeSection != kInvalidSection)
+		WritePassBegin(cmd, m_activeSection);
 }
 
 void GPUProfiler::EndPass(vk::CommandBuffer cmd)
 {
+	const uint32_t section = m_activeSection;
+	m_activeSection = kInvalidSection;
+	if (section != kInvalidSection)
+		WritePassEnd(cmd, section);
+}
+
+uint32_t GPUProfiler::ReservePass(std::string_view name)
+{
 	if (!m_available)
-		return;
+		return kInvalidSection;
 
 	auto& sections = m_slotSections[m_currentSlot];
-	if (sections.empty())
+	const uint32_t i = static_cast<uint32_t>(sections.size());
+	if (i >= kMaxPasses)
+		return kInvalidSection; // Overflow guard: silently drop extra passes.
+
+	const uint32_t beginQuery = SlotBase(m_currentSlot) + 2 + 2 * i;
+	sections.push_back(Section{ std::string(name), beginQuery, beginQuery + 1 });
+	return i;
+}
+
+void GPUProfiler::WritePassBegin(vk::CommandBuffer cmd, uint32_t section) const
+{
+	if (!m_available || section == kInvalidSection)
+		return;
+
+	const auto& sections = m_slotSections[m_currentSlot];
+	if (section >= sections.size())
 		return;
 
 	cmd.writeTimestamp(vk::PipelineStageFlagBits::eBottomOfPipe,
-	                   **m_pool, sections.back().endQuery);
+	                   **m_pool, sections[section].beginQuery);
+}
+
+void GPUProfiler::WritePassEnd(vk::CommandBuffer cmd, uint32_t section) const
+{
+	if (!m_available || section == kInvalidSection)
+		return;
+
+	const auto& sections = m_slotSections[m_currentSlot];
+	if (section >= sections.size())
+		return;
+
+	cmd.writeTimestamp(vk::PipelineStageFlagBits::eBottomOfPipe,
+	                   **m_pool, sections[section].endQuery);
 }
 
 void GPUProfiler::EndFrame(vk::CommandBuffer cmd)

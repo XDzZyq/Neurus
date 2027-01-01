@@ -16,6 +16,8 @@
 
 #pragma once
 
+#include "neurus_bridge/Backend.hpp"
+
 #include <vulkan/vulkan_raii.hpp>
 
 #include <cstdint>
@@ -27,6 +29,13 @@
 namespace neurus {
 
 enum class ResizePhase { Settled, Preview, MouseDrag };
+
+using NeuralBackend = bridge::BackendPreference;
+
+struct NeuralBackendControl
+{
+	NeuralBackend backend = NeuralBackend::Automatic;
+};
 
 /// @brief Requested size in physical pixels. Surface capabilities determine the final extent.
 struct ResizeControl
@@ -91,6 +100,7 @@ struct SyncScreenshotControl
 };
 
 using RenderControl = std::variant<ResizeControl,
+                                   NeuralBackendControl,
                                    SurfaceChangeControl,
                                    PickControl,
                                    ScreenshotControl,

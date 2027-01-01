@@ -21,7 +21,21 @@ the contracts below. Only Editor and its controllers mutate the scene.
 - **Script** (`src/script/`): embedded CPython `neurus` module; reads the scene
   through a read-only `ScriptContext` and mutates only by emitting typed editor
   events through `ScriptDispatch`; never calls Editor methods, never reaches
-  project save or snapshot capture, never includes Renderer or UI headers.
+  project save or snapshot capture, never includes Renderer, Neural or UI
+  headers. It exposes a generic Python-free `PythonRuntime` call contract but
+  owns no neural execution.
+- **Neural** (`src/neural/`): neural pass dispatch (`NeuralExecutor`), owned by
+  Application and wired into the Renderer through the renderer-owned
+  `render_api/NeuralPassExecutor.hpp` callbacks. It consumes the Script
+  `PythonRuntime` contract and Neurus-Bridge stateless backend-selection,
+  external-import and synchronization services. It validates the ordered
+  `NeuralPassRequest`, imports prepared external views in C++, builds the
+  port-layout JSON, passes only ordered DLPack producers (image/buffer imports
+  and CPU camera snapshots, then output targets) to Python, and synchronizes
+  through Bridge on success or failure; there is no CPU pass-through fallback.
+  It owns no interpreter, no Python headers, and no Bridge executor base class.
+  Must remain Vulkan-free, Qt-free and independent of Renderer/Editor/UI
+  implementation headers.
 - **Asset** (`src/asset/`): Vulkan-free CPU-side asset loading (`MeshData`,
   `ImageData`, `PixelFormat`), shared resource serialization and resource-pool copy
   imports. Contextual AssetPath references and shared input/output archives handle
@@ -83,6 +97,7 @@ the contracts below. Only Editor and its controllers mutate the scene.
 | UI edits the document | Panel or `UIEvents` signal | Application connects it to `Editor::OnUIEvent`. Editor drains its queue during `Edit()`. |
 | Script reads or edits the document | Read through `ScriptContext`. Emit writes via `ScriptDispatch` and `IEventQueue`. | The Editor handler applies the event synchronously. |
 | UI displays document state | Application assembles a read-only `UIContext`. | Panels refresh from that view. |
+| Renderer executes a neural pass | `render_api/NeuralPassExecutor` callbacks and ordered `NeuralPassRequest` supplied by Application wiring to `NeuralExecutor`. | `NeuralExecutor` selects the Bridge backend once, imports external views and target buffers, dispatches ordered DLPack producers through the Script `PythonRuntime`, and synchronizes in C++; errors cancel and rethrow with no CPU fallback. |
 | Renderer reads a frame | `Editor::BuildSnapshot` produces an owned `RenderFrameSnapshot`. Application publishes it to `RenderThread`. | Render passes read that snapshot through `RenderContext::Frame()`. |
 | Editor requests GPU work | Post an owned, typed `render::RenderRequest` through `render::RenderRequestSink`. | The render thread drains requests in posting order with the published frame. |
 | Window resize, surface replacement, picking or screenshot | Application posts the corresponding `RenderThread` control. | The render thread performs it. Application translates a completed pick into an editor event. |
@@ -120,7 +135,25 @@ structure drives graph ports, validation and metadata even when compilation fail
 cache a separate compiled structure. Structure edits refresh the graph view immediately,
 reconciling compatible socket names and showing unsupported interfaces as diagnostics.
 Built-in passes keep their fixed catalog socket roles and descriptor contracts,
-including Geometry.camera; only custom compute passes define additional sockets.
+including Geometry.camera; custom compute passes define shader-derived sockets
+and neural passes define manifest-derived sockets. Neural passes derive their
+graph contract from the compiled `NeuralManifest`, not fixed port tables and
+not source parsing. `NeuralShader` stores compiled Python source plus the
+manifest in its NEURAL `ShaderUnit`; `SetNeuralCompiledProgramOp` carries
+before/after source+manifest for undo/redo. `shader.compile()` extracts the
+manifest through the `NeuralManifestExtractor` callback that ApplicationCore
+wires to `PythonRuntime::Call("neurus.render.neural.runtime", "describe",
+source)`; Editor and Shader remain Python-free. `runtime.describe` instantiates
+`NeuralPass` in isolation and serializes its ordered declarations without
+calling `forward`. Failed extraction, reconciliation or publication keeps the
+previous compiled program, sockets and last working GPU graph.
+`ReconcilePassPorts` matches neural sockets by exact name/type/tag (image,
+camera and buffer inputs share one input namespace; outputs are separate),
+preserves connected or selected obsolete sockets as diagnostics, and remaps
+scene outputs. Neural image edge validation requires a pass-produced physical
+image with matching manifest format/usage/sampler, `CameraUBO` input only from
+a Camera data node, and buffer inputs only from data-node outputs of matching
+type; neural outputs are images only.
 Check proposed links against local CPU producer/consumer and scene-output
 contracts before mutating the graph or submitting history. Leave incomplete graph
 drafts editable, and do not compile shaders just to inspect sockets or links.
@@ -148,7 +181,7 @@ Custom compute nodes use the same graph document, publication and runtime mappin
 Their CPU shader contracts derive supported image ports and resource tags; the
 renderer uses uploaded metadata and authored sockets without reading pooled shader
 data. Keep generic custom execution in a concrete render pass beside existing
-passes, with graph-owned descriptor writes and pass-owned barriers. An invalid
+passes, with graph-owned descriptor writes, resource access and barriers. An invalid
 assigned custom shader preserves the last working graph rather than selecting
 the identity recipe. Only a null shader assignment selects that recipe.
 Scene and graph selection are mutually exclusive;
@@ -205,16 +238,50 @@ for individual resources and RenderGraph when publication depends on other
 uploads. Follow the reference path's payload lifetime, FIFO ordering and GPU
 cache ownership. See the [two upload paths](../../docs/render/resources.md#upload-reference-paths).
 
+Neural ports render through `NeuralPass`: manifest-order image and buffer ports
+acquire pooled Bridge transport buffers through `RenderCache` and copy through
+`NeuralRead` / `NeuralWrite` phases; camera ports snapshot
+`CameraGPU::GetData()` per request. Image ports use graph-planned `TransferRead` /
+`TransferWrite` transitions; normal source buffer inputs declare `TransferRead`
+with `NeuralRead`/Before timing and suppress the static `ShaderRead`/`Pass`
+access. Bridge owns transport-buffer path selection (CPU mapped host-visible
+`HostPointer` or CUDA dedicated exportable `OpaqueHandle`), copy commands and
+internal-buffer barriers; graph resources never include Bridge internal
+buffers, and no `HostRead`/`HostWrite`/`ExternalRead`/`ExternalWrite` buffer
+accesses are emitted by `NeuralPass`. There is no storage-mode switch or
+zero-copy SSBO/image path. `NeuralPass` is self-managed with no descriptor
+bindings for its ports. `DeferredRenderer` accepts CUDA only through
+`RenderCache::SupportsNeuralBackend` (transfer exportability plus a nonzero
+handle type); backend switches and scene-extent resizes drain in-flight frames
+and synchronize accelerator imports before `ClearNeuralBuffers()`, keeping the
+previous selection and pool if synchronization fails. `NeuralExecutor` validates
+through Bridge import rather than a separate external-view branch, keeps
+imports and managed tensors alive through `bridge::Synchronize`, preserves
+`std::invalid_argument` for malformed requests/imports, and both backends use
+the same cancel/rethrow error path with no CPU pass-through.
+
 ## Vulkan ownership
 
 - Application owns the instance, device and queues (`src/app/VulkanContext`, no
   `QVulkanInstance`) and the `VkSurfaceKHR`, created with
   `platform::CreateSurface` from the viewport's native window handle.
 - Renderer borrows the surface, device and queues and owns everything below
-  them: swapchain, pipelines, command pools and all GPU resources.
+  them: swapchain, pipelines, command pools, ordinary `VkImage`/`VkBuffer`
+  resources, graph layout transitions and normal-resource barriers, command
+  submission and host waits. It owns the `bridge::ExternalBufferPool` inside
+  `RenderCache` and clears it only after draining frames and synchronizing
+  accelerator imports.
+- Neurus-Bridge's optional Vulkan target owns `ExternalBuffer` and
+  `ExternalBufferPool`: backend transport path selection (CPU mapped
+  host-visible or CUDA dedicated exportable), internal buffer allocation/map/
+  export, copy commands and internal-buffer barriers. Renderer, UI, Script and
+  `NeuralExecutor` never choose host-visible vs exportable storage or branch on
+  backend storage modes; `SupportsNeuralBackend` is the single CUDA transport
+  gate and UI knows only whether a backend device exists.
 - UI owns no Vulkan objects; it only exposes the native window handle.
 - No shared ownership of GPU resources across layers. GPU-resource classes
-  `= delete` copy/assign and use `vk::raii` - never a raw `vkDestroy*`.
+  `= delete` copy/assign and use `vk::raii` - never a raw `vkDestroy*`; Bridge
+  Vulkan uses the raw Vulkan C API only inside its own target.
 
 ## Command sessions
 

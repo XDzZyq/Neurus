@@ -4,10 +4,11 @@
 # events (it includes the events headers and emits through the queue); it must
 # never include the Editor or Renderer/UI headers. Python/pybind11 headers are
 # confined to implementation sources: the layer headers (ScriptEngine.hpp,
-# ScriptContext.hpp, ScriptPolicy.hpp, ScriptDispatch.hpp, ScriptView.hpp, proxies/)
-# stay Python-free, ScriptSandbox.hpp and ScriptImports.hpp are included only by
-# ScriptEngineImpl.hpp, and bindings/ holds only the pybind11 registration units
-# plus the forward-declaring Bindings.hpp.
+# ScriptContext.hpp, ScriptPolicy.hpp, ScriptDispatch.hpp, ScriptView.hpp,
+# PythonRuntime.hpp, proxies/) stay Python-free, ScriptSandbox.hpp and
+# ScriptImports.hpp are included only by ScriptEngineImpl.hpp, and bindings/
+# holds only the pybind11 registration units plus the forward-declaring
+# Bindings.hpp.
 #
 # Explicit source list (no glob), matching the other layer libraries.
 
@@ -23,6 +24,7 @@ add_library(neurus_script STATIC
 	PluginImports.hpp
 	PluginUnitTests.hpp
 	PluginUnitTests.cpp
+	PythonRuntime.hpp
 	ScriptPolicy.hpp
 	ScriptPolicy.cpp
 	ScriptSandbox.hpp
@@ -58,6 +60,7 @@ target_link_libraries(neurus_script PUBLIC
 	neurus_core
 	neurus_scene
 	neurus_asset
+	neurus_platform_paths
 	pybind11::embed
 	Python::Python
 	nlohmann_json

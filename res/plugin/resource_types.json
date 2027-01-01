@@ -9,6 +9,7 @@
   "neurus::Light",
   "neurus::Mesh",
   "neurus::MeshData",
+  "neurus::NeuralShader",
   "neurus::ObjectID",
   "neurus::RenderGraphData",
   "neurus::RenderGraphNodeData",

@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 
 #include "shared/TestVulkanShared.hpp"
+#include "render/buffers/GPUBuffer.hpp"
 #include "render/passes/SyncObjects.hpp"
 #include "render/Barrier.hpp"
 #include "render/Image.hpp"
@@ -76,6 +77,42 @@ TEST_F(SyncObjectsDeviceTest, Barrier_ToVulkanImageState_DepthShaderRead)
 
 	auto state = Barrier::ToVulkanImageState(ImageState::DepthShaderRead);
 	EXPECT_EQ(state.layout, vk::ImageLayout::eDepthStencilReadOnlyOptimal);
+}
+
+TEST_F(SyncObjectsDeviceTest, ExplicitTransitionDoesNotMutateTrackedState)
+{
+	if (!m_hasVulkan) GTEST_SKIP() << "No Vulkan-capable GPU found.";
+	auto& pd = PhysicalDevice();
+	Image image(*m_device, pd, {64, 64}, vk::Format::eR8G8B8A8Unorm,
+	            vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst, 1);
+
+	EXPECT_EQ(image.State(), ImageState::Undefined);
+
+	auto& cmd = BeginCmd();
+	Barrier::Transition(*cmd, image, ImageState::Undefined, ImageState::TransferDst);
+	EndSubmitWait(cmd);
+	EXPECT_EQ(image.State(), ImageState::Undefined);
+
+	Barrier::SetState(image, ImageState::TransferDst);
+	EXPECT_EQ(image.State(), ImageState::TransferDst);
+}
+
+TEST_F(SyncObjectsDeviceTest, ExplicitBufferTransitionDoesNotMutateTrackedState)
+{
+	if (!m_hasVulkan) GTEST_SKIP() << "No Vulkan-capable GPU found.";
+	auto& pd = PhysicalDevice();
+	GPUBuffer buffer(*m_device, pd, *m_queue, m_graphicsQueueFamily, 64,
+	                 vk::BufferUsageFlagBits::eStorageBuffer);
+
+	EXPECT_EQ(buffer.State(), BufferState::Undefined);
+
+	auto& cmd = BeginCmd();
+	Barrier::Transition(*cmd, buffer, BufferState::Undefined, BufferState::TransferDst);
+	EndSubmitWait(cmd);
+	EXPECT_EQ(buffer.State(), BufferState::Undefined);
+
+	Barrier::SetState(buffer, BufferState::TransferDst);
+	EXPECT_EQ(buffer.State(), BufferState::TransferDst);
 }
 
 /**

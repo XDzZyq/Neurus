@@ -66,6 +66,9 @@ RenderCache::RenderCache(const vk::raii::Device& device,
 	, rc_debugCache(std::make_unique<DebugCache>(device, physicalDevice))
 	, rc_gizmoCache(std::make_unique<GizmoCache>(device, physicalDevice))
 {
+	rc_neuralBuffers = std::make_unique<bridge::ExternalBufferPool>(
+		static_cast<VkDevice>(*device),
+		static_cast<VkPhysicalDevice>(*physicalDevice));
 	NEURUS_LOG("[RenderCache] Created");
 }
 
@@ -133,6 +136,8 @@ void RenderCache::PlanResource(std::string key, GraphOutputTag tag)
 
 void RenderCache::InstallResourcePlan(ResourcePlan plan)
 {
+	// Screen-space resources only; the neural pool survives plan installation
+	// and is cleared explicitly by the renderer after drain and synchronization.
 	CleanScreenSpace();
 	rc_graphPlan = std::move(plan);
 }
@@ -402,6 +407,29 @@ void RenderCache::UseMeshGPU(const int objectId, MeshGPU meshGPU)
 }
 
 // ---------------------------------------------------------------------------
+// Neural transport buffer pool
+// ---------------------------------------------------------------------------
+
+bool RenderCache::SupportsNeuralBackend(const bridge::BackendSelection& selection) const
+{
+	return rc_neuralBuffers->Supports(selection);
+}
+
+std::shared_ptr<bridge::ExternalBuffer> RenderCache::AcquireNeuralBuffer(
+	const std::string_view key, const vk::DeviceSize size,
+	const bridge::BackendSelection& selection)
+{
+	const std::string debugName(key);
+	return rc_neuralBuffers->Acquire(
+		key, static_cast<std::uint64_t>(size), selection, debugName.c_str());
+}
+
+void RenderCache::ClearNeuralBuffers()
+{
+	rc_neuralBuffers->Clear();
+}
+
+// ---------------------------------------------------------------------------
 // Clean / CleanScreenSpace
 // ---------------------------------------------------------------------------
 
@@ -414,6 +442,11 @@ void RenderCache::Clean()
 	rc_shadowIntensityArray.reset();
 	rc_resources.clear();
 	rc_graphPlan = {};
+	rc_fallbackEnvironmentCube.reset();
+	// Neural pool entries own Vulkan allocations and external handles; the
+	// caller drained the device and synchronized accelerator consumers before
+	// calling Clean().
+	ClearNeuralBuffers();
 	// Fresh empty tables rather than clears: a frame still holding the old one
 	// keeps drawing from it until its fence is seen signalled.
 	rc_meshGPUs = std::make_shared<const MeshTable>();
@@ -454,6 +487,9 @@ void RenderCache::CleanScreenSpace()
 	rc_attachments.clear();
 	rc_resources.clear();
 	rc_shadowIntensityArray.reset();
+	// Neural transport buffers are left intact; the renderer calls
+	// ClearNeuralBuffers() explicitly after draining frames and synchronizing
+	// accelerator consumers on resize.
 	// rc_uidTo*Index maps preserved — shadow indexing survives resize
 	// rc_meshGPUs preserved — mesh GPU buffers survive resize
 	// rc_environmentGPUs preserved — IBL cubemaps survive resize
@@ -468,6 +504,43 @@ const EnvironmentGPU* RenderCache::GetEnvironmentGPU(const int envId) const
 {
 	const auto it = rc_environmentGPUs->find(envId);
 	return (it != rc_environmentGPUs->end()) ? it->second.get() : nullptr;
+}
+
+Texture& RenderCache::GetFallbackEnvironmentCube()
+{
+	if (!rc_fallbackEnvironmentCube)
+	{
+		auto image = std::make_unique<Image>(
+			*rc_device,
+			*rc_physicalDevice,
+			vk::Extent2D{1, 1},
+			vk::Format::eR8G8B8A8Unorm,
+			vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst,
+			1,
+			Image::ImageType::eCube,
+			"RenderCache_FallbackEnvironmentCube");
+		const vk::SamplerCreateInfo samplerInfo(
+			{},
+			vk::Filter::eLinear,
+			vk::Filter::eLinear,
+			vk::SamplerMipmapMode::eNearest,
+			vk::SamplerAddressMode::eClampToEdge,
+			vk::SamplerAddressMode::eClampToEdge,
+			vk::SamplerAddressMode::eClampToEdge,
+			0.0f,
+			VK_FALSE,
+			0.0f,
+			VK_FALSE,
+			vk::CompareOp::eNever,
+			0.0f,
+			0.0f,
+			vk::BorderColor::eFloatOpaqueBlack,
+			VK_FALSE);
+		rc_fallbackEnvironmentCube = std::make_unique<Texture>(
+			Texture::FromImage(std::move(image),
+			                   vk::raii::Sampler(*rc_device, samplerInfo)));
+	}
+	return *rc_fallbackEnvironmentCube;
 }
 
 std::shared_ptr<const EnvironmentTable> RenderCache::Environments() const
@@ -741,8 +814,8 @@ bool RenderCache::UpdateLightingReallocates(const std::unordered_map<int, LightU
 		return false;
 
 	// ArrayBuffer::Upload resizes only when the count exceeds the capacity, and
-	// Resize is what destroys the old GPUBuffer. Equal or smaller counts write
-	// over the existing allocation, and a zero capacity has no buffer to
+	// Resize is what destroys the old backing GPUBuffer. Equal or smaller counts
+	// write over the existing allocation, and a zero capacity has no buffer to
 	// destroy, so neither is a replacement.
 	const auto grows = [](const size_t count, const uint32_t capacity)
 	{

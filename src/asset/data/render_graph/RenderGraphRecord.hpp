@@ -57,6 +57,7 @@ void serialize(Archive& ar, CPUPort& port)
 	   cereal::make_nvp("binding", port.binding),
 	   cereal::make_nvp("location", port.location),
 	   cereal::make_nvp("tag", port.tag));
+	archive::Optional(ar, cereal::make_nvp("optional", port.optional));
 }
 }
 

@@ -181,6 +181,8 @@ TEST_F(DeferredShadingTest, GbufferAttachments_MatchReferenceImages)
 		RecordPass(*m_lightingPass, *cmd, *m_renderCache, ctx);
 		EndSubmitWait(cmd);
 	}
+	EXPECT_EQ(m_renderCache->GetFallbackEnvironmentCube().GetImage()->State(),
+	          ImageState::ColorShaderRead);
 
 	// -------------------------------------------------------------------
 	// Step 9: Capture attachment screenshots & compare with reference images

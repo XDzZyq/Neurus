@@ -11,12 +11,8 @@
 #include "render_api/RenderContext.hpp"
 #include "render_api/RenderFrameSnapshot.hpp"
 #include "Image.hpp"
-#include "render/Barrier.hpp"
 #include "core/RenderConfig.hpp"
 #include "asset/data/render_graph/PassKinds.hpp"
-
-
-#include "Texture.hpp"
 
 #include "core/Log.hpp"
 
@@ -54,18 +50,6 @@ LightingPass::LightingPass(const vk::raii::Device& device,
 	, p_shader(std::move(shader))
 {
 	BuildPipeline(device, "LightingPass");
-
-	// --- Create 1x1 black cubemap empty placeholder for IBL bindings when no env exists ---
-	auto emptyImage = std::make_unique<Image>(
-		device, physicalDevice,
-		vk::Extent2D{1, 1},
-		vk::Format::eR8G8B8A8Unorm,
-		vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst,
-		1, Image::ImageType::eCube,
-		"LightingPass_EmptyCube");
-		auto emptySampler = CreateSampler(device, physicalDevice);
-	p_emptyCube = std::make_unique<Texture>(
-			Texture::FromImage(std::move(emptyImage), std::move(emptySampler)));
 
 	NEURUS_LOG("[LightingPass] numSets=" << numSets
 	           << " shader=" << (p_shader ? "OK" : "FAIL"));
@@ -146,73 +130,14 @@ PassStats LightingPass::Record(vk::CommandBuffer cmdBuf, const PassFrame& frame)
 	Image* ssao              = frame.resources.Input("U_AO");
 	Image* shadowArray       = frame.resources.Input("U_ShadowArray");
 	Image* hdrColor          = frame.resources.Output("outputImage");
+	Image* irradiance        = frame.resources.Input("U_Irradiance");
+	Image* prefiltered       = frame.resources.Input("U_Prefiltered");
 	if (!gPosition || !gNormal || !gAlbedo || !gMetallicRoughness
-	    || !ssao || !shadowArray || !hdrColor)
+	    || !ssao || !shadowArray || !hdrColor || !irradiance || !prefiltered)
 	{
 		NEURUS_ERR("[LightingPass] graph did not provide the full input/output set");
 		return stats;
 	}
-
-	// The graph writes the IBL descriptor before Record(); make sure the empty
-	// fallback cube has been cleared and transitioned before it is sampled.
-	bool needsDummy = true;
-	if (snapshot.HasEnvironment())
-	{
-		const EnvironmentGPU* envGPU = frame.cache.GetEnvironmentGPU(snapshot.environmentId);
-		needsDummy = !(envGPU && envGPU->diffuseTexture && envGPU->diffuseTexture->GetImage()
-		               && envGPU->specularTexture && envGPU->specularTexture->GetImage());
-	}
-	if (needsDummy && !p_emptyInitialized)
-	{
-		Barrier::Transition(cmdBuf, *p_emptyCube->GetImage(), ImageState::TransferDst);
-
-		vk::ClearColorValue black(std::array<float, 4>{0.0f, 0.0f, 0.0f, 0.0f});
-		cmdBuf.clearColorImage(*p_emptyCube->GetImage()->ImageHandle(),
-		                       vk::ImageLayout::eTransferDstOptimal,
-		                       black,
-		                       vk::ImageSubresourceRange(vk::ImageAspectFlagBits::eColor,
-		                                                 0, 1, 0, 6));
-
-		Barrier::Transition(cmdBuf, *p_emptyCube->GetImage(), ImageState::ColorShaderRead);
-		p_emptyInitialized = true;
-	}
-
-	Barrier::Transition(cmdBuf, *gPosition,          ImageState::ColorShaderRead);
-	Barrier::Transition(cmdBuf, *gNormal,            ImageState::ColorShaderRead);
-	Barrier::Transition(cmdBuf, *gAlbedo,            ImageState::ColorShaderRead);
-	Barrier::Transition(cmdBuf, *gMetallicRoughness, ImageState::ColorShaderRead);
-	Barrier::Transition(cmdBuf, *hdrColor,           ImageState::ShaderWrite);
-
-	// SSAO never written this frame: clear to 1.0 (no occlusion) first.
-	if (ssao->State() == ImageState::Undefined)
-	{
-		Barrier::Transition(cmdBuf, *ssao, ImageState::TransferDst);
-
-		vk::ClearColorValue clearWhite(std::array<float, 4>{1.0f, 1.0f, 1.0f, 1.0f});
-		cmdBuf.clearColorImage(*ssao->ImageHandle(),
-		                       vk::ImageLayout::eTransferDstOptimal,
-		                       clearWhite,
-		                       vk::ImageSubresourceRange(vk::ImageAspectFlagBits::eColor,
-		                                                 0, 1, 0, 1));
-	}
-	Barrier::Transition(cmdBuf, *ssao, ImageState::ColorShaderRead);
-
-	// ShadowIntensity: transition the whole intensity array to ColorShaderRead.
-	if (shadowArray->State() == ImageState::Undefined)
-	{
-		Barrier::Transition(cmdBuf, *shadowArray, ImageState::TransferDst);
-
-		vk::ClearColorValue clearBlack(std::array<float, 4>{0.0f, 0.0f, 0.0f, 0.0f});
-		for (uint32_t layer = 0; layer < RenderCache::MAX_SHADOW_LAYERS; ++layer)
-		{
-			cmdBuf.clearColorImage(*shadowArray->ImageHandle(),
-			                       vk::ImageLayout::eTransferDstOptimal,
-			                       clearBlack,
-			                       vk::ImageSubresourceRange(vk::ImageAspectFlagBits::eColor,
-			                                                 0, 1, layer, 1));
-		}
-	}
-	Barrier::Transition(cmdBuf, *shadowArray, ImageState::ColorShaderRead);
 
 	cmdBuf.bindPipeline(vk::PipelineBindPoint::eCompute, *p_pipelines[0].pipeline);
 
@@ -257,89 +182,21 @@ PassStats LightingPass::Record(vk::CommandBuffer cmdBuf, const PassFrame& frame)
 	++stats.dispatches;
 	cmdBuf.dispatch(groupCountX, groupCountY, 1);
 
-	// Return HDRColor to a shader-readable layout for the later passes.
-	Barrier::Transition(cmdBuf, *hdrColor, ImageState::ColorShaderRead);
-
 	return stats;
 }
 
-void LightingPass::CollectGraphBuffers(RenderCache& cache, uint32_t frameIndex,
-                                       std::vector<GraphBufferBinding>& out) const
+std::vector<GraphPortAccessOverride> LightingPass::GraphPortAccessOverrides() const
 {
-	(void)frameIndex;
-
-	const LightingCache* lighting = cache.GetLightingCache();
-	if (!lighting)
-		return;
-
-	if (const GPUBuffer* point = lighting->GetPointLightSSBO())
-		out.push_back({5, point->GetDescriptorInfo(), vk::DescriptorType::eStorageBuffer});
-	if (const GPUBuffer* sun = lighting->GetSunLightSSBO())
-		out.push_back({6, sun->GetDescriptorInfo(), vk::DescriptorType::eStorageBuffer});
-	if (const GPUBuffer* area = lighting->GetAreaLightSSBO())
-		out.push_back({12, area->GetDescriptorInfo(), vk::DescriptorType::eStorageBuffer});
-	if (const GPUBuffer* spot = lighting->GetSpotLightSSBO())
-		out.push_back({11, spot->GetDescriptorInfo(), vk::DescriptorType::eStorageBuffer});
-}
-
-void LightingPass::CollectGraphExternalImages(RenderCache& cache, const RenderContext& ctx,
-                                              std::vector<GraphExternalImage>& out) const
-{
-	if (const LightingCache* lighting = cache.GetLightingCache())
-	{
-		for (unsigned table = 1; table <= 2; ++table)
-		{
-			const Texture& texture = lighting->GetLTC(table);
-			out.push_back({12 + table,
-				vk::DescriptorImageInfo(*texture.GetSampler(), *texture.GetImage()->ImageViewHandle(),
-					vk::ImageLayout::eShaderReadOnlyOptimal), vk::DescriptorType::eCombinedImageSampler});
-		}
-	}
-	const RenderFrameSnapshot& frame = ctx.Frame();
-	bool wroteIrradiance = false;
-	bool wroteSpecular = false;
-
-	if (frame.HasEnvironment())
-	{
-		const EnvironmentGPU* envGPU = cache.GetEnvironmentGPU(frame.environmentId);
-
-		if (envGPU && envGPU->diffuseTexture && envGPU->diffuseTexture->GetImage())
-		{
-			out.push_back({
-				8,
-				vk::DescriptorImageInfo(*envGPU->diffuseTexture->GetSampler(),
-				                        *envGPU->diffuseTexture->GetImage()->ImageViewHandle(),
-				                        vk::ImageLayout::eShaderReadOnlyOptimal),
-				vk::DescriptorType::eCombinedImageSampler,
-			});
-			wroteIrradiance = true;
-		}
-
-		if (envGPU && envGPU->specularTexture && envGPU->specularTexture->GetImage())
-		{
-			out.push_back({
-				9,
-				vk::DescriptorImageInfo(*envGPU->specularTexture->GetSampler(),
-				                        *envGPU->specularTexture->GetImage()->ImageViewHandle(),
-				                        vk::ImageLayout::eShaderReadOnlyOptimal),
-				vk::DescriptorType::eCombinedImageSampler,
-			});
-			wroteSpecular = true;
-		}
-	}
-
-	if (!wroteIrradiance || !wroteSpecular)
-	{
-		const vk::DescriptorImageInfo dummy(
-			*p_emptyCube->GetSampler(),
-			*p_emptyCube->GetImage()->ImageViewHandle(),
-			vk::ImageLayout::eShaderReadOnlyOptimal);
-
-		if (!wroteIrradiance)
-			out.push_back({8, dummy, vk::DescriptorType::eCombinedImageSampler});
-		if (!wroteSpecular)
-			out.push_back({9, dummy, vk::DescriptorType::eCombinedImageSampler});
-	}
+	const vk::ClearColorValue black(std::array<float, 4>{0.0f, 0.0f, 0.0f, 0.0f});
+	const vk::ClearColorValue white(std::array<float, 4>{1.0f, 1.0f, 1.0f, 1.0f});
+	return {
+		{"U_Irradiance", PortDirection::Input, GraphImageUsage::SampledRead, GraphAccessPhase::Pass, black},
+		{"U_Prefiltered", PortDirection::Input, GraphImageUsage::SampledRead, GraphAccessPhase::Pass, black},
+		{"U_AO", PortDirection::Input, GraphImageUsage::SampledRead, GraphAccessPhase::Pass, white},
+		{"U_ShadowArray", PortDirection::Input, GraphImageUsage::SampledRead, GraphAccessPhase::Pass, black},
+		{"U_LTC1", PortDirection::Input, GraphImageUsage::SampledRead},
+		{"U_LTC2", PortDirection::Input, GraphImageUsage::SampledRead},
+	};
 }
 
 PassIO LightingPass::GetIO() const

@@ -61,6 +61,7 @@ void Buffer::createBuffer(const vk::raii::Device& device,
 
 	// --- Query memory requirements ---
 	auto memReqs = b_buffer->getMemoryRequirements();
+	b_allocationSize = memReqs.size;
 
 	// --- Find memory type ---
 	uint32_t memTypeIndex = findMemoryType(*b_physicalDevice,
@@ -112,15 +113,19 @@ void Buffer::createBuffer(const vk::raii::Device& device,
 Buffer::Buffer(Buffer&& other) noexcept
 	: b_device(other.b_device)
 	, b_physicalDevice(other.b_physicalDevice)
-	, b_buffer(std::move(other.b_buffer))
 	, b_memory(std::move(other.b_memory))
+	, b_buffer(std::move(other.b_buffer))
 	, b_size(other.b_size)
+	, b_allocationSize(other.b_allocationSize)
 	, b_usageFlags(other.b_usageFlags)
 	, b_memoryProperties(other.b_memoryProperties)
 	, b_debugName(std::move(other.b_debugName))
+	, b_state(other.b_state)
 {
 	// Invalidate the moved-from object
 	other.b_size = 0;
+	other.b_allocationSize = 0;
+	other.b_state = BufferState::Undefined;
 }
 
 Buffer& Buffer::operator=(Buffer&& other) noexcept
@@ -132,12 +137,16 @@ Buffer& Buffer::operator=(Buffer&& other) noexcept
 		b_buffer = std::move(other.b_buffer);
 		b_memory = std::move(other.b_memory);
 		b_size = other.b_size;
+		b_allocationSize = other.b_allocationSize;
 		b_usageFlags = other.b_usageFlags;
 		b_memoryProperties = other.b_memoryProperties;
 		b_debugName = std::move(other.b_debugName);
+		b_state = other.b_state;
 
 		// Invalidate the moved-from object
 		other.b_size = 0;
+		other.b_allocationSize = 0;
+		other.b_state = BufferState::Undefined;
 	}
 
 	return *this;

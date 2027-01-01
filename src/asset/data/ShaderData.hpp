@@ -25,9 +25,10 @@ class ResourceOutputArchive;
  * @brief CPU-side shader bundle: a name and one ShaderUnit per stage.
  *
  * `ShaderData` is the UID-tagged document a script addresses. The CPU Shader module's
- * `RenderShader` (vertex + fragment) and `ComputeShader` (compute) are its
- * concrete leaves; a `ShaderUnit` is one stage inside a bundle and is never
- * pooled on its own.
+ * `RenderShader` (vertex + fragment), `ComputeShader` (compute), and
+ * `NeuralShader` (Python source) are its concrete leaves. A `ShaderUnit` is a
+ * stage inside a bundle and is never pooled on its own; the NEURAL unit keeps
+ * Python source and its last published copy in `ShaderUnit::m_compiledCode`.
  *
  * @note Non-copyable, non-movable (UID semantics - held via shared_ptr).
  * @note Editable contents belong to the main thread. Render requests copy upload
@@ -51,7 +52,8 @@ public:
 
 	/**
 	 * @brief Returns the bundle's primary shader stage.
-	 * @return VERTEX for a render shader, COMPUTE for a compute shader.
+	 * @return VERTEX for a render shader, COMPUTE for a compute shader, or
+	 *         NEURAL for a Python pass.
 	 */
 	virtual ShaderType GetType() const = 0;
 
@@ -85,7 +87,7 @@ public:
 	static std::optional<std::string> ReadSource(const AssetPath& path, std::string* error = nullptr);
 
 	/** @brief True when every required stage has compiled bytecode; editable source may be unfinished. */
-	bool IsValid() const;
+	virtual bool IsValid() const;
 	/// True for an owned semantic graph draft, even when it cannot yet produce SPIR-V.
 	bool HasGraphDraft() const;
 

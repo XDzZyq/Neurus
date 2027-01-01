@@ -534,3 +534,262 @@ TEST_F(GraphTest, ParallelTraversePoolRethrowsAndTerminates)
 
 	EXPECT_FALSE(sawC.load()) << "node downstream of failure must be skipped";
 }
+
+// ============================================================================
+// TraversalHook — shouldVisit + extraPredecessors
+// ============================================================================
+
+TEST_F(GraphTest, ParallelTraverseHookShouldVisitSkipsNodeButVisitsSuccessors)
+{
+	// A → B → C: skipping B must leave its successors running in dependency
+	// order (A before C), with B never handed to the visitor.
+	auto* bOut = m_b->AddOutput("b→");
+	auto* cIn2 = m_c->AddInput("→c2");
+	ASSERT_TRUE(m_graph.Connect(m_aOut, m_bIn));
+	ASSERT_TRUE(m_graph.Connect(bOut, cIn2));
+
+	auto run = [&](auto& exec)
+	{
+		std::mutex                      mtx;
+		std::vector<NodeT*>             order;
+		std::unordered_map<NodeT*, int> visitCount;
+
+		GraphT::TraversalHook hook;
+		hook.shouldVisit = [&](const NodeT& node) { return &node != m_b; };
+
+		m_graph.ParallelTraverse([&](NodeT* node)
+		{
+			std::lock_guard<std::mutex> lk(mtx);
+			order.push_back(node);
+			++visitCount[node];
+		}, exec, &hook);
+
+		EXPECT_EQ(visitCount.count(m_b), 0u);
+		EXPECT_EQ(visitCount[m_a], 1);
+		EXPECT_EQ(visitCount[m_c], 1);
+		ASSERT_EQ(order.size(), 2u);
+		EXPECT_EQ(order[0], m_a);
+		EXPECT_EQ(order[1], m_c);
+	};
+
+	InlineExecutor inlineExec;
+	run(inlineExec);
+
+	ThreadPool pool(2);
+	for (int iter = 0; iter < 20; ++iter)
+	{
+		SCOPED_TRACE(iter);
+		run(pool);
+	}
+}
+
+TEST_F(GraphTest, ParallelTraverseHookExtraPredecessorsOrderIndependentNodes)
+{
+	// No socket edges: the hook orders A before B; C stays unconstrained.
+	auto run = [&](auto& exec)
+	{
+		std::mutex                      mtx;
+		std::vector<NodeT*>             order;
+		std::unordered_map<NodeT*, int> visitCount;
+
+		GraphT::TraversalHook hook;
+		hook.extraPredecessors = [&](const NodeT& node) -> std::vector<const NodeT*>
+		{
+			if (&node == m_b)
+				return { m_a };
+			return {};
+		};
+
+		m_graph.ParallelTraverse([&](NodeT* node)
+		{
+			std::lock_guard<std::mutex> lk(mtx);
+			order.push_back(node);
+			++visitCount[node];
+		}, exec, &hook);
+
+		EXPECT_EQ(visitCount.size(), 3u);
+		for (auto* n : { m_a, m_b, m_c })
+			EXPECT_EQ(visitCount[n], 1) << "node " << n->name;
+		ASSERT_EQ(order.size(), 3u);
+		auto pos = [&](NodeT* n) {
+			return std::find(order.begin(), order.end(), n) - order.begin();
+		};
+		EXPECT_LT(pos(m_a), pos(m_b));
+	};
+
+	InlineExecutor inlineExec;
+	run(inlineExec);
+
+	ThreadPool pool(4);
+	for (int iter = 0; iter < 20; ++iter)
+	{
+		SCOPED_TRACE(iter);
+		run(pool);
+	}
+}
+
+TEST_F(GraphTest, TraversalHookExtraPredecessorsDedupeExistingEdges)
+{
+	// A → B already exists as a socket edge; repeating A as an extra
+	// predecessor (twice) must not double-count the dependency.
+	ASSERT_TRUE(m_graph.Connect(m_aOut, m_bIn));
+
+	GraphT::TraversalHook hook;
+	hook.extraPredecessors = [&](const NodeT& node) -> std::vector<const NodeT*>
+	{
+		if (&node == m_b)
+			return { m_a, m_a };
+		return {};
+	};
+
+	std::vector<NodeT*> order;
+	std::unordered_map<NodeT*, int> visitCount;
+	m_graph.SequentialTraverse([&](NodeT* node)
+	{
+		order.push_back(node);
+		++visitCount[node];
+	}, &hook);
+
+	EXPECT_EQ(visitCount.size(), 3u);
+	for (auto* n : { m_a, m_b, m_c })
+		EXPECT_EQ(visitCount[n], 1) << "node " << n->name;
+	ASSERT_EQ(order.size(), 3u);
+	auto pos = [&](NodeT* n) {
+		return std::find(order.begin(), order.end(), n) - order.begin();
+	};
+	EXPECT_LT(pos(m_a), pos(m_b));
+
+	InlineExecutor exec;
+	order.clear();
+	visitCount.clear();
+	m_graph.ParallelTraverse([&](NodeT* node)
+	{
+		order.push_back(node);
+		++visitCount[node];
+	}, exec, &hook);
+
+	EXPECT_EQ(visitCount.size(), 3u);
+	for (auto* n : { m_a, m_b, m_c })
+		EXPECT_EQ(visitCount[n], 1) << "node " << n->name;
+	ASSERT_EQ(order.size(), 3u);
+	EXPECT_LT(pos(m_a), pos(m_b));
+}
+
+TEST_F(GraphTest, TraversalHookRejectsInvalidExtraPredecessorsBeforeVisiting)
+{
+	// A, B, C are independent; the hook injects a bad predecessor for B.
+	NodeT outsider;
+	InlineExecutor exec;
+
+	auto expectRejected = [&](std::function<std::vector<const NodeT*>(const NodeT&)> extra)
+	{
+		GraphT::TraversalHook hook;
+		hook.extraPredecessors = std::move(extra);
+		int visits = 0;
+		auto visit = [&](NodeT*) { ++visits; };
+
+		EXPECT_THROW(m_graph.SequentialTraverse(visit, &hook), std::runtime_error);
+		EXPECT_THROW(m_graph.ParallelTraverse(visit, exec, &hook), std::runtime_error);
+		EXPECT_EQ(visits, 0);
+	};
+
+	// Null predecessor.
+	expectRejected([&](const NodeT& node) -> std::vector<const NodeT*>
+	{
+		if (&node == m_b)
+			return { nullptr };
+		return {};
+	});
+
+	// Predecessor outside the graph.
+	expectRejected([&](const NodeT& node) -> std::vector<const NodeT*>
+	{
+		if (&node == m_b)
+			return { &outsider };
+		return {};
+	});
+
+	// Self predecessor.
+	expectRejected([&](const NodeT& node) -> std::vector<const NodeT*>
+	{
+		if (&node == m_b)
+			return { &node };
+		return {};
+	});
+
+	// Extra-predecessor cycle: A requires B and B requires A.
+	expectRejected([&](const NodeT& node) -> std::vector<const NodeT*>
+	{
+		if (&node == m_a)
+			return { m_b };
+		if (&node == m_b)
+			return { m_a };
+		return {};
+	});
+}
+
+TEST_F(GraphTest, TraversalHookCycleErrorNamesCyclicNodes)
+{
+	GraphT::TraversalHook hook;
+	hook.extraPredecessors = [&](const NodeT& node) -> std::vector<const NodeT*>
+	{
+		if (&node == m_a)
+			return { m_b };
+		if (&node == m_b)
+			return { m_a };
+		return {};
+	};
+
+	try
+	{
+		m_graph.SequentialTraverse([](NodeT*) { ADD_FAILURE() << "visited cyclic node"; },
+			&hook);
+		ADD_FAILURE() << "expected std::runtime_error";
+	}
+	catch (const std::runtime_error& error)
+	{
+		const std::string message = error.what();
+		EXPECT_NE(message.find(m_a->name), std::string::npos) << message;
+		EXPECT_NE(message.find(m_b->name), std::string::npos) << message;
+	}
+}
+
+TEST_F(GraphTest, SequentialTraverseHookSkipsAndHonoursExtraPredecessors)
+{
+	// Independent A, B, C, D; hook orders A → B → D. A is skipped by
+	// shouldVisit, but its successor chain still runs in order.
+	GraphT graph;
+	NodeT* a = graph.AddNode("A");
+	NodeT* b = graph.AddNode("B");
+	NodeT* c = graph.AddNode("C");
+	NodeT* d = graph.AddNode("D");
+
+	GraphT::TraversalHook hook;
+	hook.shouldVisit = [&](const NodeT& node) { return &node != a; };
+	hook.extraPredecessors = [&](const NodeT& node) -> std::vector<const NodeT*>
+	{
+		if (&node == b)
+			return { a };
+		if (&node == d)
+			return { b };
+		return {};
+	};
+
+	std::vector<NodeT*>             order;
+	std::unordered_map<NodeT*, int> visitCount;
+	graph.SequentialTraverse([&](NodeT* node)
+	{
+		order.push_back(node);
+		++visitCount[node];
+	}, &hook);
+
+	EXPECT_EQ(visitCount.count(a), 0u);
+	EXPECT_EQ(visitCount[b], 1);
+	EXPECT_EQ(visitCount[c], 1);
+	EXPECT_EQ(visitCount[d], 1);
+	ASSERT_EQ(order.size(), 3u);
+	auto pos = [&](NodeT* n) {
+		return std::find(order.begin(), order.end(), n) - order.begin();
+	};
+	EXPECT_LT(pos(b), pos(d));
+}

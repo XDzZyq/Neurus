@@ -287,7 +287,7 @@ void OnSetLightShadow(const neurus::editor::intent::SetLightShadow& e, const neu
 	// Enabling shadow requires the LightGPU (shadow depth maps) to exist; it
 	// was never uploaded if the light was shadowless at load/add time.
 	if (e.enabled)
-		ctx.events.Emit(neurus::editor::event::SceneObjectGpuUploadRequested{e.objectUid});
+		ctx.events.Emit(neurus::editor::event::SceneObjectGPUUploadRequested{e.objectUid});
 }
 
 void OnSetLightCutoff(const neurus::editor::intent::SetLightCutoff& e, const neurus::ControllerContext& ctx)

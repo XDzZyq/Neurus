@@ -144,7 +144,7 @@ protected:
 		m_cache->UpdateDebugDraw(ctx.frameIndex, list);
 
 		auto& c = BeginCmd();
-		PassStats stats = m_pass->Record(*c, *m_cache, ctx);
+		PassStats stats = RecordPass(*m_pass, *c, *m_cache, ctx);
 		EndSubmitWait(c);
 		return stats;
 	}
@@ -294,6 +294,11 @@ TEST_F(DebugPassTest, EmptyList_LeavesImageUntouched)
 
 	EXPECT_EQ(stats.drawCalls, 0u) << "An empty list must issue no draws";
 	EXPECT_EQ(lit.count, 0) << "An empty list must leave the composed image black";
+	EXPECT_EQ(m_cache->GetAttachment(AttachmentName::ComposedOutput, Extent()).State(),
+	          ImageState::TransferDst)
+		<< "An inactive pass must declare no accesses and leave the primed state untouched";
+	EXPECT_EQ(m_cache->GetAttachment(AttachmentName::Depth, Extent()).State(),
+	          ImageState::TransferDst);
 }
 
 // ===========================================================================
@@ -318,6 +323,11 @@ TEST_F(DebugPassTest, DepthTestedLine_VisibleAgainstFarDepth)
 	          << " cols=[" << lit.minCol << "," << lit.maxCol << "]" << std::endl;
 
 	EXPECT_EQ(stats.drawCalls, 1u) << "One depth-tested range = one draw";
+
+	EXPECT_EQ(m_cache->GetAttachment(AttachmentName::ComposedOutput, Extent()).State(),
+	          ImageState::ColorAttachment);
+	EXPECT_EQ(m_cache->GetAttachment(AttachmentName::Depth, Extent()).State(),
+	          ImageState::DepthAttachment);
 
 	// A 5 px line spanning most of the width: at least 4 rows x 40 columns.
 	EXPECT_GT(lit.count, 160) << "Line did not rasterize (or is far too thin)";
@@ -771,4 +781,11 @@ TEST_F(DebugPassTest, SetTarget_RedirectsTheOverlayToFXAAOutput)
 	// The old fixed target must be untouched — FXAA's input is the scene alone.
 	EXPECT_EQ(onComposed.count, 0)
 		<< "Overlay leaked into ComposedOutput: FXAA would then re-blur it";
+	EXPECT_EQ(m_cache->GetAttachment(AttachmentName::FXAAOutput, Extent()).State(),
+	          ImageState::ColorAttachment);
+	EXPECT_EQ(m_cache->GetAttachment(AttachmentName::ComposedOutput, Extent()).State(),
+	          ImageState::TransferDst)
+		<< "The un-targeted attachment must not receive a planned access";
+	EXPECT_EQ(m_cache->GetAttachment(AttachmentName::Depth, Extent()).State(),
+	          ImageState::DepthAttachment);
 }

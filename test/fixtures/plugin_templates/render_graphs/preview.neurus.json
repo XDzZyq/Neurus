@@ -1,7 +1,7 @@
 {
   "project": {
     "m_resources": {
-      "next_uid": 12,
+      "next_uid": 15,
       "resources_": [
         {
           "key": 1,
@@ -232,6 +232,22 @@
                   "alias": "Lighting",
                   "inputAliases": [
                     {
+                      "key": "AreaLightBuffer",
+                      "value": "Area Lights"
+                    },
+                    {
+                      "key": "LightBuffer",
+                      "value": "Point Lights"
+                    },
+                    {
+                      "key": "SpotLightBuffer",
+                      "value": "Spot Lights"
+                    },
+                    {
+                      "key": "SunLightBuffer",
+                      "value": "Sun Lights"
+                    },
+                    {
                       "key": "U_AO",
                       "value": "Occlusion"
                     },
@@ -334,6 +350,71 @@
                     {
                       "key": "outputFXAA",
                       "value": "Color"
+                    }
+                  ]
+                },
+                {
+                  "uid": 12,
+                  "name": "environment",
+                  "x": 400.0,
+                  "y": 520.0,
+                  "width": 0.0,
+                  "alias": "Environment",
+                  "inputAliases": [],
+                  "outputAliases": [
+                    {
+                      "key": "irradiance",
+                      "value": "Diffuse IBL"
+                    },
+                    {
+                      "key": "prefiltered",
+                      "value": "Specular IBL"
+                    }
+                  ]
+                },
+                {
+                  "uid": 13,
+                  "name": "area_lut",
+                  "x": 820.0,
+                  "y": 260.0,
+                  "width": 0.0,
+                  "alias": "Area Light LUT",
+                  "inputAliases": [],
+                  "outputAliases": [
+                    {
+                      "key": "ltc1",
+                      "value": "LTC Matrix"
+                    },
+                    {
+                      "key": "ltc2",
+                      "value": "LTC Amplitude"
+                    }
+                  ]
+                },
+                {
+                  "uid": 14,
+                  "name": "lighting_data",
+                  "x": 820.0,
+                  "y": 520.0,
+                  "width": 0.0,
+                  "alias": "Lighting Data",
+                  "inputAliases": [],
+                  "outputAliases": [
+                    {
+                      "key": "areaLights",
+                      "value": "Area Lights"
+                    },
+                    {
+                      "key": "pointLights",
+                      "value": "Point Lights"
+                    },
+                    {
+                      "key": "spotLights",
+                      "value": "Spot Lights"
+                    },
+                    {
+                      "key": "sunLights",
+                      "value": "Sun Lights"
                     }
                   ]
                 },
@@ -467,6 +548,54 @@
                   "fromPort": "outputImage",
                   "to": 10,
                   "toPort": "gInput"
+                },
+                {
+                  "from": 12,
+                  "fromPort": "irradiance",
+                  "to": 7,
+                  "toPort": "U_Irradiance"
+                },
+                {
+                  "from": 12,
+                  "fromPort": "prefiltered",
+                  "to": 7,
+                  "toPort": "U_Prefiltered"
+                },
+                {
+                  "from": 13,
+                  "fromPort": "ltc1",
+                  "to": 7,
+                  "toPort": "U_LTC1"
+                },
+                {
+                  "from": 13,
+                  "fromPort": "ltc2",
+                  "to": 7,
+                  "toPort": "U_LTC2"
+                },
+                {
+                  "from": 14,
+                  "fromPort": "pointLights",
+                  "to": 7,
+                  "toPort": "LightBuffer"
+                },
+                {
+                  "from": 14,
+                  "fromPort": "sunLights",
+                  "to": 7,
+                  "toPort": "SunLightBuffer"
+                },
+                {
+                  "from": 14,
+                  "fromPort": "spotLights",
+                  "to": 7,
+                  "toPort": "SpotLightBuffer"
+                },
+                {
+                  "from": 14,
+                  "fromPort": "areaLights",
+                  "to": 7,
+                  "toPort": "AreaLightBuffer"
                 }
               ],
               "outputs": [
@@ -906,6 +1035,46 @@
                 "tag": {
                   "nullopt": true
                 }
+              },
+              {
+                "name": "LightBuffer",
+                "type": "StorageBuffer",
+                "binding": 5,
+                "location": 0,
+                "tag": {
+                  "nullopt": true
+                },
+                "optional": true
+              },
+              {
+                "name": "SunLightBuffer",
+                "type": "StorageBuffer",
+                "binding": 6,
+                "location": 0,
+                "tag": {
+                  "nullopt": true
+                },
+                "optional": true
+              },
+              {
+                "name": "SpotLightBuffer",
+                "type": "StorageBuffer",
+                "binding": 11,
+                "location": 0,
+                "tag": {
+                  "nullopt": true
+                },
+                "optional": true
+              },
+              {
+                "name": "AreaLightBuffer",
+                "type": "StorageBuffer",
+                "binding": 12,
+                "location": 0,
+                "tag": {
+                  "nullopt": true
+                },
+                "optional": true
               }
             ],
             "outputs": [
@@ -1083,6 +1252,162 @@
               }
             ]
           }
+        },
+        {
+          "key": 12,
+          "type": "neurus::RenderGraphNodeData",
+          "data": {
+            "value0": {},
+            "name": "environment",
+            "data": "Environment",
+            "inputs": [],
+            "outputs": [
+              {
+                "name": "irradiance",
+                "type": "samplerCube",
+                "binding": 0,
+                "location": 0,
+                "tag": {
+                  "nullopt": false,
+                  "data": {
+                    "format": 0,
+                    "usage": 0,
+                    "extent": 0,
+                    "layers": 0
+                  }
+                }
+              },
+              {
+                "name": "prefiltered",
+                "type": "samplerCube",
+                "binding": 0,
+                "location": 0,
+                "tag": {
+                  "nullopt": false,
+                  "data": {
+                    "format": 0,
+                    "usage": 0,
+                    "extent": 0,
+                    "layers": 0
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "key": 13,
+          "type": "neurus::RenderGraphNodeData",
+          "data": {
+            "value0": {},
+            "name": "area_lut",
+            "data": "AreaLightLUT",
+            "inputs": [],
+            "outputs": [
+              {
+                "name": "ltc1",
+                "type": "sampler2D",
+                "binding": 0,
+                "location": 0,
+                "tag": {
+                  "nullopt": false,
+                  "data": {
+                    "format": 0,
+                    "usage": 0,
+                    "extent": 0,
+                    "layers": 0
+                  }
+                }
+              },
+              {
+                "name": "ltc2",
+                "type": "sampler2D",
+                "binding": 0,
+                "location": 0,
+                "tag": {
+                  "nullopt": false,
+                  "data": {
+                    "format": 0,
+                    "usage": 0,
+                    "extent": 0,
+                    "layers": 0
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "key": 14,
+          "type": "neurus::RenderGraphNodeData",
+          "data": {
+            "value0": {},
+            "name": "lighting_data",
+            "data": "LightingData",
+            "inputs": [],
+            "outputs": [
+              {
+                "name": "pointLights",
+                "type": "StorageBuffer",
+                "binding": 0,
+                "location": 0,
+                "tag": {
+                  "nullopt": false,
+                  "data": {
+                    "format": 0,
+                    "usage": 0,
+                    "extent": 0,
+                    "layers": 0
+                  }
+                }
+              },
+              {
+                "name": "sunLights",
+                "type": "StorageBuffer",
+                "binding": 0,
+                "location": 0,
+                "tag": {
+                  "nullopt": false,
+                  "data": {
+                    "format": 0,
+                    "usage": 0,
+                    "extent": 0,
+                    "layers": 0
+                  }
+                }
+              },
+              {
+                "name": "spotLights",
+                "type": "StorageBuffer",
+                "binding": 0,
+                "location": 0,
+                "tag": {
+                  "nullopt": false,
+                  "data": {
+                    "format": 0,
+                    "usage": 0,
+                    "extent": 0,
+                    "layers": 0
+                  }
+                }
+              },
+              {
+                "name": "areaLights",
+                "type": "StorageBuffer",
+                "binding": 0,
+                "location": 0,
+                "tag": {
+                  "nullopt": false,
+                  "data": {
+                    "format": 0,
+                    "usage": 0,
+                    "extent": 0,
+                    "layers": 0
+                  }
+                }
+              }
+            ]
+          }
         }
       ]
     },
@@ -1091,7 +1416,11 @@
     },
     "proj_exports": {
       "exports": [
-        {"id": "preview", "uid": 2, "type": "neurus::RenderGraphData"}
+        {
+          "id": "preview",
+          "uid": 2,
+          "type": "neurus::RenderGraphData"
+        }
       ]
     }
   }

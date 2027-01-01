@@ -5,6 +5,7 @@
 #include "asset/Project.hpp"
 #include "asset/AssetStore.hpp"
 #include "asset/PinnedResourceSession.hpp"
+#include "asset/data/NeuralManifest.hpp"
 #include "shader/BuiltInRenderData.hpp"
 #include "shader/registrations/ShaderRegistration.hpp"
 #include "editor/components/EditorComponent.hpp"
@@ -20,6 +21,7 @@
 #include "editor/Editor.hpp"
 #include "editor/PluginResources.hpp"
 #include "editor/RenderManager.hpp"
+#include "neural/NeuralExecutor.hpp"
 #include "script/ScriptConsole.hpp"
 #include "script/ScriptEngine.hpp"
 #include "script/ScriptPolicy.hpp"
@@ -37,6 +39,7 @@
 #include <iterator>
 #include <iomanip>
 #include <optional>
+#include <span>
 #include <sstream>
 #include <string_view>
 #include <stdexcept>
@@ -232,11 +235,14 @@ ApplicationCore::ApplicationCore()
 	: m_renderDefaults(std::make_shared<const BuiltInRenderData>())
 	, m_preferences(std::make_unique<Preferences>())
 	, m_script(std::make_unique<ScriptEngine>())
+	, m_neural(std::make_unique<neural::NeuralExecutor>(m_script->Runtime()))
 {
 }
 
 ApplicationCore::~ApplicationCore()
 {
+	// The neural executor calls into the interpreter; drop it before shutdown.
+	m_neural.reset();
 	// Python globals may retain package files until interpreter shutdown.
 	m_script->Shutdown();
 	if (m_plugins != nullptr)
@@ -613,6 +619,15 @@ bool ApplicationCore::InitializeScripting(Editor& editor, const std::vector<std:
 		return false;
 	}
 	if (m_plugins != nullptr) m_plugins->SetInterpreterActive(true);
+
+	// The editor stays Python-free; compile-time manifest extraction crosses the
+	// layer through this Application-owned runtime callback.
+	editor.SetNeuralManifestExtractor([this](const std::string_view source) {
+		const std::string args[] = {std::string(source)};
+		const std::string json = m_script->Runtime().Call(
+			"neurus.render.neural.runtime", "describe", std::span<const std::string>(args));
+		return ParseNeuralManifest(json);
+	});
 
 	if (!preload.empty())
 	{

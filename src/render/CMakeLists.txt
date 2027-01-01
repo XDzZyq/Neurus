@@ -87,12 +87,20 @@ add_library(neurus_render STATIC
 	UploadManager.hpp
 	UploadManager.cpp
 	render_graph/DescriptorBinder.hpp
+	render_graph/GraphAccess.hpp
+	render_graph/GraphAccess.cpp
+	render_graph/GraphBarrierPlan.hpp
+	render_graph/GraphBarrierPlan.cpp
+	render_graph/RenderExecutionPlan.hpp
+	render_graph/RenderExecutionPlan.cpp
 	render_graph/ResourceTag.hpp
 	render_graph/ResourceTag.cpp
 	render_graph/PassResources.hpp
 	render_graph/PassResources.cpp
 	render_graph/PassBindings.hpp
 	render_graph/PassBindings.cpp
+	render_graph/DataResources.hpp
+	render_graph/DataResources.cpp
 	render_graph/PassFactory.hpp
 	render_graph/PassFactory.cpp
 	render_graph/GraphUploader.hpp
@@ -114,6 +122,7 @@ target_link_libraries(neurus_render PUBLIC
 	neurus_render_api
 	neurus_scene
 	neurus_render_passes
+	neurus_bridge_vulkan
 )
 
 target_include_directories(neurus_render PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

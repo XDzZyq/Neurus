@@ -5,9 +5,12 @@
 #include "render/buffers/StagingBuffer.hpp"
 #include "render/buffers/GPUBuffer.hpp"
 #include "render/buffers/UniformBuffer.hpp"
+#include "neurus_bridge/VulkanInterop.hpp"
 
 #include <array>
 #include <cstring>
+#include <memory>
+#include <vector>
 
 using namespace neurus;
 
@@ -367,4 +370,31 @@ TEST_F(BufferTest, BufferAccessor_ReturnsValidHandle)
 
 	EXPECT_NE(buf.buffer(), vk::Buffer{});
 	EXPECT_EQ(buf.size(), kSize);
+}
+
+// ===========================================================================
+// Vulkan interop capability
+// ===========================================================================
+
+TEST_F(BufferTest, VulkanInteropPlanReportsConsistentExportCapability)
+{
+	if (!m_hasVulkan)
+	{
+		GTEST_SKIP() << "No Vulkan-capable GPU found.";
+	}
+
+	const bridge::VulkanInteropPlan plan = bridge::QueryVulkanInterop(
+		static_cast<VkPhysicalDevice>(*PhysicalDevice()));
+	if (!plan.externalMemory)
+	{
+		EXPECT_EQ(plan.backend, bridge::Backend::CPU);
+		EXPECT_TRUE(plan.deviceExtensions.empty());
+		EXPECT_EQ(plan.externalHandleType,
+		          static_cast<VkExternalMemoryHandleTypeFlagBits>(0));
+		return;
+	}
+	EXPECT_EQ(plan.backend, bridge::Backend::CUDA);
+	EXPECT_FALSE(plan.deviceExtensions.empty());
+	EXPECT_NE(plan.externalHandleType,
+	          static_cast<VkExternalMemoryHandleTypeFlagBits>(0));
 }

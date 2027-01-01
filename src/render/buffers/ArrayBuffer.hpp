@@ -116,59 +116,18 @@ public:
 			return;
 		}
 
-		// --- Create new GPUBuffer ---
+		// --- Create new backing buffer ---
 		// eTransferSrc lets the buffer serve as the copy source in a future
 		// Resize().
-		auto newBuffer = std::make_unique<GPUBuffer>(
-			m_device, m_physicalDevice, *m_queue, m_queueFamilyIndex,
-			newSizeBytes,
-			m_usageFlags | vk::BufferUsageFlagBits::eTransferSrc,
-			m_debugName);
+		auto newBuffer = CreateBacking(newSizeBytes);
 
 		// --- Copy old content into new buffer (if any) ---
 		if (m_buffer && m_size > 0)
 		{
 			const uint32_t copyElements = (std::min)(m_size, newSize);
 			const vk::DeviceSize copyBytes = static_cast<vk::DeviceSize>(copyElements) * sizeof(T);
-
 			if (copyBytes > 0)
-			{
-				// --- Transient command pool & one-shot command buffer ---
-				vk::CommandPoolCreateInfo poolCI(
-					vk::CommandPoolCreateFlagBits::eTransient,
-					m_queueFamilyIndex);
-				vk::raii::CommandPool cmdPool(m_device, poolCI);
-
-				vk::CommandBufferAllocateInfo allocInfo(
-					*cmdPool,
-					vk::CommandBufferLevel::ePrimary, 1);
-				vk::raii::CommandBuffers cmdBufs(m_device, allocInfo);
-
-				vk::CommandBufferBeginInfo beginInfo(
-					vk::CommandBufferUsageFlagBits::eOneTimeSubmit);
-				cmdBufs[0].begin(beginInfo);
-
-				vk::BufferCopy copyRegion(0, 0, copyBytes);
-				cmdBufs[0].copyBuffer(
-					m_buffer->buffer(),
-					newBuffer->buffer(),
-					copyRegion);
-
-				// Memory barrier: make the copy visible to subsequent
-				// operations on the new buffer.
-				vk::MemoryBarrier barrier(
-					vk::AccessFlagBits::eTransferWrite,
-					vk::AccessFlagBits::eMemoryRead | vk::AccessFlagBits::eMemoryWrite);
-				cmdBufs[0].pipelineBarrier(
-					vk::PipelineStageFlagBits::eTransfer,
-					vk::PipelineStageFlagBits::eAllCommands,
-					{}, {barrier}, {}, {});
-
-				cmdBufs[0].end();
-
-				vk::SubmitInfo submitInfo({}, {}, *cmdBufs[0]);
-				m_queue->SubmitAndWait(submitInfo);
-			}
+				CopyContents(*m_buffer, *newBuffer, copyBytes);
 		}
 
 		// --- Swap in the new buffer ---
@@ -238,6 +197,53 @@ public:
 	}
 
 private:
+	std::unique_ptr<GPUBuffer> CreateBacking(vk::DeviceSize bytes)
+	{
+		if (bytes == 0)
+			throw std::invalid_argument("ArrayBuffer: backing buffer size must be non-zero");
+		return std::make_unique<GPUBuffer>(
+			m_device, m_physicalDevice, *m_queue, m_queueFamilyIndex,
+			bytes,
+			m_usageFlags | vk::BufferUsageFlagBits::eTransferSrc |
+			    vk::BufferUsageFlagBits::eTransferDst,
+			m_debugName);
+	}
+
+	void CopyContents(const Buffer& source, Buffer& destination, vk::DeviceSize copyBytes)
+	{
+		vk::CommandPoolCreateInfo poolCI(
+			vk::CommandPoolCreateFlagBits::eTransient,
+			m_queueFamilyIndex);
+		vk::raii::CommandPool cmdPool(m_device, poolCI);
+
+		vk::CommandBufferAllocateInfo allocInfo(
+			*cmdPool,
+			vk::CommandBufferLevel::ePrimary, 1);
+		vk::raii::CommandBuffers cmdBufs(m_device, allocInfo);
+
+		vk::CommandBufferBeginInfo beginInfo(
+			vk::CommandBufferUsageFlagBits::eOneTimeSubmit);
+		cmdBufs[0].begin(beginInfo);
+
+		vk::BufferCopy copyRegion(0, 0, copyBytes);
+		cmdBufs[0].copyBuffer(source.buffer(), destination.buffer(), copyRegion);
+
+		// Memory barrier: make the copy visible to subsequent operations on the
+		// new buffer.
+		vk::MemoryBarrier barrier(
+			vk::AccessFlagBits::eTransferWrite,
+			vk::AccessFlagBits::eMemoryRead | vk::AccessFlagBits::eMemoryWrite);
+		cmdBufs[0].pipelineBarrier(
+			vk::PipelineStageFlagBits::eTransfer,
+			vk::PipelineStageFlagBits::eAllCommands,
+			{}, {barrier}, {}, {});
+
+		cmdBufs[0].end();
+
+		vk::SubmitInfo submitInfo({}, {}, *cmdBufs[0]);
+		m_queue->SubmitAndWait(submitInfo);
+	}
+
 	// --- Borrowed Vulkan handles (must outlive this object) ---
 	const vk::raii::Device& m_device;
 	const vk::raii::PhysicalDevice& m_physicalDevice;

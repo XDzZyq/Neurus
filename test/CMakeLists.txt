@@ -48,6 +48,9 @@ set(NEURUS_TEST_SOURCES
 	render/test_pass_bindings.cpp
 	render/test_shader_reflection.cpp
 	render/test_resource_tag.cpp
+	render/test_graph_access.cpp
+	render/test_graph_barriers.cpp
+	render/test_data_resources.cpp
 	render/test_render_cache_resources.cpp
 	render/test_null_scene_passes.cpp
 	render/test_overlay_blend.cpp
@@ -156,6 +159,7 @@ add_executable(neurus_test ${NEURUS_TEST_SOURCES})
 # Scripting engine unit tests. The script layer is always built.
 target_sources(neurus_test PRIVATE
 	script/test_script_engine.cpp
+	script/test_neural_executor.cpp
 	script/test_plugin_entry.cpp
 	command/test_process_capture.cpp
 	script/test_script_bindings.cpp
@@ -321,6 +325,7 @@ add_executable(neurus_cpu_test
 	core/test_graph_clone.cpp
 	asset/test_meshdata.cpp
 	asset/test_imagedata.cpp
+	asset/test_neural_manifest.cpp
 	asset/test_pass_ports.cpp
 	asset/test_graph_component.cpp
 	asset/test_project_exports.cpp

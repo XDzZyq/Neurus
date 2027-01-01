@@ -17,12 +17,15 @@ UploadShaderRequest MakeUploadShaderRequest(const ShaderData& shader)
 	request.version = shader.GetVersion();
 	request.primaryType = shader.GetType();
 	for (const auto type : {ShaderType::VERTEX, ShaderType::FRAGMENT,
-	                        ShaderType::COMPUTE, ShaderType::GEOMETRY})
+	                        ShaderType::COMPUTE, ShaderType::GEOMETRY,
+	                        ShaderType::NEURAL})
 	{
 		if (const auto* stage = shader.FindStage(type))
 		{
 			ShaderStageUpload upload;
 			upload.spv = stage->spv;
+			upload.code = stage->m_compiledCode;
+			upload.neuralManifest = stage->neuralManifest;
 			upload.parsed.uniform_list = stage->parsed.uniform_list;
 			upload.parsed.ubuffer_list = stage->parsed.ubuffer_list;
 			upload.parsed.SB_list = stage->parsed.SB_list;

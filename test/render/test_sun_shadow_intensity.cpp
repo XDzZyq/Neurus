@@ -159,6 +159,15 @@ TEST_F(SunShadowIntensityTest, SunMultiShadowIntensity_VerifyNonZero)
 		EndSubmitWait(cmd);
 	}
 
+	for (int lightUID : shadowRes.lightUIDs)
+	{
+		LightGPU* lgpu = m_renderCache->GetLightGPU(lightUID);
+		ASSERT_NE(lgpu, nullptr);
+		ASSERT_NE(lgpu->shadowDepthMap, nullptr);
+		EXPECT_EQ(lgpu->shadowDepthMap->State(), ImageState::DepthShaderRead)
+			<< "Sun light " << lightUID << " shadow map was not sampled by the graph plan";
+	}
+
 	// -------------------------------------------------------------------
 	// Step 4: Read back R8 shadow intensity for each sun light layer
 	// -------------------------------------------------------------------
@@ -281,6 +290,15 @@ TEST_F(SunShadowIntensityTest, SunMultiShadowIntensity_ReferenceImage)
 		RecordPass(*m_geometryPass, *cmd, *m_renderCache, ctx);
 		RecordPass(*m_shadowIntensityPass, *cmd, *m_renderCache, ctx);
 		EndSubmitWait(cmd);
+	}
+
+	for (int lightUID : shadowRes.lightUIDs)
+	{
+		LightGPU* lgpu = m_renderCache->GetLightGPU(lightUID);
+		ASSERT_NE(lgpu, nullptr);
+		ASSERT_NE(lgpu->shadowDepthMap, nullptr);
+		EXPECT_EQ(lgpu->shadowDepthMap->State(), ImageState::DepthShaderRead)
+			<< "Sun light " << lightUID << " shadow map was not sampled by the graph plan";
 	}
 
 	// -------------------------------------------------------------------

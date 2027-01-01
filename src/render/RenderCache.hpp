@@ -11,9 +11,13 @@
 #include "resources/DebugCache.hpp"
 #include "resources/GizmoCache.hpp"
 #include "resources/PipelineCache.hpp"
+#include "neurus_bridge/Backend.hpp"
+#include "neurus_bridge/ExternalBuffer.hpp"
+#include "neurus_bridge/ExternalBufferPool.hpp"
 
 #include <vulkan/vulkan_raii.hpp>
 
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
@@ -139,7 +143,6 @@ public:
 	 * @param lightingCache  Fully constructed LightingCache (moved in).
 	 */
 	void SetLightingCache(std::unique_ptr<LightingCache> lightingCache);
-
 
 	// --- Non-copyable, movable ---
 	RenderCache(const RenderCache&) = delete;
@@ -350,10 +353,15 @@ public:
 	/**
 	 * @brief Full teardown of ALL cached resources.
 	 *
-	 * Clears every attachment, shadow cubemap, and shadow intensity
-	 * entry.  Equivalent to a fresh RenderCache.
+	 * Clears every attachment, shadow cubemap, shadow intensity entry, and
+	 * pooled neural transport buffer. Equivalent to a fresh RenderCache. The
+	 * neural pool drops its entries and their allocations; the next
+	 * AcquireNeuralBuffer() starts a new generation.
 	 *
 	 * @note Call on application shutdown or when the device is lost.
+	 * @note The caller must have drained the graphics queue and synchronized any
+	 *       accelerator consumer first - the entries own Vulkan allocations and
+	 *       external handles.
 	 */
 	void Clean();
 
@@ -430,6 +438,54 @@ public:
 
 	/** @brief Returns the live environment table; never null. @see Meshes(). */
 	std::shared_ptr<const EnvironmentTable> Environments() const;
+
+	/**
+	 * @brief Returns (or lazily creates) the fallback environment cube.
+	 *
+	 * A 1x1x6 black cube with sampled and transfer-dst usage. It serves IBL
+	 * bindings when a frame publishes no environment and starts in
+	 * ImageState::Undefined; the graph clears and transitions it when sampled.
+	 */
+	Texture& GetFallbackEnvironmentCube();
+
+	// --- Neural transport buffer pool ---
+
+	/** @brief True when the Bridge pool supports @p selection on this device. */
+	bool SupportsNeuralBackend(const bridge::BackendSelection& selection) const;
+
+	/**
+	 * @brief Returns (creating or recreating as needed) a pooled neural buffer.
+	 *
+	 * A matching key, byte size and backend selection reuses the pooled buffer
+	 * and generation. A mismatch allocates a new buffer with a monotonic nonzero
+	 * generation before replacing the entry; outstanding shared_ptr leases remain
+	 * valid after replacement and ClearNeuralBuffers().
+	 *
+	 * Entries acquired during render-thread frame preparation must not be
+	 * recreated or cleared until that frame's recording completes.
+	 *
+	 * @pre No in-flight GPU or accelerator work still references an entry being
+	 *      recreated; the renderer drains the frame slot before recording.
+	 *
+	 * @param key        Role/name key (for example "NeuralPass::Input::x").
+	 * @param size       Required size in bytes; must be non-zero.
+	 * @param selection  Bridge backend selection for the allocation.
+	 * @return Shared transport buffer owned by the pool and the caller's lease.
+	 */
+	std::shared_ptr<bridge::ExternalBuffer> AcquireNeuralBuffer(
+		std::string_view key, vk::DeviceSize size,
+		const bridge::BackendSelection& selection);
+
+	/**
+	 * @brief Drops all pooled neural buffers and their allocations.
+	 *
+	 * Outstanding shared_ptr leases stay valid. The next AcquireNeuralBuffer()
+	 * starts a new generation.
+	 *
+	 * @pre The caller has drained in-flight frames and synchronized accelerator
+	 *      consumers; entries own Vulkan allocations and external handles.
+	 */
+	void ClearNeuralBuffers();
 
 	/**
 	 * @brief Removes the cached EnvironmentGPU for a given env ID.
@@ -637,9 +693,12 @@ public:
 	 * @brief Clear screen-space attachments (G-Buffer) and shadow intensities.
 	 *
 	 * Shadow cubemaps survive (they retain their fixed resolution); the
-	 * discarded attachments are re-created lazily on the next frame.
+	 * discarded attachments are re-created lazily on the next frame. The neural
+	 * buffer pool is left intact; the renderer calls ClearNeuralBuffers() after
+	 * draining frames and synchronizing accelerator consumers on resize.
 	 *
 	 * @note Call on swapchain resize.
+	 * @note The caller must have drained in-flight frames before calling.
 	 */
 	void CleanScreenSpace();
 
@@ -688,6 +747,9 @@ private:
 	// table entry without destroying cubemaps a submitted frame still samples.
 	std::shared_ptr<const EnvironmentTable> rc_environmentGPUs = std::make_shared<const EnvironmentTable>();
 
+	// --- Fallback environment cube (lazy, serves Environment data-node fallback) ---
+	std::unique_ptr<Texture> rc_fallbackEnvironmentCube;
+
 	// --- Per-light GPU resources (key = light UID as int) ---
 	std::unordered_map<int, LightGPU> rc_lightGPUs;
 
@@ -705,6 +767,9 @@ private:
 
 	// --- Gizmo guide geometry (owned; allocates nothing until first Update) ---
 	std::unique_ptr<GizmoCache> rc_gizmoCache;
+
+	// --- Pooled neural transport buffers (keyed by role/name) ---
+	std::unique_ptr<bridge::ExternalBufferPool> rc_neuralBuffers;
 
 	// --- Light UID → SSBO index / shadow index maps (populated by UpdateLighting) ---
 	std::unordered_map<int, uint32_t> rc_uidToSSBOIdx;     ///< uid → SSBO element index

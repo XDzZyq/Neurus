@@ -10,7 +10,6 @@
 #include "../PipelineBuilder.hpp"
 #include "DescriptorLayout.hpp"
 #include "Image.hpp"
-#include "render/Barrier.hpp"
 #include "render_api/RenderContext.hpp"
 #include "render_api/RenderFrameSnapshot.hpp"
 
@@ -111,17 +110,17 @@ SSAOPass::SSAOPass(const vk::raii::Device& device,
 	// --- Generate and upload kernel + initial camera data ---
 	{
 		p_kernelSamples = GenerateKernel();
-		SSAOParamsGpu initialParams = {};
+		SSAOParamsGPU initialParams = {};
 		for (size_t i = 0; i < kMaxKernelSamples; ++i)
 		{
 			initialParams.kernelSamples[i] = p_kernelSamples[i];
 		}
 
-		p_paramsUBO = std::make_unique<UniformBuffer<SSAOParamsGpu>>(
+		p_paramsUBO = std::make_unique<UniformBuffer<SSAOParamsGPU>>(
 			device, physicalDevice, "SSAOParamsUBO");
 		p_paramsUBO->Upload(initialParams);
 
-		NEURUS_LOG("[SSAOPass] Created params UBO (" << sizeof(SSAOParamsGpu) << " bytes, "
+		NEURUS_LOG("[SSAOPass] Created params UBO (" << sizeof(SSAOParamsGPU) << " bytes, "
 		           << kMaxKernelSamples << " kernel samples)");
 	}
 
@@ -152,10 +151,10 @@ SSAOPass::SSAOPass(const vk::raii::Device& device,
 
 // ---------------------------------------------------------------------------
 
-std::array<KernelSampleGpu, SSAOPass::kMaxKernelSamples> SSAOPass::GenerateKernel()
+std::array<KernelSampleGPU, SSAOPass::kMaxKernelSamples> SSAOPass::GenerateKernel()
 {
 	DeterministicRNG rng(0xDEADBEEF);
-	std::array<KernelSampleGpu, kMaxKernelSamples> kernel;
+	std::array<KernelSampleGPU, kMaxKernelSamples> kernel;
 
 	// Samples get an increasing radius: scale = lerp(0.1, 1.0, t*t), which
 	// clusters near samples for fine detail and spreads the far ones.
@@ -180,10 +179,10 @@ std::array<KernelSampleGpu, SSAOPass::kMaxKernelSamples> SSAOPass::GenerateKerne
 // Noise generation
 // ---------------------------------------------------------------------------
 
-std::array<NoiseEntryGpu, SSAOPass::kNoiseEntryCount> SSAOPass::GenerateNoise()
+std::array<NoiseEntryGPU, SSAOPass::kNoiseEntryCount> SSAOPass::GenerateNoise()
 {
 	DeterministicRNG rng(0xCAFEBABE);
-	std::array<NoiseEntryGpu, kNoiseEntryCount> noise;
+	std::array<NoiseEntryGPU, kNoiseEntryCount> noise;
 
 	for (uint32_t i = 0; i < kNoiseEntryCount; ++i)
 	{
@@ -255,7 +254,7 @@ PassStats SSAOPass::Record(vk::CommandBuffer cmdBuf, const PassFrame& frame)
 	const uint32_t    frameIndex   = frame.frameIndex;
 
 	{
-		SSAOParamsGpu params{};
+		SSAOParamsGPU params{};
 		// The camera comes from the frame snapshot, not the Scene: the editor
 		// publishes whichever camera the frame is rendered through.
 		const RenderFrameSnapshot& snapshot = frame.ctx.Frame();
@@ -292,11 +291,6 @@ PassStats SSAOPass::Record(vk::CommandBuffer cmdBuf, const PassFrame& frame)
 		return stats;
 	}
 
-	Barrier::Transition(cmdBuf, *gPosition, ImageState::ColorShaderRead);
-	Barrier::Transition(cmdBuf, *gNormal,   ImageState::ColorShaderRead);
-	Barrier::Transition(cmdBuf, *gAlpha,    ImageState::ColorShaderRead);
-	Barrier::Transition(cmdBuf, *output,    ImageState::ShaderWrite);
-
 	cmdBuf.bindPipeline(vk::PipelineBindPoint::eCompute, *p_pipelines[0].pipeline);
 
 	cmdBuf.bindDescriptorSets(vk::PipelineBindPoint::eCompute,
@@ -331,9 +325,6 @@ PassStats SSAOPass::Record(vk::CommandBuffer cmdBuf, const PassFrame& frame)
 	const uint32_t groupCountY = (renderExtent.height + 15) / 16;
 	++stats.dispatches;
 	cmdBuf.dispatch(groupCountX, groupCountY, 1);
-
-	// Return SSAO to ColorShaderRead for the lighting pass.
-	Barrier::Transition(cmdBuf, *output, ImageState::ColorShaderRead);
 
 	return stats;
 }

@@ -2,6 +2,7 @@
 
 #include "core/Log.hpp"
 #include "platform/PlatformSurface.hpp"
+#include "neurus_bridge/VulkanInterop.hpp"
 
 #include <stdexcept>
 #include <algorithm>
@@ -232,6 +233,9 @@ void VulkanContext::InitDevice(const Options& options)
 	// VK_KHR_portability_subset is required when a profile layer simulates
 	// portability (e.g. VP_LUNARG_desktop_baseline): add it when advertised.
 	auto availableDevExtensions = pd.enumerateDeviceExtensionProperties();
+	ctx_vulkanInterop = bridge::QueryVulkanInterop(static_cast<VkPhysicalDevice>(*pd));
+	for (const auto& extension : ctx_vulkanInterop.deviceExtensions)
+		devExts.push_back(extension.c_str());
 	vk::PhysicalDeviceSwapchainMaintenance1FeaturesEXT maintenance;
 	if (options.swapchain && ctx_surfaceMaintenanceEnabled &&
 	    supportsExtension(availableDevExtensions, VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME))

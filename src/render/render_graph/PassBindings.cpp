@@ -31,6 +31,21 @@ void AppendImageBinding(std::vector<GraphImageBinding>& bindings, std::string_vi
 	}
 }
 
+std::optional<vk::DescriptorType> BufferPortDescriptorTypeOf(const std::string_view type)
+{
+	const auto descriptor = BufferPortDescriptorFor(type);
+	if (!descriptor)
+		return std::nullopt;
+	switch (*descriptor)
+	{
+	case BufferPortDescriptor::UniformBuffer:
+		return vk::DescriptorType::eUniformBuffer;
+	case BufferPortDescriptor::StorageBuffer:
+		return vk::DescriptorType::eStorageBuffer;
+	}
+	return std::nullopt;
+}
+
 void WritePassBindings(Pass& pass,
                        RenderCache& cache,
                        const RenderContext& ctx,
@@ -42,10 +57,25 @@ void WritePassBindings(Pass& pass,
 	if (!set)
 		return;
 
-	const vk::Sampler sampler = pass.GraphSampler();
+	std::optional<vk::Sampler> passSampler;
+	const auto resolvePassSampler = [&]() -> vk::Sampler
+	{
+		if (!passSampler)
+			passSampler = pass.GraphSampler();
+		return *passSampler;
+	};
 
 	for (const GraphImageBinding& binding : bindings)
 	{
+		if (binding.direction == PortDirection::Input)
+		{
+			if (const DataInputImageDescriptor* data = resources.InputImageDescriptor(binding.port))
+			{
+				set->WriteImage(binding.binding, data->info, data->type);
+				continue;
+			}
+		}
+
 		const Image* image = binding.direction == PortDirection::Input
 		                         ? resources.Input(binding.port)
 		                         : resources.Output(binding.port);
@@ -54,7 +84,7 @@ void WritePassBindings(Pass& pass,
 
 		const vk::Sampler bound =
 			binding.type == vk::DescriptorType::eCombinedImageSampler
-				? sampler
+				? resolvePassSampler()
 				: vk::Sampler{};
 
 		set->WriteImage(binding.binding,
@@ -67,7 +97,11 @@ void WritePassBindings(Pass& pass,
 	{
 		const auto* buffer = resources.InputBuffer(binding.port);
 		if (!buffer || !buffer->buffer)
+		{
+			if (binding.optional)
+				continue;
 			throw std::runtime_error("Graph buffer input '" + binding.port + "' is unavailable");
+		}
 		set->WriteBuffer(binding.binding, *buffer, binding.type);
 	}
 
@@ -77,14 +111,6 @@ void WritePassBindings(Pass& pass,
 	{
 		if (buffer.info.buffer)
 			set->WriteBuffer(buffer.binding, buffer.info, buffer.type);
-	}
-
-	std::vector<GraphExternalImage> externals;
-	pass.CollectGraphExternalImages(cache, ctx, externals);
-	for (const GraphExternalImage& external : externals)
-	{
-		if (external.info.imageView)
-			set->WriteImage(external.binding, external.info, external.type);
 	}
 }
 

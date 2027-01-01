@@ -43,8 +43,8 @@ constexpr uint64_t kWaitTimeoutNs = 1'000'000'000ULL;
 ///        one.
 constexpr uint64_t kShortTimeoutNs = 1'000'000ULL;
 
-/// @brief The value the GPU submission in GpuSignal_ReachesValue signals.
-constexpr uint64_t kGpuSignalValue = 7;
+/// @brief The value the GPU submission in GPUSignal_ReachesValue signals.
+constexpr uint64_t kGPUSignalValue = 7;
 
 } // namespace
 
@@ -105,14 +105,14 @@ TEST_F(TimelineSemaphoreTest, Wait_TimesOutBelowValue)
 	EXPECT_EQ(timeline.Value(), 0ULL);
 }
 
-TEST_F(TimelineSemaphoreTest, GpuSignal_ReachesValue)
+TEST_F(TimelineSemaphoreTest, GPUSignal_ReachesValue)
 {
 	if (!m_hasVulkan)
 	{
 		GTEST_SKIP() << "No Vulkan-capable GPU found.";
 	}
 
-	TimelineSemaphore timeline(*m_device, "TimelineSemaphoreTest_GpuSignal");
+	TimelineSemaphore timeline(*m_device, "TimelineSemaphoreTest_GPUSignal");
 
 	// An empty submission is enough: the signal is the whole payload, so the
 	// value can only come from the queue, never from the recording.
@@ -122,7 +122,7 @@ TEST_F(TimelineSemaphoreTest, GpuSignal_ReachesValue)
 
 	const vk::CommandBuffer cmdHandle = *cmd;
 	const vk::Semaphore signalSemaphore = timeline.Handle();
-	const uint64_t signalValues[] = { kGpuSignalValue };
+	const uint64_t signalValues[] = { kGPUSignalValue };
 	const vk::TimelineSemaphoreSubmitInfo timelineInfo(0, nullptr, 1, signalValues);
 	const vk::SubmitInfo submitInfo(0, nullptr, nullptr, 1, &cmdHandle, 1, &signalSemaphore,
 	                                &timelineInfo);
@@ -131,7 +131,7 @@ TEST_F(TimelineSemaphoreTest, GpuSignal_ReachesValue)
 	// the semaphore is then either signalled or the submit lied.
 	m_queue->SubmitAndWait(submitInfo);
 
-	EXPECT_TRUE(timeline.Wait(kGpuSignalValue, kWaitTimeoutNs))
-		<< "submission signalled " << kGpuSignalValue << " but the wait did not observe it";
-	EXPECT_EQ(timeline.Value(), kGpuSignalValue);
+	EXPECT_TRUE(timeline.Wait(kGPUSignalValue, kWaitTimeoutNs))
+		<< "submission signalled " << kGPUSignalValue << " but the wait did not observe it";
+	EXPECT_EQ(timeline.Value(), kGPUSignalValue);
 }

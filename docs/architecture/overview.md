@@ -1,7 +1,8 @@
 # Architecture Overview
 
-Neurus is a C++20 Vulkan-HPP 1.4 real-time renderer designed for experimentation
-with modern rendering algorithms, organized into strictly isolated layers.
+Neurus is a Vulkan-PyTorch neural renderer with C++ and a programmable neural
+rendering pipeline designed for experimentation with modern rendering
+algorithms, organized into strictly isolated layers.
 
 ## System Design Philosophy
 

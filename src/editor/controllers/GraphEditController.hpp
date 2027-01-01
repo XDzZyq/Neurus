@@ -27,7 +27,7 @@ private:
 	void Commit(const ControllerContext& ctx, bool allowDrafts, bool requireCompiled);
 
 	std::map<Stage, std::shared_ptr<ShaderDraft>> m_pending;
-	std::set<int> m_shaderUids, m_creations;
+	std::set<int> m_shaderUids, m_neuralDraftShaders, m_creations;
 	bool m_topologyChanged = false;
 	bool m_grouped = false;
 	bool m_compensating = false;

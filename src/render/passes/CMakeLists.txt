@@ -22,6 +22,8 @@ add_library(neurus_render_passes STATIC
 	IBLPass.cpp
 	LightingPass.hpp
 	LightingPass.cpp
+	NeuralPass.hpp
+	NeuralPass.cpp
 	Pass.hpp
 	Pass.cpp
 	SelectionOutlinePass.hpp
@@ -30,6 +32,8 @@ add_library(neurus_render_passes STATIC
 	ShadowDepthPass.cpp
 	ShadowIntensityPass.hpp
 	ShadowIntensityPass.cpp
+	ShadowTargets.hpp
+	ShadowTargets.cpp
 	SSAOPass.hpp
 	SSAOPass.cpp
 	SyncObjects.hpp
@@ -45,6 +49,7 @@ target_link_libraries(neurus_render_passes PUBLIC
 	neurus_scene
 	neurus_asset
 	neurus_render_api
+	neurus_bridge_vulkan
 )
 
 target_include_directories(neurus_render_passes PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)

@@ -47,16 +47,20 @@
 #include "shader/ShaderParser.hpp"
 #include "shader/ShaderLibrary.hpp"
 #include "shader/ShaderGraphTranslator.hpp"
+#include "asset/data/NeuralManifest.hpp"
 #include "asset/data/ShaderData.hpp"
 #include "asset/data/shader/ShaderUnit.hpp"
 #include "scene/Mesh.hpp"
 #include "scene/Scene.hpp"
+#include "shader/NeuralShader.hpp"
 #include "ui/UIContext.hpp"
 #include "ui/panels/ShaderEditorPanel.hpp"
 #include "ui/utils/Theme.hpp"
 
 #include <algorithm>
 #include <cctype>
+#include <stdexcept>
+#include <string_view>
 
 using namespace neurus;
 
@@ -292,6 +296,69 @@ TEST_F(ShaderEditorPanelTest, HeaderButtonsSwitchModesAndStages)
 	RefreshPanel();
 	EXPECT_EQ(stages->checkedId(), static_cast<int>(ShaderType::FRAGMENT));
 	EXPECT_EQ(m_panel.findChild<CodeEditor*>()->getCode(), fragment.code);
+}
+
+TEST_F(ShaderEditorPanelTest, NeuralPassShowsPythonCodeOnlyAndRoutesEdits)
+{
+	const auto shaderView = m_uiContext.activeShader;
+	m_uiContext.activeShader.target = {2, 0, 77, "neural", 42};
+	m_uiContext.activeShader.stages.clear();
+	m_uiContext.activeShader.readOnly = false;
+	m_uiContext.activeShader.neural = NeuralEditorCodeView{};
+	m_uiContext.activeShader.neural->code = "class NeuralPass:\n    pass\n";
+	m_uiContext.activeShader.neural->revision = 1;
+	RefreshPanel();
+	QApplication::processEvents();
+
+	auto* code = m_panel.findChild<CodeEditor*>();
+	auto* codeMode = m_panel.findChild<QToolButton*>("shaderCodeModeButton");
+	auto* structureMode = m_panel.findChild<QToolButton*>("shaderStructureModeButton");
+	auto* graphMode = m_panel.findChild<QToolButton*>("shaderGraphModeButton");
+	auto* computeStage = m_panel.findChild<QToolButton*>("shaderComputeStageButton");
+	auto* compile = m_panel.findChild<QPushButton*>("shaderCompileButton");
+	ASSERT_NE(code, nullptr);
+	ASSERT_NE(codeMode, nullptr);
+	ASSERT_NE(structureMode, nullptr);
+	ASSERT_NE(graphMode, nullptr);
+	ASSERT_NE(computeStage, nullptr);
+	ASSERT_NE(compile, nullptr);
+	EXPECT_EQ(m_panel.findChild<QStackedWidget*>()->currentWidget(), code);
+	EXPECT_EQ(code->getCode(), m_uiContext.activeShader.neural->code);
+	EXPECT_TRUE(codeMode->isVisible());
+	EXPECT_FALSE(structureMode->isVisible());
+	EXPECT_FALSE(graphMode->isVisible());
+	EXPECT_FALSE(computeStage->isVisible());
+	EXPECT_FALSE(compile->isEnabled());
+
+	int edits = 0, compiles = 0;
+	QObject::connect(&m_panel, &ShaderEditorPanel::neuralCodeEdited,
+		[&](const editor::intent::SetNeuralCode& request) {
+			++edits;
+			EXPECT_EQ(request.target, m_uiContext.activeShader.target);
+			EXPECT_EQ(request.code, "class NeuralPass:\n    def forward(self, pos): return pos\n");
+		});
+	QObject::connect(&m_panel, &ShaderEditorPanel::neuralCompileRequested,
+		[&](const editor::intent::CompileNeuralCode& request) {
+			++compiles;
+			EXPECT_EQ(request.target, m_uiContext.activeShader.target);
+		});
+	code->setCode("class NeuralPass:\n    def forward(self, pos): return pos\n");
+	EXPECT_EQ(edits, 1);
+	m_uiContext.activeShader.neural->code = code->getCode();
+	m_uiContext.activeShader.neural->revision = 2;
+	m_uiContext.activeShader.neural->compileDirty = true;
+	RefreshPanel();
+	EXPECT_TRUE(compile->isEnabled());
+	compile->click();
+	EXPECT_EQ(compiles, 1);
+
+	m_uiContext.activeShader = shaderView;
+	RefreshPanel();
+	QApplication::processEvents();
+	EXPECT_TRUE(structureMode->isVisible());
+	EXPECT_TRUE(graphMode->isVisible());
+	EXPECT_TRUE(m_panel.findChild<QToolButton*>("shaderVertexStageButton")->isVisible());
+	EXPECT_EQ(code->getCode(), VertexUnit().code);
 }
 
 TEST_F(ShaderEditorPanelTest, CompileShortcutUsesTheActiveShaderAndRequiresDirtyState)
@@ -1108,4 +1175,70 @@ TEST(ShaderEditorPanelViewTest, TypingAfterGlobalUndoStartsANewCoalescedGesture)
 	editor.Edit();
 	refresh();
 	EXPECT_EQ(code->getCode(), original);
+}
+
+TEST(ShaderEditorPanelViewTest, NeuralCompileFailureKeepsDraftAndShowsError)
+{
+	Editor editor(nullptr);
+	editor.Initialize();
+	editor.NewScene();
+	auto& events = editor.GetEventQueue();
+	events.Emit(editor::intent::CreateRenderGraph{});
+	std::string created, error;
+	events.Emit(editor::intent::AddRenderGraphNode{"NeuralPass", "neural", &created, &error});
+	ASSERT_TRUE(error.empty()) << error;
+	editor.SetNeuralManifestExtractor([](std::string_view) -> NeuralManifest {
+		throw std::runtime_error("describe failed: broken pass");
+	});
+	const auto graph = editor.GetRenderGraphView();
+	editor.OnUIEvent(editor::intent::SelectGraphDocumentNode{
+		{graph.projectEpoch, graph.graph->GetObjectID(), graph.revision}, "neural"});
+	editor.Edit();
+
+	ShaderEditorPanel panel;
+	QObject::connect(&panel, &ShaderEditorPanel::neuralCodeEdited,
+	                 [&](const auto& request) { editor.OnUIEvent(request); });
+	QObject::connect(&panel, &ShaderEditorPanel::neuralCompileRequested,
+	                 [&](const auto& request) { editor.OnUIEvent(request); });
+	auto refresh = [&] {
+		UIContext context;
+		context.activeShader = editor.GetActiveShaderView();
+		panel.Refresh(context);
+		QApplication::processEvents();
+	};
+	panel.resize(700, 500);
+	panel.show();
+	refresh();
+	auto* code = panel.findChild<CodeEditor*>();
+	auto* compile = panel.findChild<QPushButton*>("shaderCompileButton");
+	auto* diagnostics = panel.findChild<QLabel*>("shaderDiagnostics");
+	ASSERT_NE(code, nullptr);
+	ASSERT_NE(compile, nullptr);
+	ASSERT_NE(diagnostics, nullptr);
+	EXPECT_FALSE(code->isReadOnly());
+	EXPECT_FALSE(compile->isEnabled());
+
+	const std::string broken = "class NeuralPass:\n    pass # broken\n";
+	code->setPlainText(QString::fromStdString(broken));
+	editor.Edit();
+	refresh();
+	EXPECT_TRUE(compile->isEnabled());
+	QTest::mouseClick(compile, Qt::LeftButton);
+	editor.Edit();
+	refresh();
+	EXPECT_TRUE(diagnostics->isVisible());
+	EXPECT_NE(diagnostics->text().toStdString().find("describe failed: broken pass"), std::string::npos)
+		<< diagnostics->text().toStdString();
+	EXPECT_TRUE(compile->isEnabled());
+	const auto view = editor.GetActiveShaderView();
+	ASSERT_TRUE(view.neural.has_value());
+	EXPECT_EQ(view.neural->code, broken);
+	EXPECT_TRUE(view.neural->compileDirty);
+	EXPECT_NE(view.error.find("describe failed"), std::string::npos);
+	const auto* node = editor.GetRenderGraph().FindNode("neural");
+	ASSERT_NE(node, nullptr);
+	const auto shader = editor.GetResourceManager().Get<NeuralShader>(node->data.Pass()->shader->GetObjectID());
+	ASSERT_TRUE(shader);
+	EXPECT_TRUE(shader->HasCompiledProgram());
+	EXPECT_NE(shader->GetCompiledCode(), broken);
 }

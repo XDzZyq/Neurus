@@ -97,6 +97,57 @@ private:
 	std::string m_before, m_after;
 };
 
+class SetNeuralCodeOp : public Operation
+{
+public:
+	SetNeuralCodeOp() = default;
+	SetNeuralCodeOp(int uid, std::string before, std::string after)
+		: m_uid(uid), m_before(std::move(before)), m_after(std::move(after)) {}
+	void Apply(OperationContext& ctx) override
+	{
+		ctx.events.Emit(editor::event::NeuralCodeSetRequested{m_uid, m_after});
+	}
+	std::unique_ptr<Operation> Inverse() const override
+	{
+		return std::make_unique<SetNeuralCodeOp>(m_uid, m_after, m_before);
+	}
+	std::string Label() const override { return "Edit Neural Shader"; }
+	template<class Archive> void serialize(Archive& ar)
+	{
+		ar(CEREAL_NVP(m_uid), CEREAL_NVP(m_before), CEREAL_NVP(m_after));
+	}
+private:
+	int m_uid = 0;
+	std::string m_before, m_after;
+};
+
+/// Publishes one neural program snapshot (source plus manifest) and its ports.
+class SetNeuralCompiledProgramOp : public RollbackOperation
+{
+public:
+	SetNeuralCompiledProgramOp() = default;
+	SetNeuralCompiledProgramOp(int uid, NeuralProgram before, NeuralProgram after)
+		: m_uid(uid), m_before(std::move(before)), m_after(std::move(after)) {}
+	std::optional<int> MutatedResourceUid() const override { return m_uid; }
+	void Apply(OperationContext& ctx) override
+	{
+		ctx.events.Emit(editor::event::NeuralCompiledProgramSetRequested{
+			m_uid, m_after.source, m_after.manifest});
+	}
+	std::unique_ptr<Operation> Inverse() const override
+	{
+		return std::make_unique<SetNeuralCompiledProgramOp>(m_uid, m_after, m_before);
+	}
+	std::string Label() const override { return "Compile Neural Shader"; }
+	template<class Archive> void serialize(Archive& ar)
+	{
+		ar(CEREAL_NVP(m_uid), CEREAL_NVP(m_before), CEREAL_NVP(m_after));
+	}
+private:
+	int m_uid = 0;
+	NeuralProgram m_before, m_after;
+};
+
 /// Graph creation is replayed from source. Subsequent edits have their own operations.
 class SetShaderGraphPresenceOp : public Operation
 {

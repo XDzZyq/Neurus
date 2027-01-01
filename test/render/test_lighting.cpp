@@ -39,6 +39,7 @@
 
 #include <array>
 #include <memory>
+#include <string>
 
 using namespace neurus;
 
@@ -170,6 +171,24 @@ TEST_F(LightingPassTest, Constructor_CreatesValidPipeline)
 		const Texture& ltc = m_renderCache->GetLightingCache()->GetLTC(table);
 		EXPECT_EQ(ltc.MipLevels(), 1u);
 		EXPECT_EQ(ltc.GetImage()->State(), ImageState::ColorShaderRead);
+	}
+
+	const auto overrides = m_lightingPass->GraphPortAccessOverrides();
+	ASSERT_EQ(overrides.size(), 6u);
+	for (const auto& override : overrides)
+	{
+		SCOPED_TRACE(std::string(override.port));
+		EXPECT_EQ(override.direction, PortDirection::Input);
+		EXPECT_EQ(override.usage, GraphImageUsage::SampledRead);
+		EXPECT_EQ(override.phase, GraphAccessPhase::Pass);
+		const bool whiteFallback = override.port == "U_AO";
+		const bool blackFallback = override.port == "U_Irradiance"
+		                        || override.port == "U_Prefiltered"
+		                        || override.port == "U_ShadowArray";
+		EXPECT_EQ(override.clearWhenUndefined.has_value(), whiteFallback || blackFallback);
+		if (whiteFallback || blackFallback)
+			for (const float value : override.clearWhenUndefined->float32)
+				EXPECT_EQ(value, whiteFallback ? 1.0f : 0.0f);
 	}
 }
 
@@ -343,6 +362,65 @@ TEST_F(LightingPassTest, ZeroLights_PartiallyBoundDescriptor)
 		<< "Zero-light dispatch with PARTIALLY_BOUND SSBO should produce "
 		<< "valid output (ambient ~0.03) on the test triangle. "
 		<< "If the GPU crashed, the test harness would have caught it.";
+}
+
+TEST_F(LightingPassTest, EmptyEnvironmentCubeComesFromDataNode)
+{
+	if (!m_hasVulkan)
+	{
+		GTEST_SKIP() << "No Vulkan-capable GPU found.";
+	}
+
+	RenderTestTriangle();
+	{
+		Scene scene;
+		auto light = m_resources.Load<Light>(LightType::POINTLIGHT, 50.0f, glm::vec3(1.0f));
+		light->SetPosition(glm::vec3(0.0f, 0.0f, 3.0f));
+		scene.UseLight(light);
+		m_renderCache->UpdateLighting(m_uploadManager->UploadLighting(scene.light_list));
+	}
+
+	Scene scene;
+	auto camera = CreateTestCamera(kRenderWidth, kRenderHeight);
+	scene.UseCamera(camera);
+	scene.ActivateCamera(camera->GetObjectID());
+
+	RenderFrameSnapshot snapshot;
+	RenderContext ctx{
+		.width = kRenderWidth, .height = kRenderHeight,
+		.frameIndex = 0,
+	};
+	PublishFrame(*m_renderCache, ctx, snapshot, &scene);
+	Image* fallback = m_renderCache->GetFallbackEnvironmentCube().GetImage();
+	ASSERT_NE(fallback, nullptr);
+	ASSERT_EQ(fallback->State(), ImageState::Undefined);
+
+	const RenderGraph::DataBody environment{"Environment"};
+	const auto irradiance = environment.ResolveOutput("irradiance", *m_renderCache, ctx);
+	const auto prefiltered = environment.ResolveOutput("prefiltered", *m_renderCache, ctx);
+	ASSERT_TRUE(irradiance.valid());
+	ASSERT_TRUE(prefiltered.valid());
+	EXPECT_EQ(irradiance.trackedImage, fallback);
+	EXPECT_EQ(prefiltered.trackedImage, fallback);
+
+	auto render = [&] {
+		auto& cmd = BeginCmd();
+		RecordPass(*m_lightingPass, *cmd, *m_renderCache, ctx);
+		EndSubmitWait(cmd);
+		return ReadbackHdrOutput(*m_device, PhysicalDevice(), *m_queue, m_graphicsQueueFamily,
+			*m_renderCache, kRenderWidth, kRenderHeight);
+	};
+	const auto first = render();
+	EXPECT_EQ(fallback->State(), ImageState::ColorShaderRead);
+	const auto second = render();
+	EXPECT_EQ(fallback->State(), ImageState::ColorShaderRead);
+	ASSERT_EQ(first.size(), second.size());
+	for (size_t i = 0; i < first.size(); ++i)
+		EXPECT_NEAR(first[i], second[i], 1e-5f);
+	bool foundNonZero = false;
+	for (size_t i = 0; i < first.size(); i += 4)
+		foundNonZero |= first[i] > 0.01f || first[i + 1] > 0.01f || first[i + 2] > 0.01f;
+	EXPECT_TRUE(foundNonZero);
 }
 
 TEST_F(LightingPassTest, AreaLightLTC_MatchesReferenceAndRejectsBackFace)

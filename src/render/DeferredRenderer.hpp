@@ -33,6 +33,7 @@
 #include "GPUProfiler.hpp"
 #include "IFrameRenderer.hpp"
 #include "render_api/ProfilingData.hpp"
+#include "render_api/NeuralPassExecutor.hpp"
 #include "RenderCache.hpp"
 #include "TimelineSemaphore.hpp"
 #include "passes/Pass.hpp"
@@ -47,10 +48,12 @@
 #include <glm/glm.hpp>
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace neurus {
@@ -309,6 +312,10 @@ public:
 	 */
 	void SetUploadManager(UploadManager* uploader);
 
+	/// @brief Renderer-owned neural execution callbacks; supplied by ApplicationCore.
+	void SetNeuralExecutor(render::NeuralPassExecutor executor);
+	void HandleNeuralBackend(NeuralBackend backend) override;
+
 private:
 	/**
 	 * @brief Records one frame's work into a command buffer.
@@ -361,6 +368,17 @@ private:
 	 */
 	void DrainInFlightFrames();
 
+	/**
+	 * @brief Resolves the neural backend selection eagerly from the current preference.
+	 *
+	 * @param evictedSynchronize Optional callback used instead of the current
+	 *        executor's hooks when replacing/removing an executor (the accelerator
+	 *        being torn down belongs to the old callbacks).
+	 * @return False only when synchronization failed and the previous selection
+	 *         and transport pool are retained; true when unchanged or committed.
+	 */
+	bool ResolveNeuralBackend(std::function<void()> evictedSynchronize = {});
+
 	/** @brief Creates the command pool (static helper for init-list use). */
 	static vk::raii::CommandPool createCommandPool(const vk::raii::Device& device,
 	                                               uint32_t queueFamilyIndex);
@@ -369,6 +387,13 @@ private:
 	const vk::raii::Device& r_device;
 	const vk::raii::PhysicalDevice& r_physicalDevice;
 	SharedQueue* r_graphicsQueue = nullptr;
+	render::NeuralPassExecutor r_neuralExecutor;
+	NeuralBackend r_neuralBackend = NeuralBackend::Automatic;
+	bridge::BackendSelection r_neuralSelection{bridge::Backend::CPU, 0, {}};
+	bridge::DeviceUUID r_neuralDeviceUUID{};
+	/// @brief Latches the CUDA transport fallback log so it is reported once
+	///        while the preference keeps resolving to unsupported CUDA.
+	bool r_loggedCudaTransportFallback = false;
 	uint32_t r_queueFamilyIndex;
 
 	// --- Output target (swapchain or headless) ---
@@ -530,6 +555,8 @@ private:
 	// once recordFrame has repopulated the pass list (1-2 frame lag by design).
 	GPUProfiler r_profiler;
 	FrameProfile r_frameProfile;
+	/// @brief Timeline waits from the parallel scene graph for this frame's submit.
+	std::vector<RenderGraph::CompletionWait> r_graphCompletionWaits;
 	bool r_gpuResolved = false; ///< Last Resolve() produced fresh GPU sections.
 
 	/// @brief Latches the "no active camera" report so it is logged once, not

@@ -9,9 +9,13 @@
 
 #include "render/Image.hpp"
 #include "render/RenderCache.hpp"
+#include "render/Texture.hpp"
+#include "neurus_bridge/VulkanInterop.hpp"
 
+#include <cstdint>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 
 using namespace neurus;
@@ -188,4 +192,81 @@ TEST_F(RenderCacheResourcesTest, ShadowIntensityDelegates)
 
 	EXPECT_EQ(&array, &resource);
 	EXPECT_EQ(array.ArrayLayers(), RenderCache::MAX_SHADOW_LAYERS);
+}
+
+TEST_F(RenderCacheResourcesTest, FallbackEnvironmentCubeIsLazyBlackCube)
+{
+	if (!HasVulkan())
+		GTEST_SKIP() << "No Vulkan-capable GPU found.";
+
+	Texture& cube = m_cache->GetFallbackEnvironmentCube();
+	ASSERT_TRUE(cube.IsValid());
+	ASSERT_NE(cube.GetImage(), nullptr);
+	EXPECT_TRUE(cube.HasSampler());
+	EXPECT_EQ(cube.Format(), vk::Format::eR8G8B8A8Unorm);
+	EXPECT_EQ(cube.Extent(), (vk::Extent2D{1, 1}));
+	EXPECT_EQ(cube.GetImage()->ArrayLayers(), 6u);
+	EXPECT_EQ(cube.GetImage()->Type(), Image::ImageType::eCube);
+	EXPECT_EQ(cube.GetImage()->State(), ImageState::Undefined);
+	EXPECT_EQ(&m_cache->GetFallbackEnvironmentCube(), &cube);
+	EXPECT_EQ(m_cache->GetFallbackEnvironmentCube().GetImage(), cube.GetImage());
+
+	m_cache->CleanScreenSpace();
+	EXPECT_EQ(&m_cache->GetFallbackEnvironmentCube(), &cube);
+}
+
+TEST_F(RenderCacheResourcesTest, NeuralPoolReusesOnMatchingKeyAndCreatesOnChange)
+{
+	if (!HasVulkan())
+		GTEST_SKIP() << "No Vulkan-capable GPU found.";
+
+	bridge::BackendSelection cpu;
+	cpu.backend = bridge::Backend::CPU;
+	cpu.deviceIndex = 0;
+	EXPECT_TRUE(m_cache->SupportsNeuralBackend(cpu));
+
+	bridge::BackendSelection cuda;
+	cuda.backend = bridge::Backend::CUDA;
+	cuda.deviceIndex = 0;
+	const bridge::VulkanInteropPlan plan = bridge::QueryVulkanInterop(
+		static_cast<VkPhysicalDevice>(*PhysicalDevice()));
+	EXPECT_EQ(m_cache->SupportsNeuralBackend(cuda),
+	          plan.externalMemory && plan.externalHandleType != 0);
+
+	constexpr std::string_view kKey = "NeuralPass::Input::x";
+	const auto first = m_cache->AcquireNeuralBuffer(kKey, 64, cpu);
+	ASSERT_NE(first, nullptr);
+	const bridge::ExternalMemoryView firstView = first->View();
+	EXPECT_EQ(firstView.kind, bridge::ExternalMemoryKind::HostPointer);
+	EXPECT_NE(firstView.nativeHandle, 0u);
+	EXPECT_GE(firstView.allocationSize, 64u);
+	EXPECT_NE(first->Generation(), 0u);
+
+	const auto same = m_cache->AcquireNeuralBuffer(kKey, 64, cpu);
+	EXPECT_EQ(same.get(), first.get());
+	EXPECT_EQ(same->Generation(), first->Generation());
+
+	const auto resized = m_cache->AcquireNeuralBuffer(kKey, 128, cpu);
+	ASSERT_NE(resized, nullptr);
+	EXPECT_NE(resized.get(), first.get());
+	EXPECT_NE(resized->Generation(), first->Generation());
+	EXPECT_EQ(resized->ByteSize(), 128u);
+
+	// Screen-space cleanup leaves the neural pool untouched.
+	m_cache->CleanScreenSpace();
+	const auto afterCleanScreenSpace = m_cache->AcquireNeuralBuffer(kKey, 128, cpu);
+	EXPECT_EQ(afterCleanScreenSpace.get(), resized.get());
+	EXPECT_EQ(afterCleanScreenSpace->Generation(), resized->Generation());
+
+	const bridge::ExternalMemoryView retainedView = afterCleanScreenSpace->View();
+	const std::uint64_t retainedGeneration = afterCleanScreenSpace->Generation();
+	m_cache->ClearNeuralBuffers();
+	const auto reacquired = m_cache->AcquireNeuralBuffer(kKey, 128, cpu);
+	ASSERT_NE(reacquired, nullptr);
+	EXPECT_NE(reacquired.get(), afterCleanScreenSpace.get());
+	EXPECT_NE(reacquired->Generation(), retainedGeneration);
+	// The outstanding lease remains valid after the pool clears its entry.
+	EXPECT_EQ(afterCleanScreenSpace->View().kind, bridge::ExternalMemoryKind::HostPointer);
+	EXPECT_EQ(afterCleanScreenSpace->View().nativeHandle, retainedView.nativeHandle);
+	EXPECT_EQ(afterCleanScreenSpace->Generation(), retainedGeneration);
 }

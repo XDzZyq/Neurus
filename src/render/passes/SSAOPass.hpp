@@ -41,12 +41,12 @@ class SharedQueue;
  * The kernel is generated on CPU as hemisphere samples biased toward
  * the normal (z in [0, 1]).  Each entry is padded to 16 bytes for UBO.
  */
-struct alignas(16) KernelSampleGpu
+struct alignas(16) KernelSampleGPU
 {
 	float x, y, z;   ///< Tangent-space direction (unit hemisphere)
 	float _pad;       ///< std140 padding to 16 bytes
 };
-static_assert(sizeof(KernelSampleGpu) == 16, "KernelSampleGpu must be 16 bytes (std140)");
+static_assert(sizeof(KernelSampleGPU) == 16, "KernelSampleGPU must be 16 bytes (std140)");
 
 /**
  * @brief SSAO parameters UBO - camera matrices + kernel (updated per frame).
@@ -55,17 +55,17 @@ static_assert(sizeof(KernelSampleGpu) == 16, "KernelSampleGpu must be 16 bytes (
  *   mat4  viewProj       offset 0   (64 bytes)
  *   mat4  view           offset 64  (64 bytes)
  *   vec4  cameraPos      offset 128 (16 bytes, w unused)
- *   KernelSampleGpu[16]  offset 144 (256 bytes)
+ *   KernelSampleGPU[16]  offset 144 (256 bytes)
  *   Total: 400 bytes.
  */
-struct alignas(16) SSAOParamsGpu
+struct alignas(16) SSAOParamsGPU
 {
 	float  viewProj[16];                        ///< projection * view (column-major)
 	float  view[16];                            ///< view matrix (column-major)
 	float  camX, camY, camZ, camW;              ///< camera world-space position + pad
-	KernelSampleGpu kernelSamples[16];          ///< Hemisphere kernel samples
+	KernelSampleGPU kernelSamples[16];          ///< Hemisphere kernel samples
 };
-static_assert(sizeof(SSAOParamsGpu) == 400, "SSAOParamsGpu must be 400 bytes (std140)");
+static_assert(sizeof(SSAOParamsGPU) == 400, "SSAOParamsGPU must be 400 bytes (std140)");
 
 /**
  * @brief Noise rotation entry (16 bytes, std140).
@@ -74,12 +74,12 @@ static_assert(sizeof(SSAOParamsGpu) == 400, "SSAOParamsGpu must be 400 bytes (st
  * randomise the tangent-plane orientation per pixel, hiding banding
  * artefacts from the regular hemisphere sampling pattern.
  */
-struct alignas(16) NoiseEntryGpu
+struct alignas(16) NoiseEntryGPU
 {
 	float x, y, z;   ///< Random rotation direction
 	float _pad;       ///< std140 padding to 16 bytes
 };
-static_assert(sizeof(NoiseEntryGpu) == 16, "NoiseEntryGpu must be 16 bytes (std140)");
+static_assert(sizeof(NoiseEntryGPU) == 16, "NoiseEntryGPU must be 16 bytes (std140)");
 
 // ---------------------------------------------------------------------------
 // SSAOPass
@@ -127,9 +127,8 @@ public:
 	 * @brief Records the SSAO compute dispatch into a command buffer.
 	 *
 	 * Uploads the per-frame camera + kernel UBO, writes this frame's
-	 * descriptors, transitions the G-Buffer to ColorShaderRead and SSAO to
-	 * ShaderWrite, dispatches ceil(w/16) x ceil(h/16) groups, then returns SSAO
-	 * to ColorShaderRead.
+	 * descriptors, and dispatches ceil(w/16) x ceil(h/16) groups. The graph
+	 * owns the input/output layout transitions.
 	 *
 	 * @param cmdBuf  Command buffer in recording state.
 	 * @param cache   Render cache for attachment access.
@@ -174,7 +173,7 @@ private:
 	 *
 	 * @return Array of 16 kernel samples in std140-compatible layout.
 	 */
-	static std::array<KernelSampleGpu, kMaxKernelSamples> GenerateKernel();
+	static std::array<KernelSampleGPU, kMaxKernelSamples> GenerateKernel();
 
 	/**
 	 * @brief Generates 256 random rotation vectors for the noise buffer.
@@ -184,7 +183,7 @@ private:
 	 *
 	 * @return Array of 256 noise entries in std140-compatible layout.
 	 */
-	static std::array<NoiseEntryGpu, kNoiseEntryCount> GenerateNoise();
+	static std::array<NoiseEntryGPU, kNoiseEntryCount> GenerateNoise();
 
 	// (Pipelines inherited from Pass - p_pipelines[0])
 
@@ -192,11 +191,11 @@ private:
 	std::shared_ptr<const ShaderGPU> p_shader;
 
 	// --- Owned UBOs ---
-	std::unique_ptr<UniformBuffer<SSAOParamsGpu>> p_paramsUBO;   ///< SSAO params (camera + kernel), host-visible
+	std::unique_ptr<UniformBuffer<SSAOParamsGPU>> p_paramsUBO;   ///< SSAO params (camera + kernel), host-visible
 	std::unique_ptr<GPUBuffer> p_noiseUBO;    ///< Noise rotation vectors, device-local
 
 	// --- Kernel samples (persistent across frames) ---
-	std::array<KernelSampleGpu, kMaxKernelSamples> p_kernelSamples{};
+	std::array<KernelSampleGPU, kMaxKernelSamples> p_kernelSamples{};
 
 	// --- Push constant data ---
 	int32_t p_kernelLength = kDefaultKernelLength;

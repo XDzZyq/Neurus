@@ -15,7 +15,8 @@ enum class ShaderType
 	VERTEX = 0,   ///< Vertex shader stage
 	FRAGMENT = 1, ///< Fragment (pixel) shader stage
 	COMPUTE = 2,  ///< Compute shader stage (GPGPU)
-	GEOMETRY = 3  ///< Geometry shader stage
+	GEOMETRY = 3, ///< Geometry shader stage
+	NEURAL = 4    ///< Python neural pass source
 };
 
 /// @brief Default render-shader pair used when a stage is missing.

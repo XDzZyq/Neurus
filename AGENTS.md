@@ -145,10 +145,12 @@ Link direction is one-way: instructions and `AGENTS.md` may link to `docs/`;
 - Only **one** agent runs `ctest` or a Neurus session (the app plus its CLI) at a
   time - the binary and the session registry are shared.
 - Never `git stash` while others are editing.
-- **Push Neurus-Lib before Neurus.** If the `lib` submodule is modified (or its
-  pointer moved), push Neurus-Lib and wait for its build/release workflow to
-  succeed before pushing Neurus - Neurus CI downloads the prebuilt libs from that
-  release, so pushing Neurus first breaks CI. See
+- **Push dependency submodules before Neurus.** If the `lib/external/Neurus-Lib`
+  submodule is modified (or its pointer moved), push Neurus-Lib and wait for its
+  build/release workflow to succeed before pushing Neurus - Neurus CI downloads
+  the prebuilt libs from that release, so pushing Neurus first breaks CI. Push
+  modified `lib/internal/*` tool submodules (such as Neurus-Bridge) before Neurus
+  as well. See
   [git-workflow.instructions.md](.agents/instructions/git-workflow.instructions.md).
 - Keep changes minimal and localized; respect layer isolation. See
   [roles.instructions.md](.agents/instructions/roles.instructions.md) for the

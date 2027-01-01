@@ -58,6 +58,7 @@ struct CPUPort
 	uint32_t      location = 0;  ///< fragment output location or logical role index; 0 otherwise
 
 	std::optional<GraphOutputTag> tag = std::nullopt;
+	bool          optional = false; ///< Input may remain unconnected.
 
 	bool operator==(const CPUPort&) const = default;
 };
@@ -114,6 +115,21 @@ bool IsSamplerPortType(std::string_view type);
 
 /// @brief True for a GLSL type that binds as a storage image.
 bool IsStorageImagePortType(std::string_view type);
+
+/// @brief True for a port type that names a buffer descriptor rather than an image.
+bool IsBufferPortType(std::string_view type);
+
+/**
+ * @brief Descriptor family named by a buffer port type.
+ */
+enum class BufferPortDescriptor
+{
+	UniformBuffer, ///< Uniform buffer descriptor (CameraUBO, UniformBuffer).
+	StorageBuffer, ///< Storage buffer descriptor (StorageBuffer).
+};
+
+/// @brief Maps a buffer port type to its descriptor family, or nullopt when it is not one.
+std::optional<BufferPortDescriptor> BufferPortDescriptorFor(std::string_view type);
 
 /// @brief Allocation policy for a supported custom compute storage image, or null for an unsupported format.
 std::optional<GraphOutputTag> CustomComputeOutputTag(std::string_view imageFormat);

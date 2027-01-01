@@ -18,6 +18,7 @@
 #include "asset/data/MeshData.hpp"
 #include "render/DeferredRenderer.hpp"
 #include "render/SharedQueue.hpp"
+#include "render/resources/LightingCache.hpp"
 #include "scene/Camera.hpp"
 #include "scene/Light.hpp"
 #include "scene/Mesh.hpp"
@@ -207,6 +208,9 @@ protected:
 			m_graphicsQueueFamily,
 			*m_surface,
 			width, height);
+		m_renderer->GetRenderCache().SetLightingCache(
+			std::make_unique<LightingCache>(*m_device, m_physicalDevices[m_selectedPdIndex],
+			                                *m_queue, m_graphicsQueueFamily));
 	}
 
 	std::shared_ptr<Mesh> CreateAndUploadTriangleMesh()

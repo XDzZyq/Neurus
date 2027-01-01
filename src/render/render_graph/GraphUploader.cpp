@@ -12,6 +12,7 @@
 #include "render/resources/ShaderGPU.hpp"
 #include "render_api/RenderRequests.hpp"
 
+#include "asset/data/NeuralManifest.hpp"
 #include "asset/data/RenderGraphData.hpp"
 #include "asset/data/render_graph/PortSource.hpp"
 
@@ -29,6 +30,29 @@ namespace neurus {
 namespace {
 
 using RenderGraphMorphism = GraphMorphism<RenderGraphData, RenderGraph::GraphT>;
+
+bool MatchesNeuralPorts(const RenderGraphData::NodeType& node, const CPUPorts& ports)
+{
+	const auto matches = [](const auto& sockets, const std::vector<CPUPort>& expected) {
+		if (sockets.size() != expected.size()) return false;
+		std::vector<bool> matched(expected.size(), false);
+		for (const auto& socket : sockets)
+		{
+			bool found = false;
+			for (size_t i = 0; i < expected.size(); ++i)
+			{
+				const auto& port = expected[i];
+				if (matched[i] || socket->name != port.name || socket->data != port) continue;
+				matched[i] = true;
+				found = true;
+				break;
+			}
+			if (!found) return false;
+		}
+		return true;
+	};
+	return matches(node.inputs, ports.Inputs()) && matches(node.outputs, ports.Outputs());
+}
 
 struct PassCreationError : std::runtime_error
 {
@@ -104,7 +128,7 @@ RenderGraphMorphism::Policy MakePolicy(PassFactory& factory, const IPortSource& 
 		const auto& node = *source.owner;
 		// Custom passes execute the published shader's authored bindings directly;
 		// they have no specialized C++ port roles to reconcile with a built-in.
-		if (node.data.Data() || node.data.Kind() == "CustomComputePass")
+		if (node.data.Data() || node.data.Kind() == "CustomComputePass" || node.data.Kind() == "NeuralPass")
 			return RenderGraph::PassPort::FromCPUPort(source.data);
 		const auto* ports = portCatalog.FindPassPorts(node.data.Kind());
 		if (!ports)
@@ -183,10 +207,16 @@ GraphUploadResult GraphUploader::Compile(RenderCache& cache)
 	// descriptor and push-constant contracts are checked before publication.
 	for (const auto& node : document.nodes)
 	{
+		const bool neural = node->data.Kind() == "NeuralPass";
 		const auto published = m_shaders.find(node->name);
 		if (node->data.Data() && published != m_shaders.end())
 		{
 			result.errors.push_back({node->name, {}, "data node carries a published shader"});
+			continue;
+		}
+		if (neural && published == m_shaders.end())
+		{
+			result.errors.push_back({node->name, {}, "NeuralPass requires published Python source"});
 			continue;
 		}
 		if (published == m_shaders.end())
@@ -194,6 +224,34 @@ GraphUploadResult GraphUploader::Compile(RenderCache& cache)
 		try
 		{
 			const auto selected = m_factory.ShaderFor(node->data.Kind(), published->second.uid);
+			if (neural)
+			{
+				if (!selected)
+					throw std::invalid_argument("NeuralPass requires an uploaded neural shader");
+				if (selected->GetType() != ShaderType::NEURAL)
+					throw std::invalid_argument("NeuralPass requires a neural shader");
+				if (selected->GetVersion() != published->second.version)
+					throw std::invalid_argument("published shader version does not match the resident upload");
+				if (!selected->HasStage(ShaderType::NEURAL))
+					throw std::invalid_argument("NeuralPass requires a neural shader stage");
+				if (selected->GetStage(ShaderType::NEURAL).code.empty())
+					throw std::invalid_argument("NeuralPass requires published Python source");
+				const auto& manifest = selected->GetNeuralManifest();
+				if (!manifest)
+					throw std::invalid_argument("NeuralPass requires a published neural manifest");
+				try
+				{
+					(void)ParseNeuralManifest(SerializeNeuralManifest(*manifest));
+				}
+				catch (const std::exception& error)
+				{
+					throw std::invalid_argument(std::string("NeuralPass invalid published neural manifest: ")
+					                            + error.what());
+				}
+				if (!MatchesNeuralPorts(*node, NeuralPassPorts(*manifest)))
+					throw std::invalid_argument("NeuralPass authored sockets do not match the published manifest");
+				continue;
+			}
 			const auto expected = m_factory.ShaderFor(node->data.Kind());
 			if (!selected || !expected)
 			{
@@ -262,6 +320,10 @@ GraphUploadResult GraphUploader::Compile(RenderCache& cache)
 	RenderCache::ResourcePlan plan;
 	for (const auto* node : graph->CompiledOrder())
 	{
+		// Data nodes resolve provider-owned descriptors; they own no graph-allocated
+		// image to install in the resource plan.
+		if (node->data.Data())
+			continue;
 		for (const auto& output : node->outputs)
 		{
 			if (!output->data.tag)

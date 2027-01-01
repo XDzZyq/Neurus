@@ -13,6 +13,8 @@
 #include "app/ApplicationCore.hpp"
 
 #include "app/Preferences.hpp"
+#include "neural/NeuralExecutor.hpp"
+#include "neurus_bridge/Backend.hpp"
 #include "app/session/SessionServer.hpp"
 #include "core/Log.hpp"
 #include "editor/events/ConfigEvents.hpp"
@@ -38,6 +40,8 @@
 #include <QString>
 #include <QTimer>
 
+#include <algorithm>
+#include <array>
 #include <chrono>
 #include <filesystem>
 #include <future>
@@ -138,6 +142,27 @@ void Application::WireSignals()
 	                     app_core->Prefs().Save(neurus::Preferences::DefaultPath());
 	                     ApplyTargetFps(fps);
 	                 });
+	QObject::connect(&uiEvents, &UIEvents::neuralBackendAvailabilityRequested,
+	                 app_mainWindow.get(), [this] {
+		const auto properties = app_vkContext->physicalDevice().getProperties2<
+			vk::PhysicalDeviceProperties2, vk::PhysicalDeviceIDProperties>();
+		const auto& deviceUUID = properties.get<vk::PhysicalDeviceIDProperties>().deviceUUID;
+		bridge::DeviceUUID uuid{};
+		std::copy(deviceUUID.begin(), deviceUUID.end(), uuid.begin());
+		const bool available = app_core->Neural().IsAvailable(
+			bridge::BackendPreference::CUDA, uuid);
+		app_mainWindow->SetCUDABackendAvailable(available);
+	});
+	QObject::connect(&uiEvents, &UIEvents::neuralBackendChangeRequested,
+	                 app_mainWindow.get(), [this](const QString& backend) {
+		const std::string value = backend.toStdString();
+		if (value.empty()) return;
+		const auto preference = bridge::TryParseBackendPreference(value);
+		if (!preference) return;
+		app_core->Prefs().neuralBackend = std::string(bridge::BackendPreferenceName(*preference));
+		app_core->Prefs().Save(Preferences::DefaultPath());
+		app_renderThread->PostNeuralBackend(*preference);
+	});
 	QObject::connect(&uiEvents, &neurus::UIEvents::themeChangeRequested,
 	                 app_mainWindow.get(), [this](const QString& theme) {
 	                     if (theme != QStringLiteral("auto") && theme != QStringLiteral("light")
@@ -499,6 +524,8 @@ void Application::PanelSignals(neurus::UIEvents& uiEvents)
 		ConnectUIEvent(shaderPanel, &neurus::ShaderEditorPanel::shaderGraphCreateRequested);
 		ConnectUIEvent(shaderPanel, &neurus::ShaderEditorPanel::compileRequested);
 		ConnectUIEvent(shaderPanel, &neurus::ShaderEditorPanel::codeEdited);
+		ConnectUIEvent(shaderPanel, &neurus::ShaderEditorPanel::neuralCodeEdited);
+		ConnectUIEvent(shaderPanel, &neurus::ShaderEditorPanel::neuralCompileRequested);
 		ConnectUIEvent(shaderPanel, &neurus::ShaderEditorPanel::graphEdited);
 		ConnectUIEvent(shaderPanel, &neurus::ShaderEditorPanel::structEdited);
 		ConnectUIEvent(shaderPanel, &neurus::ShaderEditorPanel::fieldAdded);

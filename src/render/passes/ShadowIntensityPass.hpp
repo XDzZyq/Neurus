@@ -66,7 +66,7 @@ public:
 	 * Point lights: one dispatch per shadow-casting light, each against its own
 	 * cubemap. Sun lights: one 2D dispatch after the point-light loop, using a
 	 * separate pipeline. Shadow bias and accumulation mode come from the frame
-	 * settings; ShadowIntensity is left in ColorShaderRead.
+	 * settings. The graph owns the port resource transitions.
 	 *
 	 * @param cmdBuf  Command buffer in recording state.
 	 * @param cache   Render cache for attachment/shadow map access.
@@ -77,6 +77,11 @@ public:
 	/// Declares the Position + ShadowDepth reads and the ShadowIntensity write;
 	/// per-light layers are addressed internally.
 	PassIO GetIO() const override;
+
+	/// Declares the per-light shadow depth map reads.
+	void CollectGraphAccesses(const PassFrame& frame,
+	                          std::vector<GraphImageAccess>& images,
+	                          std::vector<GraphBufferAccess>& buffers) const override;
 
 	/// @brief Both the point-light cubemap and sun-light 2D eval shaders.
 	std::vector<const ShaderGPU*> GetShaders() const override;

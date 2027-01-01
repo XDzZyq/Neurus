@@ -5,13 +5,13 @@
 
 #include "RenderCache.hpp"
 #include "passes/ShadowIntensityPass.hpp"
+#include "passes/ShadowTargets.hpp"
 #include "asset/data/render_graph/PassKinds.hpp"
 #include "core/RenderConfig.hpp"
 
 #include "../PipelineBuilder.hpp"
 #include "DescriptorLayout.hpp"
 #include "Image.hpp"
-#include "render/Barrier.hpp"
 #include "render/ShadowSampling.hpp"
 #include "render_api/RenderContext.hpp"
 #include "render_api/RenderFrameSnapshot.hpp"
@@ -381,8 +381,7 @@ PassStats ShadowIntensityPass::Record(vk::CommandBuffer cmdBuf, const PassFrame&
 		return stats;
 	}
 
-	Barrier::Transition(cmdBuf, *position,        ImageState::ColorShaderRead);
-	Barrier::Transition(cmdBuf, *shadowIntensity, ImageState::ShaderWrite);
+	const std::vector<ShadowIntensityTarget> targets = CollectShadowIntensityTargets(frame);
 
 	cmdBuf.bindPipeline(vk::PipelineBindPoint::eCompute, *p_pipelines[0].pipeline);
 
@@ -391,26 +390,11 @@ PassStats ShadowIntensityPass::Record(vk::CommandBuffer cmdBuf, const PassFrame&
 	// from light N-1. Otherwise the update would invalidate the command buffer
 	// (VUID-00059 chain).
 	uint32_t lightIndex = 0;
-	for (const LightSnapshot& ls : snapshot.lights)
+	for (const ShadowIntensityTarget& target : targets)
 	{
-		const int uid = ls.objectId;
-
-		// Skip lights that do not cast cubemap shadows (sun lights handled below).
-		if (!ls.useShadow) continue;
-		if (!ls.visibleInViewport || !ls.rendered) continue;
-		if (ls.type != LightType::POINTLIGHT &&
-		    ls.type != LightType::SPOTLIGHT &&
-		    ls.type != LightType::AREALIGHT) continue;
-
-		LightGPU* lgpu = frame.cache.GetLightGPU(uid);
-		if (!lgpu || !lgpu->shadowDepthMap) continue;
-		// Lights past MAX_SHADOW_LAYERS have no layer (UpdateLighting stamps their
-		// shadowMapIndex = -1). Record nothing for them; lightIndex must not
-		// advance, so the next recorded light reuses the free descriptor slot.
-		const std::optional<uint32_t> layer = frame.cache.GetShadowIntensityLayer(uid, renderExtent);
-		if (!layer) continue;
-		p_currentLightUID = uid;
-		Barrier::Transition(cmdBuf, *lgpu->shadowDepthMap, ImageState::DepthShaderRead);
+		if (target.isSun) continue;
+		const LightSnapshot& ls = *target.light;
+		p_currentLightUID = ls.objectId;
 
 		const uint32_t setIdx = frameIndex * kSetsPerFrameSlot + (lightIndex % kSetsPerFrameSlot);
 
@@ -434,7 +418,7 @@ PassStats ShadowIntensityPass::Record(vk::CommandBuffer cmdBuf, const PassFrame&
 				? Light::spot_shadow_far
 				: Light::point_shadow_far;
 			pc.bias        = shadowBias;
-			pc.layerIndex  = static_cast<int32_t>(*layer);
+			pc.layerIndex  = static_cast<int32_t>(target.layerIndex);
 			pc.jitterX     = frame.ctx.jitter.x;
 			pc.jitterY     = frame.ctx.jitter.y;
 			pc.jitterZ     = frame.ctx.jitter.z;
@@ -461,21 +445,11 @@ PassStats ShadowIntensityPass::Record(vk::CommandBuffer cmdBuf, const PassFrame&
 
 	// Sun (directional) lights use the second pipeline and its own sets.
 	uint32_t sunLightIndex = 0;
-	for (const LightSnapshot& ls : snapshot.lights)
+	for (const ShadowIntensityTarget& target : targets)
 	{
-		const int uid = ls.objectId;
-		if (!ls.useShadow) continue;
-		if (!ls.visibleInViewport || !ls.rendered) continue;
-		if (ls.type != LightType::SUNLIGHT) continue;
-
-		LightGPU* slgpu = frame.cache.GetLightGPU(uid);
-		if (!slgpu || !slgpu->shadowDepthMap) continue;
-		// Same overflow rule as the point loop: a sun past MAX_SHADOW_LAYERS has
-		// no layer, so nothing is recorded and sunLightIndex stays put.
-		const std::optional<uint32_t> layer = frame.cache.GetShadowIntensityLayer(uid, renderExtent);
-		if (!layer) continue;
-		p_currentLightUID = uid;
-		Barrier::Transition(cmdBuf, *slgpu->shadowDepthMap, ImageState::DepthShaderRead);
+		if (!target.isSun) continue;
+		const LightSnapshot& ls = *target.light;
+		p_currentLightUID = ls.objectId;
 
 		const uint32_t setIdx = frameIndex * kSetsPerFrameSlot + (sunLightIndex % kSetsPerFrameSlot);
 
@@ -505,11 +479,6 @@ PassStats ShadowIntensityPass::Record(vk::CommandBuffer cmdBuf, const PassFrame&
 
 			// Centre the ortho projection on the camera target, using the camera
 			// the frame renders through (the editor injects it into the frame).
-			if (!snapshot.HasCamera())
-			{
-				NEURUS_LOG("[ShadowIntensityPass] No camera in RenderContext, skipping sun light");
-				continue;
-			}
 			const glm::vec3 center = snapshot.camera.target;
 			const glm::vec3 lightEye = center - lightDir * Light::sun_depth_range;
 			const glm::mat4 lightView = glm::lookAt(lightEye, center, up);
@@ -518,7 +487,7 @@ PassStats ShadowIntensityPass::Record(vk::CommandBuffer cmdBuf, const PassFrame&
 			SunShadowEvalPushConstants pc = {};
 			pc.lightViewProj = lightViewProj;
 			pc.bias          = shadowBias;
-			pc.layerIndex    = static_cast<int32_t>(*layer);
+			pc.layerIndex    = static_cast<int32_t>(target.layerIndex);
 			pc.jitterX       = frame.ctx.jitter.x;
 			pc.jitterY       = frame.ctx.jitter.y;
 			pc.jitterZ       = frame.ctx.jitter.z;
@@ -542,9 +511,6 @@ PassStats ShadowIntensityPass::Record(vk::CommandBuffer cmdBuf, const PassFrame&
 		++sunLightIndex;
 	}
 
-	// ShadowIntensity is left in ColorShaderRead for the lighting pass.
-	Barrier::Transition(cmdBuf, *shadowIntensity, ImageState::ColorShaderRead);
-
 	return stats;
 }
 
@@ -553,6 +519,13 @@ PassIO ShadowIntensityPass::GetIO() const
 	PassIO io;
 	io.name = "ShadowIntensityPass";
 	return io;
+}
+
+void ShadowIntensityPass::CollectGraphAccesses(const PassFrame& frame,
+                                               std::vector<GraphImageAccess>& images,
+                                               std::vector<GraphBufferAccess>& /*buffers*/) const
+{
+	AppendShadowIntensityAccesses(frame, images);
 }
 
 std::vector<const ShaderGPU*> ShadowIntensityPass::GetShaders() const

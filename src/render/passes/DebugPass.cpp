@@ -7,7 +7,6 @@
 
 #include "RenderCache.hpp"
 #include "render_api/RenderContext.hpp"
-#include "render/Barrier.hpp"
 #include "shader/ShaderLibrary.hpp"
 #include "core/Log.hpp"
 
@@ -270,15 +269,9 @@ PassStats DebugPass::Record(vk::CommandBuffer cmdBuf, RenderCache& cache, const 
 	auto& targetAtt = cache.GetAttachment(p_target, extent);
 	auto& depthAtt  = cache.GetAttachment(AttachmentName::Depth, extent);
 
-	// The target arrives in ShaderWrite straight from a compute dispatch -
-	// OverlayCopyPass's in production - and this transition is what makes those
-	// writes visible to the raster stage: src becomes (ComputeShader, ShaderWrite),
-	// dst (ColorAttachmentOutput, ColorAttachmentWrite|Read). The producer must not
-	// pre-transition it to TransferSrc for the blit: a src scope of TransferRead
-	// names no writes. LOAD_OP_LOAD also needs the read bit, which ColorAttachment
-	// carries.
-	Barrier::Transition(cmdBuf, targetAtt, ImageState::ColorAttachment);
-	Barrier::Transition(cmdBuf, depthAtt, ImageState::DepthAttachment);
+	// The graph planner has already transitioned the target to ColorAttachment
+	// (making upstream compute writes visible to the raster stage) and depth to
+	// DepthAttachment before this Record call.
 
 	// Built by hand rather than through Pass::PresetClearValues: no PassType
 	// maps to load-and-store on both attachments, which is what an in-place
@@ -427,6 +420,40 @@ PassIO DebugPass::GetIO() const
 		{p_target},
 	};
 	return io;
+}
+
+void DebugPass::CollectGraphAccesses(const PassFrame& frame,
+                                     std::vector<GraphImageAccess>& images,
+                                     std::vector<GraphBufferAccess>& /*buffers*/) const
+{
+	const RenderFrameSnapshot& snapshot = frame.ctx.Frame();
+	if (!snapshot.HasDebugDraw() || snapshot.debugDraw.Empty())
+		return;
+
+	const CameraGPU& camera = frame.cache.GetCameraGPU();
+	if (!camera.IsValid())
+		return;
+
+	const DebugCache::FrameView debugFrame =
+		frame.cache.GetDebugCache().GetFrame(frame.ctx.frameIndex);
+	if (!debugFrame.segments || !debugFrame.points)
+		return;
+
+	const vk::Extent2D extent{frame.ctx.width, frame.ctx.height};
+
+	GraphImageAccess targetAccess;
+	targetAccess.image = &frame.cache.GetAttachment(p_target, extent);
+	targetAccess.usage = GraphImageUsage::ColorAttachment;
+	targetAccess.phase = GraphAccessPhase::Pass;
+	targetAccess.timing = GraphAccessTiming::Before;
+	images.push_back(targetAccess);
+
+	GraphImageAccess depthAccess;
+	depthAccess.image = &frame.cache.GetAttachment(AttachmentName::Depth, extent);
+	depthAccess.usage = GraphImageUsage::DepthAttachment;
+	depthAccess.phase = GraphAccessPhase::Pass;
+	depthAccess.timing = GraphAccessTiming::Before;
+	images.push_back(depthAccess);
 }
 
 } // namespace neurus

@@ -67,6 +67,9 @@ public:
 	/** @brief Re-seeds appearance controls without emitting preference changes. */
 	void SyncAppearance(const QString& theme, bool reducedMotion);
 
+	/** @brief Re-seed neural execution and current CUDA availability silently. */
+	void SyncNeuralBackend(const QString& backend, bool cudaAvailable);
+
 	/** @brief Re-seeds one scheme's color overrides without emitting changes. */
 	void SyncStyleColors(const QString& scheme, const QMap<QString, QString>& colors);
 
@@ -83,6 +86,9 @@ signals:
 	/** @brief Emitted when the user picks a target FPS (0 = unlimited). */
 	void targetFpsChangeRequested(int fps);
 
+	/** @brief Emitted when Automatic, CPU or CUDA execution is chosen. */
+	void neuralBackendChangeRequested(const QString& backend);
+
 	/** @brief Emitted when the user selects auto, light or dark appearance. */
 	void themeChangeRequested(const QString& theme);
 
@@ -98,7 +104,9 @@ signals:
 private:
 	QWidget* BuildCommonTab();
 	QWidget* BuildScriptingTab();
+	QWidget* BuildNeuralTab();
 	QWidget* BuildStyleTab();
+	void RefreshNeuralStatus();
 	void RefreshStyleColors();
 	void ApplyStyleColor(const QString& key, const QColor& color);
 	void OnLanguageChanged(int index);
@@ -113,6 +121,12 @@ private:
 	QTabWidget* m_tabs = nullptr;
 	PluginPreferences* m_plugins = nullptr;
 	QGroupBox* m_appearanceGroup = nullptr;
+	QGroupBox* m_neuralGroup = nullptr;
+	QComboBox* m_neuralBackendCombo = nullptr;
+	QLabel* m_neuralBackendLabel = nullptr;
+	QLabel* m_neuralHint = nullptr;
+	QLabel* m_neuralStatus = nullptr;
+	bool m_cudaAvailable = false;
 	QGroupBox* m_colorsGroup = nullptr;
 	QLabel* m_paletteLabel = nullptr;
 	QLabel* m_colorHint = nullptr;

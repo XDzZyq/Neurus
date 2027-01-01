@@ -208,10 +208,11 @@ Appearance settings are `theme` (`"auto"`, `"light"`, or `"dark"`) and
 Older files without these keys keep the defaults; an unknown theme code falls
 back to `"auto"`. Changes apply immediately and persist across restarts.
 
-Preferences has three tabs:
+Preferences has four tabs:
 
 - **Common**: UI language and target frame rate.
 - **Scripting**: sandbox permissions, limits and startup imports.
+- **Neural**: Automatic, CPU or CUDA execution, with current CUDA availability.
 - **Style**: appearance mode, reduced motion, and the light/dark palette editor.
 
 The palette editor selects which scheme to edit independently of the active
@@ -260,7 +261,7 @@ single-shot expiry timer, not a repaint loop.
 
 - Fields: `language` (`"en"` / `"zh_CN"`, or `"auto"` = follow the system UI language),
   `theme`, `reduced_motion`, `style_light_colors`, `style_dark_colors`,
-  `target_fps` (0 = unlimited) and the nested `script`
+  `target_fps` (0 = unlimited), `neural_backend` (`"auto"`, `"cpu"`, `"cuda"`), and the nested `script`
   object (the startup preload list plus the host sandbox policy external commands
   run under; see [Scripting](../script/overview.md#startup-preload) and
   [execution policy](../script/overview.md#execution-policy-and-the-sandbox)).
@@ -276,6 +277,7 @@ single-shot expiry timer, not a repaint loop.
     "theme": "auto",
     "reduced_motion": false,
     "target_fps": 60,
+    "neural_backend": "auto",
     "script": {
       "preload": ["numpy"],
       "sandbox": {
@@ -390,7 +392,7 @@ The UI MUST NOT:
 
 ```cmake title="src/ui/CMakeLists.txt"
 # ADS submodule (static build)
-add_subdirectory(lib/src/qtadvanceddocking)
+add_subdirectory(lib/external/Neurus-Lib/src/qtadvanceddocking)
 
 # Link targets
 target_link_libraries(neurus_ui PUBLIC

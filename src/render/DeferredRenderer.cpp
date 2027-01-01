@@ -55,7 +55,6 @@
 
 namespace neurus {
 
-
 // ---------------------------------------------------------------------------
 // Construction
 // ---------------------------------------------------------------------------
@@ -127,11 +126,24 @@ void DeferredRenderer::InitializePipeline(std::shared_ptr<const BuiltInRenderDat
 		r_maxImageExtent = physicalDevice.getProperties().limits.maxImageDimension2D;
 	r_sceneExtent = extent;
 
+	// Device UUID is resolved once: neural backend selection and every neural
+	// pass request carry the same identifier.
+	{
+		const auto properties = physicalDevice.getProperties2<
+			vk::PhysicalDeviceProperties2, vk::PhysicalDeviceIDProperties>();
+		const auto& rawUUID = properties.get<vk::PhysicalDeviceIDProperties>().deviceUUID;
+		std::copy(rawUUID.begin(), rawUUID.end(), r_neuralDeviceUUID.begin());
+	}
+	// Seed the initial CPU selection with the resolved UUID so the first CPU
+	// resolution matches and does not trigger an initial drain/sync/clear.
+	r_neuralSelection = bridge::BackendSelection{bridge::Backend::CPU, 0, r_neuralDeviceUUID};
+
 	// --- 0. Create the optional GPU timestamp query pool (no-op if unsupported) ---
 	r_profiler.Initialize(device, physicalDevice, queueFamilyIndex, kMaxFramesInFlight);
 
 	// --- 2. Create G-Buffer attachment cache (lazy creation on first access) ---
-	r_renderCache = std::make_unique<RenderCache>(device, physicalDevice, renderDefaults);
+	r_renderCache = std::make_unique<RenderCache>(
+		device, physicalDevice, renderDefaults);
 
 	// --- 2b. Create the screenshot capture service ---
 	// Same Vulkan handles the renderer draws with; its capture methods sync the
@@ -221,6 +233,7 @@ void DeferredRenderer::InitializePipeline(std::shared_ptr<const BuiltInRenderDat
 		[this] { r_iteration = 0; }, [this] { r_overlaysDirty = true; },
 		[this](const render::CompileRenderGraphRequest& request)
 		{
+			ResolveNeuralBackend();
 			r_graphUploader->SetPending(request);
 		}, [this] { return r_passFactory->Geometry(); });
 }
@@ -334,6 +347,105 @@ FrameWork DeferredRenderer::NextWork() const
 		return FrameWork::Overlay;
 
 	return FrameWork::Idle;
+}
+
+bool DeferredRenderer::ResolveNeuralBackend(std::function<void()> evictedSynchronize)
+{
+	// TODO: route the backend preference through an Editor render request so
+	// the user can configure it later; resolve eagerly when requests arrive.
+	bridge::BackendSelection selection{bridge::Backend::CPU, 0, r_neuralDeviceUUID};
+	if (r_neuralExecutor.resolveBackend)
+	{
+		const bridge::BackendSelection resolved =
+			r_neuralExecutor.resolveBackend(r_neuralBackend, r_neuralDeviceUUID);
+		if (resolved.backend == bridge::Backend::CUDA)
+		{
+			if (r_renderCache->SupportsNeuralBackend(resolved))
+			{
+				selection = resolved;
+				r_loggedCudaTransportFallback = false;
+			}
+			else if (!r_loggedCudaTransportFallback)
+			{
+				r_loggedCudaTransportFallback = true;
+				NEURUS_LOG("[DeferredRenderer] CUDA neural backend rejected: Vulkan "
+				           "transport export is unsupported - falling back to CPU");
+			}
+		}
+		else
+		{
+			r_loggedCudaTransportFallback = false;
+			selection = resolved;
+		}
+	}
+
+	if (selection == r_neuralSelection)
+		return true;
+
+	DrainInFlightFrames();
+	std::function<void()> synchronize = std::move(evictedSynchronize);
+	if (!synchronize)
+	{
+		if (r_neuralExecutor.synchronizePrevious)
+			synchronize = r_neuralExecutor.synchronizePrevious;
+		else if (r_neuralExecutor.synchronize)
+			synchronize = r_neuralExecutor.synchronize;
+	}
+	bool synchronized = true;
+	if (synchronize)
+	{
+		try
+		{
+			synchronize();
+		}
+		catch (const std::exception& error)
+		{
+			NEURUS_ERR("[DeferredRenderer] Neural backend synchronization before transport "
+			           "buffer switch failed: " << error.what());
+			synchronized = false;
+		}
+		catch (...)
+		{
+			NEURUS_ERR("[DeferredRenderer] Neural backend synchronization before transport "
+			           "buffer switch failed");
+			synchronized = false;
+		}
+	}
+	if (!synchronized)
+		return false;
+
+	r_neuralSelection = selection;
+	r_renderCache->ClearNeuralBuffers();
+	return true;
+}
+
+void DeferredRenderer::SetNeuralExecutor(render::NeuralPassExecutor executor)
+{
+	render::NeuralPassExecutor previous = std::move(r_neuralExecutor);
+	std::function<void()> evictedSynchronize;
+	if (r_neuralSelection.backend == bridge::Backend::CUDA)
+	{
+		if (previous.synchronize)
+			evictedSynchronize = previous.synchronize;
+		else if (previous.synchronizePrevious)
+			evictedSynchronize = previous.synchronizePrevious;
+	}
+	r_neuralExecutor = std::move(executor);
+	if (!ResolveNeuralBackend(std::move(evictedSynchronize)))
+	{
+		// The retained active selection still belongs to the evicted executor;
+		// keep its synchronization path rather than the rejected replacement.
+		r_neuralExecutor = std::move(previous);
+	}
+}
+
+void DeferredRenderer::HandleNeuralBackend(NeuralBackend backend)
+{
+	const bool changed = r_neuralBackend != backend;
+	r_neuralBackend = backend;
+	ResolveNeuralBackend();
+	if (changed)
+		r_iteration = 0;
 }
 
 const FrameProfile& DeferredRenderer::DrawFrame(const RenderContext& ctx)
@@ -497,9 +609,6 @@ const FrameProfile& DeferredRenderer::DrawFrame(const RenderContext& ctx)
 		return r_frameProfile;
 	}
 
-	// Only reset fence after successful acquire
-	r_device.resetFences(*fence);
-
 	// --- Record and submit (reuse pre-allocated command buffer) ---
 	vk::CommandBuffer cmdBufRaw = *r_commandBuffers[imageIndex];
 
@@ -515,7 +624,7 @@ const FrameProfile& DeferredRenderer::DrawFrame(const RenderContext& ctx)
 		const size_t n = std::min(sections.size(), r_frameProfile.passes.size());
 		for (size_t i = 0; i < n; ++i)
 			r_frameProfile.passes[i].gpuMs = sections[i].gpuMs;
-		r_frameProfile.gpuTotalMs = r_profiler.FrameGpuMs();
+		r_frameProfile.gpuTotalMs = r_profiler.FrameGPUMs();
 		r_frameProfile.gpuReady = true;
 	}
 
@@ -541,6 +650,14 @@ const FrameProfile& DeferredRenderer::DrawFrame(const RenderContext& ctx)
 	signalValues[signalCount] = frameValue;
 	++signalCount;
 
+	// --- Wait semaphores: acquire image (presents) + parallel scene graph completion ---
+	std::vector<vk::Semaphore> waitSemaphores;
+	std::vector<vk::PipelineStageFlags> waitStages;
+	std::vector<uint64_t> waitValues;
+	const size_t waitReserve = (presents ? 1u : 0u) + r_graphCompletionWaits.size();
+	waitSemaphores.reserve(waitReserve);
+	waitStages.reserve(waitReserve);
+	waitValues.reserve(waitReserve);
 	if (presents)
 	{
 		// The swapchain image's first use is a layout transition + blit at the
@@ -548,33 +665,30 @@ const FrameProfile& DeferredRenderer::DrawFrame(const RenderContext& ctx)
 		// must be waited on before transfer as well: waiting only at
 		// eColorAttachmentOutput lets the blit overwrite an image the presentation
 		// engine is still reading.
-		const vk::PipelineStageFlags waitStage = vk::PipelineStageFlagBits::eColorAttachmentOutput |
-		                                         vk::PipelineStageFlagBits::eTransfer;
-		const vk::Semaphore imageAvailableHandle = *imageAvailable;
-		const uint64_t waitValues[] = { 0 };
-		const vk::TimelineSemaphoreSubmitInfo timelineInfo(1, waitValues, signalCount, signalValues);
-
-		const vk::SubmitInfo submitInfo(
-			1, &imageAvailableHandle, &waitStage,
-			1, &cmdBufRaw,
-			signalCount, signalSemaphores,
-			&timelineInfo);
-		r_graphicsQueue->Submit(submitInfo, *fence);
+		waitSemaphores.push_back(*imageAvailable);
+		waitStages.push_back(vk::PipelineStageFlags(
+			vk::PipelineStageFlagBits::eColorAttachmentOutput | vk::PipelineStageFlagBits::eTransfer));
+		waitValues.push_back(0);
 	}
-	else
+	for (const RenderGraph::CompletionWait& wait : r_graphCompletionWaits)
 	{
-		// Nothing to wait on: the slot fence is the only ordering this frame
-		// needs, which holds because kMaxFramesInFlight is 1. If that ever rises,
-		// the second in-flight frame must wait the previous timeline value.
-		const vk::TimelineSemaphoreSubmitInfo timelineInfo(0, nullptr, signalCount, signalValues);
-
-		const vk::SubmitInfo submitInfo(
-			0, nullptr, nullptr,
-			1, &cmdBufRaw,
-			signalCount, signalSemaphores,
-			&timelineInfo);
-		r_graphicsQueue->Submit(submitInfo, *fence);
+		waitSemaphores.push_back(wait.semaphore);
+		waitStages.push_back(vk::PipelineStageFlags(vk::PipelineStageFlagBits::eAllCommands));
+		waitValues.push_back(wait.value);
 	}
+	const uint32_t waitCount = static_cast<uint32_t>(waitSemaphores.size());
+	const vk::TimelineSemaphoreSubmitInfo timelineInfo(
+		waitCount, waitCount ? waitValues.data() : nullptr, signalCount, signalValues);
+	const vk::SubmitInfo submitInfo(
+		waitCount,
+		waitCount ? waitSemaphores.data() : nullptr,
+		waitCount ? waitStages.data() : nullptr,
+		1, &cmdBufRaw,
+		signalCount, signalSemaphores,
+		&timelineInfo);
+	r_device.resetFences(*fence);
+	r_graphicsQueue->Submit(submitInfo, *fence);
+	r_graphCompletionWaits.clear();
 
 	// The tables this frame recorded against are now the GPU's to read: hold
 	// them until this slot's fence is seen signalled, so a request that replaces
@@ -887,12 +1001,38 @@ vk::Extent2D DeferredRenderer::sceneCapacity(vk::Extent2D viewport) const
 
 void DeferredRenderer::resizeScene(vk::Extent2D viewport)
 {
-	// Clear screen-space attachments (G-Buffer + shadow intensities).
-	// Shadow cubemaps survive resize.  Attachments are re-created lazily
-	// on first GetAttachment() call in the next frame.
+	// Screen-space attachments and the neural transport pool are tied to the
+	// render extent. Shadow cubemaps survive resize; attachments are re-created
+	// lazily on the next GetAttachment() call. Drain in-flight frames and
+	// synchronize accelerator consumers before dropping the pooled transport
+	// buffers; on failure keep the pool rather than freeing live handles.
 	const vk::Extent2D capacity = sceneCapacity(viewport);
 	if (capacity != r_sceneExtent)
+	{
+		DrainInFlightFrames();
+		bool synchronized = true;
+		if (r_neuralExecutor.synchronize)
+		{
+			try
+			{
+				r_neuralExecutor.synchronize();
+			}
+			catch (const std::exception& error)
+			{
+				NEURUS_ERR("[DeferredRenderer] Neural backend synchronization before resize failed: "
+				           << error.what());
+				synchronized = false;
+			}
+			catch (...)
+			{
+				NEURUS_ERR("[DeferredRenderer] Neural backend synchronization before resize failed");
+				synchronized = false;
+			}
+		}
+		if (synchronized)
+			r_renderCache->ClearNeuralBuffers();
 		r_renderCache->CleanScreenSpace();
+	}
 	r_sceneExtent = capacity;
 
 	// Resizing can change the camera projection even when the old images fit.
@@ -959,6 +1099,8 @@ void DeferredRenderer::recreateTarget()
 void DeferredRenderer::recordFrame(const vk::raii::CommandBuffer& cmdBuf, uint32_t imageIndex,
                                    vk::Extent2D extent, const RenderContext& editorCtx, const FrameWork work)
 {
+	r_graphCompletionWaits.clear();
+
 	if (work != FrameWork::Sample && work != FrameWork::Overlay)
 	{
 		throw std::logic_error(
@@ -975,7 +1117,6 @@ void DeferredRenderer::recordFrame(const vk::raii::CommandBuffer& cmdBuf, uint32
 			"DeferredRenderer::recordFrame: Overlay frame before any Sample frame");
 	}
 
-	// --- Reset the command buffer, then begin recording ---
 	cmdBuf.reset();
 	vk::CommandBufferBeginInfo beginInfo(vk::CommandBufferUsageFlagBits::eOneTimeSubmit);
 	cmdBuf.begin(beginInfo);
@@ -1050,11 +1191,26 @@ void DeferredRenderer::recordFrame(const vk::raii::CommandBuffer& cmdBuf, uint32
 	// timed by the same query pool and land after the scene passes in query and
 	// profile order (OverlayEngine appends them to r_frameProfile). GPU per-pass
 	// ms are back-filled in DrawFrame after Resolve().
-	r_profiler.BeginFrame(cmdBuf);
+	r_profiler.BeginFrame();
 	if (work == FrameWork::Sample && r_mainGraph.PassCount() > 0)
-		r_mainGraph.Execute(cmdBuf, *r_renderCache, ctx, r_profiler, r_frameProfile);
+	{
+		RenderGraph::NeuralExecution neuralExecution;
+		neuralExecution.device = &r_device;
+		neuralExecution.queue = r_graphicsQueue;
+		neuralExecution.timeoutNs = kFenceTimeoutNs;
+		neuralExecution.preference = r_neuralBackend;
+		neuralExecution.selection = r_neuralSelection;
+		neuralExecution.executor = &r_neuralExecutor;
+		const RenderGraph::ParallelExecution parallelExecution{
+			&r_device, r_graphicsQueue, r_queueFamilyIndex, nullptr};
+		RenderGraph::ExecutionResult execution = r_mainGraph.Execute(
+			cmdBuf, *r_renderCache, ctx, r_profiler, r_frameProfile,
+			&neuralExecution, &parallelExecution);
+		r_graphCompletionWaits = std::move(execution.waits);
+	}
 	else
 		r_frameProfile = FrameProfile{};  // Overlay-only, or no document yet.
+	r_profiler.WriteFrameBegin(cmdBuf);
 	r_overlayEngine->Execute(cmdBuf, *r_renderCache, ctx, r_profiler, r_frameProfile);
 
 	if (r_target->Presents())

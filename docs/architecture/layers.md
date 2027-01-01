@@ -22,8 +22,15 @@ not invalidate saved graphs or undo history. See [Plugins](../script/plugins.md)
 ## Shared Render Contracts (`src/render_api/`)
 
 `neurus_render_api` contains owned frame snapshots, render requests and their
-write-only sink, context and profiling values, and CPU overlay payloads. It is
-Qt-free and Vulkan-free and depends only on CPU asset data, scene and core types.
+write-only sink, context and profiling values, CPU overlay payloads, and the
+renderer-owned neural execution callbacks (`NeuralPassExecutor`) and request
+value (`NeuralPassRequest`). `NeuralPassRequest` carries compiled neural source,
+ordered image/camera/buffer input bindings (Bridge transport-buffer
+external-memory view, `TensorSpec`, model dtype and camera snapshot) and image
+output bindings in manifest order, plus the resolved backend
+selection/preference and device UUID; raw OS handles never cross into Python.
+The target is Qt-free and Vulkan-free and depends only
+on CPU asset data, scene, core and the Bridge backend/memory value types.
 Editor and UI include these contracts without linking renderer implementation.
 Graph requests carry an immutable `RenderGraphData` with shared CPU shader
 references. Shader upload requests carry bytecode and metadata. The graph mapper
@@ -60,17 +67,68 @@ uses stable shader UIDs to resolve the uploaded GPU resources.
 - Drains posted `render::RenderRequest` values per frame through
   `RenderRequestProcessor` and `RenderRequestExecutor`: the Editor requests GPU
   work, it never submits
-- Centralized image barrier management via `Barrier::Transition` (ImageState ->
-  Vulkan layout/stage/access)
+- Centralized barrier helpers (`Barrier::Transition`, ImageState -> Vulkan
+  layout/stage/access) plus compiled graph access planning and barrier emission
+  (`GraphAccess`, `GraphBarrierPlan`) that own every per-frame graph resource
+  transition, fallback clear and ordering edge
 - Holds `MeshGPU` (GPU-side mesh resources: VertexBuffer + IndexBuffer) in a
   refcounted table (`RenderCache::UseMeshGPU()` / `Meshes()`)
 - Holds `EnvironmentGPU` (GPU-side IBL resources: diffuse + specular cubemap
   Textures) in a refcounted table (`RenderCache::UseEnvironmentGPU()` /
   `Environments()`)
-- Owns `LightingCache` (light SSBOs: point + sun) via
-  `RenderCache::SetLightingCache()` / `GetLightingCache()`
+- Owns normal `VkImage`/`VkBuffer` resources, graph layout transitions and
+  normal-resource barriers, command submission and host waits. Graph execution
+  never declares barriers for Bridge internal transport buffers; Bridge records
+  those barriers with its copy commands.
+- Owns `LightingCache` (point, sun, spot and area light SSBOs as normal
+  device-local buffers) via `RenderCache::SetLightingCache()` /
+  `GetLightingCache()`. Data nodes resolve provider resources (`CameraGPU`,
+  `EnvironmentGPU`, LTC tables, light SSBOs) and their tracked buffers/image
+  state for graph access planning
+- Owns `std::unique_ptr<bridge::ExternalBufferPool>` in `RenderCache` via
+  `SupportsNeuralBackend()` / `AcquireNeuralBuffer()` / `ClearNeuralBuffers()`
+  for `NeuralPass` image, buffer and output transport buffers. Neurus owns the
+  `ExternalBufferPool` object and its clear lifecycle; Bridge owns the CPU
+  host-visible vs CUDA exportable path selection, allocation/mapping/export,
+  copy commands, internal-buffer barriers, and pooled entry reuse/retirement.
+  The renderer drains in-flight frames and synchronizes accelerator imports
+  before clearing the pool on scene-extent resize or backend-selection change,
+  keeping the previous selection and pool if synchronization fails. `NeuralPass`
+  owns no Vulkan allocations, keeps manifest-driven per-port records (images, named
+  cameras, normal source buffers copied through Bridge transport), splits
+  transfers into `NeuralRead`/`NeuralWrite` phases, and remains self-managed
+  with no descriptor bindings for its ports. It receives backend resolution and
+  execution through the renderer-owned `NeuralPassExecutor`; CUDA selection is
+  accepted only through `SupportsNeuralBackend`, and inference failures cancel
+  the frame and rethrow with no CPU pass-through fallback
 - Must NOT mutate application state
-- Must NOT depend on Editor or UI layers
+- Must NOT depend on Editor, Script, Neural or UI implementation layers
+
+## Neural Layer (`src/neural/`)
+
+- Neural pass dispatch component (`NeuralExecutor`), owned by Application and
+  wired into the renderer through `render_api/NeuralPassExecutor.hpp` callbacks
+  (`resolveBackend`, `isAvailable`, `run`, `synchronize`, `synchronizePrevious`)
+- Consumes the Script layer's generic `PythonRuntime` contract and Neurus-Bridge
+  stateless backend-selection/external-memory services; no Python headers,
+  interpreter ownership, or Bridge executor base class, and no transport-path
+  or Vulkan storage selection
+- Resolves the backend through Bridge `SelectBackend` and torch's CUDA device
+  count (CPU fallback when CUDA is unavailable), validates the ordered
+  `NeuralPassRequest`, imports the prepared Bridge transport buffer views
+  through Bridge's C++ `ImportExternalMemory` (Bridge import validates kind,
+  backend and size), builds the port-layout JSON, and dispatches ordered
+  DLPack producers (image/buffer imports and CPU camera snapshots, then output
+  targets) to `neurus.render.neural.runtime` via
+  `PythonRuntime::CallWithDLPack`;
+  synchronizes through Bridge on success or failure keeping every import and
+  managed tensor alive through `bridge::Synchronize`, preserves
+  `std::invalid_argument` for malformed requests/imports, propagates
+  inference/import/sync failures without a CPU pass-through fallback, and
+  caches only the model/`PassExecutor` per source/backend/device
+- Must remain Vulkan-free, Qt-free and independent of Renderer/Editor/UI
+  implementation headers; only the `render_api` neural callback contract and
+  `script/PythonRuntime.hpp` contract are visible to it
 
 ## Editor Layer (`src/editor/`)
 
@@ -125,6 +183,8 @@ uses stable shader UIDs to resolve the uploaded GPU resources.
 - Embedded CPython runtime (`ScriptEngine`), owned by the Application and run on
   the main thread. Its PIMPL body keeps Python and pybind11 headers out of every
   other layer
+- Exposes a generic, Python-free `PythonRuntime` call contract for other
+  components; it does not inherit or know about neural execution or Bridge
 - Owns the interpreter, the `neurus` module and its bindings, the scene and
   object proxies, and the Script Console ring buffer
 - Reads one `ScriptContext` per run: borrowed, non-owning `Scene`,
@@ -196,6 +256,10 @@ uses stable shader UIDs to resolve the uploaded GPU resources.
   (`ShaderStruct`, `ShaderUnit`, `ShaderStage`, `ShaderStructSerialize`) under
   `data/shader/`. CPU shader values remain editable; concrete shader behavior
   belongs to the Shader module
+- `NeuralManifest` parses and validates the ordered JSON port declarations
+  emitted by Python `runtime.describe` and converts them to graph `CPUPorts`
+  and `GraphOutputTag` values (`NeuralPassPorts`, `QueryNeuralFormat`); it
+  carries no Python interpreter or source parsing
 - `ShaderData` owns shader source text IO and path resolution; Asset neither
   parses shader source nor compiles it
 - CPU-side data representation only; GPU upload handled by Renderer via
@@ -210,8 +274,12 @@ Neither Asset target depends on shader tooling.
 ## Shader Module (`src/shader/`)
 
 - CPU-only `neurus_shader`, depending on `neurus_asset_data` and shaderc
-- Owns `RenderShader`, `ComputeShader`, shader parsing/generation/compilation,
-  `ShaderLibrary`, and the built-in CPU data provider
+- Owns `RenderShader`, `ComputeShader`, `NeuralShader`, shader
+  parsing/generation/compilation, `ShaderLibrary`, and the built-in CPU data
+  provider. `NeuralShader` stores the editable Python draft plus the last
+  compiled source and `NeuralManifest` in its NEURAL `ShaderUnit`; manifest
+  extraction itself is an Application-wired Editor callback, so Shader and
+  Editor remain Python-free
 - Consumes source text provided by Asset; file-loading convenience methods
   delegate text IO and path resolution to `ShaderData::ReadSource` and `ResolveSourcePath`
 - Owns concrete shader cereal registrations; ApplicationCore force-links them

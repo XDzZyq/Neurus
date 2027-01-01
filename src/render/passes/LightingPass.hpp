@@ -30,7 +30,6 @@ namespace neurus {
 // --- Forward declarations ---
 class RenderCache;
 class PipelineBuilder;
-class Texture;
 
 // ---------------------------------------------------------------------------
 // LightingPass
@@ -78,10 +77,10 @@ public:
 	/**
 	 * @brief Records the PBR lighting compute dispatch into a command buffer.
 	 *
-	 * Transitions the G-Buffer, SSAO and shadow-intensity inputs to
-	 * ColorShaderRead and HDRColor to ShaderWrite, writes this frame's
-	 * descriptors, pushes light counts and camera data, dispatches
-	 * ceil(w/16) x ceil(h/16) groups, then returns HDRColor to ColorShaderRead.
+	 * Reads the graph-managed G-Buffer, SSAO, shadow-intensity and environment
+	 * inputs and writes HDRColor, pushes light counts and camera data, and
+	 * dispatches ceil(w/16) x ceil(h/16) groups. Barrier and fallback-clear
+	 * state transitions are owned by RenderGraph.
 	 *
 	 * @param cmdBuf          Command buffer in recording state.
 	 * @param ctx             Per-frame context (camera position, view matrix,
@@ -90,19 +89,15 @@ public:
 	PassStats Record(vk::CommandBuffer cmdBuf, const PassFrame& frame) override;
 
 	/// Declares the G-Buffer, SSAO and ShadowIntensity reads and the HDRColor
-	/// write. (IBL cubemaps are not modeled as bindings here.)
+	/// write. IBL, LTC and light storage buffers arrive through data nodes.
 	PassIO GetIO() const override;
 
 	/// @brief The PBR lighting compute shader.
 	std::vector<const ShaderGPU*> GetShaders() const override;
 
-	/// @brief Light SSBOs, written by the graph into bindings 5, 6 and 11.
-	void CollectGraphBuffers(RenderCache& cache, uint32_t frameIndex,
-	                         std::vector<GraphBufferBinding>& out) const override;
-
-	/// @brief IBL cubemaps (bindings 8 and 9), resolved from the environment.
-	void CollectGraphExternalImages(RenderCache& cache, const RenderContext& ctx,
-	                                std::vector<GraphExternalImage>& out) const override;
+	/// @brief Marks the environment, SSAO and shadow-array inputs as sampled
+	///        reads with fallback clears when their image is still undefined.
+	std::vector<GraphPortAccessOverride> GraphPortAccessOverrides() const override;
 
 public:
 	/// @brief Constructs from a selected uploaded shader.
@@ -121,9 +116,5 @@ private:
 
 	// --- Self-loaded compute shader (via ShaderLibrary) ---
 	std::shared_ptr<const ShaderGPU> p_shader;
-
-	// --- Empty cubemap placeholder for IBL bindings when no env exists (1x1x6, black) ---
-	std::unique_ptr<Texture> p_emptyCube;
-	bool p_emptyInitialized = false;
 };
 } // namespace neurus

@@ -239,13 +239,13 @@ TEST_F(GraphGestureTest, AddPopupCancelsWithoutEditingAndAddsOneCustomNode)
 	EXPECT_TRUE(menu->actions()[1]->isEnabled());
 	EXPECT_FALSE(menu->actions()[2]->isEnabled());
 	EXPECT_FALSE(menu->actions()[3]->isEnabled());
-	EXPECT_EQ(editor.GetRenderGraph().nodes.size(), 8u);
+	EXPECT_EQ(editor.GetRenderGraph().nodes.size(), 11u);
 	EXPECT_EQ(editor.GetHistory().undo.size(), history);
 	QTest::keyClick(menu, Qt::Key_Escape);
 	QTRY_VERIFY(QApplication::activePopupWidget() == nullptr);
 	editor.Edit();
 	EXPECT_EQ(editor.GetHistory().undo.size(), history);
-	EXPECT_EQ(editor.GetRenderGraph().nodes.size(), 8u);
+	EXPECT_EQ(editor.GetRenderGraph().nodes.size(), 11u);
 
 	OpenAddMenu();
 	menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
@@ -254,7 +254,7 @@ TEST_F(GraphGestureTest, AddPopupCancelsWithoutEditingAndAddsOneCustomNode)
 	QCoreApplication::processEvents();
 	editor.Edit();
 	Refresh();
-	EXPECT_EQ(editor.GetRenderGraph().nodes.size(), 9u);
+	EXPECT_EQ(editor.GetRenderGraph().nodes.size(), 12u);
 	EXPECT_EQ(editor.GetHistory().undo.size(), history + 1);
 	ASSERT_NE(Node("empty_pass"), nullptr);
 	EXPECT_TRUE(Node("empty_pass")->isSelected());

@@ -123,7 +123,7 @@ jobs:
           submodules: recursive
 
       # --- Qt: both legs pin the version the prebuilt ADS archive in
-      # lib/prebuilt is stamped with; any other Qt silently falls back to the
+      # lib/external/Neurus-Lib/prebuilt is stamped with; any other Qt silently falls back to the
       # source build (asserted after configure below). ---
       - name: Setup Qt
         uses: jurplel/install-qt-action@v4
@@ -181,9 +181,35 @@ jobs:
         working-directory: build
         run: ctest -C ${{ matrix.configuration }} --output-on-failure
 
+  neural-python:
+    name: Neural Python contracts
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-22.04
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install CPU Torch and Bridge test dependencies
+        run: |
+          python -m pip install "torch>=2.5,<3" --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -e "lib/internal/Neurus-Bridge[test]"
+
+      - name: Test Neurus neural pass contracts
+        run: |
+          python -m pytest -q test/script/test_neural_pass.py \
+            --cov=res/python/neurus/render/neural --cov-branch \
+            --cov-report=term-missing --cov-fail-under=85
+
   # Headless Linux: no Qt, no window system, no swapchain. This is the only leg
   # that compiles the Linux platform layer, the offscreen output target and the
-  # released lib/prebuilt/linux shaderc.
+  # released lib/external/Neurus-Lib/prebuilt/linux shaderc.
   #
   # A hosted runner has no GPU and this leg installs no software Vulkan device on
   # purpose: the build still needs the Vulkan headers and loader to compile and
@@ -216,7 +242,7 @@ jobs:
           vulkan-use-cache: true
 
       # `make update` provisions lib/.venv with uv and downloads the linux-x64
-      # prebuilt shaderc published for the pinned lib commit.
+      # prebuilt shaderc published for the pinned Neurus-Lib commit.
       - name: Setup uv
         uses: astral-sh/setup-uv@v10.3.0
         with:
@@ -233,7 +259,7 @@ jobs:
       # way to link: this asserts the download really happened.
       - name: Assert the released Linux prebuilt shaderc was used
         run: |
-          grep -q "Using shaderc from .*lib/prebuilt/linux/shaderc" "${{ runner.temp }}/configure.log" \
+          grep -q "Using shaderc from .*lib/external/Neurus-Lib/prebuilt/linux/shaderc" "${{ runner.temp }}/configure.log" \
             || { echo "::error::Linux build did not use the released prebuilt shaderc"; tail -30 "${{ runner.temp }}/configure.log"; exit 1; }
 
       - name: Assert the released glsl-lang archive was used
@@ -256,7 +282,7 @@ jobs:
   # would never report.
   ci-gate:
     name: ci-gate
-    needs: [changes, layer-boundaries, translations, build, build-linux]
+    needs: [changes, layer-boundaries, translations, build, build-linux, neural-python]
     if: always()
 
     runs-on: ubuntu-latest
@@ -272,6 +298,7 @@ jobs:
           I18N_RESULT: ${{ needs.translations.result }}
           BUILD_RESULT: ${{ needs.build.result }}
           LINUX_RESULT: ${{ needs.build-linux.result }}
+          NEURAL_RESULT: ${{ needs.neural-python.result }}
         run: |
           echo "non-documentation changes: ${CODE_CHANGED:-<unset>}"
           echo "changes job:               $CHANGES_RESULT"
@@ -279,6 +306,7 @@ jobs:
           echo "translations:              $I18N_RESULT"
           echo "build matrix:              $BUILD_RESULT"
           echo "linux headless:            $LINUX_RESULT"
+          echo "neural Python:             $NEURAL_RESULT"
 
           case "$CHANGES_RESULT:$CODE_CHANGED" in
             success:true)  expected=success ;;
@@ -286,9 +314,9 @@ jobs:
             *) echo "::error::Change detection did not produce a usable result"; exit 1 ;;
           esac
 
-          for result in "$LAYERS_RESULT" "$I18N_RESULT" "$BUILD_RESULT" "$LINUX_RESULT"; do
+          for result in "$LAYERS_RESULT" "$I18N_RESULT" "$BUILD_RESULT" "$LINUX_RESULT" "$NEURAL_RESULT"; do
             if [ "$result" != "$expected" ]; then
-              echo "::error::Expected all four job results above to be $expected"
+              echo "::error::Expected all required job results above to be $expected"
               exit 1
             fi
           done

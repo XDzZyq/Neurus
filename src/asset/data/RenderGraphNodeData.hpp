@@ -69,9 +69,9 @@ public:
 					if (!input) throw cereal::Exception("Node shader requires a resource pool");
 					value->shader = input->Pool().Get<const ShaderData>(shaderUid);
 					if (value->shader && !input->MetadataOnly() && !value->shader->IsValid()
-					    && pass != "CustomComputePass") value->shader.reset();
-					if (pass == "CustomComputePass" && !value->shader)
-						throw cereal::Exception("Custom compute node references missing shader UID " + std::to_string(shaderUid));
+					    && pass != "CustomComputePass" && pass != "NeuralPass") value->shader.reset();
+					if ((pass == "CustomComputePass" || pass == "NeuralPass") && !value->shader)
+						throw cereal::Exception("Authored pass node references missing shader UID " + std::to_string(shaderUid));
 				}
 			}
 			else archive::OptionalRef(ar, "shader", value->shader);

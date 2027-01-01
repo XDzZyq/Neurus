@@ -12,15 +12,20 @@
 
 #include "render/RenderCache.hpp"
 #include "render/UploadManager.hpp"
+#include "render/passes/NeuralPass.hpp"
 #include "render/render_graph/GraphUploader.hpp"
 #include "render/render_graph/PassFactory.hpp"
 #include "render/render_graph/RenderGraph.hpp"
 #include "render_api/RenderRequests.hpp"
 
+#include "asset/ResourceManager.hpp"
+#include "asset/data/NeuralManifest.hpp"
 #include "asset/data/RenderGraphData.hpp"
+#include "asset/data/ShaderData.hpp"
 #include "asset/data/render_graph/CPUPorts.hpp"
 #include "asset/data/render_graph/CPUGraphValidation.hpp"
 #include "shader/BuiltInRenderData.hpp"
+#include "shader/NeuralShader.hpp"
 
 #include <algorithm>
 #include <memory>
@@ -62,6 +67,25 @@ bool HasCPUError(const std::vector<neurus::CPUGraphDiagnostic>& errors,
 			return error.node == node
 			    && error.message.find(fragment) != std::string::npos;
 		});
+}
+
+neurus::NeuralManifest NeuralUploadManifest()
+{
+	return neurus::ParseNeuralManifest(R"({
+		"inputs": [
+			{"kind": "image", "name": "image", "type": "sampler2D", "model_dtype": "float16",
+			 "storage_dtype": "float16", "shape": ["H", "W", 4], "format": "rgba16f",
+			 "usage": "storage_sampled"}
+		],
+		"outputs": [
+			{"kind": "image", "name": "mainOut", "type": "image2D", "model_dtype": "float16",
+			 "storage_dtype": "float16", "shape": ["H", "W", 4], "format": "rgba16f",
+			 "usage": "storage_sampled"},
+			{"kind": "image", "name": "countsOut", "type": "image2D", "model_dtype": "int32",
+			 "storage_dtype": "uint32", "shape": ["H", "W", 1], "format": "r32uint",
+			 "usage": "storage_sampled"}
+		]
+	})");
 }
 
 } // anonymous namespace
@@ -133,6 +157,40 @@ TEST_F(GraphUploaderTest, DefaultDocumentCompiles)
 	ASSERT_NE(upload.graph, nullptr);
 	EXPECT_EQ(upload.color, "fxaa/outputFXAA");
 	EXPECT_EQ(upload.graph->PassCount(), 7u);
+
+	const auto& compiled = upload.graph->CompiledOrder();
+	ASSERT_EQ(compiled.size(), 11u);
+	const auto findCompiled = [&](const char* name) -> const neurus::RenderGraph::NodeT* {
+		for (const auto* node : compiled)
+			if (node->name == name)
+				return node;
+		return nullptr;
+	};
+	const std::pair<const char*, const char*> providerKinds[] = {
+		{"environment", "Environment"},
+		{"area_lut", "AreaLightLUT"},
+		{"lighting_data", "LightingData"},
+	};
+	for (const auto& [name, kind] : providerKinds)
+	{
+		const auto* node = findCompiled(name);
+		ASSERT_NE(node, nullptr) << name;
+		ASSERT_NE(node->data.Data(), nullptr) << name;
+		EXPECT_EQ(node->data.Data()->kind, kind);
+		EXPECT_EQ(node->data.Pass(), nullptr);
+	}
+	const auto* lighting = findCompiled("lighting");
+	ASSERT_NE(lighting, nullptr);
+	ASSERT_NE(lighting->data.Pass(), nullptr);
+	EXPECT_TRUE(lighting->data.Pass()->externalInputs.empty());
+	for (const char* port : {"U_Irradiance", "U_Prefiltered", "U_LTC1", "U_LTC2",
+	                         "LightBuffer", "SunLightBuffer", "SpotLightBuffer", "AreaLightBuffer"})
+	{
+		const auto input = std::ranges::find_if(lighting->inputs,
+			[&](const auto& socket) { return socket->name == port; });
+		ASSERT_NE(input, lighting->inputs.end()) << port;
+		EXPECT_TRUE((*input)->IsConnected()) << port;
+	}
 }
 
 TEST_F(GraphUploaderTest, DocumentWithoutFxaaKeepsSixPasses)
@@ -463,6 +521,154 @@ void main()
 	ASSERT_NE(m_cache->GetResourceTag("custom/secondaryColor"), nullptr);
 	EXPECT_EQ(m_cache->GetResourceTag("custom/resultColor")->format, neurus::GraphFormat::Rgba16f);
 	EXPECT_EQ(m_cache->GetResourceTag("custom/secondaryColor")->format, neurus::GraphFormat::Rgba8Unorm);
+}
+
+TEST_F(GraphUploaderTest, MultipleNeuralPassesCompileWithDynamicSockets)
+{
+	if (!HasVulkan())
+		GTEST_SKIP() << "No Vulkan-capable GPU found.";
+
+	auto shader = m_resources.Load<neurus::NeuralShader>("neural", "class NeuralPass:\n    pass\n");
+	const auto manifest = NeuralUploadManifest();
+	shader->SetCompiledProgram("class NeuralPass:\n    pass\n", manifest);
+	m_cache->UseShader(neurus::UploadManager::UploadShader(
+		*m_device, neurus::render::MakeUploadShaderRequest(*shader)));
+
+	auto document = DefaultDocument();
+	const auto ports = neurus::NeuralPassPorts(manifest);
+	const auto addNeural = [&](const std::string& name)
+	{
+		auto* node = document->AddNode(name,
+			neurus::CPUNode{neurus::PassNode{"NeuralPass", shader}});
+		for (const auto& port : ports.Inputs())
+		{
+			auto* socket = node->AddInput(port.name);
+			socket->id = port.name;
+			socket->data = port;
+		}
+		for (const auto& port : ports.Outputs())
+		{
+			auto* socket = node->AddOutput(port.name);
+			socket->id = port.name;
+			socket->data = port;
+		}
+		return node;
+	};
+	auto* first = addNeural("neural_first");
+	auto* second = addNeural("neural_second");
+	ASSERT_TRUE(document->Connect(FindNode(*document, "fxaa")->outputs.front().get(),
+	                              first->FindInput("image")));
+	ASSERT_TRUE(document->Connect(first->FindOutput("mainOut"), second->FindInput("image")));
+	document->sceneOutputs["color"] = {"neural_second", "mainOut"};
+	ASSERT_TRUE(neurus::ValidateCPUGraph(*document, m_defaults->Ports()).empty());
+
+	const auto upload = Compile(std::move(document));
+	ASSERT_TRUE(upload.errors.empty()) << upload.errors.front().message;
+	ASSERT_NE(upload.graph, nullptr);
+	EXPECT_EQ(upload.graph->PassCount(), 9u);
+	EXPECT_EQ(upload.color, "neural_second/mainOut");
+	const auto& nodes = upload.graph->CompiledOrder();
+	const auto runtime = std::ranges::find_if(nodes, [](const auto* node) {
+		return node->name == "neural_second";
+	});
+	ASSERT_NE(runtime, nodes.end());
+	ASSERT_EQ((*runtime)->inputs.size(), 1u);
+	EXPECT_EQ((*runtime)->inputs[0]->name, "image");
+	ASSERT_EQ((*runtime)->outputs.size(), 2u);
+	EXPECT_EQ((*runtime)->outputs[0]->name, "mainOut");
+	EXPECT_EQ((*runtime)->outputs[1]->name, "countsOut");
+
+	auto* runtimePass = dynamic_cast<neurus::NeuralPass*>((*runtime)->data.Pass()->pass);
+	ASSERT_NE(runtimePass, nullptr);
+	ASSERT_EQ(runtimePass->InputBindings().size(), 1u);
+	EXPECT_EQ(runtimePass->InputBindings()[0].name, "image");
+	EXPECT_EQ(runtimePass->InputBindings()[0].modelDType, "float16");
+	ASSERT_EQ(runtimePass->OutputBindings().size(), 2u);
+	EXPECT_EQ(runtimePass->OutputBindings()[0].name, "mainOut");
+	EXPECT_EQ(runtimePass->OutputBindings()[0].modelDType, "float16");
+	EXPECT_EQ(runtimePass->OutputBindings()[1].name, "countsOut");
+	EXPECT_EQ(runtimePass->OutputBindings()[1].modelDType, "int32");
+}
+
+TEST_F(GraphUploaderTest, NeuralUploadValidatesManifestVersionAndSockets)
+{
+	if (!HasVulkan())
+		GTEST_SKIP() << "No Vulkan-capable GPU found.";
+
+	auto previous = Compile(DefaultDocument());
+	ASSERT_NE(previous.graph, nullptr);
+	ASSERT_TRUE(m_cache->HasResource("fxaa/outputFXAA"));
+	const auto manifest = NeuralUploadManifest();
+	const auto ports = neurus::NeuralPassPorts(manifest);
+
+	const auto makeDocument = [&](const std::shared_ptr<neurus::ShaderData>& shader) {
+		auto document = DefaultDocument();
+		auto* node = document->AddNode("neural",
+			neurus::CPUNode{neurus::PassNode{"NeuralPass", shader}});
+		for (const auto& port : ports.Inputs())
+		{
+			auto* socket = node->AddInput(port.name);
+			socket->id = port.name;
+			socket->data = port;
+		}
+		for (const auto& port : ports.Outputs())
+		{
+			auto* socket = node->AddOutput(port.name);
+			socket->id = port.name;
+			socket->data = port;
+		}
+		document->sceneOutputs["color"] = {"neural", "mainOut"};
+		return document;
+	};
+	const auto previousPlan = m_cache->HasResource("fxaa/outputFXAA");
+
+	// A published neural shader without a manifest cannot be uploaded.
+	auto missing = m_resources.Load<neurus::NeuralShader>("missing", "class NeuralPass:\n    pass\n");
+	missing->GetStage(neurus::ShaderType::NEURAL).m_compiledCode = "class NeuralPass:\n    pass\n";
+	missing->BumpVersion();
+	m_cache->UseShader(neurus::UploadManager::UploadShader(
+		*m_device, neurus::render::MakeUploadShaderRequest(*missing)));
+	auto missingUpload = Compile(makeDocument(missing));
+	EXPECT_EQ(missingUpload.graph, nullptr);
+	EXPECT_TRUE(HasError(missingUpload.errors, "neural", "manifest"));
+	EXPECT_EQ(m_cache->HasResource("fxaa/outputFXAA"), previousPlan);
+	EXPECT_EQ(previous.graph->PassCount(), 7u);
+
+	// A structurally invalid published manifest is rejected before mapping.
+	auto invalid = m_resources.Load<neurus::NeuralShader>("invalid", "class NeuralPass:\n    pass\n");
+	auto invalidManifest = manifest;
+	invalidManifest.inputs[0].name = "bad-name";
+	invalid->SetCompiledProgram("class NeuralPass:\n    pass\n", invalidManifest);
+	m_cache->UseShader(neurus::UploadManager::UploadShader(
+		*m_device, neurus::render::MakeUploadShaderRequest(*invalid)));
+	auto invalidUpload = Compile(makeDocument(invalid));
+	EXPECT_EQ(invalidUpload.graph, nullptr);
+	EXPECT_TRUE(HasError(invalidUpload.errors, "neural", "invalid published neural manifest"));
+	EXPECT_TRUE(m_cache->HasResource("fxaa/outputFXAA"));
+
+	// Authored sockets must match the published manifest.
+	auto valid = m_resources.Load<neurus::NeuralShader>("valid", "class NeuralPass:\n    pass\n");
+	valid->SetCompiledProgram("class NeuralPass:\n    pass\n", manifest);
+	m_cache->UseShader(neurus::UploadManager::UploadShader(
+		*m_device, neurus::render::MakeUploadShaderRequest(*valid)));
+	auto mismatched = makeDocument(valid);
+	auto* mismatchedNode = mismatched->FindNode("neural");
+	ASSERT_NE(mismatchedNode, nullptr);
+	mismatchedNode->FindOutput("countsOut")->data.tag->format = neurus::GraphFormat::Rgba16f;
+	auto socketUpload = Compile(std::move(mismatched));
+	EXPECT_EQ(socketUpload.graph, nullptr);
+	EXPECT_TRUE(HasError(socketUpload.errors, "neural", "authored sockets"));
+	EXPECT_TRUE(m_cache->HasResource("fxaa/outputFXAA"));
+
+	// The published identity must match the resident upload version.
+	auto staleDocument = makeDocument(valid);
+	auto request = neurus::render::MakeCompileRenderGraphRequest(*staleDocument);
+	request.shaders.at("neural").version += 1;
+	SetPending(request);
+	const auto staleUpload = m_uploader->Compile(*m_cache);
+	EXPECT_EQ(staleUpload.graph, nullptr);
+	EXPECT_TRUE(HasError(staleUpload.errors, "neural", "version"));
+	EXPECT_TRUE(m_cache->HasResource("fxaa/outputFXAA"));
 }
 
 TEST_F(GraphUploaderTest, CustomPipelineFailureKeepsPreviousResourcePlan)

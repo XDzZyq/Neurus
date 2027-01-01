@@ -263,6 +263,33 @@ public:
 	using SocketOutT = SocketOut<SData, NData>;
 	using ConnectionT = Connection<SData, NData>;
 
+	/**
+	 * @brief Optional traversal customization for SequentialTraverse and
+	 *        ParallelTraverse.
+	 *
+	 * Callbacks may be invoked from worker threads during ParallelTraverse and
+	 * must be thread-safe. Both members are optional; a null callback keeps
+	 * the plain socket-edge traversal.
+	 */
+	struct TraversalHook
+	{
+		/**
+		 * Optional; called before visiting a node. Returning false skips the
+		 * visitor for that node but the node still completes and releases its
+		 * successors.
+		 */
+		std::function<bool(const NodeType&)> shouldVisit;
+
+		/**
+		 * Optional; returns additional predecessor nodes that must be visited
+		 * before this node, on top of graph socket edges. Duplicates of
+		 * existing edges or repeated entries are ignored. Unknown/null/self
+		 * predecessors or cycles must throw std::runtime_error before any
+		 * visit is dispatched.
+		 */
+		std::function<std::vector<const NodeType*>(const NodeType&)> extraPredecessors;
+	};
+
 	std::vector<std::unique_ptr<NodeType>> nodes;
 
 	// --- Factory ---
@@ -460,20 +487,32 @@ public:
 	 * A `visit` exception propagates immediately and stops the walk, so later
 	 * nodes are not visited.
 	 *
+	 * When a hook is supplied, its extra predecessors extend the dependency
+	 * edges (validated before any visit) and `shouldVisit` can skip the
+	 * visitor for a node while the walk still proceeds to its successors.
+	 *
 	 * @param visit  Per-node work; called once per node after its producers.
-	 * @throws std::runtime_error if the graph contains a directed cycle.
-	 * @throws (propagated) whatever a `visit` invocation throws.
+	 * @param hook   Optional traversal customization; null keeps plain socket edges.
+	 * @throws std::runtime_error if the graph contains a directed cycle or the
+	 *         hook names an invalid extra predecessor.
+	 * @throws (propagated) whatever a `visit` or hook callback throws.
 	 */
-	void SequentialTraverse(const std::function<void(NodeType*)>& visit) const
+	void SequentialTraverse(const std::function<void(NodeType*)>& visit,
+	                        const TraversalHook* hook = nullptr) const
 	{
-		const Topology topo = BuildTopology();
+		const Topology topo = BuildTopology(hook);
 		if (!topo.acyclic)
 			throw std::runtime_error(
 				"Graph::SequentialTraverse: cycle detected involving nodes: "
 				+ CyclicNodeNames(topo));
 
 		for (size_t idx : topo.order)
-			visit(nodes[idx].get());
+		{
+			NodeType* node = nodes[idx].get();
+			if (hook && hook->shouldVisit && !hook->shouldVisit(*node))
+				continue;
+			visit(node);
+		}
 	}
 
 	/**
@@ -505,15 +544,25 @@ public:
 	 * visits finish, in-flight tasks drain, and the first exception is
 	 * rethrown to the caller.
 	 *
+	 * When a hook is supplied, its extra predecessors extend the dependency
+	 * edges (validated before any dispatch, including cycles they introduce)
+	 * and `shouldVisit` is consulted in the worker path before invoking
+	 * `visit`. A node skipped by `shouldVisit` still completes and releases its
+	 * successors. Hook callbacks may run on worker threads and must be
+	 * thread-safe.
+	 *
 	 * @tparam Executor  Any type with `submit(std::function<void()>)`.
 	 * @param visit  Per-node work; called once per node after its producers.
 	 * @param exec   Executor used to run ready nodes.
-	 * @throws std::runtime_error if the graph contains a directed cycle.
-	 * @throws (rethrown) the first exception any `visit` invocation threw.
+	 * @param hook   Optional traversal customization; null keeps plain socket edges.
+	 * @throws std::runtime_error if the graph contains a directed cycle or the
+	 *         hook names an invalid extra predecessor.
+	 * @throws (rethrown) the first exception any `visit` or hook callback threw.
 	 */
 	template<typename Executor>
 	void ParallelTraverse(const std::function<void(NodeType*)>& visit,
-	                      Executor& exec) const
+	                      Executor& exec,
+	                      const TraversalHook* hook = nullptr) const
 	{
 		const size_t n = nodes.size();
 		if (n == 0)
@@ -522,7 +571,7 @@ public:
 		// Shared edge walk: successor adjacency + in-degrees, plus an up-front
 		// cycle result. A cycle leaves some node permanently un-ready, which
 		// would hang the traverse, so reject it *before* any dispatch.
-		const Topology topo = BuildTopology();
+		const Topology topo = BuildTopology(hook);
 		if (!topo.acyclic)
 			throw std::runtime_error(
 				"Graph::ParallelTraverse: cycle detected involving nodes: "
@@ -553,7 +602,9 @@ public:
 			{
 				try
 				{
-					visit(nodes[i].get());
+					NodeType* node = nodes[i].get();
+					if (!hook || !hook->shouldVisit || hook->shouldVisit(*node))
+						visit(node);
 				}
 				catch (...)
 				{
@@ -652,11 +703,11 @@ private:
 	 * @brief Reusable topology snapshot: the edge walk every traversal needs.
 	 *
 	 * `successors`/`inDegree` are the adjacency and producer counts derived
-	 * from the socket edges (indices into `nodes`); `order` is a Kahn
-	 * topological linearization and `acyclic` is true iff it covers every node
-	 * (`order.size() == nodes.size()`). Bundling them lets TopologicalSort,
-	 * ParallelTraverse and HasCycle share one O(V+E) walk instead of each
-	 * re-deriving the same data.
+	 * from the socket edges plus any hook-supplied extra predecessor edges
+	 * (indices into `nodes`); `order` is a Kahn topological linearization and
+	 * `acyclic` is true iff it covers every node (`order.size() == nodes.size()`).
+	 * Bundling them lets TopologicalSort, ParallelTraverse and HasCycle share
+	 * one O(V+E) walk instead of each re-deriving the same data.
 	 */
 	struct Topology
 	{
@@ -666,11 +717,13 @@ private:
 		bool                             acyclic = false;
 	};
 
-	// Build successor adjacency + in-degrees from the socket edges, then run
-	// Kahn's algorithm (LIFO frontier, matching the historical TopologicalSort
+	// Build successor adjacency + in-degrees from the socket edges (plus hook
+	// extra predecessor edges, whose duplicates are ignored), then run Kahn's
+	// algorithm (LIFO frontier, matching the historical TopologicalSort
 	// ordering) to produce a topological order. A cycle shows up as an `order`
-	// shorter than `nodes` — recorded in `acyclic`, no throw here.
-	Topology BuildTopology() const
+	// shorter than `nodes` — recorded in `acyclic`, no throw here. Invalid
+	// hook extra predecessors throw std::runtime_error up front.
+	Topology BuildTopology(const TraversalHook* hook = nullptr) const
 	{
 		const size_t n = nodes.size();
 		Topology topo;
@@ -687,6 +740,32 @@ private:
 					topo.successors[i].push_back(t);
 					++topo.inDegree[t];
 				}
+
+		if (hook && hook->extraPredecessors)
+		{
+			for (size_t i = 0; i < n; ++i)
+			{
+				const NodeType& node = *nodes[i];
+				for (const NodeType* predecessor : hook->extraPredecessors(node))
+				{
+					if (!predecessor)
+						throw std::runtime_error(
+							"Graph: node '" + node.name + "' has a null extra predecessor");
+					if (predecessor == &node)
+						throw std::runtime_error(
+							"Graph: node '" + node.name + "' lists itself as an extra predecessor");
+					const size_t p = IndexOf(predecessor);
+					if (p >= n)
+						throw std::runtime_error(
+							"Graph: node '" + node.name + "' lists an extra predecessor outside the graph");
+					auto& successors = topo.successors[p];
+					if (std::find(successors.begin(), successors.end(), i) != successors.end())
+						continue;
+					successors.push_back(i);
+					++topo.inDegree[i];
+				}
+			}
+		}
 
 		std::vector<size_t> deg = topo.inDegree;  // scratch: preserve inDegree
 		std::vector<size_t> stack;

@@ -137,7 +137,7 @@ TEST_F(ObjectControllerTest, DetachedMeshReceivesSurfaceEdits)
 
 // --- Light -----------------------------------------------------------------
 
-TEST_F(ObjectControllerTest, DetachedLightPropertiesReachThePoolAndInvalidateGpuData)
+TEST_F(ObjectControllerTest, DetachedLightPropertiesReachThePoolAndInvalidateGPUData)
 {
 	int gpuObjectUid = 0;
 	m_eventBus.Subscribe<editor::event::LightDataInvalidated>([&](const editor::event::LightDataInvalidated& e) { gpuObjectUid = e.objectUid; });
@@ -175,14 +175,14 @@ TEST_F(ObjectControllerTest, PropertyChange_EnqueuesSceneModified)
 	EXPECT_FLOAT_EQ(m_camera->cam_pers, 45.0f);
 }
 
-// --- Scene-scoped GPU upload on demand (editor::event::SceneObjectGpuUploadRequested) ------
+// --- Scene-scoped GPU upload on demand (editor::event::SceneObjectGPUUploadRequested) ------
 
 TEST_F(ObjectControllerTest, ShadowChangesRebuildLightingAndOnlyEnablingUploads)
 {
 	int uploadedUid = 0;
 	bool rebuilt = false;
 	m_eventBus.Subscribe<editor::event::LightingInvalidated>([&](const editor::event::LightingInvalidated&) { rebuilt = true; });
-	m_eventBus.Subscribe<editor::event::SceneObjectGpuUploadRequested>([&](const auto& event) { uploadedUid = event.objectUid; });
+	m_eventBus.Subscribe<editor::event::SceneObjectGPUUploadRequested>([&](const auto& event) { uploadedUid = event.objectUid; });
 	const int uid = m_light->GetObjectID();
 	for (const bool enabled : { false, true })
 	{

@@ -55,9 +55,9 @@ export IDs, shader files or graph node data. A library project optionally has
 to `project.m_resources.resources_` records by UID and registered archive type.
 Absent export metadata means no exports. For an in-repo example of the archive
 envelope and its typed resource records, see
-[`test/asset/test_project_exports.cpp`](../../test/asset/test_project_exports.cpp);
+[`test/asset/test_project_exports.cpp`](https://github.com/XDzZyq/Neurus/blob/master/test/asset/test_project_exports.cpp);
 the installer fixtures live in
-[`test/plugin/test_host_installer.py`](../../test/plugin/test_host_installer.py).
+[`test/plugin/test_host_installer.py`](https://github.com/XDzZyq/Neurus/blob/master/test/plugin/test_host_installer.py).
 
 An export's public ID is `provider:id` (for example `my_tools:warm`), not the
 resource display name, document filename or numeric UID. Local IDs start with

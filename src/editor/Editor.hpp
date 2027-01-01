@@ -231,6 +231,9 @@ public:	/**
 	 */
 	void UpdateScriptContext(ScriptContext& ctx);
 
+	/// @brief Installs the Python-backed neural manifest extractor used by compile requests.
+	void SetNeuralManifestExtractor(NeuralManifestExtractor extractor);
+
 	/**
 	 * @brief Returns a read-only snapshot of the undo/redo history.
 	 */
@@ -338,7 +341,7 @@ private:
 	 * under it. Called by the two paths that replace the scene, before the pool
 	 * is cleared.
 	 */
-	void DropSceneGpuResources();
+	void DropSceneGPUResources();
 
 	/**
 	 * @brief Uploads the scene environment's IBL cubemaps if not already cached.
@@ -368,7 +371,7 @@ private:
 	PluginSource OpenPinnedExport(const std::string& qualifiedId,
 		const std::string& expectedType, std::uint64_t catalogGeneration);
 	void InitializeAssetMembership();
-	void OnSceneObjectGpuUpload(int objectUid);
+	void OnSceneObjectGPUUpload(int objectUid);
 
 	/**
 	 * @brief Script/command content-creation requests: create, then fill the reply.
@@ -428,6 +431,7 @@ private:
 	std::shared_ptr<PinnedResourceSession> ed_pinnedResources;
 	std::optional<plugin::CatalogSnapshot> ed_pinnedCatalog;
 	std::optional<std::pair<ShaderEditorTarget, std::string>> ed_shaderCreateError;
+	NeuralManifestExtractor ed_neuralManifestExtractor;
 
 	bool                  ed_dirty = false;
 	std::uint64_t         ed_projectEpoch = 0;

@@ -4,7 +4,6 @@
 #include "../PipelineBuilder.hpp"
 #include "DescriptorLayout.hpp"
 #include "core/RenderConfig.hpp"
-#include "Barrier.hpp"
 #include "Image.hpp"
 #include "render_api/RenderContext.hpp"
 #include "render_api/RenderFrameSnapshot.hpp"
@@ -99,9 +98,6 @@ PassStats FXAAPass::Record(vk::CommandBuffer cmdBuf, const PassFrame& frame)
 		return stats;
 	}
 
-	Barrier::Transition(cmdBuf, *input, ImageState::ColorShaderRead);
-	Barrier::Transition(cmdBuf, *output, ImageState::ShaderWrite);
-
 	FXAAPushConstants pc = {};
 	pc.rcpWidth       = 1.0f / float(extent.width);
 	pc.rcpHeight      = 1.0f / float(extent.height);
@@ -120,10 +116,6 @@ PassStats FXAAPass::Record(vk::CommandBuffer cmdBuf, const PassFrame& frame)
 	const uint32_t gy = (extent.height + 15) / 16;
 	++stats.dispatches;
 	cmdBuf.dispatch(gx, gy, 1);
-
-	// A producer must not pre-transition its output into the consumer's
-	// expected state; FXAAOutput stays in ShaderWrite and the swapchain blit
-	// transitions it itself.
 
 	return stats;
 }

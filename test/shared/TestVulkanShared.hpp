@@ -28,12 +28,17 @@
 #include "render_api/RenderContext.hpp"
 #include "render/render_graph/PassBindings.hpp"
 #include "render/render_graph/PassResources.hpp"
+#include "render/buffers/Buffer.hpp"
 #include "scene/Scene.hpp"
 #include "shader/BuiltInRenderData.hpp"
+#include "neurus_bridge/VulkanInterop.hpp"
 
 #include <array>
 #include <cstdint>
+#include <cstring>
 #include <fstream>
+#include <span>
+#include <stdexcept>
 #include <utility>
 #include <memory>
 #include <string>
@@ -67,6 +72,158 @@ inline std::vector<neurus::GraphImageBinding> BuildTestImageBindings(
 		                           output.binding, selfManaged);
 	return bindings;
 }
+
+/**
+ * @brief Optional secondary device with transfer-buffer external-memory export.
+ *
+ * Capability-gated: Create() returns false when the physical device lacks
+ * transfer-buffer export, the platform handle type, synchronization2, or (when
+ * requested) timeline semaphores. The created queue is dedicated to this
+ * device and borrows it; destruction order is queue then device.
+ */
+struct ExportableDevice
+{
+	bool Create(const vk::raii::PhysicalDevice& physicalDevice,
+	            const uint32_t queueFamily,
+	            const bool requireTimelineSemaphore = false)
+	{
+		const neurus::bridge::VulkanInteropPlan plan =
+			neurus::bridge::QueryVulkanInterop(
+				static_cast<VkPhysicalDevice>(*physicalDevice));
+		if (!plan.externalMemory || plan.externalHandleType == 0)
+			return false;
+
+		std::vector<std::string> extensionNames = plan.deviceExtensions;
+		std::vector<const char*> extensions;
+		extensions.reserve(extensionNames.size());
+		for (const std::string& name : extensionNames)
+			extensions.push_back(name.c_str());
+
+		const auto syncFeatures = physicalDevice.getFeatures2<
+			vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceSynchronization2Features>();
+		if (!syncFeatures.get<vk::PhysicalDeviceSynchronization2Features>().synchronization2)
+			return false;
+		if (requireTimelineSemaphore)
+		{
+			const auto timelineFeatures = physicalDevice.getFeatures2<
+				vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceTimelineSemaphoreFeatures>();
+			if (!timelineFeatures.get<vk::PhysicalDeviceTimelineSemaphoreFeatures>().timelineSemaphore)
+				return false;
+		}
+
+		// Mirror the feature set the shared fixture enables so a DeferredRenderer
+		// built on this secondary device can create its graphics pipelines.
+		const auto multiviewFeatures = physicalDevice.getFeatures2<
+			vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceMultiviewFeatures>();
+		if (!multiviewFeatures.get<vk::PhysicalDeviceMultiviewFeatures>().multiview)
+			return false;
+		const auto dynamicRenderingFeatures = physicalDevice.getFeatures2<
+			vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceDynamicRenderingFeatures>();
+		if (!dynamicRenderingFeatures.get<vk::PhysicalDeviceDynamicRenderingFeatures>().dynamicRendering)
+			return false;
+		const auto demoteFeatures = physicalDevice.getFeatures2<
+			vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceShaderDemoteToHelperInvocationFeatures>();
+		if (!demoteFeatures.get<vk::PhysicalDeviceShaderDemoteToHelperInvocationFeatures>()
+		         .shaderDemoteToHelperInvocation)
+			return false;
+		const vk::PhysicalDeviceFeatures supported = physicalDevice.getFeatures();
+		vk::PhysicalDeviceFeatures features;
+		features.fillModeNonSolid = supported.fillModeNonSolid;
+		features.largePoints = supported.largePoints;
+
+		float priority = 1.0f;
+		vk::DeviceQueueCreateInfo queueInfo({}, queueFamily, 1, &priority);
+		vk::PhysicalDeviceDescriptorIndexingFeatures descriptorIndexing;
+		descriptorIndexing.descriptorBindingPartiallyBound = VK_TRUE;
+		vk::PhysicalDeviceTimelineSemaphoreFeatures timeline;
+		timeline.timelineSemaphore = requireTimelineSemaphore ? VK_TRUE : VK_FALSE;
+		descriptorIndexing.pNext = &timeline;
+		vk::PhysicalDeviceSynchronization2Features sync2;
+		sync2.synchronization2 = VK_TRUE;
+		timeline.pNext = &sync2;
+		vk::PhysicalDeviceShaderDemoteToHelperInvocationFeatures demote;
+		demote.shaderDemoteToHelperInvocation = VK_TRUE;
+		sync2.pNext = &demote;
+		vk::PhysicalDeviceDynamicRenderingFeatures dynamicRendering;
+		dynamicRendering.dynamicRendering = VK_TRUE;
+		demote.pNext = &dynamicRendering;
+		vk::PhysicalDeviceMultiviewFeatures multiview;
+		multiview.multiview = VK_TRUE;
+		dynamicRendering.pNext = &multiview;
+		vk::DeviceCreateInfo createInfo;
+		createInfo.queueCreateInfoCount = 1;
+		createInfo.pQueueCreateInfos = &queueInfo;
+		createInfo.enabledExtensionCount = static_cast<uint32_t>(extensions.size());
+		createInfo.ppEnabledExtensionNames = extensions.empty() ? nullptr : extensions.data();
+		createInfo.pEnabledFeatures = &features;
+		createInfo.pNext = &descriptorIndexing;
+		try
+		{
+			device = std::make_unique<vk::raii::Device>(physicalDevice, createInfo);
+			queue = std::make_unique<neurus::SharedQueue>(
+				*device, device->getQueue(queueFamily, 0), queueFamily);
+		}
+		catch (...)
+		{
+			device.reset();
+			queue.reset();
+			return false;
+		}
+		return true;
+	}
+
+	template<typename T>
+	std::vector<T> Readback(const vk::raii::PhysicalDevice& physicalDevice,
+	                        const uint32_t queueFamily,
+	                        const neurus::Buffer& buffer,
+	                        const uint32_t elementCount) const
+	{
+		const vk::DeviceSize byteSize =
+			static_cast<vk::DeviceSize>(elementCount) * sizeof(T);
+		vk::raii::Buffer staging(*device,
+			vk::BufferCreateInfo({}, byteSize, vk::BufferUsageFlagBits::eTransferDst));
+		const auto requirements = staging.getMemoryRequirements();
+		const auto memoryProperties = physicalDevice.getMemoryProperties();
+		const auto requiredFlags = vk::MemoryPropertyFlagBits::eHostVisible |
+			vk::MemoryPropertyFlagBits::eHostCoherent;
+		uint32_t memoryType = UINT32_MAX;
+		for (uint32_t index = 0; index < memoryProperties.memoryTypeCount; ++index)
+		{
+			if ((requirements.memoryTypeBits & (1u << index)) != 0 &&
+			    (memoryProperties.memoryTypes[index].propertyFlags & requiredFlags) ==
+			        requiredFlags)
+			{
+				memoryType = index;
+				break;
+			}
+		}
+		if (memoryType == UINT32_MAX)
+			throw std::runtime_error("No host-visible coherent memory type found");
+		vk::raii::DeviceMemory memory(*device,
+			vk::MemoryAllocateInfo(requirements.size, memoryType));
+		staging.bindMemory(*memory, 0);
+
+		vk::CommandPoolCreateInfo poolInfo(
+			vk::CommandPoolCreateFlagBits::eTransient, queueFamily);
+		vk::raii::CommandPool pool(*device, poolInfo);
+		vk::raii::CommandBuffers commands(*device,
+			vk::CommandBufferAllocateInfo(*pool, vk::CommandBufferLevel::ePrimary, 1));
+		commands[0].begin(vk::CommandBufferBeginInfo(
+			vk::CommandBufferUsageFlagBits::eOneTimeSubmit));
+		commands[0].copyBuffer(buffer.buffer(), *staging, vk::BufferCopy(0, 0, byteSize));
+		commands[0].end();
+		queue->SubmitAndWait(vk::SubmitInfo({}, {}, *commands[0]));
+
+		std::vector<T> result(elementCount);
+		void* mapped = memory.mapMemory(0, byteSize);
+		std::memcpy(result.data(), mapped, static_cast<std::size_t>(byteSize));
+		memory.unmapMemory();
+		return result;
+	}
+
+	std::unique_ptr<vk::raii::Device> device;
+	std::unique_ptr<neurus::SharedQueue> queue;
+};
 
 } // namespace neurus::test
 
@@ -380,24 +537,108 @@ protected:
 		const neurus::CPUPorts& ports = declared ? *declared : noPorts;
 		const std::vector<neurus::GraphImageBinding> bindings =
 			neurus::test::BuildTestImageBindings(ports, pass);
-		// Standalone pass tests supply the Camera resource explicitly. Production
-		// only resolves this buffer through the node's actual incoming edge.
-		const neurus::RenderGraph::DataBody cameraSource{"Camera"};
-		const auto camera = cameraSource.OutputBuffer("camera", cache);
 		std::vector<neurus::GraphBufferPortBinding> bufferBindings;
-		if (camera.buffer)
+		// Standalone pass tests supply provider resources explicitly. Production
+		// only resolves these through the node's actual incoming data edges.
+		const auto bindDataImage = [&](const neurus::RenderGraph::DataBody& source,
+		                              const char* portName, const char* outputPort)
+		{
+			const auto* declared = ports.Find(portName, neurus::PortDirection::Input);
+			if (!declared)
+				return;
+			const auto resolved = source.ResolveOutput(outputPort, cache, ctx);
+			if (!resolved.valid() || !resolved.IsImage())
+				return;
+			resources.SetInputImageDescriptor(declared->name, resolved.image, resolved.descriptorType);
+			if (resolved.trackedImage)
+				resources.SetInput(declared->name, resolved.trackedImage);
+		};
+		const neurus::RenderGraph::DataBody environmentSource{"Environment"};
+		bindDataImage(environmentSource, "U_Irradiance", "irradiance");
+		bindDataImage(environmentSource, "U_Prefiltered", "prefiltered");
+		const neurus::RenderGraph::DataBody areaLutSource{"AreaLightLUT"};
+		bindDataImage(areaLutSource, "U_LTC1", "ltc1");
+		bindDataImage(areaLutSource, "U_LTC2", "ltc2");
+
+		const neurus::RenderGraph::DataBody cameraSource{"Camera"};
+		const auto camera = cameraSource.ResolveOutput("camera", cache, ctx);
+		if (camera.valid() && camera.IsBuffer())
 		{
 			for (const auto& port : ports.Inputs())
 			{
 				if (port.type != "CameraUBO") continue;
-				resources.SetInputBuffer(port.name, camera);
-				bufferBindings.push_back({port.name, port.binding, vk::DescriptorType::eUniformBuffer});
+				resources.SetInputBuffer(port.name, camera.buffer, camera.trackedBuffer);
+				bufferBindings.push_back({port.name, port.binding,
+				                          vk::DescriptorType::eUniformBuffer, port.optional});
 			}
 		}
+		const auto bindDataBuffer = [&](const neurus::RenderGraph::DataBody& source,
+		                                const char* portName, const char* outputPort,
+		                                vk::DescriptorType type)
+		{
+			const auto* declared = ports.Find(portName, neurus::PortDirection::Input);
+			if (!declared)
+				return;
+			const auto resolved = source.ResolveOutput(outputPort, cache, ctx);
+			if (!resolved.valid() || !resolved.IsBuffer())
+				return;
+			resources.SetInputBuffer(declared->name, resolved.buffer, resolved.trackedBuffer);
+			bufferBindings.push_back({declared->name, declared->binding, type, declared->optional});
+		};
+		const neurus::RenderGraph::DataBody lightingSource{"LightingData"};
+		bindDataBuffer(lightingSource, "LightBuffer", "pointLights",
+		               vk::DescriptorType::eStorageBuffer);
+		bindDataBuffer(lightingSource, "SunLightBuffer", "sunLights",
+		               vk::DescriptorType::eStorageBuffer);
+		bindDataBuffer(lightingSource, "SpotLightBuffer", "spotLights",
+		               vk::DescriptorType::eStorageBuffer);
+		bindDataBuffer(lightingSource, "AreaLightBuffer", "areaLights",
+		               vk::DescriptorType::eStorageBuffer);
 		neurus::WritePassBindings(pass, cache, ctx, resources, bindings, bufferBindings);
 
-		const neurus::PassFrame frame{cache, ctx, std::move(resources), ctx.frameIndex};
-		return pass.Record(cmd, frame);
+		neurus::PassFrame frame{cache, ctx, std::move(resources), ctx.frameIndex};
+		pass.PrepareGraphFrame(frame);
+
+		std::vector<neurus::GraphImageAccess> images;
+		std::vector<neurus::GraphBufferAccess> buffers;
+		const std::vector<neurus::GraphPortAccessOverride> overrides =
+			pass.GraphPortAccessOverrides();
+		for (const neurus::CPUPort& port : ports.Inputs())
+		{
+			neurus::AppendPortImageAccess(port.name, port.direction, port.type,
+			                              frame.resources.Input(port.name), overrides,
+			                              neurus::GraphAccessPhase::Pass, images);
+			if (!neurus::IsBufferPortType(port.type))
+				continue;
+			const auto* tracked = frame.resources.InputBufferResource(port.name);
+			if (!tracked)
+				continue;
+			neurus::GraphBufferAccess access;
+			access.buffer = const_cast<neurus::Buffer*>(tracked);
+			access.usage = neurus::GraphBufferUsage::ShaderRead;
+			access.phase = neurus::GraphAccessPhase::Pass;
+			access.timing = neurus::GraphAccessTiming::Before;
+			buffers.push_back(access);
+		}
+		for (const neurus::CPUPort& port : ports.Outputs())
+		{
+			neurus::AppendPortImageAccess(port.name, port.direction, port.type,
+			                              frame.resources.Output(port.name), overrides,
+			                              neurus::GraphAccessPhase::Pass, images);
+		}
+		pass.CollectGraphAccesses(frame, images, buffers);
+
+		neurus::GraphNodeAccess access;
+		access.images = std::move(images);
+		access.buffers = std::move(buffers);
+		neurus::GroupGraphAccessesByPhase(access);
+		const neurus::GraphBarrierPlan plan =
+			neurus::PlanGraphBarriers(std::span<const neurus::GraphNodeAccess>(&access, 1));
+		neurus::EmitGraphPhaseOps(cmd, plan.nodes[0].passBefore);
+		const neurus::PassStats stats = pass.Record(cmd, frame);
+		neurus::EmitGraphPhaseOps(cmd, plan.nodes[0].passAfter);
+		neurus::CommitGraphBarrierPlan(plan);
+		return stats;
 	}
 
 	/**

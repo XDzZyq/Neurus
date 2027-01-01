@@ -1,4 +1,8 @@
-[submodule "lib"]
-	path = lib
+[submodule "lib/external/Neurus-Lib"]
+	path = lib/external/Neurus-Lib
 	url = https://github.com/XDzZyq/Neurus-Lib.git
+	branch = main
+[submodule "lib/internal/Neurus-Bridge"]
+	path = lib/internal/Neurus-Bridge
+	url = https://github.com/XDzZyq/Neurus-Bridge.git
 	branch = main

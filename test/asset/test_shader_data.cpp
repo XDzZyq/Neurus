@@ -30,6 +30,7 @@
 #include "asset/Project.hpp"
 #include "asset/data/MeshData.hpp"
 #include "shader/registrations/ShaderRegistration.hpp"
+#include "asset/data/NeuralManifest.hpp"
 #include "asset/data/ShaderData.hpp"
 #include "asset/data/shader/ShaderStruct.hpp"
 #include "asset/data/shader/ShaderInterface.hpp"
@@ -40,6 +41,7 @@
 #include "asset/AssetStore.hpp"
 #include "scene/Mesh.hpp"
 #include "shader/ComputeShader.hpp"
+#include "shader/NeuralShader.hpp"
 #include "shader/ShaderLibrary.hpp"
 #include "shader/ShaderParser.hpp"
 #include "shader/ShaderGraphTranslator.hpp"
@@ -85,6 +87,22 @@ std::string SerializedComputeSource(const std::string& path)
 		type->WriteBody(archive, source);
 	}
 	return text.str();
+}
+
+neurus::NeuralManifest MinimalNeuralManifest()
+{
+	return neurus::ParseNeuralManifest(R"({
+		"inputs": [
+			{"kind": "image", "name": "image", "type": "sampler2D", "model_dtype": "float32",
+			 "storage_dtype": "float16", "shape": ["H", "W", 4], "format": "rgba16f",
+			 "usage": "storage_sampled"}
+		],
+		"outputs": [
+			{"kind": "image", "name": "outputImage", "type": "image2D", "model_dtype": "float32",
+			 "storage_dtype": "float16", "shape": ["H", "W", 4], "format": "rgba16f",
+			 "usage": "storage_sampled"}
+		]
+	})");
 }
 
 } // anonymous namespace
@@ -136,6 +154,7 @@ TEST(ShaderDataPersistence, ShaderUnitDoesNotPersistSpvOrVersion)
 	neurus::ShaderUnit unit;
 	unit.path = "res/x.frag.glsl";
 	unit.code = "#version 450\nvoid main() {}\n";
+	unit.m_compiledCode = "print('published')\n";
 	unit.spv = {0x07230203u};
 	unit.BumpVersion();
 
@@ -152,8 +171,215 @@ TEST(ShaderDataPersistence, ShaderUnitDoesNotPersistSpvOrVersion)
 
 	EXPECT_EQ(dst.path, unit.path);
 	EXPECT_EQ(dst.code, unit.code);
+	EXPECT_EQ(dst.m_compiledCode, unit.m_compiledCode);
 	EXPECT_TRUE(dst.spv.empty());
 	EXPECT_EQ(dst.GetVersion(), 0);
+}
+
+TEST(ShaderDataPersistence, AbsentPublishedSourceLoadsEmpty)
+{
+	neurus::ShaderUnit source;
+	source.code = "#version 450\nvoid main() {}\n";
+	std::stringstream saved;
+	{
+		cereal::JSONOutputArchive out(saved);
+		out(cereal::make_nvp("unit", source));
+	}
+	auto document = nlohmann::ordered_json::parse(saved.str());
+	ASSERT_TRUE(document["unit"].contains("m_compiledCode"));
+	document["unit"].erase("m_compiledCode");
+	std::stringstream legacy(document.dump());
+	neurus::ShaderUnit dst;
+	{
+		cereal::JSONInputArchive in(legacy);
+		in(cereal::make_nvp("unit", dst));
+	}
+	EXPECT_TRUE(dst.m_compiledCode.empty());
+}
+
+TEST(ShaderDataPersistence, NeuralShaderRoundTripsSourceAndPublication)
+{
+	neurus::NeuralShader source("Neural", "print('draft')\n");
+	const auto manifest = MinimalNeuralManifest();
+	EXPECT_FALSE(source.IsValid());
+	EXPECT_TRUE(source.IsCompileDirty());
+	EXPECT_EQ(source.GetRevision(), 0);
+	source.SetCompiledProgram("print('draft')\n", manifest);
+	EXPECT_TRUE(source.IsValid());
+	EXPECT_FALSE(source.IsCompileDirty());
+	EXPECT_EQ(source.GetCompiledCode(), "print('draft')\n");
+	EXPECT_EQ(source.GetRevision(), 1);
+	source.SetCode("print('edited')\n");
+	EXPECT_TRUE(source.IsCompileDirty());
+	EXPECT_EQ(source.GetCompiledCode(), "print('draft')\n");
+	EXPECT_EQ(source.GetRevision(), 2);
+
+	std::stringstream ss;
+	{
+		cereal::JSONOutputArchive out(ss);
+		out(cereal::make_nvp("shader", source));
+	}
+	neurus::NeuralShader restored;
+	{
+		cereal::JSONInputArchive in(ss);
+		in(cereal::make_nvp("shader", restored));
+	}
+	EXPECT_EQ(restored.GetCode(), "print('edited')\n");
+	EXPECT_EQ(restored.GetCompiledCode(), "print('draft')\n");
+	EXPECT_TRUE(restored.IsValid());
+	EXPECT_TRUE(restored.IsCompileDirty());
+	EXPECT_EQ(restored.GetRevision(), 1);
+	const auto* unit = restored.FindStage(neurus::ShaderType::NEURAL);
+	ASSERT_NE(unit, nullptr);
+	EXPECT_EQ(unit->code, "print('edited')\n");
+	EXPECT_EQ(unit->m_compiledCode, "print('draft')\n");
+}
+
+TEST(ShaderDataPersistence, NeuralShaderRecordRoundTripsThroughRegistration)
+{
+	neurus::NeuralShader source("Neural", "print('draft')\n");
+	source.SetCompiledProgram("print('draft')\n", MinimalNeuralManifest());
+	source.SetCode("print('edited')\n");
+	const auto* type = neurus::ResourceTypeRegistration::Find("neurus::NeuralShader");
+	ASSERT_NE(type, nullptr);
+	std::ostringstream saved;
+	{
+		cereal::JSONOutputArchive archive(saved);
+		type->WriteBody(archive, source);
+	}
+	const auto document = nlohmann::ordered_json::parse(saved.str());
+	ASSERT_TRUE(document["data"].contains("stages"));
+	EXPECT_FALSE(document["data"].contains("m_code"));
+	EXPECT_TRUE(type->ValidPayload(document["data"]));
+	auto withoutStages = document["data"];
+	withoutStages.erase("stages");
+	EXPECT_FALSE(type->ValidPayload(withoutStages));
+
+	auto resource = type->Create();
+	std::istringstream input(saved.str());
+	{
+		cereal::JSONInputArchive archive(input);
+		ASSERT_NO_THROW(type->ReadBody(archive, *resource));
+	}
+	auto* restored = dynamic_cast<neurus::NeuralShader*>(resource.get());
+	ASSERT_NE(restored, nullptr);
+	EXPECT_EQ(restored->GetCode(), "print('edited')\n");
+	EXPECT_EQ(restored->GetCompiledCode(), "print('draft')\n");
+	EXPECT_TRUE(restored->IsValid());
+	EXPECT_TRUE(restored->IsCompileDirty());
+	EXPECT_TRUE(type->Usable(*restored));
+}
+
+TEST(ShaderDataPersistence, NeuralShaderSetCompiledProgramBumpsVersionsAndCarriesManifest)
+{
+	neurus::NeuralShader shader("Neural", "print('draft')\n");
+	const auto manifest = MinimalNeuralManifest();
+	EXPECT_FALSE(shader.HasCompiledProgram());
+	EXPECT_TRUE(shader.GetManifest().inputs.empty());
+	EXPECT_TRUE(shader.GetManifest().outputs.empty());
+
+	const int version = shader.GetVersion();
+	const int revision = shader.GetRevision();
+	shader.SetCompiledProgram("print('compiled')\n", manifest);
+	EXPECT_TRUE(shader.HasCompiledProgram());
+	EXPECT_EQ(shader.GetCode(), "print('draft')\n");
+	EXPECT_EQ(shader.GetCompiledCode(), "print('compiled')\n");
+	EXPECT_EQ(shader.GetManifest(), manifest);
+	EXPECT_EQ(shader.GetVersion(), version + 1);
+	EXPECT_EQ(shader.GetRevision(), revision + 1);
+	EXPECT_TRUE(shader.IsCompileDirty());
+
+	// Re-publishing the identical program does not bump either version.
+	shader.SetCompiledProgram("print('compiled')\n", manifest);
+	EXPECT_EQ(shader.GetVersion(), version + 1);
+	EXPECT_EQ(shader.GetRevision(), revision + 1);
+
+	// The manifest participates in versioning: changing only the manifest bumps both.
+	auto renamed = manifest;
+	renamed.outputs[0].name = "renamedOut";
+	shader.SetCompiledProgram("print('compiled')\n", renamed);
+	EXPECT_EQ(shader.GetVersion(), version + 2);
+	EXPECT_EQ(shader.GetRevision(), revision + 2);
+	EXPECT_EQ(shader.GetManifest(), renamed);
+}
+
+TEST(ShaderDataPersistence, NeuralShaderCompiledProgramManifestRoundTripsThroughCereal)
+{
+	neurus::NeuralShader source("Neural", "print('draft')\n");
+	const auto manifest = MinimalNeuralManifest();
+	source.SetCompiledProgram("print('compiled')\n", manifest);
+
+	std::stringstream ss;
+	{
+		cereal::JSONOutputArchive out(ss);
+		out(cereal::make_nvp("shader", source));
+	}
+	neurus::NeuralShader restored;
+	{
+		cereal::JSONInputArchive in(ss);
+		in(cereal::make_nvp("shader", restored));
+	}
+	EXPECT_TRUE(restored.HasCompiledProgram());
+	EXPECT_EQ(restored.GetManifest(), manifest);
+	EXPECT_EQ(restored.GetCode(), "print('draft')\n");
+	EXPECT_EQ(restored.GetCompiledCode(), "print('compiled')\n");
+	EXPECT_EQ(restored.GetRevision(), 1);
+}
+
+TEST(ShaderDataPersistence, NeuralShaderRecordAcceptsAndRestoresCompiledManifest)
+{
+	neurus::NeuralShader source("Neural", "print('draft')\n");
+	const auto manifest = MinimalNeuralManifest();
+	source.SetCompiledProgram("print('compiled')\n", manifest);
+	const auto* type = neurus::ResourceTypeRegistration::Find("neurus::NeuralShader");
+	ASSERT_NE(type, nullptr);
+
+	std::ostringstream saved;
+	{
+		cereal::JSONOutputArchive archive(saved);
+		type->WriteBody(archive, source);
+	}
+	auto document = nlohmann::ordered_json::parse(saved.str());
+	ASSERT_TRUE(document["data"].contains("stages"));
+	EXPECT_TRUE(type->ValidPayload(document["data"]));
+	bool foundManifest = false;
+	for (const auto& stage : document["data"]["stages"])
+	{
+		if (stage.at("key").get<int>() != static_cast<int>(neurus::ShaderType::NEURAL))
+			continue;
+		const auto& record = stage.at("value");
+		ASSERT_TRUE(record.contains("neuralManifest"));
+		ASSERT_TRUE(record.at("neuralManifest").is_object());
+		EXPECT_FALSE(record.at("neuralManifest").at("nullopt").get<bool>());
+		EXPECT_TRUE(record.at("neuralManifest").at("data").is_object());
+		foundManifest = true;
+	}
+	EXPECT_TRUE(foundManifest);
+
+	auto resource = type->Create();
+	std::istringstream input(saved.str());
+	{
+		cereal::JSONInputArchive archive(input);
+		ASSERT_NO_THROW(type->ReadBody(archive, *resource));
+	}
+	auto* restored = dynamic_cast<neurus::NeuralShader*>(resource.get());
+	ASSERT_NE(restored, nullptr);
+	EXPECT_TRUE(restored->HasCompiledProgram());
+	EXPECT_EQ(restored->GetManifest(), manifest);
+	EXPECT_EQ(restored->GetCompiledCode(), "print('compiled')\n");
+	EXPECT_TRUE(type->Usable(*restored));
+
+	auto malformed = document;
+	for (auto& stage : malformed["data"]["stages"])
+		if (stage.at("key").get<int>() == static_cast<int>(neurus::ShaderType::NEURAL))
+			stage["value"]["neuralManifest"] = "not a manifest";
+	EXPECT_FALSE(type->ValidPayload(malformed["data"]));
+
+	auto missingOutputs = document;
+	for (auto& stage : missingOutputs["data"]["stages"])
+		if (stage.at("key").get<int>() == static_cast<int>(neurus::ShaderType::NEURAL))
+			stage["value"]["neuralManifest"]["data"]["outputs"] = nlohmann::ordered_json::array();
+	EXPECT_FALSE(type->ValidPayload(missingOutputs["data"]));
 }
 
 TEST(ShaderDataPersistence, RenderShaderKeepsEditedContent)

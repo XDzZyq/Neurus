@@ -1,6 +1,7 @@
 #pragma once
 
 #include "render/SharedQueue.hpp"
+#include "neurus_bridge/VulkanInterop.hpp"
 
 #include <vulkan/vulkan_raii.hpp>
 
@@ -117,6 +118,7 @@ private:
 	vk::PhysicalDeviceFeatures ctx_enabledFeatures;
 	bool ctx_surfaceMaintenanceEnabled = false;
 	bool ctx_swapchainMaintenanceEnabled = false;
+	bridge::VulkanInteropPlan ctx_vulkanInterop;
 };
 
 } // namespace neurus

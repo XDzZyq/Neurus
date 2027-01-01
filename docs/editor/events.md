@@ -142,7 +142,7 @@ keeps its own command terminology.
 |------|---------|
 | `src/editor/events/IEventQueue.hpp` | The only dispatch surface controllers and scripts see: `Subscribe` and synchronous `Emit` - no deferral |
 | `src/editor/events/SceneEvents.hpp` | Scene-domain events (selection, transform, visibility, camera/mesh/light/env/debug property changes) - ephemeral, carry `int objectUid` |
-| `src/editor/events/EditorEvents.hpp` | Cross-component events only (`editor::event::RenderInvalidated`, `editor::event::EnvironmentChanged`, `editor::event::SceneModified`, `editor::event::LightDataInvalidated`, `editor::event::LightingInvalidated`, `editor::event::SceneObjectGpuUploadRequested`) - pure data, no Qt |
+| `src/editor/events/EditorEvents.hpp` | Cross-component events only (`editor::event::RenderInvalidated`, `editor::event::EnvironmentChanged`, `editor::event::SceneModified`, `editor::event::LightDataInvalidated`, `editor::event::LightingInvalidated`, `editor::event::SceneObjectGPUUploadRequested`) - pure data, no Qt |
 | `src/editor/events/ScriptEvents.hpp` | Script run boundaries (`editor::event::ScriptRunStarted`, `editor::event::ScriptRunFinished`) that bound one run to one undo step |
 | `src/editor/events/CameraEvents.hpp` | Internal `editor::event` requests derived from camera input (rotate, push, slide, zoom, resize) |
 | `src/editor/events/InputEvents.hpp` | Viewport raw input events (mouse move, press, release, scroll) |
@@ -361,7 +361,7 @@ namespace editor::event {
 struct SceneModified {};                       // mark project dirty
 struct LightDataInvalidated { int objectUid; };     // single light SSBO update
 struct LightingInvalidated {};                     // full light SSBO dict rebuild
-struct SceneObjectGpuUploadRequested { int objectUid; };  // on-demand MeshGPU/LightGPU/EnvironmentGPU upload (scene add + shadow toggle)
+struct SceneObjectGPUUploadRequested { int objectUid; };  // on-demand MeshGPU/LightGPU/EnvironmentGPU upload (scene add + shadow toggle)
 struct RenderInvalidated {};                    // temporal accumulation reset
 } // namespace editor::event
 
@@ -814,8 +814,8 @@ flowchart TD
 
     handler --> modified["editor::event::SceneModified"]
     handler --> reset["editor::event::RenderInvalidated"]
-    handler --> upload["editor::event::SceneObjectGpuUploadRequested<br/>object added / shadow on"]
-    handler --> lightGpu["editor::event::LightDataInvalidated<br/>a light property changed"]
+    handler --> upload["editor::event::SceneObjectGPUUploadRequested<br/>object added / shadow on"]
+    handler --> lightGPU["editor::event::LightDataInvalidated<br/>a light property changed"]
     handler --> rebuild["editor::event::LightingInvalidated<br/>transform or visibility"]
 
     modified --> dirty["Editor marks the project dirty"]
@@ -826,7 +826,7 @@ flowchart TD
     uploadHandler --> uploadRequest["posts the matching render::RenderRequest"]
     uploadRequest --> uploadRun["the renderer runs it skip-if-cached at its drain"]
 
-    lightGpu --> lightHandler["Editor handler<br/>snapshots CPU light values"]
+    lightGPU --> lightHandler["Editor handler<br/>snapshots CPU light values"]
     lightHandler --> updateRequest["posts render::UpdateLightRequest(uid, struct)"]
     updateRequest --> ssbo["the renderer rewrites the single SSBO entry"]
 

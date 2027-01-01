@@ -185,6 +185,8 @@ struct ShaderSourceReplaced { int shaderUid; ShaderType stage; };
 struct GraphDocumentChanged {};
 struct GraphResourceCreated { int uid; };
 struct ShaderArtifactChanged { int uid; bool portsChanged = false; };
+/// Emitted after a node shader assignment or its history replay succeeded.
+struct GraphShaderAssigned { int shaderUid; };
 
 } // namespace editor::event
 

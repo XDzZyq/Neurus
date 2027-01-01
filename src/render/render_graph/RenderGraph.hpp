@@ -11,13 +11,18 @@
 #pragma once
 
 #include "../GPUProfiler.hpp"
+#include "../TimelineSemaphore.hpp"
+#include "render_api/NeuralPassExecutor.hpp"
 #include "render_api/ProfilingData.hpp"
 #include "../RenderCache.hpp"
 #include "../passes/Pass.hpp"
 #include "asset/data/render_graph/CPUPorts.hpp"
 #include "core/Graph.hpp"
+#include "core/ThreadPool.hpp"
+#include "DataResources.hpp"
 #include "PassBindings.hpp"
 #include "PassResources.hpp"
+#include "RenderExecutionPlan.hpp"
 
 #include <vulkan/vulkan_raii.hpp>
 
@@ -31,6 +36,9 @@
 #include <variant>
 
 namespace neurus {
+
+class SharedQueue;
+class NeuralPass;
 
 /**
  * @brief Owns render-graph nodes + wires them into an execution DAG.
@@ -50,10 +58,12 @@ public:
 		uint32_t binding = 0;
 		uint32_t location = 0;
 		std::optional<GraphOutputTag> tag = std::nullopt;
+		bool optional = false; ///< Input may remain unconnected.
 
 		static PassPort FromCPUPort(const CPUPort& port)
 		{
-			return {port.name, port.direction, port.type, port.binding, port.location, port.tag};
+			return {port.name, port.direction, port.type, port.binding, port.location, port.tag,
+			        port.optional};
 		}
 	};
 
@@ -80,7 +90,9 @@ public:
 	{
 		std::string kind;
 		std::string_view OutputType(std::string_view port) const;
-		vk::DescriptorBufferInfo OutputBuffer(std::string_view port, const RenderCache& cache) const;
+		DataOutputResolution ResolveOutput(std::string_view port,
+		                                   RenderCache& cache,
+		                                   const RenderContext& ctx) const;
 	};
 
 	struct NodeBody
@@ -167,21 +179,63 @@ public:
 	 */
 	void Compile(const std::set<std::string>* active = nullptr);
 
+	/// @brief Services a neural pass needs to execute its inference in-graph.
+	struct NeuralExecution
+	{
+		const vk::raii::Device* device = nullptr;
+		SharedQueue* queue = nullptr;
+		uint64_t timeoutNs = 5'000'000'000;
+		const render::NeuralPassExecutor* executor = nullptr;
+		bridge::BackendPreference preference = bridge::BackendPreference::Automatic;
+		bridge::BackendSelection selection{}; ///< Pre-resolved by the caller.
+	};
+
+	/// @brief Services needed to execute pass nodes as parallel queue submissions.
+	struct ParallelExecution
+	{
+		const vk::raii::Device* device = nullptr;
+		SharedQueue* queue = nullptr;
+		uint32_t queueFamilyIndex = 0;
+		ThreadPool* threadPool = nullptr; ///< Optional override; graph owns a pool when null.
+	};
+
+	/// @brief One timeline semaphore value the caller's frame submit must wait on.
+	struct CompletionWait
+	{
+		vk::Semaphore semaphore = {};
+		uint64_t value = 0;
+	};
+
+	/// @brief Timeline waits produced by a parallel graph execution.
+	struct ExecutionResult
+	{
+		std::vector<CompletionWait> waits;
+	};
+
 	/**
 	 * @brief Walk the compiled order and invoke each pass's Record(), driving
 	 *        GPU + CPU profiling around every pass.
 	 *
 	 * Clears and repopulates @p frameProfile.passes in execution order and
 	 * recomputes its aggregate counters; GPU times are left for the caller.
+	 * Neural passes run their inference between RecordRead and RecordWrite,
+	 * submitting and waiting on the main command buffer through @p neural.
+	 * When @p parallel is non-null every pass node records into its own command
+	 * buffer and is submitted through @p parallel->queue, returning the
+	 * completion waits the caller's frame submit must honor.
 	 *
 	 * @pre    Compile() has been called since the last topology change.
-	 * @throws std::runtime_error if the graph has not been compiled.
+	 * @throws std::runtime_error if the graph has not been compiled, if a
+	 *         NeuralPass is present without neural execution services, or if
+	 *         parallel execution lacks a device or queue.
 	 */
-	void Execute(vk::CommandBuffer cmd,
-	             RenderCache& cache,
-	             const RenderContext& ctx,
-	             GPUProfiler& profiler,
-	             FrameProfile& frameProfile) const;
+	ExecutionResult Execute(vk::CommandBuffer cmd,
+	                        RenderCache& cache,
+	                        const RenderContext& ctx,
+	                        GPUProfiler& profiler,
+	                        FrameProfile& frameProfile,
+	                        const NeuralExecution* neural = nullptr,
+	                        const ParallelExecution* parallel = nullptr);
 
 	/** @return Number of registered passes. */
 	size_t PassCount() const;
@@ -198,6 +252,12 @@ public:
 	/** @return Cached execution order; empty if Compile() has not yet run. */
 	const std::vector<NodeT*>& CompiledOrder() const { return m_compiled; }
 
+	/** @return Static execution plan compiled alongside the execution order. */
+	const RenderExecutionPlan& ExecutionPlan() const { return m_executionPlan; }
+
+	/** @return Barrier plan produced by the most recent successful Execute(). */
+	const GraphBarrierPlan& LastBarrierPlan() const { return m_lastBarrierPlan; }
+
 	/** @brief Drop the cached order (call after edits before the next Compile). */
 	void Reset();
 
@@ -210,9 +270,52 @@ public:
 	void Clear();
 
 private:
+	ExecutionResult SequentialExecute(vk::CommandBuffer cmd,
+	                                  RenderCache& cache,
+	                                  const RenderContext& ctx,
+	                                  GPUProfiler& profiler,
+	                                  FrameProfile& frameProfile,
+	                                  const NeuralExecution* neural);
+	ExecutionResult ParallelExecute(vk::CommandBuffer cmd,
+	                                RenderCache& cache,
+	                                const RenderContext& ctx,
+	                                GPUProfiler& profiler,
+	                                FrameProfile& frameProfile,
+	                                const NeuralExecution* neural,
+	                                const ParallelExecution& parallel);
+	render::NeuralPassRequest MakeNeuralRequest(const NodeT& node,
+	                                            const NeuralPass& neuralPass,
+	                                            const bridge::BackendSelection& selection,
+	                                            const NeuralExecution& neural,
+	                                            const RenderCache& cache) const;
+
 	GraphT               m_graph;
 	std::vector<NodeT*>  m_compiled;
 	bool                 m_isCompiled = false;
+	RenderExecutionPlan  m_executionPlan;
+	GraphBarrierPlan     m_lastBarrierPlan;
+
+	/// @brief Timeline semaphore signalled by each neural readback submission.
+	mutable std::unique_ptr<TimelineSemaphore> m_neuralTimeline;
+	mutable uint64_t                           m_nextNeuralTimelineValue = 0;
+
+	/// @brief Lazily allocated parallel execution resources.
+	struct ParallelState
+	{
+		const vk::raii::Device* device = nullptr;
+		uint32_t queueFamily = 0;
+		// Declare pools before command-buffer batches so reverse destruction
+		// destroys command buffers first while their pools are still alive.
+		std::vector<std::unique_ptr<vk::raii::CommandPool>> pools;
+		std::vector<vk::raii::CommandBuffers> commandBuffers;
+		std::vector<vk::raii::CommandBuffers> preludeCommandBuffers;
+		std::vector<std::unique_ptr<TimelineSemaphore>> nodeTimelines;
+		std::vector<uint64_t> nodeTimelineValues;
+		std::unique_ptr<TimelineSemaphore> frameBeginTimeline;
+		uint64_t nextFrameBeginValue = 0;
+		std::unique_ptr<ThreadPool> threadPool;
+	};
+	std::unique_ptr<ParallelState> m_parallelState;
 };
 
 } // namespace neurus

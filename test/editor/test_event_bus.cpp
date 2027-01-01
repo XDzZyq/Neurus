@@ -25,7 +25,7 @@ protected:
 	UIEvents* m_ui = nullptr;
 };
 
-TEST_F(UIEventsTest, GpuName_UpdateEmitsChanged)
+TEST_F(UIEventsTest, GPUName_UpdateEmitsChanged)
 {
 	const QString previous = m_ui->gpuName();
 	QObject receiver;
@@ -33,9 +33,9 @@ TEST_F(UIEventsTest, GpuName_UpdateEmitsChanged)
 	QObject::connect(m_ui, &UIEvents::gpuNameChanged, &receiver,
 	                 [&wasEmitted]() { wasEmitted = true; });
 
-	m_ui->setGpuName("NVIDIA GeForce RTX 4090");
+	m_ui->setGPUName("NVIDIA GeForce RTX 4090");
 
 	EXPECT_EQ(m_ui->gpuName(), QString("NVIDIA GeForce RTX 4090"));
 	EXPECT_TRUE(wasEmitted);
-	m_ui->setGpuName(previous);
+	m_ui->setGPUName(previous);
 }

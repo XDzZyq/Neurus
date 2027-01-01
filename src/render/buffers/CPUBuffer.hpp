@@ -22,6 +22,9 @@ namespace neurus {
  *       has been waited on.
  * @note Neither copyable nor movable: the destructor owns the unmap. Hold
  *       these by unique_ptr when a container is needed.
+ * @note Direct writes through Data() bypass Write() and its host-write state
+ *       update; call MarkHostWrite() after writing so the next barrier sources
+ *       Host/HostWrite.
  */
 class CPUBuffer : public Buffer
 {

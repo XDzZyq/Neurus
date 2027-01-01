@@ -25,16 +25,16 @@ ifeq ($(OS),Windows_NT)
   PRESET        := win
   PRESET_REL    := win
   PYTHON        := python
-  SETUP_PY_ENV  := powershell -ExecutionPolicy Bypass -File lib/scripts/setup_python_env.ps1
-  FETCH_PREBUILT := $(PYTHON) lib/scripts/fetch_prebuilt.py
+  SETUP_PY_ENV  := powershell -ExecutionPolicy Bypass -File scripts/setup_python_env.ps1
+  FETCH_PREBUILT := $(PYTHON) lib/external/Neurus-Lib/scripts/fetch_prebuilt.py
   BUILD_DIR     := build
   APP_TARGET    := Neurus
 else ifeq ($(UNAME),Darwin)
   PRESET        := macos
   PRESET_REL    := macos
   PYTHON        := python3
-  SETUP_PY_ENV  := sh lib/scripts/setup_python_env.sh
-  FETCH_PREBUILT := $(PYTHON) lib/scripts/fetch_prebuilt.py
+  SETUP_PY_ENV  := sh scripts/setup_python_env.sh
+  FETCH_PREBUILT := $(PYTHON) lib/external/Neurus-Lib/scripts/fetch_prebuilt.py
   BUILD_DIR     := build
   APP_TARGET    := Neurus
 else ifeq ($(UNAME),Linux)
@@ -45,9 +45,9 @@ else ifeq ($(UNAME),Linux)
   PYTHON        := python3
   # The script layer is always built, so lib/.venv is provisioned here; uv must
   # be on PATH (it ships with the toolchain venv, see docs/build/build.md).
-  SETUP_PY_ENV  := sh lib/scripts/setup_python_env.sh
+  SETUP_PY_ENV  := sh scripts/setup_python_env.sh
   # Downloads and verifies the linux-x64 archive published for this commit.
-  FETCH_PREBUILT := $(PYTHON) lib/scripts/fetch_prebuilt.py
+  FETCH_PREBUILT := $(PYTHON) lib/external/Neurus-Lib/scripts/fetch_prebuilt.py
   BUILD_DIR     := build/linux
   # Linux's product executable is the headless renderer, not the Qt app.
   APP_TARGET    := neurus_headless
@@ -189,7 +189,7 @@ help:
 	@echo "Neurus Build System"
 	@echo "==================="
 	@echo ""
-	@echo "  make update         - Init submodules, download pre-compiled deps via lib/, configure CMake"
+	@echo "  make update         - Init submodules, download pre-compiled deps via lib/external/Neurus-Lib/, configure CMake"
 	@echo "  make configure      - Configure Debug build (VS 2022)"
 	@echo "  make build          - Build everything (Debug)"
 	@echo "  make build app      - Build Neurus.exe only"
@@ -208,10 +208,10 @@ help:
 
 # --- Dependency Setup ---
 
-# googletest is `update = none` (lazy) in lib/.gitmodules; init it on demand.
+# googletest is `update = none` (lazy) in lib/external/Neurus-Lib/.gitmodules; init it on demand.
 update:
 	git submodule update --init --recursive --depth 1
-	git -C lib -c "submodule.src/googletest.update=checkout" submodule update --init --depth 1 src/googletest
+	git -C lib/external/Neurus-Lib -c "submodule.src/googletest.update=checkout" submodule update --init --depth 1 src/googletest
 	$(FETCH_PREBUILT)
 	$(SETUP_PY_ENV)
 	cmake --preset $(PRESET) $(if $(BINARY_DIR),-B $(BINARY_DIR),)

@@ -17,6 +17,8 @@ add_library(neurus_shader STATIC
 	RenderShader.cpp
 	ComputeShader.hpp
 	ComputeShader.cpp
+	NeuralShader.hpp
+	NeuralShader.cpp
 	ShaderParser.hpp
 	ShaderParser.cpp
 	ShaderGenerator.hpp

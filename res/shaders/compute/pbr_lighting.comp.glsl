@@ -47,7 +47,7 @@ struct PointLight
 }; // struct size 48 (std140, 16-byte aligned)
 
 // --- Sun (directional) light struct (std140) ---
-// Layout matches C++ SunLightGpu: 48 bytes, 16-byte aligned.
+// Layout matches C++ SunLightGPU: 48 bytes, 16-byte aligned.
 // direction: world-space direction FROM the light (in shader: L = normalize(-direction))
 // shadowMapIndex: layer index in U_ShadowArray (sampler2DArray), -1 = no shadow cast
 struct SunLight

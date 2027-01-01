@@ -107,6 +107,11 @@ void RenderThread::PostResize(uint32_t width, uint32_t height, ResizePhase phase
 	PostControl(ResizeControl{width, height, phase}, true);
 }
 
+void RenderThread::PostNeuralBackend(NeuralBackend backend)
+{
+	PostControl(NeuralBackendControl{backend}, true);
+}
+
 std::future<void> RenderThread::PostSurfaceChange(const vk::raii::SurfaceKHR& surface)
 {
 	SurfaceChangeControl control;
@@ -321,6 +326,10 @@ void RenderThread::DrainControl()
 			{
 				NEURUS_ERR("[RenderThread] resize failed: " << e.what());
 			}
+		}
+		else if (auto* neural = std::get_if<NeuralBackendControl>(&message))
+		{
+			m_renderer.HandleNeuralBackend(neural->backend);
 		}
 		else if (auto* surface = std::get_if<SurfaceChangeControl>(&message))
 		{

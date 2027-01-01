@@ -1,7 +1,6 @@
 #include "render/passes/CustomComputePass.hpp"
 
 #include "asset/data/render_graph/CPUPorts.hpp"
-#include "render/Barrier.hpp"
 #include "render/DescriptorLayout.hpp"
 #include "render/Image.hpp"
 #include "render/PipelineBuilder.hpp"
@@ -122,14 +121,12 @@ PassStats CustomComputePass::Record(vk::CommandBuffer cmdBuf, const PassFrame& f
 		auto* image = frame.resources.Input(name);
 		if (!image || image->Extent() != extent)
 			throw std::runtime_error("CustomComputePass input '" + name + "' is missing or has an incompatible extent");
-		Barrier::Transition(cmdBuf, *image, ImageState::ColorShaderRead);
 	}
 	for (const auto& name : m_outputs)
 	{
 		auto* image = frame.resources.Output(name);
 		if (!image || image->Extent() != extent)
 			throw std::runtime_error("CustomComputePass output '" + name + "' is missing or has an incompatible extent");
-		Barrier::Transition(cmdBuf, *image, ImageState::ShaderWrite);
 	}
 
 	const auto fi = frame.frameIndex % p_descriptorSets.size();

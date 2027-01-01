@@ -4,13 +4,13 @@ Neurus renders deferred PBR through a fixed chain of compute and raster passes, 
 
 ## Pipeline order
 
-The pipeline is orchestrated by two RenderGraphs. `DeferredRenderer::r_mainGraph` is the scene graph, built from the published `RenderGraphData`. Each scene pass declares its ports from its shader, `ValidateCPUGraph()` names every document problem, and `GraphUploader::Compile()` maps the nodes and connections onto the runtime DAG through a `GraphMorphism` local to each compile. `OverlayEngine` owns the overlay graph, which draws the selection outline, debug primitives and gizmo over whatever image the scene graph ends with; it still declares its I/O through `Pass::GetIO()` and `AttachmentName`.
+The pipeline is orchestrated by two RenderGraphs. `DeferredRenderer::r_mainGraph` is the scene graph, built from the published `RenderGraphData`. Each scene pass declares its ports from its shader, `ValidateCPUGraph()` names every document problem, and `GraphUploader::Compile()` maps the nodes and connections onto the runtime DAG through a `GraphMorphism` local to each compile. Passes declare graph resource access through ports, `GraphPortAccessOverrides()` and `CollectGraphAccesses()`; `NeuralPass` also declares `NeuralRead`/`NeuralWrite` phases. `OverlayEngine` owns the overlay graph, which draws the selection outline, debug primitives and gizmo over whatever image the scene graph ends with; it still declares its I/O through `Pass::GetIO()` and `AttachmentName`.
 
-The scene graph maps every authored pass and executes those that contribute to the selected color, depth or object-ID output. A topology edit or a new revision of a selected shader rebuilds the runtime graph. The separate overlay graph reads the selected color and uses depth and object ID for depth-tested overlays and selection outlines when available. Each pass records its own barriers. The graph writes its descriptors. See [Render Graph](render-graph.md).
+The scene graph maps every authored pass and executes those that contribute to the selected color, depth or object-ID output. A topology edit or a new revision of a selected shader rebuilds the runtime graph. The separate overlay graph reads the selected color and uses depth and object ID for depth-tested overlays and selection outlines when available. Passes declare what they read and write; the graph plans every barrier, fallback clear and ordering edge and writes its descriptors. See [Render Graph](render-graph.md).
 
 The two graphs exchange data only through `RenderCache` attachments, never in place: the overlay copy reads the scene tail, so the converged scene image survives every overlay redraw.
 
-Shadow resources: the per-light depth bundle is a `logical` output tag, an ordering token for maps owned by `LightGPU`. The shadow intensity is a planned image (`r8_unorm`, `layers: lights`); `GetShadowIntensityArray()` returns it when the default document is compiled, and the legacy lazy array otherwise.
+Shadow resources: the per-light depth bundle is a `logical` output tag, an ordering token for maps owned by `LightGPU`. `ShadowDepthPass` and `ShadowIntensityPass` declare their per-light shadow depth and color image accesses through a shared target helper used by both declaration and recording. The shadow intensity is a planned image (`r8_unorm`, `layers: lights`); `GetShadowIntensityArray()` returns it when the default document is compiled, and the legacy lazy array otherwise.
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 320}}}%%
@@ -110,18 +110,26 @@ to inspect or edit its lighting computation and loops.
 - **Bindings**: 0-3 are the G-Buffer (`Position`, `Normal`, `Albedo`,
   `MetallicRoughness`), 4 is the `HDRColor` storage image, 7 is `SSAO`, 10 is the
   shadow intensity array, 8 and 9 are the IBL diffuse and specular cubemaps, and
-  5 / 6 / 11 are the point, sun and spot SSBOs from
-  `RenderCache::GetLightingCache()`. The three SSBO bindings are
+  5 / 6 / 11 / 12 are the point, sun, spot and area light SSBOs from
+  `RenderCache::GetLightingCache()`. The four SSBO bindings are
   `PARTIALLY_BOUND`, so an empty light list leaves them unwritten while a zero
-  count keeps the shader from reading them.
+  count keeps the shader from reading them. The cubemaps come from the
+  `Environment` data node and the LTC tables (`U_LTC1`/`U_LTC2`) from the
+  `AreaLightLUT` data node; `LightingData` supplies the four light SSBOs.
+  `LightingPass` declares `clearWhenUndefined` overrides on its `U_Irradiance`/
+  `U_Prefiltered` (black), `U_AO` (white) and `U_ShadowArray` (black) reads, so
+  the graph clears any still-Undefined fallback image.
 
-- **Push constants**: the three light counts, camera position, the view matrix,
+- **Push constants**: the four light counts, camera position, the view matrix,
   inverse view-projection for the skybox ray, and the `iblEnabled` and
   transparent-background flags.
-- **IBL is sampled here, not in a pass of its own.** `IBLPass::Generate()` builds
-  the diffuse irradiance and specular prefiltered cubemaps once, when an
-  environment is uploaded; its `Record()` is a no-op and the scene graph never
-  contains it. Bindings 8 and 9 are those cubemaps.
+- **IBL is sampled here, not in a pass of its own.** `IBLPass::Generate()` is a
+  one-shot upload utility that builds the diffuse irradiance and specular
+  prefiltered cubemaps when an environment is uploaded; its `Record()` is a
+  no-op and the scene graph never contains it. The `Environment` data node
+  resolves the selected environment's cubemaps, or `RenderCache`'s fallback
+  cube when none is selected, for bindings 8 and 9; the graph owns any fallback
+  clear.
 
 ## Selection outline pass
 
@@ -138,7 +146,7 @@ to inspect or edit its lighting computation and loops.
 - **Bindings**: scene tail at binding 0 (combined image sampler), the R8 outline mask at binding 1, `OverlayOutput` at binding 2 (storage image, `R16G16B16A16_SFLOAT`).
 - **One dispatch, not two**: copy and blend are the same pixel-wise operation, and splitting them would mean sampling `OverlayOutput` while storing to it - a feedback loop Vulkan leaves undefined. The shader is a no-op `mix` for mask value 0, so unselected pixels copy exactly.
 - **Source**: `SetSource()` picks `ComposedOutput`, or `FXAAOutput` when FXAA is on. `OverlayEngine::SetSceneTail()` sets it from the tail the uploaded document chose and re-registers the pass, because the source name is part of `GetIO()`.
-- **Ordering**: transitions the tail and the mask to `ColorShaderRead` and `OverlayOutput` to `ShaderWrite`, then dispatches `ceil(w/16) x ceil(h/16)` groups. It deliberately leaves `OverlayOutput` in `ShaderWrite`: `DebugPass` transitions it itself, which is what gives its `LOAD_OP_LOAD` read a write dependency on this dispatch.
+- **Ordering**: declares the tail and mask as `SampledRead` accesses and `OverlayOutput` as a `StorageWrite`, with `clearWhenUndefined` (black) on the tail and mask, then dispatches `ceil(w/16) x ceil(h/16)` groups. The graph plans the input/output barriers and clears the tail and mask when the overlay graph runs before any scene sample; `OverlayEngine` performs no pre-graph fallback clear. `OverlayOutput` is declared `StorageWrite`, so the planner orders the downstream `ColorAttachment` writer (`DebugPass` or `GizmoPass`) with the required write dependency on this dispatch.
 - **Highlight**: orange `rgb(1.0, 0.55, 0.0)` at 50% alpha, blended after tone mapping and gamma - so the outline is not anti-aliased by FXAA and can be redrawn without a scene pass. This is the blend `ComposePass` used to perform.
 
 ## Compose pass
@@ -157,7 +165,7 @@ to inspect or edit its lighting computation and loops.
 `DebugPass` is a raster pass that draws the scene's `DebugLine` / `DebugPoints` / `DebugMesh` objects (issue #22). It is not to be confused with the selection outline pass above, which is a compute pass that outlines the *selected* object from the IDBuffer.
 
 - **Gate**: `RenderConfig::r_debug_draw`. The pass stays in the overlay graph unconditionally; the producer leaves the frame's `debugDraw` empty with `HasDebugDraw()` false when the toggle is off and `Record()` returns before touching any image. Toggling the overlay therefore costs **no graph rebuild**.
-- **Target**: `p_target`, set by `SetTarget()` and read back by `GetTarget()` - `OverlayOutput` under `OverlayEngine` (what production does), `ComposedOutput` by default so a pass constructed directly still has a valid target. Drawn with `LOAD_OP_LOAD` so the copied scene image survives underneath. The pass transitions it from the `ShaderWrite` state `OverlayCopyPass` leaves it in - that barrier is the only thing ordering the overlay against that dispatch - and leaves it in `ColorAttachment` for the next overlay pass and the blit. Getting this wrong tears the overlay per-tile on MoltenVK with zero validation errors. `SetTarget()` must be called **before** `RenderGraph::AddPass()`, which caches `GetIO()`; `OverlayEngine` is the only caller that matters. Any color attachment sharing `ComposedOutput`'s format and usage works, so one set of pipelines serves either and no second pipeline variant exists.
+- **Target**: `p_target`, set by `SetTarget()` and read back by `GetTarget()` - `OverlayOutput` under `OverlayEngine` (what production does), `ComposedOutput` by default so a pass constructed directly still has a valid target. Drawn with `LOAD_OP_LOAD` so the copied scene image survives underneath. The pass declares `p_target` as a `ColorAttachment` access (and `Depth` as `DepthAttachment`) in `CollectGraphAccesses`; the graph emits the `ShaderWrite -> ColorAttachment` barrier that orders the overlay against `OverlayCopyPass`, including the write-after-write dependency when another `ColorAttachment` writer precedes it. Getting this wrong tears the overlay per-tile on MoltenVK with zero validation errors. `SetTarget()` must be called **before** `RenderGraph::AddPass()`, which caches `GetIO()`; `OverlayEngine` is the only caller that matters. Any color attachment sharing `ComposedOutput`'s format and usage works, so one set of pipelines serves either and no second pipeline variant exists.
 - **Depth**: reads the G-Buffer `Depth` with `LOAD_OP_LOAD`, `depthTestEnable` on and **`depthWriteEnable` off**. Debug geometry is occluded by solid objects but never occludes anything, including other debug geometry.
 - **Three pipelines, one layout** (`p_pipelines[0..2]`): lines, points, wireframe.
   - Lines are `eTriangleList`: 6 vertices per segment expanded into a screen-space quad by `overlay_line.vert.glsl`. Wide-line rasterization is deliberately *not* used - Metal caps `lineWidth` at 1.0, so `VK_EXT_line_rasterization` would silently degrade on macOS.
@@ -185,8 +193,8 @@ handles. `DebugPass` above continues to draw the scene's `DebugLine`,
 `DebugPoints` and `DebugMesh` objects. See [light and camera wireframes](../editor/gizmo.md#light-and-camera-wireframes)
 for shape and visibility rules.
 
-- **Position: last in the frame**, after `DebugPass`, into the same overlay image with `LOAD_OP_LOAD` (`OverlayOutput` under `OverlayEngine` - the same `SetTarget()` contract, defaulting to `ComposedOutput`). `OverlayEngine::RebuildGraph()` therefore adds an **explicit** `Connect(debugNode, OverlayOutput, gizmoNode)` edge: this pass declares no depth socket, so unlike `DebugPass` it shares no other resource with the chain and its topological position would otherwise be unconstrained. Two consecutive raster passes writing one attachment need no new barrier code - `Barrier::Transition` does not early-out when `before == after`, so transitioning a target `DebugPass` already left in `ColorAttachment` still emits the write-after-write dependency.
-- **The blit source is `OverlayEngine::OutputAttachment()`**, not `GizmoPass::GetTarget()`: `OverlayOutput` is the end of the frame whether or not either overlay pass drew anything. `Record()` either leaves the target in `ColorAttachment` or does not touch it, and the blit transitions it either way.
+- **Position: last in the frame**, after `DebugPass`, into the same overlay image with `LOAD_OP_LOAD` (`OverlayOutput` under `OverlayEngine` - the same `SetTarget()` contract, defaulting to `ComposedOutput`). `OverlayEngine::RebuildGraph()` therefore adds an **explicit** `Connect(debugNode, OverlayOutput, gizmoNode)` edge: this pass declares no depth socket, so unlike `DebugPass` it shares no other resource with the chain and its topological position would otherwise be unconstrained. Two consecutive raster passes writing one attachment need no new barrier code - the graph planner emits a barrier for every write including same-state writes, so a `ColorAttachment -> ColorAttachment` write after `DebugPass` still carries the write-after-write dependency. The pass declares its target as a `ColorAttachment` access in `CollectGraphAccesses`.
+- **The blit source is `OverlayEngine::OutputAttachment()`**, not `GizmoPass::GetTarget()`: `OverlayOutput` is the end of the frame whether or not either overlay pass drew anything. `Record()` either draws into the target or does not touch it; the graph plans the accesses for whichever overlay writers are active, and the swapchain blit (a non-graph utility) transitions `OverlayOutput` to `TransferSrc` either way.
 - **Three deliberate simplifications against `DebugPass`:**
   1. **No depth attachment at all.** A constraint line the object hides is a line that cannot be read, so every guide is unconditionally x-ray. That removes `SetDepthFormat`, `SetDepthStencil` and the `eDepthTestEnable` dynamic state, and `beginRendering` passes a null depth attachment. `GetIO()` names only the target, read and written in place - the one place this pass visibly diverges.
   2. **No x-ray partition.** X-ray is the only thing `DebugDrawList`'s partition exists for, so `GizmoDrawList` stores no `xraySegmentStart` and the pass issues exactly **two** draws (segments, then points) regardless of primitive count. Draw order alone decides what lands on top, with depth off and alpha-over blending.
@@ -209,6 +217,59 @@ for shape and visibility rules.
 - **Config**: `RenderConfig::r_fxaa_subpix` (strength, default 0.75), `r_fxaa_edge_threshold` (default 0.166), `r_fxaa_edge_threshold_min` (default 0.0833).
 - **Gating**: none. FXAA is a normal node in the scene document and records every frame; the config's `r_aa` no longer removes it, so the pass never costs a graph rebuild.
 - **Input is the scene alone**: FXAA sits at the end of the scene graph and hands its output to the overlay copy, so it never sees the selection outline, the debug overlay or the gizmo. That is deliberate - see "Overlay ordering" above. It also means the document's tail decides the copy's source, which is why `OverlayEngine::SetSceneTail()` follows the compiled graph.
+
+## Neural pass
+
+`NeuralPass` is a document pass whose ports come from its compiled
+`NeuralManifest`: arbitrary named image inputs/outputs using the graph image
+formats, named `CameraUBO` inputs and read-only `StorageBuffer`/`UniformBuffer`
+inputs from data nodes. It has no fixed `image`/`outputImage` contract and no
+descriptor bindings for its ports (`GetIO()` is empty and
+`SelfManagedBindings()` returns `{0}`). `GraphUploader`/`PassFactory` construct
+it from the uploaded `ShaderGPU` and its manifest; the graph resolves and
+validates its sockets, resources and edges from that manifest.
+
+Its execution is per port and graph-owned:
+
+- `RenderGraph::Execute` calls `NeuralPass::SetNeuralBackend(selection)` on
+  both sequential and parallel paths before `PrepareGraphFrame()`, so pooled
+  transport buffers are acquired for the resolved `bridge::BackendSelection`.
+- `PrepareGraphFrame()` runs on the render thread during resource planning and
+  validates and prepares every image and buffer port, acquiring pooled Bridge
+  transport buffers and clearing pending state; camera inputs stay unbound
+  there. `RenderGraph::MakeNeuralRequest` reads the active
+  `CameraGPU::GetData()` snapshot once per request and shares it across that
+  pass's camera bindings.
+- Image ports acquire per-port pooled Bridge transport buffers through
+  `RenderCache::AcquireNeuralBuffer` and record per-port copies through
+  `ExternalBuffer::RecordImageToBuffer` (inputs, `NeuralRead`) and
+  `ExternalBuffer::RecordBufferToImage` (outputs, `NeuralWrite`), passing
+  `ExternalImageCopyRegion{image, format, aspectMask, extent}` (defaults
+  `VK_NULL_HANDLE`, `VK_FORMAT_UNDEFINED`, `VK_IMAGE_ASPECT_COLOR_BIT`,
+  `{0, 0}`). Bridge validates the format/extent/aspect (color aspect for color
+  formats, depth aspect for `D32_SFLOAT`), records one tightly packed
+  single-layer `VkBufferImageCopy` for that extent, and owns the internal
+  transport-buffer barriers; the graph plans the normal `TransferRead`/
+  `TransferWrite` image transitions to `TRANSFER_SRC_OPTIMAL`/
+  `TRANSFER_DST_OPTIMAL` before recording, so the caller leaves each image in
+  the layout the copy requires.
+- Buffer inputs are copied from the tracked data-node `Buffer`'s logical
+  descriptor range through a pooled Bridge transport buffer
+  (`RecordBufferToBuffer`). The graph declares `TransferRead` on the normal
+  source buffer with `NeuralRead`/Before timing and suppresses the static
+  `ShaderRead`/`Pass` access; Bridge owns the transport-buffer barriers. Shape
+  symbols resolve from the logical descriptor byte range.
+- `NeuralPassRequest` carries ordered image/camera/buffer inputs and image
+  outputs to `NeuralExecutor`; `PassExecutor`/runtime validate and convert
+  image model-vs-storage dtypes only when they differ, while buffer inputs are
+  passed in their storage layout without dtype conversion. All outputs must be
+  ready before `RecordWrite` copies any result.
+- Any inference, import, validation or write-back failure logs, cancels the
+  pass/frame and rethrows on CPU and CUDA; there is no CPU pass-through
+  fallback.
+
+See [Neural pass](render-graph.md#neural-pass) for the manifest, DSL,
+reconciliation, execution and backend/transport contract.
 
 ## Configuration
 

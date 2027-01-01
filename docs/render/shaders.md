@@ -86,8 +86,8 @@ flowchart TD
 ## Parsing and Shader Graph
 
 GLSL parsing and generation use `glsl-lang`, pinned to version 0.8.1 as a
-Neurus-Lib submodule at `lib/src/glsl-lang`. Neurus-Lib builds the C ABI bridge
-from `lib/scripts/glsl_lang_bridge` and publishes it in its prebuilt archives.
+Neurus-Lib submodule at `lib/external/Neurus-Lib/src/glsl-lang`. Neurus-Lib builds the C ABI bridge
+from `lib/external/Neurus-Lib/scripts/glsl_lang_bridge` and publishes it in its prebuilt archives.
 The Rust library owns parsing and AST serialization; no Rust
 pointers or compiler lifetimes escape into Asset, Editor or UI. The resulting
 `ShaderAST` contains an owned tree, inspectable syntax nodes, source text and

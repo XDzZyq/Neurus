@@ -26,13 +26,18 @@
 #include <functional>
 #include <cstdint>
 #include <memory>
+#include <string_view>
 
 #include "core/IResourceLookup.hpp"
 #include "editor/events/IEventQueue.hpp"
 #include "editor/operations/IOperationSink.hpp"
 #include "asset/ReferenceArchive.hpp"
+#include "asset/data/NeuralManifest.hpp"
 
 namespace neurus {
+
+/// Compile-time neural manifest extraction supplied by the Application layer.
+using NeuralManifestExtractor = std::function<NeuralManifest(std::string_view source)>;
 
 struct PluginImport
 {
@@ -111,6 +116,8 @@ struct ControllerContext
 	std::function<bool()> hasOpenScope;
 	std::function<bool(const std::string&)> beginPluginScope;
 	std::function<std::string(bool)> endPluginScope;
+	/// Application-owned Python-backed extractor for compiled neural port manifests.
+	NeuralManifestExtractor neuralManifestExtractor;
 };
 
 } // namespace neurus

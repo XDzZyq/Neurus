@@ -8,7 +8,6 @@
 #include "RenderCache.hpp"
 #include "render_api/RenderContext.hpp"
 #include "render_api/RenderFrameSnapshot.hpp"
-#include "render/Barrier.hpp"
 #include "shader/ShaderLibrary.hpp"
 #include "core/Log.hpp"
 
@@ -238,11 +237,9 @@ PassStats GizmoPass::Record(vk::CommandBuffer cmdBuf, RenderCache& cache, const 
 	//        survive underneath the guides ---
 	auto& targetAtt = cache.GetAttachment(p_target, extent);
 
-	// Needed even when the target is already in ColorAttachment: Transition has
-	// no before == after early-out, so it still emits the write-after-write
-	// dependency two chained LOAD_OP_LOAD passes require. The before-state is
-	// read from the tracked Image, not assumed.
-	Barrier::Transition(cmdBuf, targetAtt, ImageState::ColorAttachment);
+	// The graph planner has already transitioned the target to ColorAttachment,
+	// including the same-state write-after-write barrier after an upstream
+	// in-place single-attachment pass such as DebugPass.
 
 	const vk::RenderingAttachmentInfo colorInfo(
 		*targetAtt.ImageViewHandle(),
@@ -320,6 +317,33 @@ PassIO GizmoPass::GetIO() const
 		{p_target},
 	};
 	return io;
+}
+
+void GizmoPass::CollectGraphAccesses(const PassFrame& frame,
+                                     std::vector<GraphImageAccess>& images,
+                                     std::vector<GraphBufferAccess>& /*buffers*/) const
+{
+	const RenderFrameSnapshot& snapshot = frame.ctx.Frame();
+	if (snapshot.gizmoDraw.Empty())
+		return;
+
+	const CameraGPU& camera = frame.cache.GetCameraGPU();
+	if (!camera.IsValid())
+		return;
+
+	const GizmoCache::FrameView gizmoFrame =
+		frame.cache.GetGizmoCache().GetFrame(frame.ctx.frameIndex);
+	if (!gizmoFrame.segments || !gizmoFrame.points)
+		return;
+
+	const vk::Extent2D extent{frame.ctx.width, frame.ctx.height};
+
+	GraphImageAccess targetAccess;
+	targetAccess.image = &frame.cache.GetAttachment(p_target, extent);
+	targetAccess.usage = GraphImageUsage::ColorAttachment;
+	targetAccess.phase = GraphAccessPhase::Pass;
+	targetAccess.timing = GraphAccessTiming::Before;
+	images.push_back(targetAccess);
 }
 
 } // namespace neurus

@@ -6,7 +6,7 @@ block()
 	set(BUILD_EXAMPLES OFF)
 	set(BUILD_DOCS OFF)
 	set(USE_QT6 ON)
-	add_subdirectory("${PROJECT_SOURCE_DIR}/lib/src/qtnodes" "${CMAKE_CURRENT_BINARY_DIR}/qtnodes" EXCLUDE_FROM_ALL)
+	add_subdirectory("${PROJECT_SOURCE_DIR}/lib/external/Neurus-Lib/src/qtnodes" "${CMAKE_CURRENT_BINARY_DIR}/qtnodes" EXCLUDE_FROM_ALL)
 endblock()
 
 add_library(neurus_ui STATIC

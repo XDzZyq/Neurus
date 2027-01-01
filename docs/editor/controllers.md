@@ -237,7 +237,7 @@ Design:
   `editor::event::CameraResizeRequested` that frames it for the viewport.
 - GPU uploads are delegated to the Editor via `EditorEvents`
   (`editor::event::LightDataInvalidated`, `editor::event::LightingInvalidated`, `editor::event::SceneModified`, `editor::event::RenderInvalidated`,
-  `editor::event::SceneObjectGpuUploadRequested`), which the Editor subscribes to and turns into
+  `editor::event::SceneObjectGPUUploadRequested`), which the Editor subscribes to and turns into
   `render::RenderRequest` values posted to the `DeferredRenderer`; the renderer executes
   them at its per-frame drain.
 
@@ -271,7 +271,7 @@ Light membership changes emit `editor::event::LightingInvalidated` (the SSBO is 
 GPU caches (`MeshGPU`, shadow maps) are scene-scoped: `UploadSceneResources`
 uploads only objects present at load, and an object entering the scene (live add
 or undo/redo replay) or a light whose shadow was just enabled emits
-`editor::event::SceneObjectGpuUploadRequested`, which the Editor resolves with an on-demand
+`editor::event::SceneObjectGPUUploadRequested`, which the Editor resolves with an on-demand
 upload (skip-if-cached).
 
 ### Pure-intent wrapping
@@ -383,7 +383,10 @@ Editor retains shader creation routing and resource pooling. The graph assignmen
 only a pass's primary shader when that pass owns several recipes. Before applying a checked
 replacement, `ShaderController` checks each built-in consumer's fixed port roles and descriptor
 bindings. A compatible rename is allowed; adding a camera input to Compose is not. Geometry
-already declares its camera input. Only custom compute passes can extend their interface.
+already declares its camera input. Only custom compute passes can extend their interface from
+shader declarations, and neural passes from their compiled Python manifest; a compatible
+`NeuralPass` compile publishes source plus manifest and reconciles its sockets through the
+dynamic port path.
 
 ## RenderConfigController
 

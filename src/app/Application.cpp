@@ -10,7 +10,10 @@
 
 #include "app/Application.hpp"
 
+#include "neurus_bridge/Backend.hpp"
+
 #include "app/ApplicationCore.hpp"
+#include "neural/NeuralExecutor.hpp"
 #include "app/Preferences.hpp"
 #include "app/session/SessionServer.hpp"
 #include "core/Log.hpp"
@@ -254,6 +257,8 @@ int Application::Run()
 	InitEditor();
 	app_editorCommands = std::make_unique<EditorCommandAdapter>(*app_editor);
 	InitScripting();
+	app_renderer->SetNeuralExecutor(app_core->Neural().MakeHooks());
+	app_renderer->HandleNeuralBackend(bridge::ParseBackendPreference(app_core->Prefs().neuralBackend));
 
 	std::string projectPath;
 	if (app_args.project)
@@ -379,6 +384,7 @@ bool Application::InitVulkan()
 			app_core->Prefs().targetFps,
 			MakeScriptPreferencesUi(app_core->Prefs()),
 			QString::fromStdString(neurus::Preferences::DefaultPath()));
+		app_mainWindow->SetNeuralBackend(QString::fromStdString(app_core->Prefs().neuralBackend));
 		app_mainWindow->SetStyleColors(QStringLiteral("light"),
 			styleColorsForUi(app_core->Prefs().styleLightColors));
 		app_mainWindow->SetStyleColors(QStringLiteral("dark"),
@@ -393,7 +399,7 @@ bool Application::InitVulkan()
 
 		app_vkContext->InitDevice();
 
-		uiEvents.setGpuName(QString::fromStdString(app_vkContext->gpuName()));
+		uiEvents.setGPUName(QString::fromStdString(app_vkContext->gpuName()));
 	}
 	catch (const std::exception& e)
 	{

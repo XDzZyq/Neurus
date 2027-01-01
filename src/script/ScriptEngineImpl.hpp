@@ -16,16 +16,23 @@
 #include <Python.h>
 
 #include <algorithm>
+#include <atomic>
+#include <cassert>
 #include <cctype>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <iterator>
 #include <memory>
+#include <mutex>
 #include <optional>
+#include <span>
 #include <sstream>
+#include <stdexcept>
 #include <string>
+#include <string_view>
 #include <system_error>
+#include <thread>
 #include <vector>
 #include <utility>
 #include <functional>
@@ -33,6 +40,7 @@
 #include "core/Log.hpp"
 #include "editor/events/IEventQueue.hpp"
 #include "editor/events/ScriptEvents.hpp"
+#include "platform/PlatformProcess.hpp"
 #include "script/ScriptDispatch.hpp"
 #include "script/ScriptEngine.hpp"
 #include "script/ScriptImports.hpp"
@@ -41,7 +49,6 @@
 #include "script/bindings/Bindings.hpp"
 #include "script/ScriptView.hpp"
 #include "script/neurus_python_config.hpp"
-#include "platform/PlatformProcess.hpp"
 
 namespace neurus
 {
@@ -59,7 +66,7 @@ void ForceLinkBindings();
 /**
  * @brief Out-of-line definition of the `ScriptEngine` PIMPL.
  */
-struct ScriptEngine::Impl
+struct ScriptEngine::Impl : script::PythonRuntime
 {
 	/**
 	 * @brief Initialize CPython in isolated mode against the base interpreter.
@@ -68,10 +75,12 @@ struct ScriptEngine::Impl
 	 */
 	bool Init(const std::string& envPath)
 	{
-		if (sc_ready)
+		std::lock_guard interpreterLock(sc_interpreterMutex);
+		if (sc_ready.load())
 		{
 			return true;
 		}
+		sc_initThread = std::this_thread::get_id();
 
 		auto statusText = [](const PyStatus& status) -> const char*
 		{
@@ -239,6 +248,15 @@ struct ScriptEngine::Impl
 		try
 		{
 			sc_neuru = pybind11::module_::import("neurus");
+			// The native modules are also package roots for Neurus-owned Python
+			// contracts shipped beside the executable. Torch loads only when the
+			// author imports neurus.render.neural.
+			const auto pythonRoot = CurrentExecutablePath().parent_path() / "res" /
+			                        "python" / "neurus";
+			sc_neuru.attr("__path__") = pybind11::make_tuple(pythonRoot.string());
+			pybind11::object render = sc_neuru.attr("render");
+			render.attr("__path__") =
+				pybind11::make_tuple((pythonRoot / "render").string());
 		}
 		catch (const pybind11::error_already_set& e)
 		{
@@ -266,19 +284,29 @@ struct ScriptEngine::Impl
 			           "sandboxed runs will be refused");
 		}
 
-		sc_ready = true;
+		sc_ready.store(true);
+		// The renderer runs inference on its own thread. The initialization
+		// thread must relinquish the GIL before that thread can enter Python.
+		sc_mainThreadState = PyEval_SaveThread();
 		return true;
 	}
 
 	/// @brief Finalize CPython and pybind11's interpreter-local bindings exactly once.
 	void Shutdown()
 	{
-		if (!sc_ready)
+		// Shared with Call() and every main-thread entry point so no Python
+		// frame can be active when the interpreter is finalized. Must run on
+		// the initialization thread after all runtime callers have stopped.
+		std::lock_guard interpreterLock(sc_interpreterMutex);
+		if (!sc_ready.load())
 		{
 			return;
 		}
+		assert(sc_initThread == std::this_thread::get_id());
 
-		sc_ready = false;
+		sc_ready.store(false);
+		PyEval_RestoreThread(sc_mainThreadState);
+		sc_mainThreadState = nullptr;
 		// Drop the sandbox first: its helper dict holds Python objects and a
 		// watchdog thread, neither of which may outlive the interpreter.
 		if (sc_sandbox)
@@ -300,16 +328,44 @@ struct ScriptEngine::Impl
 		pybind11::finalize_interpreter();
 	}
 
-	/// @brief True between a successful `Init()` and `Shutdown()`.
-	bool IsReady() const
+	/**
+	 * @brief Call a Python function in a module with positional string args.
+	 *
+	 * Acquires the interpreter mutex and GIL, so render-thread calls cannot
+	 * interleave with main-thread runs, sandbox policy or stream redirection.
+	 * Throws std::runtime_error when the engine is not ready or Python fails.
+	 */
+	std::string Call(std::string_view module, std::string_view function,
+	                 std::span<const std::string> args) override
 	{
-		return sc_ready;
+		return InvokePython(module, function, args, {});
+	}
+
+	/**
+	 * @brief Call a Python function with string args followed by DLPack capsules.
+	 *
+	 * Takes ownership of every non-null managed tensor when the call begins.
+	 * Unconsumed capsules and not-yet-wrapped arguments are destroyed exactly
+	 * once, including on Python call or capsule creation failures.
+	 */
+	std::string CallWithDLPack(std::string_view module, std::string_view function,
+	                           std::span<const std::string> args,
+	                           std::span<const script::PythonDLPackArgument> dlpackArgs) override
+	{
+		return InvokePython(module, function, args, dlpackArgs);
+	}
+
+	/// @brief True between a successful `Init()` and `Shutdown()`.
+	bool IsReady() const override
+	{
+		return sc_ready.load();
 	}
 
 	/// @return Python runtime version, or empty before initialization.
 	std::string PythonVersion() const
 	{
-		if (!sc_ready)
+		std::lock_guard interpreterLock(sc_interpreterMutex);
+		if (!sc_ready.load())
 			return {};
 		std::string version(Py_GetVersion());
 		const std::size_t newline = version.find('\n');
@@ -321,6 +377,7 @@ struct ScriptEngine::Impl
 	/// @return Managed environment path requested at initialization.
 	std::string EnvironmentPath() const
 	{
+		std::lock_guard interpreterLock(sc_interpreterMutex);
 		return sc_envPath;
 	}
 
@@ -330,6 +387,10 @@ struct ScriptEngine::Impl
 	 */
 	std::vector<ScriptPreloadResult> Preload(const std::vector<std::string>& packages)
 	{
+		std::lock_guard interpreterLock(sc_interpreterMutex);
+		if (!sc_ready.load())
+			throw std::runtime_error("ScriptEngine: preload before initialization");
+		pybind11::gil_scoped_acquire gil;
 		std::vector<ScriptPreloadResult> results;
 		results.reserve(packages.size());
 		for (const std::string& package : packages)
@@ -349,18 +410,30 @@ struct ScriptEngine::Impl
 	/// @brief Report the modules resident in the interpreter, in load order.
 	std::vector<ScriptModuleInfo> LoadedModules()
 	{
+		std::lock_guard interpreterLock(sc_interpreterMutex);
+		if (!sc_ready.load())
+			return {};
+		pybind11::gil_scoped_acquire gil;
 		return sc_imports.LoadedModules();
 	}
 
 	/// @brief Replace the directories whose modules may be hot-reloaded.
 	void SetReloadRoots(const std::vector<std::string>& roots)
 	{
+		std::lock_guard interpreterLock(sc_interpreterMutex);
+		if (sc_ready.load())
+		{
+			pybind11::gil_scoped_acquire gil;
+			sc_imports.SetReloadRoots(roots);
+			return;
+		}
 		sc_imports.SetReloadRoots(roots);
 	}
 
 	/// @return The normalized reload roots currently configured.
 	std::vector<std::string> ReloadRoots() const
 	{
+		std::lock_guard interpreterLock(sc_interpreterMutex);
 		return sc_imports.ReloadRoots();
 	}
 
@@ -375,7 +448,8 @@ struct ScriptEngine::Impl
 	                                             const ScriptContext* ctx,
 	                                             const ScriptPolicy* policy)
 	{
-		if (!sc_ready)
+		std::lock_guard interpreterLock(sc_interpreterMutex);
+		if (!sc_ready.load())
 		{
 			NEURUS_ERR("scripting not initialized");
 			RecordNotReady(policy);
@@ -469,7 +543,8 @@ struct ScriptEngine::Impl
 	bool RunStringChecked(const std::string& code, const ScriptContext* ctx,
 	                      const ScriptPolicy* policy)
 	{
-		if (!sc_ready)
+		std::lock_guard interpreterLock(sc_interpreterMutex);
+		if (!sc_ready.load())
 		{
 			NEURUS_ERR("scripting not initialized");
 			RecordNotReady(policy);
@@ -494,7 +569,8 @@ struct ScriptEngine::Impl
 	bool RunFileChecked(const std::string& path, const ScriptContext* ctx,
 	                    const ScriptPolicy* policy)
 	{
-		if (!sc_ready)
+		std::lock_guard interpreterLock(sc_interpreterMutex);
+		if (!sc_ready.load())
 		{
 			NEURUS_ERR("scripting not initialized");
 			RecordNotReady(policy);
@@ -535,8 +611,9 @@ struct ScriptEngine::Impl
 	ScriptEntryResult InvokeEntry(const ScriptEntryRequest& request,
 	                              const ScriptContext* ctx, const ScriptPolicy* policy)
 	{
+		std::lock_guard interpreterLock(sc_interpreterMutex);
 		ScriptEntryResult result;
-		if (!sc_ready)
+		if (!sc_ready.load())
 		{
 			RecordNotReady(policy);
 			return result;
@@ -615,8 +692,9 @@ struct ScriptEngine::Impl
 	ScriptEntryResult RunPluginTests(const ScriptTestRequest& request,
 	                               const ScriptContext* ctx, const ScriptPolicy* policy)
 	{
+		std::lock_guard interpreterLock(sc_interpreterMutex);
 		ScriptEntryResult outcome;
-		if (!sc_ready)
+		if (!sc_ready.load())
 		{
 			RecordNotReady(policy);
 			return outcome;
@@ -727,6 +805,11 @@ struct ScriptEngine::Impl
 		{
 			return;
 		}
+		std::lock_guard interpreterLock(sc_interpreterMutex);
+		if (sc_pending.empty())
+		{
+			return;
+		}
 
 		// Swap out so a script that submits another run cannot mutate this batch.
 		std::vector<PendingRun> batch;
@@ -749,22 +832,164 @@ struct ScriptEngine::Impl
 	/// @return Outcome of the most recent run.
 	ScriptRunStatus LastRunStatus() const
 	{
+		std::lock_guard interpreterLock(sc_interpreterMutex);
 		return sc_lastStatus;
 	}
 
 	/// @return Human-readable detail for the last run, empty on success.
 	std::string LastRunMessage() const
 	{
+		std::lock_guard interpreterLock(sc_interpreterMutex);
 		return sc_lastMessage;
 	}
 
 	/// @return The policy the last run executed under.
 	ScriptPolicy LastPolicy() const
 	{
+		std::lock_guard interpreterLock(sc_interpreterMutex);
 		return sc_lastPolicy;
 	}
 
 private:
+	/// @brief Heap payload attached to a DLPack capsule for its destructor.
+	struct DLPackCapsuleContext
+	{
+		void* managedTensor = nullptr;
+		void (*destroy)(void* managedTensor) = nullptr;
+	};
+
+	/// @brief Frees a capsule's context and destroys its tensor only if unconsumed.
+	static void DestroyDLPackCapsule(PyObject* capsule)
+	{
+		if (capsule == nullptr || !PyCapsule_CheckExact(capsule))
+			return;
+		auto* context = static_cast<DLPackCapsuleContext*>(PyCapsule_GetContext(capsule));
+		if (context == nullptr)
+			return;
+		PyCapsule_SetContext(capsule, nullptr);
+		if (PyCapsule_IsValid(capsule, "dltensor") && context->destroy != nullptr)
+			context->destroy(context->managedTensor);
+		delete context;
+	}
+
+	/**
+	 * @brief Destroys DLPack tensors that no capsule has taken ownership of.
+	 *
+	 * Constructed before argument validation and capsule creation so every
+	 * early return, validation failure, allocation failure or Python error
+	 * destroys each not-yet-wrapped managed tensor exactly once.
+	 */
+	class DLPackArgumentGuard
+	{
+	public:
+		explicit DLPackArgumentGuard(std::span<const script::PythonDLPackArgument> arguments)
+			: m_arguments(arguments)
+		{
+		}
+
+		~DLPackArgumentGuard()
+		{
+			for (std::size_t index = m_firstWrapped; index < m_arguments.size(); ++index)
+			{
+				const script::PythonDLPackArgument& argument = m_arguments[index];
+				if (argument.managedTensor != nullptr && argument.destroy != nullptr)
+					argument.destroy(argument.managedTensor);
+			}
+		}
+
+		DLPackArgumentGuard(const DLPackArgumentGuard&) = delete;
+		DLPackArgumentGuard& operator=(const DLPackArgumentGuard&) = delete;
+
+		/// @brief Marks every argument before @p count as owned by a capsule.
+		void Release(std::size_t count)
+		{
+			m_firstWrapped = count;
+		}
+
+	private:
+		std::span<const script::PythonDLPackArgument> m_arguments;
+		std::size_t m_firstWrapped = 0;
+	};
+
+	/// @brief Shared call path for Call and CallWithDLPack.
+	std::string InvokePython(std::string_view module, std::string_view function,
+	                         std::span<const std::string> args,
+	                         std::span<const script::PythonDLPackArgument> dlpackArgs)
+	{
+		std::lock_guard interpreterLock(sc_interpreterMutex);
+		DLPackArgumentGuard unwrapped(dlpackArgs);
+		if (!sc_ready.load())
+			throw std::runtime_error("ScriptEngine: Python is not initialized");
+		if (module.empty() || function.empty())
+			throw std::invalid_argument("ScriptEngine: module and function must be named");
+		for (const script::PythonDLPackArgument& argument : dlpackArgs)
+		{
+			const bool hasTensor = argument.managedTensor != nullptr;
+			const bool hasDestroy = argument.destroy != nullptr;
+			if (hasTensor != hasDestroy)
+				throw std::invalid_argument(
+					"ScriptEngine: DLPack argument requires both managedTensor and destroy");
+		}
+
+		const std::string moduleName(module);
+		const std::string functionName(function);
+		pybind11::gil_scoped_acquire gil;
+		try
+		{
+			pybind11::module_ pythonModule = pybind11::module_::import(moduleName.c_str());
+			pybind11::object callable = pythonModule.attr(functionName.c_str());
+			if (!PyCallable_Check(callable.ptr()))
+				throw std::runtime_error("ScriptEngine: Python attribute is not callable: " +
+				                         moduleName + "." + functionName);
+			pybind11::tuple callArgs(args.size() + dlpackArgs.size());
+			for (std::size_t index = 0; index < args.size(); ++index)
+				callArgs[index] = pybind11::str(args[index]);
+			for (std::size_t index = 0; index < dlpackArgs.size(); ++index)
+			{
+				const script::PythonDLPackArgument& argument = dlpackArgs[index];
+				if (argument.managedTensor == nullptr)
+				{
+					// Both fields are null (validated above): keep the slot as None.
+					callArgs[args.size() + index] = pybind11::none();
+					unwrapped.Release(index + 1);
+					continue;
+				}
+				auto* context = new DLPackCapsuleContext{argument.managedTensor, argument.destroy};
+				PyObject* rawCapsule = PyCapsule_New(argument.managedTensor, "dltensor",
+				                                     &DestroyDLPackCapsule);
+				if (rawCapsule == nullptr)
+				{
+					delete context;
+					throw pybind11::error_already_set();
+				}
+				if (PyCapsule_SetContext(rawCapsule, context) != 0)
+				{
+					pybind11::error_already_set error;
+					Py_DECREF(rawCapsule);
+					delete context;
+					throw error;
+				}
+				// The capsule now owns the context and the managed tensor.
+				pybind11::object capsule =
+					pybind11::reinterpret_steal<pybind11::object>(rawCapsule);
+				unwrapped.Release(index + 1);
+				callArgs[args.size() + index] = capsule;
+			}
+			PyObject* rawResult = PyObject_CallObject(callable.ptr(), callArgs.ptr());
+			if (rawResult == nullptr)
+				throw pybind11::error_already_set();
+			pybind11::object result = pybind11::reinterpret_steal<pybind11::object>(rawResult);
+			if (result.is_none())
+				return {};
+			return pybind11::str(result).cast<std::string>();
+		}
+		catch (const pybind11::error_already_set& error)
+		{
+			throw std::runtime_error(std::string("ScriptEngine: Python call ") + moduleName + "." +
+			                         functionName + " failed: " + error.what());
+		}
+	}
+
 	std::string EnsurePluginPackage(const std::string& nameSpace, const std::string& pythonRoot)
 	{
 		pybind11::object mounted = pybind11::none();
@@ -874,6 +1099,7 @@ private:
 	               const ScriptPolicy* policy, const std::vector<std::string>& extraReloadRoots,
 	               bool allowSystemExit = false, bool* help = nullptr)
 	{
+		std::lock_guard interpreterLock(sc_interpreterMutex);
 		bool ok = false;
 		// Declared before the GIL scope so its destructor runs after the GIL is
 		// released, including when an unexpected exception skips the return.
@@ -1413,10 +1639,17 @@ private:
 		ScriptPolicy policy;            ///< Copied at submission time.
 	};
 
-	bool sc_ready = false;
-	ScriptEngine::PluginPackageMounted sc_pluginPackageMounted;
+	std::atomic<bool> sc_ready{false};
+	/// Serializes interpreter entry (Call, main-thread runs) and shutdown.
+	/// Recursive because a script run may dispatch host callbacks that re-enter
+	/// the engine on the same thread. A main-thread script must never block
+	/// waiting on the render thread while holding this mutex.
+	mutable std::recursive_mutex sc_interpreterMutex;
+	std::thread::id sc_initThread;        ///< Initialization thread; Shutdown runs here.
+	PyThreadState* sc_mainThreadState = nullptr;  ///< Initialization thread state while the GIL is released.
 	std::string sc_envPath;              ///< Environment requested at initialization.
 	pybind11::module_ sc_neuru;           ///< Embedded module; views registered once.
+	ScriptEngine::PluginPackageMounted sc_pluginPackageMounted;
 	pybind11::object sc_pluginImports;    ///< Fallback created after interpreter startup.
 	ScriptImportRecorder sc_imports;      ///< Import recording, preload and hot reload.
 	ScriptConsoleBuffer sc_console;

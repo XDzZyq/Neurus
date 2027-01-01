@@ -148,6 +148,7 @@ TEST(PreferencesTest, SaveLoadRoundtrip)
 	Preferences prefs;
 	prefs.language = "auto";
 	prefs.targetFps = 30;
+	prefs.neuralBackend = "cpu";
 	prefs.theme = "dark";
 	prefs.reducedMotion = true;
 	prefs.styleLightColors = {{"window", "#eFeFeF"}, {"text", "#123456"}};
@@ -176,6 +177,7 @@ TEST(PreferencesTest, SaveLoadRoundtrip)
 	EXPECT_EQ(loaded.Load(path), LoadResult::Ok);
 	EXPECT_EQ(loaded.language, "auto");
 	EXPECT_EQ(loaded.targetFps, 30);
+	EXPECT_EQ(loaded.neuralBackend, "cpu");
 	EXPECT_EQ(loaded.theme, "dark");
 	EXPECT_TRUE(loaded.reducedMotion);
 	EXPECT_EQ(loaded.styleLightColors, prefs.styleLightColors);
@@ -275,6 +277,25 @@ TEST(PreferencesTest, AppearanceModesRoundTripAndInvalidModeUsesAutomatic)
 	ASSERT_EQ(loaded.Load(path), LoadResult::Ok);
 	EXPECT_EQ(loaded.theme, "auto");
 	EXPECT_TRUE(loaded.reducedMotion);
+}
+
+TEST(PreferencesTest, NeuralBackendCanonicalizesInvalidAndEmptyValues)
+{
+	TempDir dir;
+	const std::string path = dir.filePath("preferences.json");
+	{
+		std::ofstream out(path, std::ios::binary);
+		out << "{ \"neural_backend\": \"metal\" }";
+	}
+	Preferences loaded;
+	ASSERT_EQ(loaded.Load(path), LoadResult::Ok);
+	EXPECT_EQ(loaded.neuralBackend, "auto");
+	{
+		std::ofstream out(path, std::ios::binary);
+		out << "{ \"neural_backend\": \"\" }";
+	}
+	ASSERT_EQ(loaded.Load(path), LoadResult::Ok);
+	EXPECT_EQ(loaded.neuralBackend, "auto");
 }
 
 TEST(PreferencesTest, InvalidStyleColorsAreDiscardedIndividually)

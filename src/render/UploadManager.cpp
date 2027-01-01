@@ -47,7 +47,19 @@ std::shared_ptr<const ShaderGPU> UploadManager::UploadShader(const vk::raii::Dev
 		const auto found = request.stages.find(stage);
 		return found != request.stages.end() && !found->second.spv.empty();
 	};
-	if (request.primaryType == ShaderType::COMPUTE)
+	if (request.primaryType == ShaderType::NEURAL)
+	{
+		const auto found = request.stages.find(ShaderType::NEURAL);
+		if (found == request.stages.end() || found->second.code.empty())
+		{
+			throw std::invalid_argument("Shader upload requires compiled neural source");
+		}
+		if (found->second.neuralManifest && found->second.neuralManifest->outputs.empty())
+		{
+			throw std::invalid_argument("Shader upload neural manifest requires at least one output");
+		}
+	}
+	else if (request.primaryType == ShaderType::COMPUTE)
 	{
 		if (!valid(ShaderType::COMPUTE))
 		{
@@ -69,7 +81,7 @@ std::shared_ptr<const ShaderGPU> UploadManager::UploadShader(const vk::raii::Dev
 	}
 	for (const auto& [stage, data] : request.stages)
 	{
-		if (data.spv.empty())
+		if (stage != ShaderType::NEURAL && data.spv.empty())
 		{
 			throw std::invalid_argument("Shader upload contains empty bytecode");
 		}

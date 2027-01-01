@@ -8,9 +8,12 @@
  * exposed through this interface, so the Script layer stays just another
  * consumer of `neurus_editor`/`neurus_core`/`neurus_scene`.
  *
- * @note Main-thread only, like `Scene` and the controller layer (design
- *       section 8). Construction does not initialize Python; call
- *       `Initialize()` explicitly.
+ * @note Lifecycle and document scripting are main-thread only. Generic calls
+ *       through @ref Runtime may run on the render thread. Construction does
+ *       not initialize Python; call `Initialize()` explicitly. The interpreter
+ *       mutex serializes these calls with script runs and shutdown; a
+ *       main-thread script must never block waiting on the render thread while
+ *       holding it.
  */
 
 #pragma once
@@ -23,6 +26,7 @@
 #include <vector>
 #include <nlohmann/json.hpp>
 
+#include "script/PythonRuntime.hpp"
 #include "script/ScriptConsole.hpp"
 #include "script/ScriptContext.hpp"
 #include "script/ScriptPolicy.hpp"
@@ -151,7 +155,19 @@ public:
 	bool Initialize(const std::string& envPath = {});
 
 	/// @brief Finalize the interpreter. Idempotent; safe from the destructor.
+	/// @note Must run on the initialization thread after every consumer of
+	///       @ref Runtime has stopped calling into Python.
 	void Shutdown();
+
+	/**
+	 * @brief Generic Python-free runtime contract for cross-layer calls.
+	 *
+	 * @ref script::PythonRuntime::Call acquires the interpreter mutex and GIL,
+	 * so a render-thread call cannot interleave with a main-thread script,
+	 * sandbox policy or stream redirect. A main-thread script must never block
+	 * waiting on the render thread while holding that mutex.
+	 */
+	script::PythonRuntime& Runtime();
 
 	/// @brief True between a successful `Initialize()` and `Shutdown()`.
 	bool IsReady() const;

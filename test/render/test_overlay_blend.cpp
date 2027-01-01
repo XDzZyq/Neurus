@@ -19,9 +19,12 @@
 #include "shared/TestVulkanShared.hpp"
 
 #include "render/Barrier.hpp"
+#include "render/GPUProfiler.hpp"
 #include "render/Image.hpp"
 #include "render/RenderCache.hpp"
+#include "render_api/ProfilingData.hpp"
 #include "render_api/RenderContext.hpp"
+#include "render/render_graph/RenderGraph.hpp"
 #include "render/overlay/OverlayEngine.hpp"
 
 #include <array>
@@ -134,7 +137,7 @@ protected:
 		ctx.frameIndex = 0;
 
 		auto& c = BeginCmd();
-		const PassStats stats = m_pass->Record(*c, *m_cache, ctx);
+		const PassStats stats = RecordPass(*m_pass, *c, *m_cache, ctx);
 		EndSubmitWait(c);
 		return stats;
 	}
@@ -209,6 +212,14 @@ TEST_F(OverlayBlendTest, CopiesTheSceneAndBlendsTheMask)
 	const PassStats stats = RunPass();
 	EXPECT_EQ(stats.dispatches, 1u) << "Copy and blend are one dispatch by design";
 
+	EXPECT_EQ(m_cache->GetAttachment(m_pass->GetSource(), Extent()).State(),
+	          ImageState::ColorShaderRead);
+	EXPECT_EQ(m_cache->GetAttachment(AttachmentName::SelectionOutline, Extent()).State(),
+	          ImageState::ColorShaderRead);
+	EXPECT_EQ(m_cache->GetAttachment(AttachmentName::OverlayOutput, Extent()).State(),
+	          ImageState::ShaderWrite)
+		<< "The copy pass leaves OverlayOutput in its graph-final storage-write state";
+
 	const std::vector<Texel> out = ReadColor(AttachmentName::OverlayOutput);
 
 	int blended = 0;
@@ -252,6 +263,46 @@ TEST_F(OverlayBlendTest, LeavesTheSceneImageUntouched)
 		EXPECT_NEAR(scene[i].g, kSceneG, kTolerance) << "texel " << i << " G";
 		EXPECT_NEAR(scene[i].b, kSceneB, kTolerance) << "texel " << i << " B";
 		EXPECT_NEAR(scene[i].a, kSceneA, kTolerance) << "texel " << i << " A";
+	}
+}
+
+TEST_F(OverlayBlendTest, OverlayCopyPassFallbackInputsAreGraphCleared)
+{
+	if (!m_hasVulkan) GTEST_SKIP() << "No Vulkan GPU.";
+
+	// Execute the pass as the overlay graph does, with no scene producer:
+	// ComposedOutput and SelectionOutline start Undefined, so the planner must
+	// clear both black before the copy samples them.
+	RenderGraph graph;
+	ASSERT_NE(graph.AddPass(m_pass.get()), nullptr);
+	graph.Compile();
+
+	RenderContext ctx;
+	ctx.width      = kW;
+	ctx.height     = kH;
+	ctx.frameIndex = 0;
+
+	GPUProfiler profiler;
+	FrameProfile profile;
+	auto& c = BeginCmd();
+	graph.Execute(*c, *m_cache, ctx, profiler, profile);
+	EndSubmitWait(c);
+
+	auto& source  = m_cache->GetAttachment(AttachmentName::ComposedOutput, Extent());
+	auto& mask    = m_cache->GetAttachment(AttachmentName::SelectionOutline, Extent());
+	auto& overlay = m_cache->GetAttachment(AttachmentName::OverlayOutput, Extent());
+
+	EXPECT_EQ(source.State(), ImageState::ColorShaderRead);
+	EXPECT_EQ(mask.State(), ImageState::ColorShaderRead);
+	EXPECT_EQ(overlay.State(), ImageState::ShaderWrite);
+	EXPECT_NE(overlay.State(), ImageState::Undefined);
+
+	const std::vector<Texel> out = ReadColor(AttachmentName::OverlayOutput);
+	for (size_t i = 0; i < out.size(); ++i)
+	{
+		EXPECT_NEAR(out[i].r, 0.0f, kTolerance) << "texel " << i << " R";
+		EXPECT_NEAR(out[i].g, 0.0f, kTolerance) << "texel " << i << " G";
+		EXPECT_NEAR(out[i].b, 0.0f, kTolerance) << "texel " << i << " B";
 	}
 }
 

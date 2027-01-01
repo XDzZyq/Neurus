@@ -9,7 +9,7 @@
  *
  * The structs defined here (PointLightStruct, SunLightStruct,
  * SpotLightStruct, LightingPushConstants) are byte-for-byte replacements
- * for the original PointLightGpu / SunLightGpu types in LightingPass.hpp.
+ * for the original PointLightGPU / SunLightGPU types in LightingPass.hpp.
  * Renamed to avoid collision with the scene-layer LightGPU struct.
  */
 
@@ -189,7 +189,8 @@ public:
 	 * @brief Creates or updates the point light SSBO from a pre-built vector.
 	 *
 	 * The vector must already be sorted, with shadowMapIndex populated by the
-	 * caller. An empty vector releases the buffer.
+	 * caller. An empty vector sets the logical count to zero while retaining any
+	 * existing backing allocation.
 	 *
 	 * @param lights  Point light GPU structs (sorted, shadow indices set).
 	 */
@@ -213,13 +214,15 @@ public:
 	 */
 	void UpdateSpotLights(const std::vector<SpotLightStruct>& lights);
 
-	// --- Per-light update (single element, no full rebuild) ---
+	// --- Per-light update (single element) ---
 
 	/**
 	 * @brief Overwrites a single point light element at the given SSBO index.
 	 *
-	 * No full re-upload; the caller supplies the index and a struct with
-	 * shadowMapIndex already stamped.
+	 * The element is written through the mapped staging path of the backing
+	 * GPUBuffer, which copies the backing store to device-local on unmap; the
+	 * caller supplies the index and a struct with shadowMapIndex already
+	 * stamped.
 	 *
 	 * @param light  Updated point light struct.
 	 * @param index  Zero-based SSBO element index.

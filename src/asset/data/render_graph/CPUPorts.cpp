@@ -272,7 +272,7 @@ void CPUPorts::Add(const CPUPort& port)
 		ports.push_back(port);
 	}
 	else if (existing->type != port.type || existing->binding != port.binding
-	         || existing->location != port.location)
+	         || existing->location != port.location || existing->optional != port.optional)
 	{
 		problems.push_back("port '" + port.name + "' is declared twice with different descriptor identity");
 	}
@@ -291,7 +291,8 @@ void AddDeclaredPassPorts(CPUPorts& ports, const PassKindInfo& kind)
 {
 	for (const DeclaredPort& port : kind.declaredPorts)
 	{
-		ports.Add({std::string(port.name), port.direction, std::string(port.type), 0, port.location});
+		ports.Add({std::string(port.name), port.direction, std::string(port.type), port.binding,
+		           port.location, std::nullopt, port.optional});
 	}
 }
 
@@ -329,12 +330,28 @@ std::vector<CPUPort> CPUPorts::Outputs() const
 
 bool IsSamplerPortType(const std::string_view type)
 {
-	return type.starts_with("sampler");
+	return type.starts_with("sampler")
+	    || type.starts_with("usampler")
+	    || type.starts_with("isampler");
 }
 
 bool IsStorageImagePortType(const std::string_view type)
 {
 	return type.starts_with("image");
+}
+
+bool IsBufferPortType(const std::string_view type)
+{
+	return type == "CameraUBO" || type == "UniformBuffer" || type == "StorageBuffer";
+}
+
+std::optional<BufferPortDescriptor> BufferPortDescriptorFor(const std::string_view type)
+{
+	if (type == "CameraUBO" || type == "UniformBuffer")
+		return BufferPortDescriptor::UniformBuffer;
+	if (type == "StorageBuffer")
+		return BufferPortDescriptor::StorageBuffer;
+	return std::nullopt;
 }
 
 std::optional<GraphOutputTag> CustomComputeOutputTag(const std::string_view imageFormat)

@@ -6,6 +6,7 @@
 
 #include <stdexcept>
 #include <cstring>
+#include <utility>
 
 namespace neurus {
 
@@ -36,6 +37,12 @@ GPUBuffer::GPUBuffer(const vk::raii::Device& device,
 
 	NEURUS_LOG("[GPUBuffer::Map] created staging buffer, size=" << b_size);
 }
+
+GPUBuffer::~GPUBuffer() = default;
+
+GPUBuffer::GPUBuffer(GPUBuffer&& other) noexcept = default;
+
+GPUBuffer& GPUBuffer::operator=(GPUBuffer&& other) noexcept = default;
 
 // ---------------------------------------------------------------------------
 // Upload (Map + memcpy + Unmap)

@@ -35,6 +35,11 @@ void ScriptEngine::Shutdown()
 	sc_impl->Shutdown();
 }
 
+script::PythonRuntime& ScriptEngine::Runtime()
+{
+	return *sc_impl;
+}
+
 bool ScriptEngine::IsReady() const
 {
 	return sc_impl->IsReady();

@@ -96,7 +96,9 @@ std::vector<CPUGraphDiagnostic> RenderManager::Diagnostics() const
 	// Restoring an absent artifact selects the same built-in fallback as publication.
 	auto effective = graph.Clone();
 	for (const auto& node : effective->nodes)
-		if (node->data.Pass() && node->data.Kind() != "CustomComputePass" && node->data.Pass()->shader && !node->data.Pass()->shader->IsValid())
+		if (node->data.Pass() && node->data.Kind() != "CustomComputePass"
+		    && node->data.Kind() != "NeuralPass"
+		    && node->data.Pass()->shader && !node->data.Pass()->shader->IsValid())
 		{
 			node->data.Pass()->shader.reset();
 			if (const auto* ports = m_renderDefaults->Ports().FindPassPorts(node->data.Kind()))
@@ -253,7 +255,7 @@ void RenderManager::Publish()
 			}
 			catch (const std::exception& error)
 			{
-				if (node->data.Kind() == "CustomComputePass")
+				if (node->data.Kind() == "CustomComputePass" || node->data.Kind() == "NeuralPass")
 				{
 					report(node->name + ": " + error.what());
 					// A failed custom effect must keep the last published graph,
@@ -263,6 +265,11 @@ void RenderManager::Publish()
 				report(node->name + " uses its built-in shader: " + error.what());
 				node->data.Pass()->shader.reset();
 			}
+		}
+		else if (node->data.Kind() == "NeuralPass")
+		{
+			report(node->name + ": NeuralPass requires a NeuralShader");
+			return;
 		}
 
 		// Saved sockets may use custom shader names. Match built-in sockets

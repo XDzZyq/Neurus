@@ -1,7 +1,7 @@
 # Build
 
 Neurus builds with CMake presets on Windows (MSVC) and macOS (Ninja), with
-pre-compiled dependencies fetched by the `lib/` submodule.
+pre-compiled dependencies fetched by the `lib/external/Neurus-Lib` submodule.
 
 ## Prerequisites
 
@@ -19,7 +19,7 @@ pre-compiled dependencies fetched by the `lib/` submodule.
 git clone --recurse-submodules https://github.com/XDzZyq/Neurus.git
 cd Neurus
 
-# Init submodules, download pre-compiled deps via lib/, configure CMake
+# Init submodules, download pre-compiled deps via lib/external/Neurus-Lib/, configure CMake
 make update
 
 # Build debug
@@ -97,7 +97,7 @@ export VULKAN_SDK=$HOME/.local/neurus-toolchain/vulkansdk/x86_64
 export PATH=$HOME/.local/neurus-toolchain/pyenv/bin:$VULKAN_SDK/bin:$PATH
 # Loader directory only: the SDK's lib/ also holds libshaderc_shared.so.1, and
 # LD_LIBRARY_PATH outranks a binary's RUNPATH, so adding it would load the SDK
-# copy instead of the released prebuilt in lib/prebuilt/linux.
+# copy instead of the released prebuilt in lib/external/Neurus-Lib/prebuilt/linux.
 export LD_LIBRARY_PATH=$VULKAN_SDK/lib/VulkanLoader/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
 # The SDK's validation layers are not in the system layer directories.
 export VK_ADD_LAYER_PATH=$VULKAN_SDK/share/vulkan/explicit_layer.d${VK_ADD_LAYER_PATH:+:$VK_ADD_LAYER_PATH}
@@ -117,11 +117,11 @@ often older (Ubuntu 22.04 ships 1.3.204) and `VulkanContext` requests
 outright. Validation layers resolve their own libraries relative to their
 manifests, so `VK_ADD_LAYER_PATH` is what makes the SDK's layer discoverable.
 
-The Linux build consumes shaderc from `lib/prebuilt/linux/shaderc`, downloaded
+The Linux build consumes shaderc from `lib/external/Neurus-Lib/prebuilt/linux/shaderc`, downloaded
 and verified by `make update` from the `lib-<sha12>` release that Neurus-Lib
 publishes for every commit on `main`. `cmake/Dependencies.cmake` falls back to
 `$VULKAN_SDK/lib/libshaderc_shared.so` only when that archive has not been
-fetched yet, so a fresh checkout still configures. `lib/prebuilt/linux` carries
+fetched yet, so a fresh checkout still configures. `lib/external/Neurus-Lib/prebuilt/linux` carries
 shaderc and glsl-lang: `qtadvanceddocking` is a Qt library and the Linux build has no Qt.
 
 **GPU prerequisite.** The NVIDIA kernel module alone is not enough: a container
@@ -139,7 +139,7 @@ The script layer is always built: every configuration embeds CPython, so
 `script.info`, `script.run`, `script.eval`, `script.console` and `script.clear`
 behave the same on every platform. `lib/.venv` is therefore a configure
 requirement, and configure fails with an actionable message when it is missing.
-Provision it with `sh lib/scripts/setup_python_env.sh` (run by `make update`),
+Provision it with `sh scripts/setup_python_env.sh` (run by `make update`),
 which needs `uv` on `PATH` (the toolchain venv above provides it); uv downloads
 the pinned CPython (3.12) on first use.
 
@@ -175,14 +175,14 @@ for the graphify pipeline details.
 
 ## GLSL Parser Bridge
 
-Neurus-Lib pins glsl-lang 0.8.1 as the `lib/src/glsl-lang` Git submodule and
-owns its Rust C ABI bridge under `lib/scripts/glsl_lang_bridge/`. The bridge's
+Neurus-Lib pins glsl-lang 0.8.1 as the `lib/external/Neurus-Lib/src/glsl-lang` Git submodule and
+owns its Rust C ABI bridge under `lib/external/Neurus-Lib/scripts/glsl_lang_bridge/`. The bridge's
 `Cargo.lock` pins the remaining Rust dependencies. Neurus links the resulting
 static library into `neurus_shader`; shaderc continues to compile SPIR-V.
 Neither parser nor bridge depends on Qt or a Vulkan runtime.
 
 `make update` downloads the matching Neurus-Lib release. CMake prefers its
-`lib/prebuilt/<platform>/glsl-lang/` archive and header, so normal desktop and
+`lib/external/Neurus-Lib/prebuilt/<platform>/glsl-lang/` archive and header, so normal desktop and
 headless builds do not require Rust. Consumer CI checks that this archive is
 used; Neurus-Lib's producer CI owns the Rust build and ABI smoke test.
 
@@ -202,7 +202,7 @@ ahead of time.
 **Pre-compiled (recommended).** Run `make update` to init the submodules and
 download pre-compiled binaries from the
 [Neurus-Lib](https://github.com/XDzZyq/Neurus-Lib) GitHub Release. Binaries are
-extracted into `lib/prebuilt/<platform>/`, inside the `lib` submodule
+extracted into `lib/external/Neurus-Lib/prebuilt/<platform>/`, inside the `lib/external/Neurus-Lib` submodule
 (git-ignored there). The CMake build system automatically detects pre-compiled
 libraries and skips source builds for:
 
@@ -211,16 +211,16 @@ libraries and skips source builds for:
 - **qtadvanceddocking** - Qt Advanced Docking System (saves ~15s per build),
   **only when its compatibility stamp matches this build** (see below)
 
-GUI builds compile QtNodes from the pinned `lib/src/qtnodes` submodule. The
+GUI builds compile QtNodes from the pinned `lib/external/Neurus-Lib/src/qtnodes` submodule. The
 headless build skips QtNodes. A recursive submodule update supplies the GUI
 source before configuration.
 
-**Source build (fallback).** If `lib/prebuilt/<platform>/` does not contain
-pre-compiled binaries, CMake falls back to building from source in `lib/src/`.
+**Source build (fallback).** If `lib/external/Neurus-Lib/prebuilt/<platform>/` does not contain
+pre-compiled binaries, CMake falls back to building from source in `lib/external/Neurus-Lib/src/`.
 This requires a one-time shaderc dependency sync:
 
 ```
-cd lib/src/shaderc
+cd lib/external/Neurus-Lib/src/shaderc
 python utils/git-sync-deps
 ```
 
@@ -228,11 +228,11 @@ python utils/git-sync-deps
 
 The C++ scripting layer (`src/script/`) embeds CPython and uses pybind11 as a
 build-time dependency. `make update` provisions a `uv`-managed virtual
-environment at `lib/.venv` (inside the `lib` submodule, git-ignored there):
+environment at `lib/.venv` (outside the dependency submodules, git-ignored by Neurus):
 
-- The interpreter is pinned in `lib/.python-version`.
-- Requirements live in `lib/environment.txt` (currently pybind11).
-- `lib/scripts/setup_python_env.ps1` (Windows) / `setup_python_env.sh`
+- The interpreter is pinned in `scripts/python/.python-version`.
+- Requirements live in `scripts/python/environment.txt` (currently pybind11).
+- `scripts/setup_python_env.ps1` (Windows) / `scripts/setup_python_env.sh`
   (macOS/Linux) create the environment; the step is idempotent and prints
   `Using uv Python env at lib/.venv` on success.
 
@@ -273,10 +273,10 @@ Consequences for maintainers:
 
 - **Rebuild the archives whenever Qt changes.** `brew upgrade qt` alone will
   silently move the build onto the source fallback.
-  `lib/scripts/build_prebuilt_macos.sh --ads-only` rebuilds just ADS and
+  `lib/external/Neurus-Lib/scripts/build_prebuilt_macos.sh --ads-only` rebuilds just ADS and
   re-stamps it.
-- The archives are produced through `lib/scripts/ads_standalone/CMakeLists.txt`,
-  not by configuring `lib/src/qtadvanceddocking` directly, because the submodule
+- The archives are produced through `lib/external/Neurus-Lib/scripts/ads_standalone/CMakeLists.txt`,
+  not by configuring `lib/external/Neurus-Lib/src/qtadvanceddocking` directly, because the submodule
   hardcodes `CXX_STANDARD 17` for Qt6 while Neurus is C++20 - another ODR axis,
   since Qt's containers branch on `#if __cplusplus >= 202002L`. The wrapper pins
   the standard and writes the stamp.
@@ -304,7 +304,7 @@ Operations is enough to trip it - which is exactly what happened when the debug
 object property ops landed.
 
 `/bigobj` only widens the section-count limit; it changes no codegen and no ABI.
-`cereal` builds itself with the same flag (`lib/src/cereal/CMakeLists.txt`). If a
+`cereal` builds itself with the same flag (`lib/external/Neurus-Lib/src/cereal/CMakeLists.txt`). If a
 future TU hits C1128 again, the flag is already there - the answer is to split
 that TU, not to add the flag.
 

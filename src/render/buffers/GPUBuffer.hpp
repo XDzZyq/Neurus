@@ -44,8 +44,13 @@ public:
 	          vk::DeviceSize size,
 	          vk::BufferUsageFlags usageFlags,
 	          const char* debugName = nullptr);
+	~GPUBuffer() override;
 
-	// Inherits non-copyable / movable from Buffer — no need to re-delete
+	// Non-copyable; movable (the base owns the resources).
+	GPUBuffer(const GPUBuffer&) = delete;
+	GPUBuffer& operator=(const GPUBuffer&) = delete;
+	GPUBuffer(GPUBuffer&&) noexcept;
+	GPUBuffer& operator=(GPUBuffer&&) noexcept;
 
 	/**
 	 * @brief Uploads host data using the Map/Unmap staging pattern.

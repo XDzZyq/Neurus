@@ -35,12 +35,14 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <variant>
 #include <vector>
 
 #include "scene/Light.hpp"
+#include "asset/data/NeuralManifest.hpp"
 #include "asset/data/shader/ShaderStage.hpp"
 #include "asset/data/shader/ShaderStruct.hpp"
 #include "render_api/RenderFrameSnapshot.hpp"
@@ -76,7 +78,7 @@ struct UploadMeshRequest
  * a request because it writes the RenderCache's light map. A no-op when the
  * light already has its maps.
  */
-struct CreateLightGpuRequest
+struct CreateLightGPURequest
 {
 	int       uid  = 0;
 	LightType type = LightType::NONELIGHT;
@@ -124,18 +126,27 @@ struct UpdateLightRequest
 	LightSnapshot light;
 };
 
-/** @brief Compiled bytes and reflection metadata for one GPU shader stage. */
+/**
+ * @brief Compiled bytes or source and reflection metadata for one uploaded stage.
+ *
+ * `spv` holds SPIR-V bytecode for GLSL stages. `code` holds the frozen compiled
+ * Python source for a neural stage and is empty for SPIR-V stages, so neural
+ * shaders travel through the same upload path without a Vulkan shader module.
+ * `neuralManifest` carries the published neural port contract with the source.
+ */
 struct ShaderStageUpload
 {
 	std::vector<uint32_t> spv;
 	ShaderStruct parsed;
+	std::string code;
+	std::optional<NeuralManifest> neuralManifest;
 };
 
 /**
  * @brief Upload a shader version before graph mapping or mesh pipeline use.
  *
- * Owns compiled bytes and descriptor metadata, including the uploaded stage
- * reflection. Later CPU edits cannot alter a queued upload.
+ * Owns compiled bytes or neural source and descriptor metadata, including the
+ * uploaded stage reflection. Later CPU edits cannot alter a queued upload.
  */
 struct UploadShaderRequest
 {
@@ -217,7 +228,9 @@ struct PublishedShader
  * A null graph selects the cached built-in document; a nonnull empty graph
  * deliberately renders no scene passes. The graph is an owned, unpooled clone
  * whose node shader references have already been stripped; `shaders` records
- * each node's selected shader by node name as a plain {@c PublishedShader}.
+ * every uploaded shader by node name, including neural passes, as plain
+ * `PublishedShader {uid, version}` identities resolved against the separately
+ * uploaded `ShaderGPU` entries.
  * `hash` is the original document's topology hash, taken before stripping. A
  * node absent from `shaders` selects a built-in. Shader uploads precede this
  * request in FIFO order.
@@ -233,9 +246,9 @@ struct CompileRenderGraphRequest
  * @brief Builds a render-thread-safe compile request from a CPU document.
  *
  * Called on the thread that owns the pool. Clones the document, records
- * @c shaders for every node with a selected shader, hashes the original
- * document, then resets every cloned node's shader reference so no
- * `ResourceRef` reaches the render thread.
+ * @c shaders for every pass node with a selected shader, including neural
+ * passes, hashes the original document, then resets every cloned node's shader
+ * reference so no `ResourceRef` reaches the render thread.
  */
 CompileRenderGraphRequest MakeCompileRenderGraphRequest(const RenderGraphData& graph);
 
@@ -249,7 +262,7 @@ UpdateLightingRequest MakeUpdateLightingRequest(
 /// @brief Any request the renderer executes on the Editor's behalf.
 using RenderRequest = std::variant<UploadShaderRequest,
                                    UploadMeshRequest,
-                                   CreateLightGpuRequest,
+                                   CreateLightGPURequest,
                                    UploadEnvironmentRequest,
                                    UpdateLightingRequest,
                                    UpdateLightRequest,

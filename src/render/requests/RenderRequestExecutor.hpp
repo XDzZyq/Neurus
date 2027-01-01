@@ -103,7 +103,7 @@ public:
 private:
 	// --- Per-kind handlers (resolved by Execute's std::visit) ---
 	void handle(const render::UploadMeshRequest& request);
-	void handle(const render::CreateLightGpuRequest& request);
+	void handle(const render::CreateLightGPURequest& request);
 	void handle(const render::UploadEnvironmentRequest& request);
 	void handle(const render::UpdateLightingRequest& request);
 	void handle(const render::UpdateLightRequest& request);

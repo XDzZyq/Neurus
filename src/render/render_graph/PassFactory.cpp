@@ -12,6 +12,7 @@
 #include "../passes/FXAAPass.hpp"
 #include "../passes/GeometryPass.hpp"
 #include "../passes/LightingPass.hpp"
+#include "../passes/NeuralPass.hpp"
 #include "../passes/SSAOPass.hpp"
 #include "../passes/ShadowDepthPass.hpp"
 #include "../passes/ShadowIntensityPass.hpp"
@@ -79,11 +80,23 @@ std::shared_ptr<const ShaderGPU> PassFactory::ShaderFor(std::string_view kind, s
 }
 
 std::unique_ptr<Pass> PassFactory::Create(std::string_view kind,
-                                          std::shared_ptr<const ShaderGPU> shader)
+                                          std::shared_ptr<const ShaderGPU> shader,
+                                          std::string_view node)
 {
 	if (kind == "CustomComputePass")
 	{
 		return std::make_unique<CustomComputePass>(m_device, m_physicalDevice, m_numSets, std::move(shader));
+	}
+	if (kind == "NeuralPass")
+	{
+		if (!shader || shader->GetType() != ShaderType::NEURAL)
+			throw std::invalid_argument("NeuralPass requires an uploaded neural shader");
+		if (!shader->GetNeuralManifest())
+			throw std::invalid_argument("NeuralPass requires a published neural manifest");
+		const std::string keyPrefix = node.empty()
+		                                  ? std::string("NeuralPass")
+		                                  : "NeuralPass/" + std::string(node);
+		return std::make_unique<NeuralPass>(std::move(shader), keyPrefix);
 	}
 	if (kind == "GeometryPass")
 	{
@@ -142,7 +155,7 @@ std::shared_ptr<Pass> PassFactory::Acquire(std::string_view kind, std::string_vi
 	{
 		return found->second.lock();
 	}
-	std::shared_ptr<Pass> pass = Create(kind, std::move(shader));
+	std::shared_ptr<Pass> pass = Create(kind, std::move(shader), node);
 	if (pass)
 	{
 		m_nodePasses.emplace(key, pass);
