@@ -184,10 +184,16 @@ jobs:
           echo "Generated $(find site -name '*.html' | wc -l) HTML pages."
 
       - name: Upload Artifact
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v5
         with:
           path: ./site
+          # Scope the artifact to this attempt. A workflow re-run leaves the
+          # previous attempt's artifact in the same run, and deploy-pages
+          # rejects two artifacts named `github-pages` as ambiguous.
+          name: "github-pages-${{ github.run_attempt }}"
 
       - name: Deploy
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
+        with:
+          artifact_name: "github-pages-${{ github.run_attempt }}"
