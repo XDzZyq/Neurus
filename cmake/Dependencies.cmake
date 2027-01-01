@@ -262,8 +262,29 @@ function(neurus_find_dependency name)
 				MAP_IMPORTED_CONFIG_RELWITHDEBINFO Release
 				MAP_IMPORTED_CONFIG_MINSIZEREL     Release
 			)
+			# ADS 5.x includes a generated ads_version.h. The pinned source owns
+			# the template; generate it in the build tree for the prebuilt archive.
+			set(ADS_INCLUDE_DIRS "${DEP_DIR}/src")
+			if(EXISTS "${DEP_DIR}/cmake/modules/ads_version.h.in")
+				file(READ "${DEP_DIR}/CMakeLists.txt" ADS_PROJECT_CMAKE)
+				if(NOT ADS_PROJECT_CMAKE MATCHES
+				   "project\\([ \t\r\n]*QtADS[ \t\r\n]+VERSION[ \t\r\n]+([0-9]+)\\.([0-9]+)\\.([0-9]+)")
+					message(FATAL_ERROR "Cannot determine QtADS version from ${DEP_DIR}/CMakeLists.txt")
+				endif()
+				set(QtADS_VERSION_MAJOR "${CMAKE_MATCH_1}")
+				set(QtADS_VERSION_MINOR "${CMAKE_MATCH_2}")
+				set(QtADS_VERSION_PATCH "${CMAKE_MATCH_3}")
+				set(ADS_GENERATED_INCLUDE_DIR "${CMAKE_BINARY_DIR}/generated/qtadvanceddocking")
+				file(MAKE_DIRECTORY "${ADS_GENERATED_INCLUDE_DIR}")
+				configure_file(
+					"${DEP_DIR}/cmake/modules/ads_version.h.in"
+					"${ADS_GENERATED_INCLUDE_DIR}/ads_version.h"
+					@ONLY
+				)
+				list(APPEND ADS_INCLUDE_DIRS "${ADS_GENERATED_INCLUDE_DIR}")
+			endif()
 			set_property(TARGET qtadvanceddocking-qt6 PROPERTY
-				INTERFACE_INCLUDE_DIRECTORIES "${DEP_DIR}/src"
+				INTERFACE_INCLUDE_DIRECTORIES "${ADS_INCLUDE_DIRS}"
 			)
 			# The archives are built with BUILD_STATIC=ON, which defines
 			# ADS_STATIC PUBLIC; consumers must agree or ADS_EXPORT resolves to
