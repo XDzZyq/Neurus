@@ -76,8 +76,8 @@ test/         mirrors src/, plus shared GPU fixtures and session tests
 res/          shaders (`<name>.<stage>.glsl`), meshes, textures, UI assets
 docs/         product documentation (published as the site above)
 cmake/        CMake helper modules
-lib/          Neurus-Lib submodule: vendored sources and prebuilt binaries
-scripts/      tooling: translation extraction, knowledge-graph cleanup
+lib/          dependency submodules (external/Neurus-Lib, internal/...) and the Neurus Python env
+scripts/      tooling: Python env setup, translation extraction, knowledge-graph cleanup
 ```
 
 C++ sources use `.cpp` and headers use `.hpp`; GLSL sources are named

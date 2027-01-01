@@ -2,13 +2,13 @@
 # Neurus Dependencies - Pre-compiled Binary Library Resolution
 #
 # Priority:
-#   1. lib/prebuilt/<platform>/<dep>/  (pre-compiled, fast)
-#   2. lib/src/<dep>/                  (source build, fallback)
+#   1. lib/external/Neurus-Lib/prebuilt/<platform>/<dep>/  (pre-compiled, fast)
+#   2. lib/external/Neurus-Lib/src/<dep>/                  (source build, fallback)
 #   3. find_package()                  (system SDK)
 #
 # Functions:
 #   neurus_detect_platform()         - set NEURUS_PLATFORM (windows/linux/macos)
-#   neurus_find_dependency(name)     - resolve a dep from lib/prebuilt/ or lib/src/
+#   neurus_find_dependency(name)     - resolve a dep from lib/external/Neurus-Lib/prebuilt/ or lib/external/Neurus-Lib/src/
 # ---------------------------------------------------------------------------
 
 function(neurus_detect_platform)
@@ -27,19 +27,19 @@ endfunction()
 # neurus_find_dependency(name)
 #
 # Resolves a dependency, preferring pre-compiled binaries in
-# lib/prebuilt/<platform>/<name>/ over source builds in lib/src/<name>/.
+# lib/external/Neurus-Lib/prebuilt/<platform>/<name>/ over source builds in lib/external/Neurus-Lib/src/<name>/.
 #
 # For each dependency, the function:
-#   1. Checks if lib/prebuilt/<platform>/<name>/lib/ contains the pre-compiled library
+#   1. Checks if lib/external/Neurus-Lib/prebuilt/<platform>/<name>/lib/ contains the pre-compiled library
 #   2. If found: creates an IMPORTED target pointing to the binary
-#   3. If not found: falls back to add_subdirectory(lib/src/<name>)
+#   3. If not found: falls back to add_subdirectory(lib/external/Neurus-Lib/src/<name>)
 #
 # The expected lib/ layout for each dependency:
-#   lib/prebuilt/<platform>/<name>/
+#   lib/external/Neurus-Lib/prebuilt/<platform>/<name>/
 #     lib/           - .lib / .dll / .so files
 #     include/       - (optional) build-specific headers
 #
-# Headers are sourced from lib/src/<name>/ for API headers (which don't change
+# Headers are sourced from lib/external/Neurus-Lib/src/<name>/ for API headers (which don't change
 # between source and pre-compiled builds).
 #
 # Supported dependencies:
@@ -62,7 +62,7 @@ option(NEURUS_ADS_FROM_SOURCE
 #
 # A pre-compiled ADS archive is only safe to link when it was compiled against
 # the same Qt headers and C++ standard as this build (see the note in the
-# qtadvanceddocking branch below). lib/scripts/ads_standalone stamps every
+# qtadvanceddocking branch below). lib/external/Neurus-Lib/scripts/ads_standalone stamps every
 # archive it produces with a flat key=value build_info.txt recording both;
 # this checks it.
 #
@@ -115,15 +115,15 @@ endfunction()
 function(neurus_find_dependency name)
 
 	# --- Determine paths ---
-	set(LIB_DIR "${CMAKE_SOURCE_DIR}/lib/prebuilt/${NEURUS_PLATFORM}/${name}")
-	set(DEP_DIR "${CMAKE_SOURCE_DIR}/lib/src/${name}")
+	set(LIB_DIR "${CMAKE_SOURCE_DIR}/lib/external/Neurus-Lib/prebuilt/${NEURUS_PLATFORM}/${name}")
+	set(DEP_DIR "${CMAKE_SOURCE_DIR}/lib/external/Neurus-Lib/src/${name}")
 
 	# -----------------------------------------------------------------------
 	# shaderc (shared library)
 	# -----------------------------------------------------------------------
 	if(name STREQUAL "shaderc")
 
-		# shaderc headers are in the lib/src/ submodule
+		# shaderc headers are in the lib/external/Neurus-Lib/src/ submodule
 		set(SHADERC_INCLUDE_DIR "${DEP_DIR}/libshaderc/include")
 
 		if(EXISTS "${LIB_DIR}/lib/shaderc_shared.lib")
@@ -142,7 +142,7 @@ function(neurus_find_dependency name)
 				INTERFACE_INCLUDE_DIRECTORIES "${SHADERC_INCLUDE_DIR}"
 			)
 
-			# Mark that this dependency was resolved from lib/
+			# Mark that this dependency was resolved from Neurus-Lib
 			set(NEURUS_DEP_${name}_FROM_LIB TRUE PARENT_SCOPE)
 
 		elseif(APPLE AND EXISTS "${LIB_DIR}/lib/libshaderc_shared.dylib")
@@ -181,7 +181,7 @@ function(neurus_find_dependency name)
 				)
 				set(NEURUS_DEP_${name}_FROM_LIB TRUE PARENT_SCOPE)
 			else()
-				message(STATUS "No shaderc in lib/ or VULKAN_SDK, building from source")
+				message(STATUS "No shaderc in Neurus-Lib or VULKAN_SDK, building from source")
 				set(SHADERC_SKIP_TESTS ON CACHE BOOL "" FORCE)
 				set(SHADERC_ENABLE_EXAMPLES OFF CACHE BOOL "" FORCE)
 				set(SHADERC_SKIP_INSTALL ON CACHE BOOL "" FORCE)
@@ -194,7 +194,7 @@ function(neurus_find_dependency name)
 		else()
 			message(STATUS "Pre-compiled shaderc not found in ${LIB_DIR}, building from source")
 
-			# Source build from lib/src/shaderc (existing behavior)
+			# Source build from lib/external/Neurus-Lib/src/shaderc (existing behavior)
 			set(SHADERC_SKIP_TESTS ON CACHE BOOL "" FORCE)
 			set(SHADERC_ENABLE_EXAMPLES OFF CACHE BOOL "" FORCE)
 			set(SHADERC_SKIP_INSTALL ON CACHE BOOL "" FORCE)
@@ -284,7 +284,7 @@ function(neurus_find_dependency name)
 			set(BUILD_STATIC ON)
 			add_subdirectory("${DEP_DIR}")
 
-			# lib/src/qtadvanceddocking/src/CMakeLists.txt pins its target to
+			# lib/external/Neurus-Lib/src/qtadvanceddocking/src/CMakeLists.txt pins its target to
 			# CXX_STANDARD 17 for Qt6. Qt's inline containers carry
 			# `#if __cplusplus >= 202002L` branches (QCommonArrayOps::
 			# appendIteratorRange, for one), which is the same ODR hazard as a

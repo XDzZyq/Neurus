@@ -392,7 +392,7 @@ The UI MUST NOT:
 
 ```cmake title="src/ui/CMakeLists.txt"
 # ADS submodule (static build)
-add_subdirectory(lib/src/qtadvanceddocking)
+add_subdirectory(lib/external/Neurus-Lib/src/qtadvanceddocking)
 
 # Link targets
 target_link_libraries(neurus_ui PUBLIC

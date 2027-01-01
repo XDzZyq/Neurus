@@ -1,9 +1,9 @@
 # glsl-lang is a CPU-only parser/emitter. Keep its Rust ABI private to neurus_shader.
 option(NEURUS_GLSL_LANG_FROM_SOURCE "Build the GLSL parser instead of using its Neurus-Lib archive" OFF)
 
-set(NEURUS_GLSL_CRATE "${CMAKE_SOURCE_DIR}/lib/scripts/glsl_lang_bridge")
-set(NEURUS_GLSL_UPSTREAM "${CMAKE_SOURCE_DIR}/lib/src/glsl-lang")
-set(NEURUS_GLSL_PREBUILT "${CMAKE_SOURCE_DIR}/lib/prebuilt/${NEURUS_PLATFORM}/glsl-lang")
+set(NEURUS_GLSL_CRATE "${CMAKE_SOURCE_DIR}/lib/external/Neurus-Lib/scripts/glsl_lang_bridge")
+set(NEURUS_GLSL_UPSTREAM "${CMAKE_SOURCE_DIR}/lib/external/Neurus-Lib/src/glsl-lang")
+set(NEURUS_GLSL_PREBUILT "${CMAKE_SOURCE_DIR}/lib/external/Neurus-Lib/prebuilt/${NEURUS_PLATFORM}/glsl-lang")
 if(WIN32)
 	set(NEURUS_GLSL_ARCHIVE_NAME "neurus_glsl_lang.lib")
 else()

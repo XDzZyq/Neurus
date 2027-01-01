@@ -234,7 +234,7 @@ running a neural graph:
 
 ```powershell
 uv pip install --python lib/.venv/Scripts/python.exe torch
-uv pip install --python lib/.venv/Scripts/python.exe -e lib/src/Neurus-Bridge
+uv pip install --python lib/.venv/Scripts/python.exe -e lib/internal/Neurus-Bridge
 ```
 
 Use the platform's `lib/.venv/bin/python` path on macOS or Linux. The CPU
@@ -633,10 +633,10 @@ mesh.shader.remove()
 
 The interpreter is the **base** CPython that the managed environment is built on,
 embedded with an isolated `PyConfig` pinned to that base prefix. The virtual
-environment under `lib/.venv` (a `uv` environment owned by the `Neurus-Lib`
-submodule) is attached at runtime so its site-packages are importable; that is
-how a heavier package such as PyTorch is added. Preload it so its first import
-does not land inside a frame.
+environment under `lib/.venv` (a `uv` environment owned by Neurus) is attached
+at runtime so its site-packages are importable; that is how a heavier package
+such as PyTorch is added. Preload it so its first import does not land inside a
+frame.
 
 - Provision the environment with `make update`.
 - Override the environment path at configure time with

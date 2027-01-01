@@ -79,9 +79,12 @@ imgui.ini
 result/
 output/
 
-# lib/ is the Neurus-Lib submodule (upstream sources + downloaded prebuilt
-# libraries). The prebuilt/ download target is git-ignored inside Neurus-Lib
-# itself — not here — so this path must stay un-ignored for submodule ops.
+# lib/ holds the dependency submodules (external/Neurus-Lib, internal/...) and
+# the Neurus-managed Python environment. The prebuilt/ download target is
+# git-ignored inside Neurus-Lib itself — not here — so this path must stay
+# un-ignored for submodule ops. The Python env is owned by Neurus and stays
+# outside every submodule.
+/lib/.venv/
 
 # Temp
 tmp/

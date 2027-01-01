@@ -123,7 +123,7 @@ jobs:
           submodules: recursive
 
       # --- Qt: both legs pin the version the prebuilt ADS archive in
-      # lib/prebuilt is stamped with; any other Qt silently falls back to the
+      # lib/external/Neurus-Lib/prebuilt is stamped with; any other Qt silently falls back to the
       # source build (asserted after configure below). ---
       - name: Setup Qt
         uses: jurplel/install-qt-action@v4
@@ -199,7 +199,7 @@ jobs:
       - name: Install CPU Torch and Bridge test dependencies
         run: |
           python -m pip install "torch>=2.5,<3" --index-url https://download.pytorch.org/whl/cpu
-          python -m pip install -e "lib/src/Neurus-Bridge[test]"
+          python -m pip install -e "lib/internal/Neurus-Bridge[test]"
 
       - name: Test Neurus neural pass contracts
         run: |
@@ -209,7 +209,7 @@ jobs:
 
   # Headless Linux: no Qt, no window system, no swapchain. This is the only leg
   # that compiles the Linux platform layer, the offscreen output target and the
-  # released lib/prebuilt/linux shaderc.
+  # released lib/external/Neurus-Lib/prebuilt/linux shaderc.
   #
   # A hosted runner has no GPU and this leg installs no software Vulkan device on
   # purpose: the build still needs the Vulkan headers and loader to compile and
@@ -242,7 +242,7 @@ jobs:
           vulkan-use-cache: true
 
       # `make update` provisions lib/.venv with uv and downloads the linux-x64
-      # prebuilt shaderc published for the pinned lib commit.
+      # prebuilt shaderc published for the pinned Neurus-Lib commit.
       - name: Setup uv
         uses: astral-sh/setup-uv@v10.3.0
         with:
@@ -259,7 +259,7 @@ jobs:
       # way to link: this asserts the download really happened.
       - name: Assert the released Linux prebuilt shaderc was used
         run: |
-          grep -q "Using shaderc from .*lib/prebuilt/linux/shaderc" "${{ runner.temp }}/configure.log" \
+          grep -q "Using shaderc from .*lib/external/Neurus-Lib/prebuilt/linux/shaderc" "${{ runner.temp }}/configure.log" \
             || { echo "::error::Linux build did not use the released prebuilt shaderc"; tail -30 "${{ runner.temp }}/configure.log"; exit 1; }
 
       - name: Assert the released glsl-lang archive was used

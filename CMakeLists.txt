@@ -19,7 +19,7 @@ if(MSVC)
 	# with nothing to fold, so they blow past MSVC's default 65535-section COFF
 	# limit (error C1128) as soon as a few more types are registered. /bigobj only
 	# widens that limit -- no codegen or ABI change -- and cereal builds itself the
-	# same way (see lib/src/cereal/CMakeLists.txt).
+	# same way (see lib/external/Neurus-Lib/src/cereal/CMakeLists.txt).
 	add_compile_options(/bigobj)
 	# Suppress MSVC-specific noisy warnings for third-party headers
 	add_compile_options(/wd4100)  # unreferenced formal parameter
@@ -80,20 +80,20 @@ add_compile_definitions($<$<CONFIG:Debug>:_DEBUG>)
 # ---------------------------------------------------------------------------
 
 # GLM (header-only math library)
-add_subdirectory(lib/src/glm EXCLUDE_FROM_ALL)
-target_include_directories(glm INTERFACE lib/src/glm)
+add_subdirectory(lib/external/Neurus-Lib/src/glm EXCLUDE_FROM_ALL)
+target_include_directories(glm INTERFACE lib/external/Neurus-Lib/src/glm)
 
 # STB (header-only image library - stub, only stb_image.h needed later)
 add_library(stb INTERFACE)
-target_include_directories(stb INTERFACE lib/src/stb)
+target_include_directories(stb INTERFACE lib/external/Neurus-Lib/src/stb)
 
 # Cereal (header-only serialization library)
 add_library(cereal INTERFACE)
-target_include_directories(cereal INTERFACE lib/src/cereal/include)
+target_include_directories(cereal INTERFACE lib/external/Neurus-Lib/src/cereal/include)
 
 # Standalone Asio (header-only networking, loopback command transport)
 add_library(asio INTERFACE)
-target_include_directories(asio SYSTEM INTERFACE lib/src/asio/include)
+target_include_directories(asio SYSTEM INTERFACE lib/external/Neurus-Lib/src/asio/include)
 target_compile_definitions(asio INTERFACE
 	ASIO_STANDALONE
 	ASIO_NO_DEPRECATED
@@ -105,11 +105,11 @@ endif()
 
 # CLI11 (header-only command-line parser)
 add_library(cli11 INTERFACE)
-target_include_directories(cli11 SYSTEM INTERFACE lib/src/cli11/include)
+target_include_directories(cli11 SYSTEM INTERFACE lib/external/Neurus-Lib/src/cli11/include)
 
 # nlohmann/json (header-only JSON used by the command protocol)
 add_library(nlohmann_json INTERFACE)
-target_include_directories(nlohmann_json SYSTEM INTERFACE lib/src/json/include)
+target_include_directories(nlohmann_json SYSTEM INTERFACE lib/external/Neurus-Lib/src/json/include)
 
 # Vulkan (from SDK)
 # The LunarG Linux SDK keeps its loader under lib/VulkanLoader/lib rather than
@@ -136,7 +136,7 @@ endif()
 # ---------------------------------------------------------------------------
 # Scripting (embedded CPython + pybind11) - always on
 # ---------------------------------------------------------------------------
-# The uv-managed environment under lib/ (owned by Neurus-Lib) reuses the base
+# The uv-managed environment under lib/ (owned by Neurus) reuses the base
 # interpreter's DLL and headers (PEP 405), so we link the base CPython and
 # attach the environment at runtime (script-system design, sections 8 and 9).
 # There is no switch: every build embeds the script engine, so the `script.*`
@@ -216,8 +216,8 @@ endif()
 # Pre-compiled / Source Dependency Resolution
 # ---------------------------------------------------------------------------
 # Dependencies.cmake provides neurus_find_dependency() which prefers
-# pre-compiled libraries in lib/prebuilt/<platform>/<name>/ over source builds
-# in lib/src/<name>/. Run `make update` to download pre-compiled binaries.
+# pre-compiled libraries in lib/external/Neurus-Lib/prebuilt/<platform>/<name>/ over source builds
+# in lib/external/Neurus-Lib/src/<name>/. Run `make update` to download pre-compiled binaries.
 # ---------------------------------------------------------------------------
 include(cmake/Dependencies.cmake)
 neurus_detect_platform()
@@ -229,11 +229,11 @@ endif()
 neurus_find_dependency(shaderc)
 
 # Neurus-Bridge owns Vulkan/accelerator interop. Build its native library from
-# the pinned Neurus-Lib submodule; its Python extension is packaged separately.
+# the pinned internal Neurus-Bridge submodule; its Python extension is packaged separately.
 set(NEURUS_BRIDGE_BUILD_PYTHON OFF CACHE BOOL "Build the Neurus-Bridge Python extension" FORCE)
 set(NEURUS_BRIDGE_BUILD_TESTS OFF CACHE BOOL "Build Neurus-Bridge standalone tests" FORCE)
 set(NEURUS_BRIDGE_BUILD_VULKAN ON CACHE BOOL "Build Neurus-Bridge Vulkan interop" FORCE)
-add_subdirectory(lib/src/Neurus-Bridge EXCLUDE_FROM_ALL)
+add_subdirectory(lib/internal/Neurus-Bridge EXCLUDE_FROM_ALL)
 
 # Locate windeployqt for DLL deployment (Windows UI only)
 if(WIN32 AND NEURUS_BUILD_UI)
@@ -263,6 +263,6 @@ add_subdirectory(src)
 
 if(NEURUS_BUILD_TESTS)
 	enable_testing()
-	add_subdirectory(lib/src/googletest EXCLUDE_FROM_ALL)
+	add_subdirectory(lib/external/Neurus-Lib/src/googletest EXCLUDE_FROM_ALL)
 	add_subdirectory(test)
 endif()
